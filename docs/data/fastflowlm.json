@@ -76,6 +76,7 @@
     {
       "model": "DeepSeek R1 Distill Llama 8B",
       "same_shapes_as": "Llama 3.1 8B Instruct",
+      "label": "FastFlowLM, R1 8B",
       "tag": "deepseek-r1:8b",
       "quant": "q4nx",
       "weights": "imatrix Q4_1 GGUF, untied",
@@ -106,10 +107,10 @@
       "comparable_quants": ["Q4_K_M", "Q4_K_S"],
       "ttft_s": {"1024": 9.43, "2048": 18.0, "4096": 35.34, "8192": 71.47, "16121": 147.6},
       "prefill_tps": {"1024": 109, "2048": 114, "4096": 116, "8192": 115, "16121": 109},
-      "decode_tps": {"1024": 3.05, "2048": 3.29, "4096": 2.94, "8192": 2.51, "16121": 2.12},
+      "mtp": {"drafter": "MTP", "decode_tps": {"1024": 3.05, "2048": 3.29, "4096": 2.94, "8192": 2.51, "16121": 2.12}, "tokens_per_step": {"1024": 8, "2048": 8, "4096": 8, "8192": 8, "16121": 8}},
       "engine_prefill_tps": {"1024": 109, "2048": 114, "4096": 116, "8192": 115, "16121": 109},
       "engine_decode_tps": {"1024": 3.09, "2048": 3.35, "4096": 3.02, "8192": 2.63, "16121": 2.29},
-      "notes": {"prefill_tps": {"32768": "FastFlowLM loads it with at most 16377 positions"}, "decode_tps": {"1024": "with its MTP head: 7 drafts per step, 2.4 accepted", "32768": "FastFlowLM loads it with at most 16377 positions"}}
+      "notes": {"prefill_tps": {"32768": "FastFlowLM loads it with at most 16377 positions"}, "decode_tps": {"1024": "measured with its MTP drafter only (2.4 of 7 drafts accepted)", "32768": "FastFlowLM loads it with at most 16377 positions"}}
     },
     {
       "model": "MiniCPM-V 4.7 1B",
@@ -123,7 +124,7 @@
       "engine_prefill_tps": {"1024": 5083, "2048": 6280, "4096": 6909, "8192": 6577, "16384": 6041, "32768": 5309, "65536": 4276, "131072": 3037, "261888": 1931},
       "engine_decode_tps": {"1024": 62.92, "2048": 60.83, "4096": 57.52, "8192": 51.31, "16384": 42.27, "32768": 31.04, "65536": 20.54, "131072": 12.24, "261888": 6.77},
       "image_ttft_s": {"16x": {"sd15-astronaut.jpg": 0.698, "airplane.jpeg": 1.29, "test-1.jpeg": 0.672, "hk_OCR.jpg": 1.04}},
-      "notes": {"image_ttft_s": {"4x": "FastFlowLM's MiniCPM-V comes with the 16x vision encoder only"}}
+      "notes": {"image_ttft_s": {"4x": "FastFlowLM's MiniCPM-V has the 16x encoder only"}}
     },
     {
       "model": "LFM3 1.7B",

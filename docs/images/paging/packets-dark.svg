@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="200" viewBox="0 0 880 200" role="img" aria-labelledby="d">
+<desc id="d">A page of 429 packets of code fills one slot of 240 packets and part of a second. A packet is a stream header, a control header and four words of code. After the code come the state words, the loop end register, fillers and, last, the wake lock</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#9198a1;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#f0f6fc}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#f0f6fc}.v{fill:#f0f6fc}.vb{font-weight:700;fill:#f0f6fc}.s,.b{font-weight:400}.b,.s{fill:#9198a1}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#f0f6fc}.m2{fill:#9198a1}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#0d1117}.on-tile{stroke:#242b35}.axis{stroke:#525a64;fill:none}.guide{stroke:#525a64;stroke-dasharray:3 3;fill:none}.panel{fill:#151b23}.tile{fill:#242b35}.card{fill:#0d1117;stroke:#3d444d}.still{fill:#22272d}.strong{fill:#565b63}.core{fill:#444a51}.mem{fill:#2d3138}.free{fill:none;stroke:#3d444d;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#7c3e26}.respanel{fill:#231a1a}.limit{stroke:#f0f6fc;stroke-width:1.5;fill:none}.zoom{fill:#242b35}.idle{fill:url(#hatch)}.slot{fill:#0d1117;stroke:#ea6a35;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#1f5295}.t1{fill:#7d3a1e}.gap{stroke:#0d1117;stroke-width:1.5}.outline{fill:#1f262e;stroke:#9198a1}.cut{fill:none;stroke:#9198a1;stroke-width:.75}.f0{fill:#3987e5}.f1{fill:#d95926}.f2{fill:#199e70}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#4a94ec}.a.data{marker-end:url(#data)}.card.data{fill:#131e2c;stroke:#2c5282}.port.data{fill:#18293d;stroke:#4a94ec}.buf.data{fill:#213b5b}.solid.data{fill:#4a94ec}.on-data{fill:#0d1117}.a.wts,.w.wts,.stream.wts{stroke:#22b07e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#0f2121;stroke:#18604a}.port.wts{fill:#112e2a;stroke:#22b07e}.buf.wts{fill:#144438}.solid.wts{fill:#22b07e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#ea6a35}.a.code{marker-end:url(#code)}.card.code{fill:#231a1a;stroke:#7c3e26}.port.code{fill:#35211c;stroke:#ea6a35}.buf.code{fill:#542d21}.solid.code{fill:#ea6a35}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#9198a1}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#1a1e25;stroke:#4f545c}.port.ctl{fill:#252930;stroke:#9198a1}.buf.ctl{fill:#373c43}.solid.ctl{fill:#9198a1}.on-ctl{fill:#0d1117}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#4a94ec"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#22b07e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#ea6a35"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#9198a1"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#151b23"/><path d="M0,0V6" stroke="#3d444d" stroke-width="2"/></pattern></defs>
+<rect width="880" height="200" fill="#0d1117"/>
+<path d="M120,90L0,36H520L124,90z" class="zoom"/>
+<path d="M787.775,124L380,164H880L880,124z" class="zoom"/>
+<rect x="0.75" y="2" width="102.5" height="34" rx="4" class="buf ctl"/>
+<text x="52" y="23" class="v" text-anchor="middle" xml:space="preserve">stream header</text>
+<rect x="104.75" y="2" width="110.5" height="34" rx="4" class="buf ctl"/>
+<text x="160" y="23" class="v" text-anchor="middle" xml:space="preserve">control header</text>
+<rect x="216.75" y="2" width="74.5" height="34" rx="4" class="buf code"/>
+<text x="254" y="23" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="292.75" y="2" width="74.5" height="34" rx="4" class="buf code"/>
+<text x="330" y="23" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="368.75" y="2" width="74.5" height="34" rx="4" class="buf code"/>
+<text x="406" y="23" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="444.75" y="2" width="74.5" height="34" rx="4" class="buf code"/>
+<text x="482" y="23" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="0" y="90" width="434" height="34" rx="4" class="buf code"/>
+<rect x="120" y="90" width="4" height="34" rx="0" class="solid code"/>
+<text x="217" y="111" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="446" y="90" width="340.775" height="34" rx="4" class="buf code"/>
+<text x="616.888" y="111" class="v" text-anchor="middle" xml:space="preserve">code</text>
+<rect x="787.775" y="90" width="92.225" height="34" rx="4" class="still"/>
+<rect x="876" y="90" width="4" height="34" rx="1" class="solid code"/>
+<text x="0" y="82" class="s" xml:space="preserve">B slot 1</text>
+<text x="446" y="82" class="s" xml:space="preserve">B slot 2</text>
+<rect x="380.75" y="164" width="98.5" height="34" rx="4" class="buf code"/>
+<text x="430" y="185" class="v" text-anchor="middle" xml:space="preserve">state words</text>
+<rect x="480.75" y="164" width="82.5" height="34" rx="4" class="buf code"/>
+<text x="522" y="185" class="v" text-anchor="middle" xml:space="preserve">loop end</text>
+<rect x="564.75" y="164" width="72.5" height="34" rx="4" class="still"/>
+<text x="601" y="185" class="v" text-anchor="middle" xml:space="preserve">filler</text>
+<rect x="638.75" y="164" width="72.5" height="34" rx="4" class="still"/>
+<text x="675" y="185" class="v" text-anchor="middle" xml:space="preserve">filler</text>
+<text x="728" y="185" class="v" text-anchor="middle" xml:space="preserve">…</text>
+<rect x="744.75" y="164" width="56.5" height="34" rx="4" class="still"/>
+<text x="773" y="185" class="v" text-anchor="middle" xml:space="preserve">filler</text>
+<rect x="802.75" y="164" width="76.5" height="34" rx="4" class="solid code"/>
+<text x="841" y="185" class="v on-code" text-anchor="middle" xml:space="preserve">wake lock</text>
+</svg>

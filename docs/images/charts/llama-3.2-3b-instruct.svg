@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="398" viewBox="0 0 880 398" role="img" aria-labelledby="t d">
+<title id="t">Llama 3.2 3B Instruct</title>
+<desc id="d">Decode and prefill speed of Llama 3.2 3B Instruct after 1k and 32k tokens, per file, with other NPU runtimes under the comparable file</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="398" fill="#ffffff"/>
+<text x="0" y="18" class="title" xml:space="preserve">Llama 3.2 3B Instruct</text>
+<text x="0" y="48" class="h" xml:space="preserve">Decode, tokens/s</text>
+<text x="124" y="48" class="s" xml:space="preserve">1k-token prompt</text>
+<text x="516" y="48" class="s" xml:space="preserve">32k-token prompt</text>
+<text x="0" y="68" class="b" xml:space="preserve"><tspan class="t">Q2_K</tspan></text>
+<path d="M124.0,58.0h329.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-329.0z" class="f0"><title>Artlite Q2_K: 41.2</title></path>
+<text x="463.025" y="68" class="v" xml:space="preserve"><tspan class="v">41.2</tspan></text>
+<path d="M516.0,58.0h129.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-129.4z" class="f0"><title>Artlite Q2_K: 16.5</title></path>
+<text x="655.372" y="68" class="v" xml:space="preserve"><tspan class="v">16.5</tspan></text>
+<text x="0" y="89" class="b" xml:space="preserve"><tspan class="t">Q3_K_M</tspan></text>
+<path d="M124.0,79.0h240.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-240.9z" class="f0"><title>Artlite Q3_K_M: 30.3</title></path>
+<text x="374.919" y="89" class="v" xml:space="preserve"><tspan class="v">30.3</tspan></text>
+<path d="M516.0,79.0h110.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-110.0z" class="f0"><title>Artlite Q3_K_M: 14.1</title></path>
+<text x="635.972" y="89" class="v" xml:space="preserve"><tspan class="v">14.1</tspan></text>
+<text x="0" y="110" class="b" xml:space="preserve"><tspan class="t">Q4_0</tspan></text>
+<path d="M124.0,100.0h236.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-236.9z" class="f0"><title>Artlite Q4_0: 29.8</title></path>
+<text x="370.878" y="110" class="v" xml:space="preserve"><tspan class="v">29.8</tspan></text>
+<path d="M516.0,100.0h112.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-112.4z" class="f0"><title>Artlite Q4_0: 14.4</title></path>
+<text x="638.397" y="110" class="v" xml:space="preserve"><tspan class="v">14.4</tspan></text>
+<text x="0" y="131" class="b" xml:space="preserve"><tspan class="t">Q4_K_M</tspan></text>
+<path d="M124.0,121.0h226.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-226.4z" class="f0"><title>Artlite Q4_K_M: 28.5</title></path>
+<text x="360.369" y="131" class="v" xml:space="preserve"><tspan class="v">28.5</tspan></text>
+<path d="M516.0,121.0h110.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-110.0z" class="f0"><title>Artlite Q4_K_M: 14.1</title></path>
+<text x="635.972" y="131" class="v" xml:space="preserve"><tspan class="v">14.1</tspan></text>
+<text x="12" y="147" class="b" xml:space="preserve">FastFlowLM</text>
+<path d="M124.0,137.0h187.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-187.5z" class="f1"><title>FastFlowLM: 23.69</title></path>
+<text x="321.49" y="147" class="v" xml:space="preserve"><tspan class="v">23.7</tspan><tspan class="vb">  Artlite 1.2× faster</tspan></text>
+<path d="M516.0,137.0h62.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-62.4z" class="f1"><title>FastFlowLM: 8.22</title></path>
+<text x="588.443" y="147" class="v" xml:space="preserve"><tspan class="v">8.2</tspan><tspan class="vb">  Artlite 1.7× faster</tspan></text>
+<text x="12" y="163" class="b" xml:space="preserve">OpenFlowLM</text>
+<path d="M124.0,153.0h129.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-129.4z" class="f3"><title>OpenFlowLM: 16.5</title></path>
+<text x="263.372" y="163" class="v" xml:space="preserve"><tspan class="v">16.5</tspan><tspan class="vb">  Artlite 1.7× faster</tspan></text>
+<text x="0" y="184" class="b" xml:space="preserve"><tspan class="t">Q5_K_M</tspan></text>
+<path d="M124.0,174.0h193.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-193.2z" class="f0"><title>Artlite Q5_K_M: 24.4</title></path>
+<text x="327.229" y="184" class="v" xml:space="preserve"><tspan class="v">24.4</tspan></text>
+<path d="M516.0,174.0h101.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-101.1z" class="f0"><title>Artlite Q5_K_M: 13</title></path>
+<text x="627.081" y="184" class="v" xml:space="preserve"><tspan class="v">13.0</tspan></text>
+<text x="0" y="205" class="b" xml:space="preserve"><tspan class="t">BF16</tspan></text>
+<path d="M124.0,195.0h118.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-118.9z" class="f0"><title>Artlite BF16: 15.2</title></path>
+<text x="252.864" y="205" class="v" xml:space="preserve"><tspan class="v">15.2</tspan></text>
+<path d="M516.0,195.0h75.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-75.2z" class="f0"><title>Artlite BF16: 9.8</title></path>
+<text x="601.215" y="205" class="v" xml:space="preserve"><tspan class="v">9.8</tspan></text>
+<text x="0" y="234" class="h" xml:space="preserve">Prefill, tokens/s</text>
+<text x="0" y="254" class="b" xml:space="preserve"><tspan class="t">Q2_K</tspan></text>
+<path d="M124.0,244.0h247.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-247.7z" class="f0"><title>Artlite Q2_K: 2922</title></path>
+<text x="381.723" y="254" class="v" xml:space="preserve"><tspan class="v">2922</tspan></text>
+<path d="M516.0,244.0h133.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-133.0z" class="f0"><title>Artlite Q2_K: 1590</title></path>
+<text x="658.975" y="254" class="v" xml:space="preserve"><tspan class="v">1590</tspan></text>
+<text x="0" y="275" class="b" xml:space="preserve"><tspan class="t">Q3_K_M</tspan></text>
+<path d="M124.0,265.0h288.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-288.0z" class="f0"><title>Artlite Q3_K_M: 3389</title></path>
+<text x="421.954" y="275" class="v" xml:space="preserve"><tspan class="v">3389</tspan></text>
+<path d="M516.0,265.0h143.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-143.8z" class="f0"><title>Artlite Q3_K_M: 1716</title></path>
+<text x="669.829" y="275" class="v" xml:space="preserve"><tspan class="v">1716</tspan></text>
+<text x="0" y="296" class="b" xml:space="preserve"><tspan class="t">Q4_0</tspan></text>
+<path d="M124.0,286.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite Q4_0: 3826</title></path>
+<text x="459.6" y="296" class="v" xml:space="preserve"><tspan class="v">3826</tspan></text>
+<path d="M516.0,286.0h151.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-151.9z" class="f0"><title>Artlite Q4_0: 1810</title></path>
+<text x="677.927" y="296" class="v" xml:space="preserve"><tspan class="v">1810</tspan></text>
+<text x="0" y="317" class="b" xml:space="preserve"><tspan class="t">Q4_K_M</tspan></text>
+<path d="M124.0,307.0h293.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-293.6z" class="f0"><title>Artlite Q4_K_M: 3454</title></path>
+<text x="427.553" y="317" class="v" xml:space="preserve"><tspan class="v">3454</tspan></text>
+<path d="M516.0,307.0h144.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-144.1z" class="f0"><title>Artlite Q4_K_M: 1719</title></path>
+<text x="670.088" y="317" class="v" xml:space="preserve"><tspan class="v">1719</tspan></text>
+<text x="12" y="333" class="b" xml:space="preserve">FastFlowLM</text>
+<path d="M124.0,323.0h40.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-40.3z" class="f1"><title>FastFlowLM: 514</title></path>
+<text x="174.28" y="333" class="v" xml:space="preserve"><tspan class="v">514</tspan><tspan class="vb">  Artlite 6.7× faster</tspan></text>
+<path d="M516.0,323.0h31.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-31.4z" class="f1"><title>FastFlowLM: 411</title></path>
+<text x="557.407" y="333" class="v" xml:space="preserve"><tspan class="v">411</tspan><tspan class="vb">  Artlite 4.2× faster</tspan></text>
+<text x="12" y="349" class="b" xml:space="preserve">OpenFlowLM</text>
+<path d="M124.0,339.0h1.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-1.9z" class="f3"><title>OpenFlowLM: 68</title></path>
+<text x="135.858" y="349" class="v" xml:space="preserve"><tspan class="v">68</tspan><tspan class="vb">  Artlite 51× faster</tspan></text>
+<text x="0" y="370" class="b" xml:space="preserve"><tspan class="t">Q5_K_M</tspan></text>
+<path d="M124.0,360.0h255.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-255.8z" class="f0"><title>Artlite Q5_K_M: 3016</title></path>
+<text x="389.821" y="370" class="v" xml:space="preserve"><tspan class="v">3016</tspan></text>
+<path d="M516.0,360.0h134.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-134.4z" class="f0"><title>Artlite Q5_K_M: 1607</title></path>
+<text x="660.439" y="370" class="v" xml:space="preserve"><tspan class="v">1607</tspan></text>
+<text x="0" y="391" class="b" xml:space="preserve"><tspan class="t">BF16</tspan></text>
+<path d="M124.0,381.0h271.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-271.8z" class="f0"><title>Artlite BF16: 3201</title></path>
+<text x="405.758" y="391" class="v" xml:space="preserve"><tspan class="v">3201</tspan></text>
+<path d="M516.0,381.0h138.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-138.8z" class="f0"><title>Artlite BF16: 1658</title></path>
+<text x="664.833" y="391" class="v" xml:space="preserve"><tspan class="v">1658</tspan></text>
+</svg>

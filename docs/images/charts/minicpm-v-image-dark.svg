@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="298" viewBox="0 0 880 298" role="img" aria-labelledby="t d">
+<title id="t">MiniCPM-V 4.7 1B: seconds to the first token after an image</title>
+<desc id="d">The vision encoder reads the whole image and then each of its slices, so the time grows with their number.</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#9198a1;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#f0f6fc}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#f0f6fc}.v{fill:#f0f6fc}.vb{font-weight:700;fill:#f0f6fc}.s,.b{font-weight:400}.b,.s{fill:#9198a1}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#f0f6fc}.m2{fill:#9198a1}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#0d1117}.on-tile{stroke:#242b35}.axis{stroke:#525a64;fill:none}.guide{stroke:#525a64;stroke-dasharray:3 3;fill:none}.panel{fill:#151b23}.tile{fill:#242b35}.card{fill:#0d1117;stroke:#3d444d}.still{fill:#22272d}.strong{fill:#565b63}.core{fill:#444a51}.mem{fill:#2d3138}.free{fill:none;stroke:#3d444d;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#7c3e26}.respanel{fill:#231a1a}.limit{stroke:#f0f6fc;stroke-width:1.5;fill:none}.zoom{fill:#242b35}.idle{fill:url(#hatch)}.slot{fill:#0d1117;stroke:#ea6a35;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#1f5295}.t1{fill:#7d3a1e}.gap{stroke:#0d1117;stroke-width:1.5}.outline{fill:#1f262e;stroke:#9198a1}.cut{fill:none;stroke:#9198a1;stroke-width:.75}.f0{fill:#3987e5}.f1{fill:#d95926}.f2{fill:#199e70}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#4a94ec}.a.data{marker-end:url(#data)}.card.data{fill:#131e2c;stroke:#2c5282}.port.data{fill:#18293d;stroke:#4a94ec}.buf.data{fill:#213b5b}.solid.data{fill:#4a94ec}.on-data{fill:#0d1117}.a.wts,.w.wts,.stream.wts{stroke:#22b07e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#0f2121;stroke:#18604a}.port.wts{fill:#112e2a;stroke:#22b07e}.buf.wts{fill:#144438}.solid.wts{fill:#22b07e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#ea6a35}.a.code{marker-end:url(#code)}.card.code{fill:#231a1a;stroke:#7c3e26}.port.code{fill:#35211c;stroke:#ea6a35}.buf.code{fill:#542d21}.solid.code{fill:#ea6a35}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#9198a1}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#1a1e25;stroke:#4f545c}.port.ctl{fill:#252930;stroke:#9198a1}.buf.ctl{fill:#373c43}.solid.ctl{fill:#9198a1}.on-ctl{fill:#0d1117}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#4a94ec"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#22b07e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#ea6a35"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#9198a1"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#151b23"/><path d="M0,0V6" stroke="#3d444d" stroke-width="2"/></pattern></defs>
+<rect width="880" height="298" fill="#0d1117"/>
+<text x="0" y="18" class="title" xml:space="preserve">MiniCPM-V 4.7 1B: seconds to the first token after an image</text>
+<text x="290" y="48" class="s" xml:space="preserve">16x encoder</text>
+<text x="599" y="48" class="s" xml:space="preserve">4x encoder</text>
+<text x="166" y="68" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,58.0h11.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-11.6z" class="f0"><title>Artlite, sd15-astronaut.jpg: 0.29</title></path>
+<text x="311.614" y="68" class="v" xml:space="preserve"><tspan class="v">0.29</tspan></text>
+<path d="M599.0,58.0h28.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-28.2z" class="f0"><title>Artlite, sd15-astronaut.jpg: 0.598</title></path>
+<text x="637.197" y="68" class="v" xml:space="preserve"><tspan class="v">0.60</tspan></text>
+<text x="178" y="84" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,74.0h33.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-33.6z" class="f1"><title>FastFlowLM, sd15-astronaut.jpg: 0.698</title></path>
+<text x="333.582" y="84" class="v" xml:space="preserve"><tspan class="v">0.70</tspan><tspan class="vb">  Artlite 2.4× faster</tspan></text>
+<text x="178" y="100" class="b" xml:space="preserve"><tspan class="b">llama.cpp, iGPU</tspan></text>
+<path d="M290.0,90.0h25.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-25.6z" class="f2"><title>llama.cpp, sd15-astronaut.jpg: 0.549</title></path>
+<text x="325.559" y="100" class="v" xml:space="preserve"><tspan class="v">0.55</tspan><tspan class="vb">  Artlite 1.9× faster</tspan></text>
+<path d="M599.0,90.0h43.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-43.5z" class="f2"><title>llama.cpp, sd15-astronaut.jpg: 0.883</title></path>
+<text x="652.542" y="100" class="v" xml:space="preserve"><tspan class="v">0.88</tspan><tspan class="vb">  Artlite 1.5× faster</tspan></text>
+<text x="166" y="131" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,121.0h8.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-8.9z" class="f0"><title>Artlite, test-1.jpeg: 0.24</title></path>
+<text x="308.922" y="131" class="v" xml:space="preserve"><tspan class="v">0.24</tspan></text>
+<path d="M599.0,121.0h19.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-19.1z" class="f0"><title>Artlite, test-1.jpeg: 0.429</title></path>
+<text x="628.098" y="131" class="v" xml:space="preserve"><tspan class="v">0.43</tspan></text>
+<text x="178" y="147" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,137.0h32.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-32.2z" class="f1"><title>FastFlowLM, test-1.jpeg: 0.672</title></path>
+<text x="332.182" y="147" class="v" xml:space="preserve"><tspan class="v">0.67</tspan><tspan class="vb">  Artlite 2.8× faster</tspan></text>
+<text x="178" y="163" class="b" xml:space="preserve"><tspan class="b">llama.cpp, iGPU</tspan></text>
+<path d="M290.0,153.0h22.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-22.8z" class="f2"><title>llama.cpp, test-1.jpeg: 0.497</title></path>
+<text x="322.759" y="163" class="v" xml:space="preserve"><tspan class="v">0.50</tspan><tspan class="vb">  Artlite 2.1× faster</tspan></text>
+<path d="M599.0,153.0h42.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-42.6z" class="f2"><title>llama.cpp, test-1.jpeg: 0.865</title></path>
+<text x="651.573" y="163" class="v" xml:space="preserve"><tspan class="v">0.86</tspan><tspan class="vb">  Artlite 2.0× faster</tspan></text>
+<text x="166" y="194" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,184.0h17.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-17.7z" class="f0"><title>Artlite, hk_OCR.jpg: 0.403</title></path>
+<text x="317.698" y="194" class="v" xml:space="preserve"><tspan class="v">0.40</tspan></text>
+<path d="M599.0,184.0h39.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-39.8z" class="f0"><title>Artlite, hk_OCR.jpg: 0.814</title></path>
+<text x="648.827" y="194" class="v" xml:space="preserve"><tspan class="v">0.81</tspan></text>
+<text x="178" y="210" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,200.0h52.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-52.0z" class="f1"><title>FastFlowLM, hk_OCR.jpg: 1.04</title></path>
+<text x="351.996" y="210" class="v" xml:space="preserve"><tspan class="v">1.04</tspan><tspan class="vb">  Artlite 2.6× faster</tspan></text>
+<text x="178" y="226" class="b" xml:space="preserve"><tspan class="b">llama.cpp, iGPU</tspan></text>
+<path d="M290.0,216.0h58.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-58.5z" class="f2"><title>llama.cpp, hk_OCR.jpg: 1.16</title></path>
+<text x="358.457" y="226" class="v" xml:space="preserve"><tspan class="v">1.16</tspan><tspan class="vb">  Artlite 2.9× faster</tspan></text>
+<path d="M599.0,216.0h101.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-101.5z" class="f2"><title>llama.cpp, hk_OCR.jpg: 1.96</title></path>
+<text x="710.53" y="226" class="v" xml:space="preserve"><tspan class="v">1.96</tspan><tspan class="vb">  Artlite 2.4× faster</tspan></text>
+<text x="166" y="257" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,247.0h23.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-23.8z" class="f0"><title>Artlite, airplane.jpeg: 0.517</title></path>
+<text x="323.836" y="257" class="v" xml:space="preserve"><tspan class="v">0.52</tspan></text>
+<path d="M599.0,247.0h53.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-53.1z" class="f0"><title>Artlite, airplane.jpeg: 1.06</title></path>
+<text x="662.072" y="257" class="v" xml:space="preserve"><tspan class="v">1.06</tspan></text>
+<text x="178" y="273" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,263.0h65.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-65.5z" class="f1"><title>FastFlowLM, airplane.jpeg: 1.29</title></path>
+<text x="365.456" y="273" class="v" xml:space="preserve"><tspan class="v">1.29</tspan><tspan class="vb">  Artlite 2.5× faster</tspan></text>
+<text x="178" y="289" class="b" xml:space="preserve"><tspan class="b">llama.cpp, iGPU</tspan></text>
+<path d="M290.0,279.0h81.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-81.1z" class="f2"><title>llama.cpp, airplane.jpeg: 1.58</title></path>
+<text x="381.07" y="289" class="v" xml:space="preserve"><tspan class="v">1.58</tspan><tspan class="vb">  Artlite 3.1× faster</tspan></text>
+<path d="M599.0,279.0h138.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-138.7z" class="f2"><title>llama.cpp, airplane.jpeg: 2.65</title></path>
+<text x="747.681" y="289" class="v" xml:space="preserve"><tspan class="v">2.65</tspan><tspan class="vb">  Artlite 2.5× faster</tspan></text>
+<rect x="15.1667" y="75.1667" width="10.6667" height="10.6667" rx="1.5" class="outline"/>
+<path d="M15.2,80.5h10.7" class="cut"/>
+<text x="54" y="78.5" class="t" xml:space="preserve">2 slices</text>
+<text x="54" y="92.5" class="s" xml:space="preserve">512 × 512</text>
+<rect x="13.8333" y="138.417" width="13.3333" height="10.1667" rx="1.5" class="outline"/>
+<path d="M20.5,138.4v10.2" class="cut"/>
+<text x="54" y="141.5" class="t" xml:space="preserve">2 slices</text>
+<text x="54" y="155.5" class="s" xml:space="preserve">640 × 488</text>
+<rect x="6.95833" y="197.562" width="27.0833" height="17.875" rx="1.5" class="outline"/>
+<path d="M16.0,197.6v17.9M25.0,197.6v17.9M7.0,206.5h27.1" class="cut"/>
+<text x="54" y="204.5" class="t" xml:space="preserve">6 slices</text>
+<text x="54" y="218.5" class="s" xml:space="preserve">1300 × 858</text>
+<rect x="0.5" y="254.5" width="40" height="30" rx="1.5" class="outline"/>
+<path d="M13.8,254.5v30.0M27.2,254.5v30.0M0.5,264.5h40.0M0.5,274.5h40.0" class="cut"/>
+<text x="54" y="267.5" class="t" xml:space="preserve">9 slices</text>
+<text x="54" y="281.5" class="s" xml:space="preserve">1920 × 1440</text>
+</svg>

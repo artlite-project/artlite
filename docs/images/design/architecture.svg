@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="540" viewBox="0 0 880 540" role="img" aria-labelledby="d">
+<desc id="d">Artlite's layers from top to bottom: the commands; the models; the subsystems they share; the overlay runtime and the operator framework, which builds with Peano and aiecc; the Python API; its C++ extension, beside which a C++ application uses the same C++ library; the library; its shim over the amdxdna driver, or over XRT, which runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="540" fill="#ffffff"/>
+<rect x="0" y="0" width="880" height="228" rx="10" class="panel"/>
+<text x="14" y="118" class="h" xml:space="preserve">Python</text>
+<rect x="104" y="8" width="250.667" height="36" rx="6" class="card"/>
+<text x="229.333" y="30" class="t" text-anchor="middle" xml:space="preserve">artlite-cli</text>
+<rect x="362.667" y="8" width="250.667" height="36" rx="6" class="card"/>
+<text x="488" y="30" class="t" text-anchor="middle" xml:space="preserve">artlite-server</text>
+<rect x="621.333" y="8" width="250.667" height="36" rx="6" class="card"/>
+<text x="746.667" y="30" class="t" text-anchor="middle" xml:space="preserve">artlite-bench</text>
+<rect x="104" y="52" width="768" height="36" rx="6" class="card"/>
+<text x="488" y="74" class="t" text-anchor="middle" xml:space="preserve">models</text>
+<rect x="104" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="155.429" y="118" class="t" text-anchor="middle" xml:space="preserve">decode</text>
+<rect x="214.857" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="266.286" y="118" class="t" text-anchor="middle" xml:space="preserve">prefill</text>
+<rect x="325.714" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="377.143" y="118" class="t" text-anchor="middle" xml:space="preserve">moe</text>
+<rect x="436.571" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="488" y="118" class="t" text-anchor="middle" xml:space="preserve">vision</text>
+<rect x="547.429" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="598.857" y="118" class="t" text-anchor="middle" xml:space="preserve">dit</text>
+<rect x="658.286" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="709.714" y="118" class="t" text-anchor="middle" xml:space="preserve">gemm</text>
+<rect x="769.143" y="96" width="102.857" height="36" rx="6" class="card"/>
+<text x="820.571" y="118" class="t" text-anchor="middle" xml:space="preserve">formats</text>
+<rect x="104" y="140" width="380" height="36" rx="6" class="card"/>
+<text x="294" y="162" class="t" text-anchor="middle" xml:space="preserve">overlay</text>
+<rect x="492" y="140" width="380" height="36" rx="6" class="card"/>
+<text x="682" y="162" class="t" text-anchor="middle" xml:space="preserve">operators</text>
+<rect x="104" y="184" width="550.72" height="36" rx="6" class="card"/>
+<text x="379.36" y="206" class="t" text-anchor="middle" xml:space="preserve">artlite: Device, Tensor, Program</text>
+<rect x="662.72" y="184" width="209.28" height="36" rx="6" class="free"/>
+<text x="767.36" y="206" class="s" text-anchor="middle" xml:space="preserve">Peano, aiecc</text>
+<rect x="0" y="236" width="880" height="140" rx="10" class="panel"/>
+<text x="14" y="310" class="h" xml:space="preserve">C++</text>
+<rect x="104" y="244" width="550.72" height="36" rx="6" class="card"/>
+<text x="379.36" y="266" class="t" text-anchor="middle" xml:space="preserve">artlite._native</text>
+<rect x="662.72" y="244" width="209.28" height="36" rx="6" class="free"/>
+<text x="767.36" y="266" class="s" text-anchor="middle" xml:space="preserve">your C++ application</text>
+<rect x="104" y="288" width="768" height="36" rx="6" class="card"/>
+<text x="488" y="310" class="t" text-anchor="middle" xml:space="preserve">artlite: Executable, Kernel, Profiler</text>
+<rect x="104" y="332" width="380" height="36" rx="6" class="card"/>
+<text x="294" y="354" class="t" text-anchor="middle" xml:space="preserve">shim_xdna</text>
+<rect x="492" y="332" width="380" height="36" rx="6" class="card"/>
+<text x="682" y="354" class="t" text-anchor="middle" xml:space="preserve">shim_xrt</text>
+<rect x="0" y="384" width="880" height="96" rx="10" class="panel"/>
+<text x="14" y="436" class="h" xml:space="preserve">System</text>
+<path d="M144,392L478,392Q484,392 484,398L484,430Q484,436 490,436L646.96,436Q652.96,436 652.96,442L652.96,466Q652.96,472 646.96,472L110,472Q104,472 104,466L104,398Q104,392 110,392L144,392z" class="card"/>
+<text x="296" y="436" class="t" text-anchor="middle" xml:space="preserve">amdxdna driver</text>
+<rect x="660.96" y="436" width="211.04" height="36" rx="6" class="free"/>
+<text x="764.48" y="458" class="s" text-anchor="middle" xml:space="preserve">MCDM driver</text>
+<rect x="492" y="392" width="380" height="36" rx="6" class="free"/>
+<text x="682" y="414" class="s" text-anchor="middle" xml:space="preserve">XRT</text>
+<rect x="0" y="488" width="880" height="52" rx="10" class="panel"/>
+<text x="14" y="518" class="h" xml:space="preserve">Hardware</text>
+<rect x="104" y="496" width="768" height="36" rx="6" class="card"/>
+<text x="488" y="518" class="t" text-anchor="middle" xml:space="preserve">NPU</text>
+</svg>

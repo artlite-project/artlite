@@ -1,0 +1,33 @@
+{
+  "about": "The NPU next to the iGPU and the CPU: the measurements of docs/npu-vs-igpu.md and docs/probe.md that docs/charts.py draws as images/charts/bandwidth.svg and images/charts/npu-vs-igpu.svg. How each was measured: those pages.",
+  "bandwidth_about": "DRAM reads in GB/s. bus: the memory bus's peak rate. reads: per bar its parts (device, rate), together what the devices read at the same time.",
+  "bandwidth": [
+    {
+      "machine": "Strix Halo",
+      "bus": 256,
+      "reads": [
+        {"name": "NPU", "parts": [["NPU", 56.5]]},
+        {"name": "CPU", "parts": [["CPU", 120.1]]},
+        {"name": "iGPU", "parts": [["iGPU", 243.6]]},
+        {"name": "NPU and iGPU together", "parts": [["NPU", 40.9], ["iGPU", 198.4]]}
+      ]
+    },
+    {"machine": "Krackan Point", "bus": 120, "reads": [{"name": "NPU", "parts": [["NPU", 97.8]]}]},
+    {"machine": "Strix Point", "bus": 90, "reads": [{"name": "NPU", "parts": [["NPU", 53.2]]}]}
+  ],
+  "workloads_about": "Strix Halo, the same files on both devices, each pair [NPU, iGPU]: speed in tokens/s or requests/s (higher is better), time in s and energy in J above idle (lower is better).",
+  "workloads": [
+    {"work": "Text generation", "model": "Qwen3.5 9B", "speed": [11.6, 37.7], "energy": [0.7, 1.0]},
+    {"work": "Speech to text, 30 s", "model": "LFM3-Audio-2B", "time": [2.2, 1.0], "energy": [21, 32]},
+    {"work": "Prompt of 1k tokens", "model": "LFM3 1.7B", "time": [0.216, 0.250], "energy": [3.9, 13.2]},
+    {"work": "Prompt of 32k tokens", "model": "LFM3 1.7B", "time": [6.35, 12.07], "energy": [142, 462]},
+    {"work": "Prompt of 33k tokens", "model": "Spark-X2.6 4B", "time": [20.8, 52.1], "energy": [437, 1168]},
+    {"work": "Decision, 32 tokens", "model": "Kev-4B", "time": [0.083, 0.046], "energy": [0.4, 2.0]},
+    {"work": "Decision, 952 tokens", "model": "Kev-4B", "time": [0.425, 0.744], "energy": [6.0, 25]},
+    {"work": "8 decisions at once", "model": "Kev-4B", "time": [0.265, 1.379], "energy": [0.48, 5.8]},
+    {"work": "Embedding, 433 tokens", "model": "Qwen3-Embedding-4B", "time": [0.202, 0.326], "energy": [4.4, 11]},
+    {"work": "Rerank, 20 pairs", "model": "Qwen3-Reranker-0.6B", "speed": [26.1, 17.1], "energy": [0.60, 2.5]},
+    {"work": "Question about a picture", "model": "LiquidAI d1-2B", "time": [0.086, 0.118], "energy": [1.5, 4.2]},
+    {"work": "8 questions about it", "model": "LiquidAI d1-2B", "time": [0.126, 1.184], "energy": [0.29, 3.8]}
+  ]
+}

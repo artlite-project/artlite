@@ -13,6 +13,15 @@ asks (`-rea on`, a request's `chat_template_kwargs.enable_thinking`), and keeps 
 (`--reasoning-preserve`, the template's `preserve_thinking`). Tool calls: the template's Qwen XML calls, deferred tools
 by the template ([artlite-server](../server.md)).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/lfm3-1.7b-dark.svg">
+  <img alt="LFM3 1.7B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's under the comparable file" src="../images/charts/lfm3-1.7b.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

@@ -15,6 +15,15 @@ with a full-attention layer every fourth, an FFN of 256 experts of which 8 run p
 Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); `--think` lets the model think (default: an empty
 thought); default sampling: the file's (`general.sampling.*`).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen4-35b-a3b-dark.svg">
+  <img alt="Qwen4 35B-A3B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter, FastFlowLM's under the comparable file" src="../images/charts/qwen4-35b-a3b.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 unsloth's files are split in two (`model_config.qwen4_gguf(quant)`):
@@ -114,6 +123,11 @@ Either drafter also takes draft tokens from the prompt where the text repeats it
 ([artlite-cli](../cli.md#text)).
 
 ## Images
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen4-image-dark.svg">
+  <img alt="Seconds from an image question to the first token on Qwen4 35B-A3B, for a photo at 720p, 1080p, 2K and 4K: Artlite and FastFlowLM" src="../images/charts/qwen4-image.svg">
+</picture>
 
 With its mmproj (`--mmproj`, unsloth's `mmproj-BF16.gguf`) Qwen4 takes images through the Qwen3-VL vision encoder
 ([qwen35](qwen35.md#images-qwen35--36--38-qwen4)); an image's tokens enter the n-gram hash as its image token, as in

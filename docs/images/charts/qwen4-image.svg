@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="214" viewBox="0 0 880 214" role="img" aria-labelledby="t d">
+<title id="t">Qwen4 35B-A3B: seconds to the first token after an image</title>
+<desc id="d">The vision encoder reads the image at its own size, so the time grows with its pixels.</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="214" fill="#ffffff"/>
+<text x="0" y="18" class="title" xml:space="preserve">Qwen4 35B-A3B: seconds to the first token after an image</text>
+<text x="166" y="48" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,38.0h10.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-10.4z" class="f0"><title>Artlite, airplane-720p.jpg: 1.34</title></path>
+<text x="310.445" y="48" class="v" xml:space="preserve"><tspan class="v">1.34</tspan></text>
+<text x="178" y="64" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,54.0h27.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-27.3z" class="f1"><title>FastFlowLM, airplane-720p.jpg: 2.9</title></path>
+<text x="327.262" y="64" class="v" xml:space="preserve"><tspan class="v">2.90</tspan><tspan class="vb">  Artlite 2.2× faster</tspan></text>
+<text x="166" y="95" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,85.0h26.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-26.2z" class="f0"><title>Artlite, airplane-1080p.jpg: 2.8</title></path>
+<text x="326.184" y="95" class="v" xml:space="preserve"><tspan class="v">2.80</tspan></text>
+<text x="178" y="111" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,101.0h63.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-63.3z" class="f1"><title>FastFlowLM, airplane-1080p.jpg: 6.24</title></path>
+<text x="363.267" y="111" class="v" xml:space="preserve"><tspan class="v">6.24</tspan><tspan class="vb">  Artlite 2.2× faster</tspan></text>
+<text x="166" y="142" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,132.0h56.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-56.2z" class="f0"><title>Artlite, airplane-2k.jpg: 5.58</title></path>
+<text x="356.152" y="142" class="v" xml:space="preserve"><tspan class="v">5.58</tspan></text>
+<text x="178" y="158" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,148.0h136.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-136.1z" class="f1"><title>FastFlowLM, airplane-2k.jpg: 13</title></path>
+<text x="436.14" y="158" class="v" xml:space="preserve"><tspan class="v">13.0</tspan><tspan class="vb">  Artlite 2.3× faster</tspan></text>
+<text x="166" y="189" class="b" xml:space="preserve"><tspan class="v">Artlite</tspan></text>
+<path d="M290.0,179.0h200.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-200.8z" class="f0"><title>Artlite, airplane-4k.jpg: 19</title></path>
+<text x="500.82" y="189" class="v" xml:space="preserve"><tspan class="v">19.0</tspan></text>
+<text x="178" y="205" class="b" xml:space="preserve"><tspan class="b">FastFlowLM</tspan></text>
+<path d="M290.0,195.0h447.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-447.7z" class="f1"><title>FastFlowLM, airplane-4k.jpg: 41.9</title></path>
+<text x="747.681" y="205" class="v" xml:space="preserve"><tspan class="v">41.9</tspan><tspan class="vb">  Artlite 2.2× faster</tspan></text>
+<rect x="13.8333" y="48.75" width="13.3333" height="7.5" rx="1.5" class="outline"/>
+<text x="54" y="50.5" class="t" xml:space="preserve">720p</text>
+<text x="54" y="64.5" class="s" xml:space="preserve">1280 × 720</text>
+<rect x="10.5" y="93.875" width="20" height="11.25" rx="1.5" class="outline"/>
+<text x="54" y="97.5" class="t" xml:space="preserve">1080p</text>
+<text x="54" y="111.5" class="s" xml:space="preserve">1920 × 1080</text>
+<rect x="7.16667" y="139" width="26.6667" height="15" rx="1.5" class="outline"/>
+<text x="54" y="144.5" class="t" xml:space="preserve">2K</text>
+<text x="54" y="158.5" class="s" xml:space="preserve">2560 × 1440</text>
+<rect x="0.5" y="182.25" width="40" height="22.5" rx="1.5" class="outline"/>
+<text x="54" y="191.5" class="t" xml:space="preserve">4K</text>
+<text x="54" y="205.5" class="s" xml:space="preserve">3840 × 2160</text>
+</svg>

@@ -20,7 +20,7 @@ Artlite runs language, vision and speech models and image generators on the XDNA
 Point and Strix Halo processors, and serves them to apps and coding agents.
 
 - **Fast prompts and generation.** Artlite processes prompts 1.7-11x faster than FastFlowLM, the next fastest engine,
-  and generates text 1.1-2.3x faster ([Performance](#performance)).
+  and generates text 1.1-2.8x faster ([Performance](#performance)).
 - **A local server for apps and agents.** OpenAI- and Anthropic-compatible APIs with tool calls, structured output, a
   prompt cache and several requests at a time. Claude Code, Codex and opencode work with it.
 - **Text, images, video and speech.** Chat, questions about images and videos, transcripts with speakers, text to
@@ -94,43 +94,25 @@ in [Models](docs/models/README.md).
 
 ## Performance
 
-How these are measured: [Benchmark methodology](docs/methodology.md).
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/decode-dark.svg">
-  <img alt="Decode speed in tokens/s after a 1k- and a 32k-token prompt, one bar per model and GGUF file, FastFlowLM's and OpenFlowLM's bars under the comparable Artlite file" src="docs/images/decode.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/charts/overview-dark.svg">
+  <img alt="Decode and prefill speed in tokens/s after a 1k-token prompt, a bar per model, FastFlowLM's under Artlite's; the second part of a decode bar is what a drafter adds" src="docs/images/charts/overview.svg">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/prefill-dark.svg">
-  <img alt="Prefill speed in tokens/s for a 1k- and a 32k-token prompt, one bar per model and GGUF file, FastFlowLM's and OpenFlowLM's bars under the comparable Artlite file" src="docs/images/prefill.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ttft-dark.svg">
-  <img alt="Time to first token against prompt length from 1k to 128k tokens on log-log axes, one panel per model, Artlite, FastFlowLM and OpenFlowLM" src="docs/images/ttft.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/image-ttft-dark.svg">
-  <img alt="Time to first token of MiniCPM-V 4.7 1B with an image, for four images with their slice grids and the 16x and 4x vision encoders: Artlite, FastFlowLM and llama.cpp on the iGPU (Vulkan)" src="docs/images/image-ttft.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/image-ttft-qwen4-dark.svg">
-  <img alt="Time to first token of Qwen4 35B-A3B with an image at its own size, for a photo at 720p, 1080p, 2K and 4K: Artlite and FastFlowLM" src="docs/images/image-ttft-qwen4.svg">
-</picture>
+Each [model's page](docs/models/README.md) charts its files, drafters and longer prompts;
+[Benchmark methodology](docs/methodology.md) has how they are measured.
 
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
-  <img alt="The host builds each operator's design once (C++ and an IRON design per shape, compiled by Peano and aiecc into an ELF that configures the NPU), packs a GGUF file's weights once into a weight image in DRAM, and dispatches a transaction every step through the runtime and the amdxdna driver; the NPU's 8 columns stream the weights and the KV cache from DRAM through one 32-byte-per-cycle port, about 57 GB/s" src="docs/images/how-it-works.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/design/how-it-works-dark.svg">
+  <img alt="The host builds each operator's design once and caches it, packs the GGUF file's weights into DRAM at start, and hands the driver a transaction every step; the driver configures the NPU and runs the transactions, and the NPU's eight columns stream the weights and the KV cache from DRAM through one port of 57 GB/s" src="docs/images/design/how-it-works.svg">
 </picture>
 
 Each operator renders a C++ kernel and an IRON design of the array's data movement for its shapes. Peano (LLVM for AI
-Engine) and aiecc compile them once into the ELF that configures the array, and the build cache keeps the result. At
-load, the weights are packed into one buffer in DRAM. For every step the host builds a transaction and dispatches it to the
-NPU through the `amdxdna` driver (through XRT on Windows). A decode step runs on an overlay design whose cores read
-their work from that transaction, and a prompt runs as chunk programs assembled from a library of compiled designs.
+Engine) and aiecc compile them once, and the build cache keeps the result. At load, the weights are packed into one
+buffer in DRAM. Every step runs as a transaction, built once and patched for the step, which goes to the NPU through the
+`amdxdna` driver (through XRT on Windows). A decode step runs on an overlay design whose cores take their work from
+headers in their input streams, and a prompt runs as chunk programs assembled from a library of compiled designs. On
+Strix Halo all of the NPU's memory traffic shares one port of 57 GB/s, which sets the pace of text generation.
 Details: [Design](docs/design.md).

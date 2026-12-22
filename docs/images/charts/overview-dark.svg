@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="597" viewBox="0 0 880 597" role="img" aria-labelledby="t d">
+<title id="t">Tokens per second with a 1k-token prompt</title>
+<desc id="d">Decode and prefill speed of a file per model, Artlite's and FastFlowLM's</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#9198a1;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#f0f6fc}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#f0f6fc}.v{fill:#f0f6fc}.vb{font-weight:700;fill:#f0f6fc}.s,.b{font-weight:400}.b,.s{fill:#9198a1}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#f0f6fc}.m2{fill:#9198a1}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#0d1117}.on-tile{stroke:#242b35}.axis{stroke:#525a64;fill:none}.guide{stroke:#525a64;stroke-dasharray:3 3;fill:none}.panel{fill:#151b23}.tile{fill:#242b35}.card{fill:#0d1117;stroke:#3d444d}.still{fill:#22272d}.strong{fill:#565b63}.core{fill:#444a51}.mem{fill:#2d3138}.free{fill:none;stroke:#3d444d;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#7c3e26}.respanel{fill:#231a1a}.limit{stroke:#f0f6fc;stroke-width:1.5;fill:none}.zoom{fill:#242b35}.idle{fill:url(#hatch)}.slot{fill:#0d1117;stroke:#ea6a35;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#1f5295}.t1{fill:#7d3a1e}.gap{stroke:#0d1117;stroke-width:1.5}.outline{fill:#1f262e;stroke:#9198a1}.cut{fill:none;stroke:#9198a1;stroke-width:.75}.f0{fill:#3987e5}.f1{fill:#d95926}.f2{fill:#199e70}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#4a94ec}.a.data{marker-end:url(#data)}.card.data{fill:#131e2c;stroke:#2c5282}.port.data{fill:#18293d;stroke:#4a94ec}.buf.data{fill:#213b5b}.solid.data{fill:#4a94ec}.on-data{fill:#0d1117}.a.wts,.w.wts,.stream.wts{stroke:#22b07e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#0f2121;stroke:#18604a}.port.wts{fill:#112e2a;stroke:#22b07e}.buf.wts{fill:#144438}.solid.wts{fill:#22b07e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#ea6a35}.a.code{marker-end:url(#code)}.card.code{fill:#231a1a;stroke:#7c3e26}.port.code{fill:#35211c;stroke:#ea6a35}.buf.code{fill:#542d21}.solid.code{fill:#ea6a35}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#9198a1}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#1a1e25;stroke:#4f545c}.port.ctl{fill:#252930;stroke:#9198a1}.buf.ctl{fill:#373c43}.solid.ctl{fill:#9198a1}.on-ctl{fill:#0d1117}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#4a94ec"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#22b07e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#ea6a35"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#9198a1"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#151b23"/><path d="M0,0V6" stroke="#3d444d" stroke-width="2"/></pattern></defs>
+<rect width="880" height="597" fill="#0d1117"/>
+<text x="0" y="18" class="title" xml:space="preserve">Tokens per second with a 1k-token prompt</text>
+<rect x="0" y="34" width="12" height="12" rx="3" class="f0"/>
+<text x="18" y="44" class="v" xml:space="preserve">Artlite</text>
+<rect x="71.4899" y="34" width="12" height="12" rx="3" class="f1"/>
+<text x="89.4899" y="44" class="v" xml:space="preserve">FastFlowLM</text>
+<rect x="178.572" y="34" width="12" height="12" rx="3" class="t0"/>
+<rect x="192.572" y="34" width="12" height="12" rx="3" class="t1"/>
+<text x="210.572" y="44" class="v" xml:space="preserve">with a drafter</text>
+<text x="160" y="76" class="s" xml:space="preserve"><tspan class="h">Decode</tspan></text>
+<text x="534" y="76" class="s" xml:space="preserve"><tspan class="h">Prefill</tspan></text>
+<text x="0" y="96" class="b" xml:space="preserve"><tspan class="t">Qwen3 0.6B</tspan></text>
+<path d="M160.0,86.0h304.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-304.2z" class="f0"><title>Artlite, Qwen3 0.6B Q4_1: 116.3</title></path>
+<text x="474.175" y="96" class="v" xml:space="preserve"><tspan class="v">116.3</tspan></text>
+<path d="M534.0,86.0h300.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-300.8z" class="f0"><title>Artlite, Qwen3 0.6B Q4_1: 10773</title></path>
+<text x="844.75" y="96" class="v" xml:space="preserve"><tspan class="v">10773</tspan></text>
+<text x="12" y="112" class="b" xml:space="preserve"></text>
+<path d="M160.0,102.0h189.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-189.9z" class="f1"><title>FastFlowLM, Qwen3 0.6B q4nx: 73.19</title></path>
+<text x="359.941" y="112" class="v" xml:space="preserve"><tspan class="v">73.2</tspan><tspan class="vb">  Artlite 1.6× faster</tspan></text>
+<path d="M534.0,102.0h23.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-23.1z" class="f1"><title>FastFlowLM, Qwen3 0.6B q4nx: 959</title></path>
+<text x="567.129" y="112" class="v" xml:space="preserve"><tspan class="v">959</tspan><tspan class="vb">  Artlite 11× faster</tspan></text>
+<text x="0" y="133" class="b" xml:space="preserve"><tspan class="t">MiniCPM-V 4.7 1B</tspan></text>
+<path d="M160.0,123.0h268.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-268.4z" class="f0"><title>Artlite, MiniCPM-V 4.7 1B Q4_K_M: 102.8</title></path>
+<text x="438.403" y="133" class="v" xml:space="preserve"><tspan class="v">102.8</tspan></text>
+<path d="M534.0,123.0h273.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-273.3z" class="f0"><title>Artlite, MiniCPM-V 4.7 1B Q4_K_M: 9802</title></path>
+<text x="817.282" y="133" class="v" xml:space="preserve"><tspan class="v">9802</tspan></text>
+<text x="12" y="149" class="b" xml:space="preserve"></text>
+<path d="M160.0,139.0h162.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-162.1z" class="f1"><title>FastFlowLM, MiniCPM-V 4.7 1B q4nx: 62.68</title></path>
+<text x="332.091" y="149" class="v" xml:space="preserve"><tspan class="v">62.7</tspan><tspan class="vb">  Artlite 1.6× faster</tspan></text>
+<path d="M534.0,139.0h87.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-87.8z" class="f1"><title>FastFlowLM, MiniCPM-V 4.7 1B q4nx: 3246</title></path>
+<text x="631.824" y="149" class="v" xml:space="preserve"><tspan class="v">3246</tspan><tspan class="vb">  Artlite 3.0× faster</tspan></text>
+<text x="0" y="170" class="b" xml:space="preserve"><tspan class="t">Llama 3.2 1B</tspan></text>
+<path d="M160.0,160.0h195.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-195.0z" class="f0"><title>Artlite, Llama 3.2 1B Instruct Q4_1: 75.1</title></path>
+<text x="365.002" y="170" class="v" xml:space="preserve"><tspan class="v">75.1</tspan></text>
+<path d="M534.0,160.0h260.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-260.3z" class="f0"><title>Artlite, Llama 3.2 1B Instruct Q4_1: 9344</title></path>
+<text x="804.326" y="170" class="v" xml:space="preserve"><tspan class="v">9344</tspan></text>
+<text x="12" y="186" class="b" xml:space="preserve"></text>
+<path d="M160.0,176.0h152.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-152.2z" class="f1"><title>FastFlowLM, Llama 3.2 1B Instruct q4nx: 58.96</title></path>
+<text x="322.234" y="186" class="v" xml:space="preserve"><tspan class="v">59.0</tspan><tspan class="vb">  Artlite 1.3× faster</tspan></text>
+<path d="M534.0,176.0h32.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-32.3z" class="f1"><title>FastFlowLM, Llama 3.2 1B Instruct q4nx: 1284</title></path>
+<text x="576.322" y="186" class="v" xml:space="preserve"><tspan class="v">1284</tspan><tspan class="vb">  Artlite 7.3× faster</tspan></text>
+<text x="0" y="207" class="b" xml:space="preserve"><tspan class="t">LFM3 1.7B</tspan></text>
+<path d="M160.0,197.0h128.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-128.5z" class="f0"><title>Artlite, LFM3 1.7B QAD-Q4_0: 50</title></path>
+<text x="298.492" y="207" class="v" xml:space="preserve"><tspan class="v">50.0</tspan></text>
+<path d="M534.0,197.0h184.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-184.8z" class="f0"><title>Artlite, LFM3 1.7B QAD-Q4_0: 6674</title></path>
+<text x="728.796" y="207" class="v" xml:space="preserve"><tspan class="v">6674</tspan></text>
+<text x="12" y="223" class="b" xml:space="preserve"></text>
+<path d="M160.0,213.0h106.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-106.8z" class="f1"><title>FastFlowLM, LFM3 1.7B q4nx: 41.83</title></path>
+<text x="276.842" y="223" class="v" xml:space="preserve"><tspan class="v">41.8</tspan><tspan class="vb">  Artlite 1.2× faster</tspan></text>
+<path d="M534.0,213.0h20.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-20.3z" class="f1"><title>FastFlowLM, LFM3 1.7B q4nx: 859</title></path>
+<text x="564.3" y="223" class="v" xml:space="preserve"><tspan class="v">859</tspan><tspan class="vb">  Artlite 7.8× faster</tspan></text>
+<text x="0" y="244" class="b" xml:space="preserve"><tspan class="t">Spark-X2.6 1.7B</tspan></text>
+<path d="M160.0,234.0h138.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-138.0z" class="t0"><title>Artlite, Spark-X2.6 1.7B Q4_K_M: 53.6</title></path>
+<path d="M160.0,234.0h104.7v13h-104.7z" class="f0"><title>Artlite, Spark-X2.6 1.7B Q4_K_M: 53.6</title></path>
+<path d="M264.7,234.0v13" class="gap"/>
+<text x="308.031" y="244" class="v" xml:space="preserve"><tspan class="v">39.5 → 53.6</tspan></text>
+<path d="M534.0,234.0h134.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-134.8z" class="f0"><title>Artlite, Spark-X2.6 1.7B Q4_K_M: 4905</title></path>
+<text x="678.754" y="244" class="v" xml:space="preserve"><tspan class="v">4905</tspan></text>
+<text x="0" y="265" class="b" xml:space="preserve"><tspan class="t">Flint</tspan></text>
+<path d="M160.0,255.0h92.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-92.7z" class="t0"><title>Artlite, Flint int4: 36.5</title></path>
+<path d="M160.0,255.0h83.2v13h-83.2z" class="f0"><title>Artlite, Flint int4: 36.5</title></path>
+<path d="M243.2,255.0v13" class="gap"/>
+<text x="262.719" y="265" class="v" xml:space="preserve"><tspan class="v">31.4 → 36.5</tspan></text>
+<path d="M534.0,255.0h31.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-31.7z" class="f0"><title>Artlite, Flint int4: 1262</title></path>
+<text x="575.7" y="265" class="v" xml:space="preserve"><tspan class="v">1262</tspan></text>
+<text x="0" y="286" class="b" xml:space="preserve"><tspan class="t">Llama 3.2 3B</tspan></text>
+<path d="M160.0,276.0h71.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-71.5z" class="f0"><title>Artlite, Llama 3.2 3B Instruct Q4_K_M: 28.5</title></path>
+<text x="241.52" y="286" class="v" xml:space="preserve"><tspan class="v">28.5</tspan></text>
+<path d="M534.0,276.0h93.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-93.7z" class="f0"><title>Artlite, Llama 3.2 3B Instruct Q4_K_M: 3454</title></path>
+<text x="637.708" y="286" class="v" xml:space="preserve"><tspan class="v">3454</tspan></text>
+<text x="12" y="302" class="b" xml:space="preserve"></text>
+<path d="M160.0,292.0h58.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-58.8z" class="f1"><title>FastFlowLM, Llama 3.2 3B Instruct q4nx: 23.69</title></path>
+<text x="228.774" y="302" class="v" xml:space="preserve"><tspan class="v">23.7</tspan><tspan class="vb">  Artlite 1.2× faster</tspan></text>
+<path d="M534.0,292.0h10.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-10.5z" class="f1"><title>FastFlowLM, Llama 3.2 3B Instruct q4nx: 514</title></path>
+<text x="554.54" y="302" class="v" xml:space="preserve"><tspan class="v">514</tspan><tspan class="vb">  Artlite 6.7× faster</tspan></text>
+<text x="0" y="323" class="b" xml:space="preserve"><tspan class="t">Qwen3.6 35B-A3B</tspan></text>
+<path d="M160.0,313.0h90.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-90.9z" class="t0"><title>Artlite, Qwen3.6 35B-A3B Q4_K_M: 35.8</title></path>
+<path d="M160.0,313.0h72.6v13h-72.6z" class="f0"><title>Artlite, Qwen3.6 35B-A3B Q4_K_M: 35.8</title></path>
+<path d="M232.6,313.0v13" class="gap"/>
+<text x="260.864" y="323" class="v" xml:space="preserve"><tspan class="v">27.4 → 35.8</tspan></text>
+<path d="M534.0,313.0h31.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-31.7z" class="f0"><title>Artlite, Qwen3.6 35B-A3B Q4_K_M: 1263</title></path>
+<text x="575.728" y="323" class="v" xml:space="preserve"><tspan class="v">1263</tspan></text>
+<text x="12" y="339" class="b" xml:space="preserve"></text>
+<path d="M160.0,329.0h41.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-41.5z" class="f1"><title>FastFlowLM, Qwen3.6 35B-A3B q4nx: 17.17</title></path>
+<text x="211.498" y="339" class="v" xml:space="preserve"><tspan class="v">17.2</tspan><tspan class="vb">  Artlite 1.6× faster</tspan></text>
+<path d="M534.0,329.0h0.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-0.2z" class="f1"><title>FastFlowLM, Qwen3.6 35B-A3B q4nx: 150</title></path>
+<text x="544.243" y="339" class="v" xml:space="preserve"><tspan class="v">150</tspan><tspan class="vb">  Artlite 8.4× faster</tspan></text>
+<text x="0" y="360" class="b" xml:space="preserve"><tspan class="t">Occamy 1.0 (35B-A3B)</tspan></text>
+<path d="M160.0,350.0h75.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-75.8z" class="t0"><title>Artlite, Occamy 1.0 (35B-A3B) APEX-I-MiniPlus: 30.1</title></path>
+<path d="M160.0,350.0h65.7v13h-65.7z" class="f0"><title>Artlite, Occamy 1.0 (35B-A3B) APEX-I-MiniPlus: 30.1</title></path>
+<path d="M225.7,350.0v13" class="gap"/>
+<text x="245.76" y="360" class="v" xml:space="preserve"><tspan class="v">24.8 → 30.1</tspan></text>
+<path d="M534.0,350.0h27.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-27.1z" class="f0"><title>Artlite, Occamy 1.0 (35B-A3B) APEX-I-MiniPlus: 1098</title></path>
+<text x="571.061" y="360" class="v" xml:space="preserve"><tspan class="v">1098</tspan></text>
+<text x="0" y="381" class="b" xml:space="preserve"><tspan class="t">Qwen4 35B-A3B</tspan></text>
+<path d="M160.0,371.0h81.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-81.3z" class="t0"><title>Artlite, Qwen4 35B-A3B UD-IQ4_XS: 32.2</title></path>
+<path d="M160.0,371.0h56.4v13h-56.4z" class="f0"><title>Artlite, Qwen4 35B-A3B UD-IQ4_XS: 32.2</title></path>
+<path d="M216.4,371.0v13" class="gap"/>
+<text x="251.325" y="381" class="v" xml:space="preserve"><tspan class="v">21.3 → 32.2</tspan></text>
+<path d="M534.0,371.0h29.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-29.6z" class="f0"><title>Artlite, Qwen4 35B-A3B UD-IQ4_XS: 1189</title></path>
+<text x="573.635" y="381" class="v" xml:space="preserve"><tspan class="v">1189</tspan></text>
+<text x="12" y="397" class="b" xml:space="preserve"></text>
+<path d="M160.0,387.0h59.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-59.6z" class="t1"><title>FastFlowLM, Qwen4 35B-A3B q4nx: 24.02</title></path>
+<path d="M160.0,387.0h38.7v13h-38.7z" class="f1"><title>FastFlowLM, Qwen4 35B-A3B q4nx: 24.02</title></path>
+<path d="M198.7,387.0v13" class="gap"/>
+<text x="229.649" y="397" class="v" xml:space="preserve"><tspan class="v">14.6 → 24.0</tspan><tspan class="vb">  Artlite 1.5× faster</tspan></text>
+<path d="M534.0,387.0h15.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-15.7z" class="f1"><title>FastFlowLM, Qwen4 35B-A3B q4nx: 696</title></path>
+<text x="559.689" y="397" class="v" xml:space="preserve"><tspan class="v">696</tspan><tspan class="vb">  Artlite 1.7× faster</tspan></text>
+<text x="0" y="418" class="b" xml:space="preserve"><tspan class="t">Spark-X2.6 4B</tspan></text>
+<path d="M160.0,408.0h61.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-61.5z" class="t0"><title>Artlite, Spark-X2.6 4B Q4_K_M: 24.7</title></path>
+<path d="M160.0,408.0h45.8v13h-45.8z" class="f0"><title>Artlite, Spark-X2.6 4B Q4_K_M: 24.7</title></path>
+<path d="M205.8,408.0v13" class="gap"/>
+<text x="231.451" y="418" class="v" xml:space="preserve"><tspan class="v">17.3 → 24.7</tspan></text>
+<path d="M534.0,408.0h58.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-58.7z" class="f0"><title>Artlite, Spark-X2.6 4B Q4_K_M: 2217</title></path>
+<text x="602.715" y="418" class="v" xml:space="preserve"><tspan class="v">2217</tspan></text>
+<text x="0" y="439" class="b" xml:space="preserve"><tspan class="t">Gemma 4 E4B it</tspan></text>
+<path d="M160.0,429.0h83.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-83.4z" class="t0"><title>Artlite, Gemma 4 E4B it Q4_0: 33</title></path>
+<path d="M160.0,429.0h44.3v13h-44.3z" class="f0"><title>Artlite, Gemma 4 E4B it Q4_0: 33</title></path>
+<path d="M204.3,429.0v13" class="gap"/>
+<text x="253.444" y="439" class="v" xml:space="preserve"><tspan class="v">16.7 → 33.0</tspan></text>
+<path d="M534.0,429.0h72.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-72.8z" class="f0"><title>Artlite, Gemma 4 E4B it Q4_0: 2716</title></path>
+<text x="616.831" y="439" class="v" xml:space="preserve"><tspan class="v">2716</tspan></text>
+<text x="12" y="455" class="b" xml:space="preserve"></text>
+<path d="M160.0,445.0h28.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-28.9z" class="f1"><title>FastFlowLM, Gemma 4 E4B it q4nx: 12.42</title></path>
+<text x="198.911" y="455" class="v" xml:space="preserve"><tspan class="v">12.4</tspan><tspan class="vb">  Artlite 1.3× faster</tspan></text>
+<path d="M534.0,445.0h25.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-25.9z" class="f1"><title>FastFlowLM, Gemma 4 E4B it q4nx: 1057</title></path>
+<text x="569.901" y="455" class="v" xml:space="preserve"><tspan class="v">1057</tspan><tspan class="vb">  Artlite 2.6× faster</tspan></text>
+<text x="0" y="476" class="b" xml:space="preserve"><tspan class="t">Llama 3.1 8B</tspan></text>
+<path d="M160.0,466.0h29.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-29.1z" class="f0"><title>Artlite, Llama 3.1 8B Instruct Q4_K_M: 12.5</title></path>
+<text x="199.123" y="476" class="v" xml:space="preserve"><tspan class="v">12.5</tspan></text>
+<path d="M534.0,466.0h40.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-40.7z" class="f0"><title>Artlite, Llama 3.1 8B Instruct Q4_K_M: 1579</title></path>
+<text x="584.667" y="476" class="v" xml:space="preserve"><tspan class="v">1579</tspan></text>
+<text x="12" y="492" class="b" xml:space="preserve"></text>
+<path d="M160.0,482.0h24.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-24.9z" class="f1"><title>FastFlowLM, DeepSeek R1 Distill Llama 8B q4nx: 10.89</title></path>
+<text x="194.857" y="492" class="v" xml:space="preserve"><tspan class="v">10.9</tspan><tspan class="vb">  Artlite 1.1× faster</tspan></text>
+<path d="M534.0,482.0h4.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-4.9z" class="f1"><title>FastFlowLM, DeepSeek R1 Distill Llama 8B q4nx: 315</title></path>
+<text x="548.911" y="492" class="v" xml:space="preserve"><tspan class="v">315</tspan><tspan class="vb">  Artlite 5.0× faster</tspan></text>
+<text x="0" y="513" class="b" xml:space="preserve"><tspan class="t">Inkling 2 Mini</tspan></text>
+<path d="M160.0,503.0h26.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-26.5z" class="f0"><title>Artlite, Inkling 2 Mini UD-Q4_K_XL: 11.5</title></path>
+<text x="196.473" y="513" class="v" xml:space="preserve"><tspan class="v">11.5</tspan></text>
+<path d="M534.0,503.0h9.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-9.4z" class="f0"><title>Artlite, Inkling 2 Mini UD-Q4_K_XL: 472</title></path>
+<text x="553.352" y="513" class="v" xml:space="preserve"><tspan class="v">472</tspan></text>
+<text x="0" y="534" class="b" xml:space="preserve"><tspan class="t">Qwen3.5 9B</tspan></text>
+<path d="M160.0,524.0h75.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-75.5z" class="t0"><title>Artlite, Qwen3.5 9B Q4_K_M: 30</title></path>
+<path d="M160.0,524.0h30.2v13h-30.2z" class="f0"><title>Artlite, Qwen3.5 9B Q4_K_M: 30</title></path>
+<path d="M190.2,524.0v13" class="gap"/>
+<text x="245.495" y="534" class="v" xml:space="preserve"><tspan class="v">11.4 → 30.0</tspan></text>
+<path d="M534.0,524.0h37.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-37.5z" class="f0"><title>Artlite, Qwen3.5 9B Q4_K_M: 1468</title></path>
+<text x="581.527" y="534" class="v" xml:space="preserve"><tspan class="v">1468</tspan></text>
+<text x="0" y="555" class="b" xml:space="preserve"><tspan class="t">Qwen3.6 27B</tspan></text>
+<path d="M160.0,545.0h20.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-20.9z" class="t0"><title>Artlite, Qwen3.6 27B Q4_K_M: 9.4</title></path>
+<path d="M160.0,545.0h9.3v13h-9.3z" class="f0"><title>Artlite, Qwen3.6 27B Q4_K_M: 9.4</title></path>
+<path d="M169.3,545.0v13" class="gap"/>
+<text x="190.908" y="555" class="v" xml:space="preserve"><tspan class="v">3.5 → 9.4</tspan></text>
+<path d="M534.0,545.0h9.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-9.4z" class="f0"><title>Artlite, Qwen3.6 27B Q4_K_M: 475</title></path>
+<text x="553.437" y="555" class="v" xml:space="preserve"><tspan class="v">475</tspan></text>
+<text x="0" y="576" class="b" xml:space="preserve"><tspan class="t">Qwen3.8 27B</tspan></text>
+<path d="M160.0,566.0h18.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-18.8z" class="t0"><title>Artlite, Qwen3.8 27B Q4_K_M: 8.6</title></path>
+<path d="M160.0,566.0h9.3v13h-9.3z" class="f0"><title>Artlite, Qwen3.8 27B Q4_K_M: 8.6</title></path>
+<path d="M169.3,566.0v13" class="gap"/>
+<text x="188.789" y="576" class="v" xml:space="preserve"><tspan class="v">3.5 → 8.6</tspan></text>
+<path d="M534.0,566.0h8.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-8.9z" class="f0"><title>Artlite, Qwen3.8 27B Q4_K_M: 455</title></path>
+<text x="552.871" y="576" class="v" xml:space="preserve"><tspan class="v">455</tspan></text>
+<text x="12" y="592" class="b" xml:space="preserve"></text>
+<path d="M160.0,582.0h4.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-4.1z" class="t1"><title>FastFlowLM, Qwen3.8 27B q4nx: 3.05</title></path>
+<text x="174.082" y="592" class="v" xml:space="preserve"><tspan class="v">3.1</tspan><tspan class="vb">  Artlite 2.8× faster</tspan></text>
+<path d="M534.0,582.0h0.0a3.08343,3.08343 0 0 1 3.08343,3.08343v6.8a3.08343,3.08343 0 0 1 -3.08343,3.08343h0.0z" class="f1"><title>FastFlowLM, Qwen3.8 27B q4nx: 109</title></path>
+<text x="543.083" y="592" class="v" xml:space="preserve"><tspan class="v">109</tspan><tspan class="vb">  Artlite 4.2× faster</tspan></text>
+</svg>

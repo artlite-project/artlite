@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="192" viewBox="0 0 880 192" role="img" aria-labelledby="d">
+<desc id="d">Resident code compares state word 0, the loaded page's id, with the page it needs, calls the page's first function through word 1 and its second through word 2, or resident code where word 2 is 0; the page wrote the words when it was loaded</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="192" fill="#ffffff"/>
+<rect x="0" y="0" width="330" height="192" rx="10" class="panel"/>
+<text x="14" y="22" class="h" xml:space="preserve">Resident code</text>
+<rect x="14" y="38" width="302" height="140" rx="6" class="card"/>
+<rect x="386" y="0" width="176" height="192" rx="10" class="panel"/>
+<text x="400" y="22" class="h" xml:space="preserve">State words</text>
+<rect x="618" y="0" width="262" height="192" rx="10" class="panel"/>
+<text x="632" y="22" class="h" xml:space="preserve">Program memory</text>
+<text x="28" y="62" class="m" xml:space="preserve">if (state[0] != Q4_K) load(Q4_K);</text>
+<path d="M257.615,58L398,58" class="a ctl dash"/>
+<text x="404" y="62" class="m2" xml:space="preserve">0</text>
+<rect x="424" y="46" width="122" height="24" rx="4" class="buf code"/>
+<text x="485" y="62" class="m" text-anchor="middle" xml:space="preserve">Q4_K</text>
+<text x="28" y="95" class="m" xml:space="preserve">state[1](tile);</text>
+<path d="M137.825,91L398,91" class="a ctl dash"/>
+<text x="404" y="95" class="m2" xml:space="preserve">1</text>
+<rect x="424" y="79" width="122" height="24" rx="4" class="buf code"/>
+<text x="485" y="95" class="m" text-anchor="middle" xml:space="preserve">address</text>
+<text x="28" y="128" class="m" xml:space="preserve">if (state[2]) state[2](rows);</text>
+<path d="M230.995,124L398,124" class="a ctl dash"/>
+<text x="404" y="128" class="m2" xml:space="preserve">2</text>
+<rect x="424" y="112" width="122" height="24" rx="4" class="buf code"/>
+<text x="485" y="128" class="m" text-anchor="middle" xml:space="preserve">address</text>
+<text x="404" y="161" class="m2" xml:space="preserve">3</text>
+<rect x="424" y="145" width="122" height="24" rx="4" class="buf ctl"/>
+<text x="485" y="161" class="m" text-anchor="middle" xml:space="preserve">0</text>
+<text x="28" y="146" class="m" xml:space="preserve">else collect(rows);</text>
+<rect x="632" y="38" width="234" height="26" rx="4" class="res"/>
+<text x="749" y="55" class="v" text-anchor="middle" xml:space="preserve">resident</text>
+<rect x="632" y="72" width="234" height="106" rx="6" class="slot"/>
+<rect x="662" y="79" width="190" height="26" rx="6" class="card code"/>
+<text x="757" y="96" class="m" text-anchor="middle" xml:space="preserve">pgf0_q4_k</text>
+<path d="M546,91L660,91" class="a code"/>
+<rect x="662" y="112" width="190" height="26" rx="6" class="card code"/>
+<text x="757" y="129" class="m" text-anchor="middle" xml:space="preserve">pgx_q4_k</text>
+<path d="M546,124L660,124" class="a code"/>
+<text x="757" y="164" class="t" text-anchor="middle" xml:space="preserve">page Q4_K</text>
+</svg>

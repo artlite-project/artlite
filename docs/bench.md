@@ -51,4 +51,4 @@ largest test (`n_ctx` in the results). `backends` is `NPU` and `gpu_info` is the
 `-p`, `-n` and `-d` take llama-bench's value lists: comma-separated values or ranges `first-last`, `first-last+step`,
 `first-last*mult` (`-p 512-8192*2`). `-n 0` or `-p 0` leaves those tests out.
 
-The README's charts are measured with it: [Benchmark methodology](methodology.md).
+The charts are measured with it: [Benchmark methodology](methodology.md).

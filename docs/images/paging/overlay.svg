@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="394" viewBox="0 0 880 394" role="img" aria-labelledby="d">
+<desc id="d">The vision overlay: shim tiles 0, 2, 4 and 6 each broadcast commands and weights to the eight cores of a row; each column's memory tile exchanges activations with its four cores and, through its shim tile, with DDR. In time, one configuration, then operation after operation</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="394" fill="#ffffff"/>
+<path d="M109,316L109,163" class="w wts"/>
+<path d="M104,163L748,163" class="w wts"/>
+<path d="M109,316L109,290" class="a wts"/>
+<path d="M281,316L281,119" class="w wts"/>
+<path d="M104,119L748,119" class="w wts"/>
+<path d="M281,316L281,290" class="a wts"/>
+<path d="M453,316L453,75" class="w wts"/>
+<path d="M104,75L748,75" class="w wts"/>
+<path d="M453,316L453,290" class="a wts"/>
+<path d="M625,316L625,31" class="w wts"/>
+<path d="M104,31L748,31" class="w wts"/>
+<path d="M625,316L625,290" class="a wts"/>
+<path d="M127,206L127,44" class="w data"/>
+<path d="M141,206L141,44" class="w data"/>
+<path d="M127,316L127,290" class="a data"/>
+<path d="M141,288L141,314" class="a data"/>
+<path d="M127,262L127,234" class="a data"/>
+<path d="M141,232L141,260" class="a data"/>
+<path d="M127,206L127,178" class="a data"/>
+<path d="M141,176L141,204" class="a data"/>
+<path d="M213,206L213,44" class="w data"/>
+<path d="M227,206L227,44" class="w data"/>
+<path d="M213,316L213,290" class="a data"/>
+<path d="M227,288L227,314" class="a data"/>
+<path d="M213,262L213,234" class="a data"/>
+<path d="M227,232L227,260" class="a data"/>
+<path d="M213,206L213,178" class="a data"/>
+<path d="M227,176L227,204" class="a data"/>
+<path d="M299,206L299,44" class="w data"/>
+<path d="M313,206L313,44" class="w data"/>
+<path d="M299,316L299,290" class="a data"/>
+<path d="M313,288L313,314" class="a data"/>
+<path d="M299,262L299,234" class="a data"/>
+<path d="M313,232L313,260" class="a data"/>
+<path d="M299,206L299,178" class="a data"/>
+<path d="M313,176L313,204" class="a data"/>
+<path d="M385,206L385,44" class="w data"/>
+<path d="M399,206L399,44" class="w data"/>
+<path d="M385,316L385,290" class="a data"/>
+<path d="M399,288L399,314" class="a data"/>
+<path d="M385,262L385,234" class="a data"/>
+<path d="M399,232L399,260" class="a data"/>
+<path d="M385,206L385,178" class="a data"/>
+<path d="M399,176L399,204" class="a data"/>
+<path d="M471,206L471,44" class="w data"/>
+<path d="M485,206L485,44" class="w data"/>
+<path d="M471,316L471,290" class="a data"/>
+<path d="M485,288L485,314" class="a data"/>
+<path d="M471,262L471,234" class="a data"/>
+<path d="M485,232L485,260" class="a data"/>
+<path d="M471,206L471,178" class="a data"/>
+<path d="M485,176L485,204" class="a data"/>
+<path d="M557,206L557,44" class="w data"/>
+<path d="M571,206L571,44" class="w data"/>
+<path d="M557,316L557,290" class="a data"/>
+<path d="M571,288L571,314" class="a data"/>
+<path d="M557,262L557,234" class="a data"/>
+<path d="M571,232L571,260" class="a data"/>
+<path d="M557,206L557,178" class="a data"/>
+<path d="M571,176L571,204" class="a data"/>
+<path d="M643,206L643,44" class="w data"/>
+<path d="M657,206L657,44" class="w data"/>
+<path d="M643,316L643,290" class="a data"/>
+<path d="M657,288L657,314" class="a data"/>
+<path d="M643,262L643,234" class="a data"/>
+<path d="M657,232L657,260" class="a data"/>
+<path d="M643,206L643,178" class="a data"/>
+<path d="M657,176L657,204" class="a data"/>
+<path d="M729,206L729,44" class="w data"/>
+<path d="M743,206L743,44" class="w data"/>
+<path d="M729,316L729,290" class="a data"/>
+<path d="M743,288L743,314" class="a data"/>
+<path d="M729,262L729,234" class="a data"/>
+<path d="M743,232L743,260" class="a data"/>
+<path d="M729,206L729,178" class="a data"/>
+<path d="M743,176L743,204" class="a data"/>
+<rect x="96" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="96" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="96" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="96" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="96" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="96" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="182" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="182" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="182" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="182" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="182" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="182" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="268" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="268" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="268" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="268" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="268" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="268" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="354" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="354" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="354" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="354" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="354" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="354" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="440" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="440" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="440" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="440" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="440" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="440" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="526" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="526" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="526" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="526" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="526" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="526" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="612" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="612" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="612" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="612" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="612" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="612" y="262" width="58" height="26" rx="5" class="mem"/>
+<rect x="698" y="150" width="58" height="26" rx="5" class="core"/>
+<rect x="698" y="106" width="58" height="26" rx="5" class="core"/>
+<rect x="698" y="62" width="58" height="26" rx="5" class="core"/>
+<rect x="698" y="18" width="58" height="26" rx="5" class="core"/>
+<rect x="698" y="206" width="58" height="26" rx="5" class="mem"/>
+<rect x="698" y="262" width="58" height="26" rx="5" class="mem"/>
+<text x="0" y="101" class="v" xml:space="preserve">cores</text>
+<text x="0" y="223" class="v" xml:space="preserve">memory tiles</text>
+<text x="0" y="279" class="v" xml:space="preserve">shim tiles</text>
+<rect x="96" y="316" width="660" height="26" rx="5" class="card"/>
+<text x="426" y="333" class="t" text-anchor="middle" xml:space="preserve">DDR</text>
+<text x="770" y="35" class="s" xml:space="preserve"><tspan class="vb">B</tspan><tspan class="s">  commands,</tspan></text>
+<text x="770" y="49" class="s" xml:space="preserve">weights</text>
+<text x="770" y="195" class="s" xml:space="preserve"><tspan class="vb">A, O</tspan><tspan class="s">  activations</tspan></text>
+<rect x="1" y="368" width="85.1287" height="26" rx="4" class="buf code"/>
+<text x="43.5644" y="385" class="v" text-anchor="middle" xml:space="preserve">configure</text>
+<rect x="88.1287" y="368" width="58.9901" height="26" rx="4" class="buf data"/>
+<text x="117.624" y="385" class="v" text-anchor="middle" xml:space="preserve">norm</text>
+<rect x="149.119" y="368" width="111.267" height="26" rx="4" class="buf data"/>
+<text x="204.752" y="385" class="v" text-anchor="middle" xml:space="preserve">GEMM</text>
+<rect x="262.386" y="368" width="111.267" height="26" rx="4" class="buf data"/>
+<text x="318.02" y="385" class="v" text-anchor="middle" xml:space="preserve">attention</text>
+<rect x="375.653" y="368" width="111.267" height="26" rx="4" class="buf data"/>
+<text x="431.287" y="385" class="v" text-anchor="middle" xml:space="preserve">GEMM</text>
+<rect x="488.921" y="368" width="58.9901" height="26" rx="4" class="buf data"/>
+<text x="518.416" y="385" class="v" text-anchor="middle" xml:space="preserve">norm</text>
+<rect x="549.911" y="368" width="85.1287" height="26" rx="4" class="buf data"/>
+<text x="592.475" y="385" class="v" text-anchor="middle" xml:space="preserve">GEMM</text>
+<rect x="637.04" y="368" width="102.554" height="26" rx="4" class="buf data"/>
+<text x="688.317" y="385" class="v" text-anchor="middle" xml:space="preserve">attention</text>
+<rect x="741.594" y="368" width="137.406" height="26" rx="4" class="buf data"/>
+<text x="810.297" y="385" class="v" text-anchor="middle" xml:space="preserve">convolution</text>
+</svg>

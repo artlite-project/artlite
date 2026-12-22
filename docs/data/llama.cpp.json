@@ -11,7 +11,7 @@
     {
       "model": "MiniCPM-V 4.7 1B",
       "quant": "Q4_K_M",
-      "backend": "Vulkan",
+      "label": "llama.cpp, iGPU",
       "image_ttft_s": {
         "16x": {"sd15-astronaut.jpg": 0.549, "airplane.jpeg": 1.58, "test-1.jpeg": 0.497, "hk_OCR.jpg": 1.16},
         "4x": {"sd15-astronaut.jpg": 0.883, "airplane.jpeg": 2.65, "test-1.jpeg": 0.865, "hk_OCR.jpg": 1.96}

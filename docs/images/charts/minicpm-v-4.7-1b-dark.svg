@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="156" viewBox="0 0 880 156" role="img" aria-labelledby="t d">
+<title id="t">MiniCPM-V 4.7 1B</title>
+<desc id="d">Decode and prefill speed of MiniCPM-V 4.7 1B after 1k and 32k tokens, per file, with other NPU runtimes under the comparable file</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#9198a1;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#f0f6fc}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#f0f6fc}.v{fill:#f0f6fc}.vb{font-weight:700;fill:#f0f6fc}.s,.b{font-weight:400}.b,.s{fill:#9198a1}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#f0f6fc}.m2{fill:#9198a1}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#0d1117}.on-tile{stroke:#242b35}.axis{stroke:#525a64;fill:none}.guide{stroke:#525a64;stroke-dasharray:3 3;fill:none}.panel{fill:#151b23}.tile{fill:#242b35}.card{fill:#0d1117;stroke:#3d444d}.still{fill:#22272d}.strong{fill:#565b63}.core{fill:#444a51}.mem{fill:#2d3138}.free{fill:none;stroke:#3d444d;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#7c3e26}.respanel{fill:#231a1a}.limit{stroke:#f0f6fc;stroke-width:1.5;fill:none}.zoom{fill:#242b35}.idle{fill:url(#hatch)}.slot{fill:#0d1117;stroke:#ea6a35;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#1f5295}.t1{fill:#7d3a1e}.gap{stroke:#0d1117;stroke-width:1.5}.outline{fill:#1f262e;stroke:#9198a1}.cut{fill:none;stroke:#9198a1;stroke-width:.75}.f0{fill:#3987e5}.f1{fill:#d95926}.f2{fill:#199e70}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#4a94ec}.a.data{marker-end:url(#data)}.card.data{fill:#131e2c;stroke:#2c5282}.port.data{fill:#18293d;stroke:#4a94ec}.buf.data{fill:#213b5b}.solid.data{fill:#4a94ec}.on-data{fill:#0d1117}.a.wts,.w.wts,.stream.wts{stroke:#22b07e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#0f2121;stroke:#18604a}.port.wts{fill:#112e2a;stroke:#22b07e}.buf.wts{fill:#144438}.solid.wts{fill:#22b07e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#ea6a35}.a.code{marker-end:url(#code)}.card.code{fill:#231a1a;stroke:#7c3e26}.port.code{fill:#35211c;stroke:#ea6a35}.buf.code{fill:#542d21}.solid.code{fill:#ea6a35}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#9198a1}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#1a1e25;stroke:#4f545c}.port.ctl{fill:#252930;stroke:#9198a1}.buf.ctl{fill:#373c43}.solid.ctl{fill:#9198a1}.on-ctl{fill:#0d1117}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#4a94ec"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#22b07e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#ea6a35"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#9198a1"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#151b23"/><path d="M0,0V6" stroke="#3d444d" stroke-width="2"/></pattern></defs>
+<rect width="880" height="156" fill="#0d1117"/>
+<text x="0" y="18" class="title" xml:space="preserve">MiniCPM-V 4.7 1B</text>
+<text x="0" y="48" class="h" xml:space="preserve">Decode, tokens/s</text>
+<text x="124" y="48" class="s" xml:space="preserve">1k-token prompt</text>
+<text x="516" y="48" class="s" xml:space="preserve">32k-token prompt</text>
+<text x="0" y="68" class="b" xml:space="preserve"><tspan class="t">Q4_K_M</tspan></text>
+<path d="M124.0,58.0h322.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-322.2z" class="f0"><title>Artlite Q4_K_M: 102.8</title></path>
+<text x="456.175" y="68" class="v" xml:space="preserve"><tspan class="v">102.8</tspan></text>
+<path d="M516.0,58.0h226.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-226.0z" class="f0"><title>Artlite Q4_K_M: 72.5</title></path>
+<text x="752.036" y="68" class="v" xml:space="preserve"><tspan class="v">72.5</tspan></text>
+<text x="12" y="84" class="b" xml:space="preserve">FastFlowLM</text>
+<path d="M124.0,74.0h194.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-194.9z" class="f1"><title>FastFlowLM: 62.68</title></path>
+<text x="328.878" y="84" class="v" xml:space="preserve"><tspan class="v">62.7</tspan><tspan class="vb">  Artlite 1.6× faster</tspan></text>
+<path d="M516.0,74.0h97.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-97.6z" class="f1"><title>FastFlowLM: 32.01</title></path>
+<text x="623.565" y="84" class="v" xml:space="preserve"><tspan class="v">32.0</tspan><tspan class="vb">  Artlite 2.3× faster</tspan></text>
+<text x="0" y="113" class="h" xml:space="preserve">Prefill, tokens/s</text>
+<text x="0" y="133" class="b" xml:space="preserve"><tspan class="t">Q4_K_M</tspan></text>
+<path d="M124.0,123.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite Q4_K_M: 9802</title></path>
+<text x="459.6" y="133" class="v" xml:space="preserve"><tspan class="v">9802</tspan></text>
+<path d="M516.0,123.0h278.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-278.4z" class="f0"><title>Artlite Q4_K_M: 8398</title></path>
+<text x="804.39" y="133" class="v" xml:space="preserve"><tspan class="v">8398</tspan></text>
+<text x="12" y="149" class="b" xml:space="preserve">FastFlowLM</text>
+<path d="M124.0,139.0h105.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-105.1z" class="f1"><title>FastFlowLM: 3246</title></path>
+<text x="239.149" y="149" class="v" xml:space="preserve"><tspan class="v">3246</tspan><tspan class="vb">  Artlite 3.0× faster</tspan></text>
+<path d="M516.0,139.0h165.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-165.4z" class="f1"><title>FastFlowLM: 5039</title></path>
+<text x="691.441" y="149" class="v" xml:space="preserve"><tspan class="v">5039</tspan><tspan class="vb">  Artlite 1.7× faster</tspan></text>
+</svg>

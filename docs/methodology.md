@@ -1,18 +1,21 @@
 # Benchmark methodology
 
-The README's charts compare Artlite with FastFlowLM and OpenFlowLM (FastFlowLM's fork on open NPU kernels) on one
-machine, with the same prompts, wherever they run the same model with comparable 4-bit weights, and an image
-prompt's time to first token also with llama.cpp on the iGPU:
+The charts compare Artlite with FastFlowLM and OpenFlowLM (FastFlowLM's fork on open NPU kernels) on one machine,
+wherever they run the same model with comparable 4-bit weights, and an image prompt's time to first token also with
+llama.cpp on the iGPU:
 
 | chart | what |
 |---|---|
-| decode | tokens/s generated after a 1k- and a 32k-token prompt; Gemma 4, Qwen3.8 27B, Qwen4 35B-A3B and Flint (DFlash2), Qwen3.6 35B-A3B and Occamy 1.0 (MTP) also with their drafters |
-| prefill | tokens/s of a 1k- and a 32k-token prompt |
-| TTFT | time to first token against prompt length, 1k to 128k tokens, log-log |
-| image TTFT | MiniCPM-V 4.7 1B's time to first token with an image, four images, its 16x and 4x vision encoders; Qwen4 35B-A3B's, one photo at 720p, 1080p, 2K and 4K, each at its own size |
+| [README](../README.md#performance) | decode and prefill after a 1k-token prompt, one file per model, next to FastFlowLM's |
+| a [model's page](models/README.md) | decode and prefill after a 1k- and a 32k-token prompt, every measured file, each with its drafters |
+| image prompts | seconds to the first token: [MiniCPM-V 4.7 1B](models/qwen35.md#images-minicpm-v-47), four images with its 16x and 4x vision encoders; [Qwen4 35B-A3B](models/qwen4.md#images), one photo at 720p, 1080p, 2K and 4K |
 
-Each Artlite bar is one GGUF file ([below](#measured-files)). FastFlowLM's and OpenFlowLM's bars stand under the
-Artlite file with comparable weights: their q4nx files hold a Q4_1 or Q4_K GGUF's numerics in a different tile layout.
+Each Artlite bar is one GGUF file or checkpoint directory ([below](#measured-files)). FastFlowLM's and OpenFlowLM's
+bars stand under the Artlite file with comparable weights: their q4nx files hold a Q4_1 or Q4_K GGUF's numerics in a
+different tile layout. The second part of a bar is what a drafter adds; FastFlowLM's Qwen3.8 27B, measured only with its
+drafter, has that part alone. On a model's page "Artlite 1.6x faster" compares a bar with the Artlite bar above it: the
+comparable file, with the same drafter or none. The README's chart compares the speeds without a drafter where both
+were measured so, else each runtime's fastest.
 
 ## Test system
 
@@ -37,11 +40,12 @@ One NPU job at a time, with no other heavy CPU load.
 | decode with a drafter | the same at the best tokens per step for each length (1 to 8) |
 | image TTFT | `artlite-server --mmproj FILE`, streaming `/v1/chat/completions` requests of an image and "Describe this image in detail.", thinking off, greedy: the client's time to the first token, median of 3 after a warmup (Qwen4: `--image-max-tokens 16384`, every image at its own size) |
 
-The prompts are Paul Graham's essays (`tests/datasets/paul_graham_essays` in file-name order, fetched by
-`tests/datasets/fetch_datasets.py`) followed by a request to summarize them, cut to the length with the model's chat
-template. Decode is greedy, so the text, and with it the drafts' acceptance, is the same on every run; it does not come
-from `artlite-bench`'s `tg` tests, whose random tokens a drafter never guesses. The model file is read into the page
-cache first, and the designs are compiled before the timed runs.
+`artlite-bench`'s prompts are random tokens. The decode prompts are Paul Graham's essays
+(`tests/datasets/paul_graham_essays` in file-name order, fetched by `tests/datasets/fetch_datasets.py`) followed by a
+request to summarize them, cut to the length with the model's chat template. Decode is greedy, so the text, and with
+it the drafts' acceptance, is the same on every run; it does not come from `artlite-bench`'s `tg` tests, whose random
+tokens a drafter never guesses. The model file is read into the page cache first, and the designs are compiled before
+the timed runs.
 
 The image prompts' images: `docs/images/sd15-astronaut.jpg` (512 x 512), OpenBMB/MiniCPM-V's `assets/airplane.jpeg`
 (1920 x 1440) and `assets/hk_OCR.jpg` (1300 x 858), and llama.cpp's `tools/mtmd/test-1.jpeg` (640 x 488). Each is cut
@@ -86,6 +90,9 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | MiniCPM-V 4.7 1B | Q4_K_M | [openbmb/MiniCPM-V-4.7-1B-gguf](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/blob/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf) `MiniCPM-V-4_7-1B-Q4_K_M.gguf` (the language model), its vision encoders [`mmproj-model-f16.gguf`](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/blob/main/mmproj-model-f16.gguf) (16x) and [`mmproj-model-f16-4x.gguf`](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/blob/main/mmproj-model-f16-4x.gguf) (4x) | `588c6c94c82f`, `fb9cc047a3cd`, `1e0ab439877e` | 2026-10-21; TTFT 2026-11-22 |
 | LFM3 1.7B | QAD-Q4_0 | [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LFM3-1.7B-QAD-Q4_0.gguf) `LFM3-1.7B-QAD-Q4_0.gguf` | `43a7d09a0e9c` | 2026-11-10 |
 | | Q4_K_M | [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LFM3-1.7B-Q4_K_M.gguf) `LFM3-1.7B-Q4_K_M.gguf` | `3793e1e6e226` | 2026-11-10 |
+| Spark-X2.6 4B | Q4_K_M | [XHToken/Spark-X2.6-4B-GGUF](https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/blob/main/Spark-X2.6-4B-Q4_K_M.gguf) `Spark-X2.6-4B-Q4_K_M.gguf`, its drafter [XHToken/Spark-X2.6-4B-DSpark-GGUF](https://huggingface.co/XHToken/Spark-X2.6-4B-DSpark-GGUF/blob/main/Spark-X2.6-4B-DSpark.gguf) `Spark-X2.6-4B-DSpark.gguf` | `91cb2811aebb`, `2ee073c18870` | 2026-11-17 |
+| | bartowski Q4_K_M | [bartowski/Spark-X2.6-4B-GGUF](https://huggingface.co/bartowski/Spark-X2.6-4B-GGUF/blob/main/Spark-X2.6-4B-Q4_K_M.gguf) `Spark-X2.6-4B-Q4_K_M.gguf`, the same drafter | `30b77e2ede85`, `2ee073c18870` | 2026-11-17 |
+| Spark-X2.6 1.7B | Q4_K_M | [XHToken/Spark-X2.6-1.7B-GGUF](https://huggingface.co/XHToken/Spark-X2.6-1.7B-GGUF/blob/main/Spark-X2.6-1.7B-Q4_K_M.gguf) `Spark-X2.6-1.7B-Q4_K_M.gguf`, its drafter [XHToken/Spark-X2.6-1.7B-DSpark-GGUF](https://huggingface.co/XHToken/Spark-X2.6-1.7B-DSpark-GGUF/blob/main/Spark-X2.6-1.7B-DSpark.gguf) `Spark-X2.6-1.7B-DSpark.gguf` | `7abd9859c109`, `e1dcc9e7b83d` | 2026-11-17 |
 | Flint | int4 | [RecursiveSI/flint-int4-gguf](https://huggingface.co/RecursiveSI/flint-int4-gguf/blob/main/flint-int4-q4_1.gguf) `flint-int4-q4_1.gguf`, its drafter [incoai/Flint-DFlash2-GGUF](https://huggingface.co/incoai/Flint-DFlash2-GGUF/blob/main/Flint-DFlash2-Q4_K_M.gguf) `Flint-DFlash2-Q4_K_M.gguf` | `43c07baccdba`, `c14e92d3f666` | 2026-11-18 |
 | Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`) | `e64276656f07` | 2026-11-25 |
 | Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-21 |
@@ -124,8 +131,7 @@ FastFlowLM 1.0.13 (v1.0.13, its portable build) and OpenFlowLM 0.1.0-9b1409d
 chunks of 4096 tokens and each model at its native context (FastFlowLM's Qwen3.8 27B at its engine's 16377). 9b1409d
 answers wrongly on its Llama, Qwen3.5, Qwen3.6 and Qwen3.8 models (a regression of its GGUF-direct merge), so those
 rows run the newest build that answers correctly: 9b1409d's engine with the kernel sets of the commit before the
-merge, 96b915d4, for Llama, and 96b915d4 itself for the Qwen models; such a row's runtime name carries a
-superscript, and the charts' legend names its build.
+merge, 96b915d4, for Llama, and 96b915d4 itself for the Qwen models (each row's `version` in `data/openflowlm.json`).
 Qwen4 35B-A3B's rows are FastFlowLM 1.0.16 (its portable build, the newest release), at 131072 positions (its
 catalog's context), its images at their own size (`-r 0`; by default it resizes an image to a height of 720).
 
@@ -156,8 +162,8 @@ catalog's context), its images at their own size (`-r 0`; by default it resizes 
 | | Qwen3.8 27B | `qwen3.8:27b` | Q4_1 linears, Q8_0 lm_head and ssm_out, converted from a Q8_0 GGUF; no MTP head; 131072 positions; prefill with `--prefill-precision single`, which gives these prompts the default's answers 4x sooner (the default's four products a projection: 118.5 s to the first token at 1k) | Q4_K_M |
 | | Qwen3.6 35B-A3B | `qwen3.6-moe:35b-a3b` | FastFlowLM's container: Q4_1 routed experts, Q8_0 shared expert, attention, DeltaNet projections and lm_head | Q4_K_M |
 
-OpenFlowLM runs that take over 5 minutes were not measured; the charts mark the missing values. The data files also
-hold models with no Artlite row yet (FastFlowLM's Gemma 4 E2B), which the charts leave out.
+OpenFlowLM runs that take over 5 minutes were not measured, and the charts leave them out, as they do models with no
+Artlite row yet (FastFlowLM's Gemma 4 E2B).
 
 ## llama.cpp
 
@@ -171,9 +177,10 @@ of 3.
 
 | file | |
 |---|---|
-| `data/artlite.json` | Artlite's results: per model and quant, `ttft_s`, `prefill_tps`, `decode_tps` (keys: prompt lengths in tokens), `mtp` (a drafter's runs, or a list of them: a bar each), `image_ttft_s` (keys: the vision encoder, then the image), `notes` (footnotes); `image_prompts`: per image chart the question, the encoders and the images (size, slice grid) |
+| `data/artlite.json` | Artlite's results: per model and quant, `ttft_s`, `prefill_tps`, `decode_tps` (keys: prompt lengths in tokens), `mtp` (a drafter's runs, or a list of them: a bar each), `image_ttft_s` (keys: the vision encoder, then the image), `notes` (how a value was measured, not drawn); `image_prompts`: per image chart its title, the encoders and the images (label, size, slice grid) |
 | `data/fastflowlm.json`, `data/openflowlm.json`, `data/llama.cpp.json` | the other runtimes' results in the same schema; `comparable_quants` pairs a row with Artlite's files, `same_shapes_as` charts it under a model of the same architecture and sizes |
-| `charts.py` | draws `images/{decode,prefill,ttft,image-ttft,image-ttft-qwen4}.svg` and their `-dark` variants from the data |
+| `data/devices.json` | the NPU's, the iGPU's and the CPU's numbers of [Where the NPU fits](npu-vs-igpu.md) |
+| `charts.py` | draws `images/charts/*.svg` and their `-dark` variants from the data: `overview` (the README's), one per model, the image prompts' and the devices' |
 
 ```bash
 python docs/charts.py

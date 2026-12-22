@@ -35,12 +35,12 @@ z-lab/Qwen3.6-35B-A3B-PARO (its first layers within 0.6%; with its base model's 
 ggml-org's mtp-Qwen3.6-35B-A3B-Q4_0.gguf, found and used as for the GGUF files, the same greedy text),
 z-lab/gemma-4-E4B-it-PARO (teacher-forced KL 0.00029 against the checkpoint computed exactly; a step of one token 53.9
 ms, ggml-org's Q4_0 GGUF 55.6, at 10% fewer bytes a token). Their speeds next to the GGUF files' (the
-[charts](../../README.md#performance)' runs, [methodology](../methodology.md)):
+model pages' charts' runs, [methodology](../methodology.md)):
 
 | | TTFT 1K / 32K | decode 1K / 32K | with the drafter 1K / 32K (S: tokens a step) |
 |---|---|---|---|
 | Qwen3.8 27B, PARO int5 | 3.27 / 120 s | 3.0 / 2.8 tokens/s | 8.9 / 6.4 tokens/s (S 8) |
-| Qwen3.8 27B, Q4_K_M | 2.25 / 86.4 s | 3.3 / 3.0 | 8.6 / 6.5 (S 8) |
+| Qwen3.8 27B, Q4_K_M | 2.25 / 86.4 s | 3.5 / 3.3 | 8.6 / 6.6 (S 8) |
 | Qwen3.6 35B-A3B, PARO int4 | 0.825 / 21.4 s | 25.6 / 21.5 | 35.0 / 29.9 (S 4 / 2) |
 | Qwen3.6 35B-A3B, Q4_K_M | 0.811 / 21.8 s | 27.4 / 23.5 | 35.8 / 30.5 (S 3) |
 | Gemma 4 E4B, PARO int4 | 0.341 / 12.4 s | 17.8 / 14.3 | |

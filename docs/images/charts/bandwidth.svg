@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="230" viewBox="0 0 880 230" role="img" aria-labelledby="t d">
+<title id="t">Strix Halo's NPU reads 56.5 GB/s, 22% of what the memory bus carries</title>
+<desc id="d">DRAM read rates of the NPU, the CPU and the iGPU against the bus's peak rate</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="230" fill="#ffffff"/>
+<text x="0" y="18" class="title" xml:space="preserve">Strix Halo's NPU reads 56.5 GB/s, 22% of what the memory bus carries</text>
+<text x="0" y="49" class="t" xml:space="preserve"><tspan class="t">Strix Halo</tspan><tspan class="s">  256 GB/s bus</tspan></text>
+<text x="12" y="68" class="b" xml:space="preserve">NPU</text>
+<rect x="170" y="58" width="620" height="13" rx="4" class="still"/>
+<path d="M170.0,58.0h132.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-132.8z" class="f0"><title>Strix Halo, NPU: NPU 56.5 GB/s</title></path>
+<text x="798" y="68" class="v" xml:space="preserve">56.5</text>
+<text x="12" y="87" class="b" xml:space="preserve">CPU</text>
+<rect x="170" y="77" width="620" height="13" rx="4" class="still"/>
+<path d="M170.0,77.0h286.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-286.9z" class="strong"><title>Strix Halo, CPU: CPU 120.1 GB/s</title></path>
+<text x="798" y="87" class="v" xml:space="preserve">120.1</text>
+<text x="12" y="106" class="b" xml:space="preserve">iGPU</text>
+<rect x="170" y="96" width="620" height="13" rx="4" class="still"/>
+<path d="M170.0,96.0h586.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-586.0z" class="f2"><title>Strix Halo, iGPU: iGPU 243.6 GB/s</title></path>
+<text x="798" y="106" class="v" xml:space="preserve">243.6</text>
+<text x="12" y="125" class="b" xml:space="preserve">NPU and iGPU together</text>
+<rect x="170" y="115" width="620" height="13" rx="4" class="still"/>
+<rect x="170" y="115" width="97.5547" height="13" rx="0" class="f0"><title>Strix Halo, NPU and iGPU together: NPU 40.9 GB/s</title></rect>
+<path d="M269.1,115.0h476.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-476.5z" class="f2"><title>Strix Halo, NPU and iGPU together: iGPU 198.4 GB/s</title></path>
+<text x="798" y="125" class="v" xml:space="preserve">40.9 + 198.4</text>
+<text x="0" y="153" class="t" xml:space="preserve"><tspan class="t">Krackan Point</tspan><tspan class="s">  120 GB/s bus</tspan></text>
+<text x="12" y="172" class="b" xml:space="preserve">NPU</text>
+<rect x="170" y="162" width="290.625" height="13" rx="4" class="still"/>
+<path d="M170.0,162.0h232.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-232.9z" class="f0"><title>Krackan Point, NPU: NPU 97.8 GB/s</title></path>
+<text x="468.625" y="172" class="v" xml:space="preserve">97.8</text>
+<text x="0" y="200" class="t" xml:space="preserve"><tspan class="t">Strix Point</tspan><tspan class="s">  90 GB/s bus</tspan></text>
+<text x="12" y="219" class="b" xml:space="preserve">NPU</text>
+<rect x="170" y="209" width="217.969" height="13" rx="4" class="still"/>
+<path d="M170.0,209.0h124.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-124.8z" class="f0"><title>Strix Point, NPU: NPU 53.2 GB/s</title></path>
+<text x="395.969" y="219" class="v" xml:space="preserve">53.2</text>
+</svg>

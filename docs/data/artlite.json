@@ -1,35 +1,39 @@
 {
   "runtime": "Artlite",
-  "about": "Artlite's measured models; docs/charts.py draws docs/images from this file and the other runtimes' files. Keys of ttft_s / prefill_tps / decode_tps are prompt lengths in tokens; image_ttft_s holds per vision encoder (an mmproj file, or how the image is sized) and image the time to the first token of an image prompt (image_prompts: per chart the question, the encoders, the images). How to measure a model: the artlite-bench skill; the file each row measured (Hugging Face repository, file, sha256), the test system and the toolchain: docs/methodology.md.",
+  "about": "Artlite's measured models; docs/charts.py draws docs/images/charts from this file and the other runtimes' files. Keys of ttft_s / prefill_tps / decode_tps are prompt lengths in tokens; image_ttft_s holds per vision encoder (an mmproj file, or how the image is sized) and image the time to the first token of an image prompt (image_prompts: per chart the question, the encoders, the images). How to measure a model: the artlite-bench skill; the file each row measured (Hugging Face repository, file, sha256), the test system and the toolchain: docs/methodology.md.",
   "machine": "Ryzen AI Max+ 395 (Strix Halo, XDNA 2 NPU)",
   "method": {
     "ttft_s": "artlite-bench -p 1024,8192,32768,65536 -n 0: avg_ns of pp<n> (the prompt's chunks and the last token's logits)",
     "prefill_tps": "the same run: avg_ts",
-    "decode_tps": "artlite-cli -n 256 --greedy on a Paul Graham essays prompt of 1023 / 32767 tokens",
+    "decode_tps": "artlite-cli -n 256 --greedy --no-lookup on a Paul Graham essays prompt of 1023 / 32767 tokens",
     "mtp": "decode with the model's drafter, at the best tokens per step S for that length",
     "image_ttft_s": "artlite-server --mmproj FILE, a streaming /v1/chat/completions request of the image and the question, thinking off, greedy, 16 tokens: the client's time to the first token, median of 3 after a warmup, the image's pixels new on every request (no kept embeddings); Qwen4: --image-max-tokens 16384 (every image at its own size); NPU power mode default"
   },
   "image_prompts": [
     {
-      "chart": "image-ttft",
+      "chart": "minicpm-v-image",
+      "title": "MiniCPM-V 4.7 1B: seconds to the first token after an image",
+      "about": "The vision encoder reads the whole image and then each of its slices, so the time grows with their number.",
       "question": "Describe this image in detail.",
-      "encoders": {"16x": "16x vision encoder: 64 tokens per entry", "4x": "4x vision encoder: 256 tokens per entry"},
+      "encoders": {"16x": "16x encoder", "4x": "4x encoder"},
       "images": {
-        "sd15-astronaut.jpg": {"size": [512, 512], "slices": [2, 1], "source": "Artlite docs/images"},
-        "airplane.jpeg": {"size": [1920, 1440], "slices": [3, 3], "source": "OpenBMB/MiniCPM-V assets"},
-        "test-1.jpeg": {"size": [640, 488], "slices": [1, 2], "source": "llama.cpp tools/mtmd"},
-        "hk_OCR.jpg": {"size": [1300, 858], "slices": [2, 3], "source": "OpenBMB/MiniCPM-V assets"}
+        "sd15-astronaut.jpg": {"label": "2 slices", "size": [512, 512], "slices": [2, 1], "source": "Artlite docs/images"},
+        "airplane.jpeg": {"label": "9 slices", "size": [1920, 1440], "slices": [3, 3], "source": "OpenBMB/MiniCPM-V assets"},
+        "test-1.jpeg": {"label": "2 slices", "size": [640, 488], "slices": [1, 2], "source": "llama.cpp tools/mtmd"},
+        "hk_OCR.jpg": {"label": "6 slices", "size": [1300, 858], "slices": [2, 3], "source": "OpenBMB/MiniCPM-V assets"}
       }
     },
     {
-      "chart": "image-ttft-qwen4",
+      "chart": "qwen4-image",
+      "title": "Qwen4 35B-A3B: seconds to the first token after an image",
+      "about": "The vision encoder reads the image at its own size, so the time grows with its pixels.",
       "question": "Describe this image in detail.",
-      "encoders": {"own size": "the image at its own size: a token per 32 × 32 pixels"},
+      "encoders": {"own size": ""},
       "images": {
-        "airplane-720p.jpg": {"size": [1280, 720], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"},
-        "airplane-1080p.jpg": {"size": [1920, 1080], "source": "airplane.jpeg's middle 1920 × 1080"},
-        "airplane-2k.jpg": {"size": [2560, 1440], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"},
-        "airplane-4k.jpg": {"size": [3840, 2160], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"}
+        "airplane-720p.jpg": {"label": "720p", "size": [1280, 720], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"},
+        "airplane-1080p.jpg": {"label": "1080p", "size": [1920, 1080], "source": "airplane.jpeg's middle 1920 × 1080"},
+        "airplane-2k.jpg": {"label": "2K", "size": [2560, 1440], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"},
+        "airplane-4k.jpg": {"label": "4K", "size": [3840, 2160], "source": "airplane.jpeg's middle 1920 × 1080, resized (bicubic)"}
       }
     }
   ],

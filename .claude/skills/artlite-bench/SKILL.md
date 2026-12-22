@@ -1,9 +1,9 @@
 ---
 name: artlite-bench
-description: "Measure a model's numbers for the README's charts (docs/data/artlite.json): TTFT, prefill, decode, MTP tokens per dispatch, image-prompt TTFT. Use to benchmark a model, add or refresh chart numbers, or compare speeds across days, models or runtimes."
+description: "Measure a model's numbers for the docs' charts (docs/data/artlite.json): TTFT, prefill, decode, MTP tokens per dispatch, image-prompt TTFT. Use to benchmark a model, add or refresh chart numbers, or compare speeds across days, models or runtimes."
 ---
 
-# Benchmarking a model for the README charts
+# Benchmarking a model for the charts
 
 A model's entry in `docs/data/artlite.json` and where each number comes from (keys are prompt lengths in tokens):
 
@@ -127,24 +127,25 @@ and its requests) differ by up to 8%, so take the best of 3 after the machine ha
   "ttft_s": {"1024": 0.38, "8192": 2.63, "32768": 12.9, "65536": 33.7},
   "prefill_tps": {"1024": 2716, "32768": 2530},
   "decode_tps": {"1024": 16.7, "32768": 13.7},
-  "mtp": {"decode_tps": {"1024": 28.8, "32768": 16.9}, "tokens_per_step": {"1024": 4, "32768": 2}}
+  "mtp": {"decode_tps": {"1024": 33.0, "32768": 20.4}, "tokens_per_step": {"1024": 4, "32768": 2}}
 }
 ```
 
-- `model` names the chart group: use the same string for every file of a model (groups keep the file's order).
+- `model` names the chart: use the same string for every file of a model. A new model's chart needs a `<picture>` on its
+  page in `docs/models/` (`charts.py` names the charts that no page shows).
 - `mtp` is one drafter's runs, or a list of them (a bar each: `"mtp": [{"drafter": "DFlash2", ...}, {"drafter":
   "MTP", ...}]`); `drafter` names the bar (default "MTP").
 - Write TTFT with 3 significant digits (0.44, 3.14, 16.7), prefill in whole tok/s, and decode with one decimal.
   Without a drafter, omit `mtp`.
 - Image prompts: `"image_ttft_s": {"16x": {"airplane.jpeg": 0.570, ...}, "4x": {...}}`, with the encoders and images
-  taken from `image_prompts`: a list of sets, a chart each (`chart` names its SVG), whose rows are those with its
-  encoders' keys. A MiniCPM-V image there needs its size and slice grid (`models.minicpmv.host.slice_image`'s
+  taken from `image_prompts`: a list of sets, a chart each (`chart` names its SVG, `title` heads it), whose rows are
+  those with its encoders' keys. An image there needs its `label` and size, a MiniCPM-V one also its slice grid (`models.minicpmv.host.slice_image`'s
   `Grid.grid`); a set without slices takes every image at its own size (Qwen4's `own size`: the server's
   `--image-max-tokens 16384`, FastFlowLM's `-r 0`).
 - A run that needs an explanation goes in `notes` (`"notes": {"decode_tps": {"1024": "stopped at an end-of-sequence
-  token after 143 of the 256 tokens"}}`), which becomes a footnote on that bar.
+  token after 143 of the 256 tokens"}}`), which stays in the data: the charts have no footnotes.
 
-Then `python docs/charts.py` redraws `docs/images` (light and dark SVGs; commit both), and the model table in
+Then `python docs/charts.py` redraws `docs/images/charts` (light and dark SVGs; commit both), and the model table in
 `docs/models/README.md` gets the file. Add the file's row to the "Measured files" table in `docs/methodology.md`: the
 Hugging Face repository and file it came from (match its sha256 against the repository's LFS object ids, because a
 local directory's name is not proof), the first 12 hex digits of the sha256, and the date of the runs (plus that

@@ -6,7 +6,7 @@ receive. When that code does not fit, the cores load the part they need next the
 design keeps running. A design then becomes a universal program: one configuration for every operation, whatever the
 size of its code.
 
-The cores of the vision overlay run 65 KB of code in their 16 KB, those of the DiT overlay 60 KB, and most decode
+The cores of the vision overlay run 65 KB of code in their 16 KB, those of the DiT overlay 61 KB, and most decode
 overlays keep the kernels of their weight formats in pages.
 
 The idea in five points:
@@ -27,8 +27,8 @@ The idea in five points:
 ### A classic design
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-classic-dark.svg">
-  <img alt="A classic mlir-aie design: aiecc builds a PDI and insts.bin; the command processor writes each tile's code, data, locks, BDs and routes, then each run streams the data from DDR through the shim and memory tiles to the core and back; another operator needs another configuration" src="images/paging-classic.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/classic-dark.svg">
+  <img alt="A classic design: the command processor writes main.pdi, the configuration, into the shim, memory and core tiles, then runs insts.bin; data flows from DDR through the shim and memory tiles into the core's data memory and back. In time, a new configuration before each run of another design" src="images/paging/classic.svg">
 </picture>
 
 An mlir-aie (IRON) design describes one operator. Peano compiles its C++ kernels, and aiecc places the design's
@@ -44,23 +44,24 @@ Every arrow in the figure is fixed by the configuration. At run time only data m
 MM2S channel (memory to stream) into the memory tile's S2MM channel (stream to memory), on to the core's data memory,
 and back the same way. A DMA channel walks a chain of BDs, and locks hand each buffer between the DMA and the core.
 
-A different operator is a different design, and loading one costs a reset and a full configuration of the array:
-about 80-90 µs per change of design. A model that runs dozens of operators per step cannot afford that between each
-pair.
+A different operator is a different design, and loading one is a full configuration of the array: on Artlite's fastest
+path 30-40 µs per change of design, 80-90 µs with a reset. A model that runs dozens of operators per step cannot
+afford that between each pair.
 
 ### An overlay: one design, the program in commands
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-overlay-dark.svg">
-  <img alt="The vision overlay: each row of 8 cores receives a broadcast B stream of commands and weights from one shim tile; in each column the memory tile sends the A stream to its 4 cores and receives their O streams, and the shim tile fills and drains it" src="images/paging-overlay.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/overlay-dark.svg">
+  <img alt="The vision overlay: shim tiles 0, 2, 4 and 6 each broadcast a B stream of commands and weights to the 8 cores of a row; each column's memory tile exchanges activations with its 4 cores and, through its shim tile, with DDR. In time, one configuration, then operation after operation" src="images/paging/overlay.svg">
 </picture>
 
 Artlite's vision overlay is configured once, and every operation of Stable Diffusion's UNet and VAE decoder, and of the
-models' vision and audio encoders, runs on it. Every stream runs on every call:
+models' vision and audio encoders, runs on it. The streams are the same for every operation, and each uses
+those it needs:
 
 - **B** (green): each core row has one broadcast stream from a shim tile (columns 0, 2, 4, 6 for rows 2-5) to the
-  row's 8 cores. It carries the commands, and the weights of the row's channel slice. One read of a weight feeds 8
-  cores.
+  row's 8 cores. It carries the commands, the weights of the row's channel slice, an attention's keys and values, and
+  the code pages. One read of a weight feeds 8 cores.
 - **A** (blue): each column's memory tile holds the activations of that column's tokens and sends each of its 4 cores
   the objects it needs.
 - **O**: the cores' outputs go back to their memory tile.
@@ -78,43 +79,44 @@ overlays of the language models are built differently, since two cores of each c
 ## Resident code, a slot and pages
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-budget-dark.svg">
-  <img alt="Program memory of a vision overlay core: 9088 bytes of resident code and eleven roles of 2224 to 7088 bytes need 66592 bytes, 4.1 times the 16 KB; with pages, each role is linked at the slot after the resident code, which has 7296 bytes, and loaded one at a time" src="images/paging-budget.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/budget-dark.svg">
+  <img alt="The code of a vision overlay core to scale: the resident code and eleven pages, attentions, norms and GEMM epilogues, 65 KB in all, over the 16 KB of program memory, which hold the resident code and one page at a time" src="images/paging/budget.svg">
 </picture>
 
 The vision overlay's cores need 65 KB of code: the main loop with the GEMMs and convolutions, and eleven **roles**,
 each the code of one kind of operation: attentions of several head sizes, the norms, the epilogues of particular
 GEMMs. An operation runs the code of one role, so a core never needs two roles at once. Each role becomes a page:
 
-- The **resident code** is aiecc's link of the core: the startup code, the main loop, everything every operation
-  needs, and the **pager**, a small function that triggers a page load and waits for it. It stays in program memory
-  for the life of the configuration.
-- The **slot** is the program memory after the resident code, 7296 bytes here.
+- The **resident code** is aiecc's link of the core: the main loop, everything every operation needs, and the
+  **pager**, a small function that triggers a page load and waits for it. It stays in program memory for the life of
+  the configuration.
+- The **slot** is the program memory after the resident code, about 7 KB here. The startup code, which runs once, lies at
+  its start, and the first page overwrites it.
 - A **page** is code linked at the slot and loaded into it when an operation needs it. A new page overwrites the
   previous one. Pages are numbered from 1, the **page id**.
 - A page's **entries** are the functions resident code calls in it, at most three per page.
 
-The largest role, LayerNorm with the GEGLU and GELU epilogues of the GEMMs that follow it, leaves 208 bytes of the
-slot free.
+The largest role, the attention with heads of 160 channels, fills the slot but for some 300 bytes.
 
 ### Paged cores in Artlite
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-cores-dark.svg">
-  <img alt="Each kind of paged core against its 16 KB: the vision overlay core, 9088 bytes resident and 11 pages up to 7088 bytes, 65 KB in all; the DiT overlay core, 1120 bytes resident and 8 pages up to 10688 bytes, 59.7 KB; Qwen4 35B-A3B's decode helper core, 9728 bytes resident and 18 pages, 59.5 KB; its main core, 12576 bytes and 7 pages, 30.4 KB; Swift 1.5's main core, 10960 bytes and 10 pages, 33 KB; LFM3's attention core, 4752 bytes and 3 pages up to 10720 bytes, 21.2 KB" src="images/paging-cores.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/cores-dark.svg">
+  <img alt="The code of six paged cores against their 16 KB, resident code and pages to one scale: the vision overlay's 65 KB, Qwen4 35B-A3B's helper core 61 KB, the DiT overlay's 61 KB, Swift 1.5's main core 33 KB, Qwen4 35B-A3B's main core 30 KB, LFM3's attention core 21 KB" src="images/paging/cores.svg">
 </picture>
 
 Each overlay pages a different kind of code:
 
 - **The vision overlay** (SD 1.5, the vision encoders of MiniCPM-V, Qwen3-VL, LFM3-VL and Inkling 2, LFM3-Audio's
   encoder and codec, MOSS-Transcribe's audio tower) pages its eleven roles.
-- **The DiT overlay** (MOSS-Image) keeps only its main loop and the pager resident, 1120 bytes. Every command kind is
+- **The DiT overlay** (MOSS-Image) keeps only its main loop and the pager resident, 1.1 KB. Every command kind is
   a page: the GEMM in its bf16, fp32, QKV and gate / up forms, the attention, the convolution, the group norm and the
-  VAE's attention, 5.1 to 10.4 KB each.
+  VAE's attention, 5 to 11 KB each.
 - **The decode overlays** walk a step's weight tiles on two cores of each column, a main core (row 4) and a helper core
   (row 3). The GEMV kernel of each tile format is a page on both, and work that runs once per phase on the helper is a
   page too: the MoE routing, the residual stream's mixers, Qwen4's hyper-connection combines, its Engram and QSA
-  kernels. Qwen4 35B-A3B's helper loads 18 pages, 3.7 times its program memory.
+  kernels. Qwen4 35B-A3B's helper has 18 pages with the DFlash2 drafter's design: with its resident code 3.8 times its
+  program memory.
 - **The attention cores** of LFM3, Flint and Inkling 2's decode overlays keep their kernels in two pages, a sub-step's
   query preparation and its attention over the cache (LFM3 adds a third for its convolution layers).
 
@@ -129,8 +131,8 @@ PARO fit without pages.
 ### Calling page code: the state words
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-entries-dark.svg">
-  <img alt="The GEMV dispatcher compares state word 0, the loaded page's id, with the page it needs and requests the page if another one is in; it calls entry 0 through state word 1, the address of pgf0_q6_k in the slot, and an optional entry through word 2 if it is not 0, else its resident collect; word 3 is 0" src="images/paging-entries.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/entries-dark.svg">
+  <img alt="Resident code compares state word 0 with the page it needs and loads it if another one is in, calls the page's first function through word 1 and its second through word 2, or resident code where word 2 is 0; words 1 and 2 hold the addresses of pgf0_q4_k and pgx_q4_k in the page" src="images/paging/entries.svg">
 </picture>
 
 Resident code never calls page code by name. A page's last packets write the pager's **state words** in data memory:
@@ -139,10 +141,10 @@ page when another one is in, and calls an entry through its word. The resident c
 knowing where any page puts its functions, and each page may lay out its slot as it likes. The entries are ordinary
 C++ functions with external linkage that only these words reach.
 
-An entry can be **optional**: where a page would not fit with it, the link leaves it out, its word is 0, and the
-caller runs resident code instead. The decode overlays' MoE formats collect their experts' tiles this way, on their
-pages where there is room. The link reports every entry it drops, and the schedule ledger records the drops, so that a
-lost optimization does not pass unnoticed.
+An entry can be **optional** (`state[2]` in the figure): where a page would not fit with it, the link leaves it out,
+its word is 0, and the caller runs resident code instead. The decode overlays' MoE formats collect their experts'
+tiles this way, on their pages where there is room. The link reports every entry it drops, and the schedule ledger
+records the drops, so that a lost optimization does not pass unnoticed.
 
 A call of an entry the loaded page lacks would jump to address 0, which restarts the core and hangs the dispatch. For
 debugging, `ARTLITE_PAGE_CHECK=1` builds the decode overlays' main and helper cores with a trap. Before each request,
@@ -153,11 +155,6 @@ and its entries. The check costs about 100 bytes of program memory and 0.3 ms of
 with Linux's driver.
 
 ## Writing program memory at run time
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-paths-dark.svg">
-  <img alt="Left: the host waits until the row's operations are complete, sends control packets from shim 1 to each core's TileControl port, and polls each core; the row idles. Right: the host puts the page into the row's B stream before the operation; each core streams it from its slots into the tile's TileControl" src="images/paging-paths.svg">
-</picture>
 
 Every tile has a **TileControl** port: a stream port that accepts control packets, each a write of 1 to 4 words to any
 address of the tile, program memory included. Program memory can therefore be rewritten while the design runs. Who
@@ -173,15 +170,16 @@ sends the packets matters:
 Artlite's cores always load their own pages.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-packets-dark.svg">
-  <img alt="A page as control packets: each packet is a stream header, a control header and up to 4 words; slot b0 holds the first 240 packets of the ln role's 443 packets of code, slot b1 the other 203, the state words, filler packets and last the wake-lock packet; each slot ends with TLAST" src="images/paging-packets.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/packets-dark.svg">
+  <img alt="A page in two B slots of packets. A packet is a stream header, a control header and four words of code; after the code, the second slot ends with the state words, the loop end register, fillers and the wake lock" src="images/paging/packets.svg">
 </picture>
 
 A page on the wire is a stream of control packets of at most 6 words: a stream header (the packet id of its route), a
 control header (a write, 1-4 words, an address) and the words. In order, the packets write the code into the slot (4
 words of code per packet: 1.5 bytes on the wire per byte of code), the page's tables into data memory if it has any,
 the state words, the core's loop end register (the hazards below say why), and last the core's **wake lock**, which
-tells the core that its page is in.
+tells the core that its page is in. The figure shows a page in the two buffers of the core's input stream B, its **B
+slots**, to scale for the LayerNorm page of the vision overlay: 429 packets of code.
 
 ## Transport 1: the page in the core's input stream
 
@@ -190,8 +188,8 @@ next operation, and the B stream already reaches every core of the row, so a pag
 the weights.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-steps-dark.svg">
-  <img alt="Inside a core tile: S2MM 1 writes the page's two B slots; the core sees the page header, releases its MM2S 1 and sleeps on lock 9; MM2S 1 streams the slots through the stream switch into the tile's own TileControl, which writes the code into the slot, the state words and lock 9; the core wakes, frees the slots and later calls the page through its entry word" src="images/paging-steps.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/steps-dark.svg">
+  <img alt="Inside a core tile: S2MM 1 writes the page into two B slots; the core releases lock 7 and sleeps; MM2S 1 streams the slots into the tile's own TileControl, which writes the page into the program memory's slot, the state words and lock 9, which wakes the core; lock 8 counts the slots sent" src="images/paging/steps.svg">
 </picture>
 
 The design gives each core a route inside its own stream switch, from its MM2S 1 channel to its TileControl (packet id
@@ -207,28 +205,28 @@ Three locks order the steps (the vision overlay's numbers; the DiT overlay uses 
   nothing from program memory while its slot is being written.
 
 A slot's BD ends the stream's packet at the slot's end (TLAST), so the packets are packed whole into each slot. Filler
-packets fill the rest of a slot by writing the page's state values into the state words, which the state packet writes
-again, and the packet that sets the wake lock comes last. TileControl applies about 2 bytes of packets per cycle
-(1.9-2.4), whatever they hold:
+packets fill the rest of a slot by writing the state words once more, with the values the state packet wrote, and the
+packet that sets the wake lock comes last. TileControl
+applies about 2 bytes of packets per cycle (1.9-2.4), whatever they hold:
 
 | overlay | the page's packets | code per page at most | load |
 |---|---|---|---|
-| vision | two B slots of 5760 B | 7296 B, the slot | ~4800 cycles, 2.7 µs |
-| DiT | two B slots of 9216 B, streamed as four halves | ~12.2 KB, the stream (the slot has 15264 B) | twice the packets |
+| vision | two B slots of 5760 B | ~7 KB, the slot | ~4800 cycles, 2.7 µs |
+| DiT | two B slots of 9216 B, streamed as four halves | 12.0 KB, the stream (the slot has ~15 KB) | 1.6 times the packets |
 
 The host's sequencer remembers, per row, the role or command kind its cores hold, and puts a page into the row's B run
 before each operation that needs another one. A dispatch starts knowing none: another hardware context may have run
 since the last dispatch, so each dispatch sends the first page it needs on every row.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-timeline-dark.svg">
-  <img alt="Schematic of part of a transformer block on rows 2-5: with host role switches the norms run on rows 4 and 5 only, cross-attention on rows 2 and 3 only, and each switch drains the array; with pages every row runs every operation, a short page load before each change of role" src="images/paging-timeline.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/timeline-dark.svg">
+  <img alt="Part of a transformer block on rows 2 to 5: with the code split between the rows, the norms run on two rows, cross-attention on the other two, and the host switches two rows before and after self-attention; with pages every row runs every operation, after short page loads" src="images/paging/timeline.svg">
 </picture>
 
 Without pages, the vision overlay's code would have to be split between rows, for example attention on rows 2 and 3
 and the norms on rows 4 and 5. A norm would then run on half the array, and self-attention would need rows 4 and 5
 switched by the host and switched back. With pages every row runs every operation, and a row loads a role's page
-whenever its next operation needs another role.
+whenever its next operation needs another role: a UNet step takes 104.4 ms instead of 108.3.
 
 ## Transport 2: the core asks its memory tile
 
@@ -236,16 +234,16 @@ The decode overlays are the other way round. Their cores walk a step's weight ti
 its command, so the core asks for its page.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-memtile-dark.svg">
-  <img alt="The decode overlay's main core sends a 3-word request from its stream port to its memory tile's TileControl, which queues the page's BD on MM2S 5; MM2S 5 streams the page from the memory tile's page store, which holds the main and helper cores' pages of BFP16, Q4_K, Q6_K and Q6_KH, into the core's TileControl, which writes the slot, the state words and the wake lock; the host loads the store in the dispatch's prologue when it is stale" src="images/paging-memtile.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/memtile-dark.svg">
+  <img alt="The main core sends a request to its memory tile's TileControl, which queues the page on MM2S 5; MM2S 5 streams it from the page store, which holds the main and helper cores' pages of BFP16, Q4_K, Q6_K and Q6_KH, into the core's TileControl, which writes the slot and wakes the core; the host writes the store in a prologue" src="images/paging/memtile.svg">
 </picture>
 
 Before a tile of a paged format whose page is not in, the core sends three words through its stream port: a control
 packet that writes the page's BD id into the start queue of a memory tile MM2S channel. It then sleeps on its wake
 lock. That channel streams the page, which waits in the memory tile's **page store**, into the core's TileControl. A
-design of up to four paged formats keeps its store in the last 32 KB of each memory tile, on MM2S 5 with BDs 40-47.
-Larger designs size their store by their pages, and some stream them on channel 4, or the main core's pages on one
-channel and the helper's on another.
+design of up to four paged formats, with fewer than 8 token slots and no paged attention cores, keeps its store in the
+last 32 KB of each memory tile, on MM2S 5 with BDs 40-47. Larger designs size their store by their pages, and some
+stream them on channel 4, or the main core's pages on one channel and the helper's on another.
 
 A load costs 86 cycles plus about 0.39 µs per KB of code: about 1.2 µs for a 3 KB format page. An attention core
 loads its two pages in about 1.3 and 4.5 µs per sub-step.
@@ -261,14 +259,15 @@ loads its two pages in about 1.3 and 4.5 µs per sub-step.
 ### When a decode core loads a page
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-loads-dark.svg">
-  <img alt="Schematic: the main and helper cores of a column share six Q4_K tiles, three Q6_K tiles, then the helper runs a phase without tiles from its HCC page while the main core has no tiles, then both share three more Q6_K tiles, for which the helper loads the Q6_K page again, and two BFP16 tiles; each change of format is a page load on both cores" src="images/paging-loads.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/loads-dark.svg">
+  <img alt="The main and helper cores of a column over part of a decode step: both load the Q8_0 page for its tiles; the helper loads the combine page and then Q8_0 again, while the main core waits; both load the Q6_K page when the tiles' format changes" src="images/paging/loads.svg">
 </picture>
 
 A core loads a format's page when a tile of that format follows tiles of another, so the number of loads depends on
 how a model's layers mix their formats. Occamy 1.0, which pages all seven of its formats, loads 282 pages per step,
-0.28 ms of a 44 ms step. A phase that has a separate page costs two loads, its page and then the format's page
-again. Where a decode overlay's code goes follows from these costs (`decode/pages.py`):
+0.28 ms of a 44 ms step on each core. A phase that has a separate page costs two loads, its page and then the format's
+page again: in the figure, the combine of Qwen4's hyper-connections on the helper core. Where a decode overlay's code
+goes follows from these costs (`decode/pages.py`):
 
 - **Resident**: the control code, the per-tile path (the GEMV dispatcher, a tile's command, the slots' epilogues) and
   the kernels that every phase runs. In a page they would cost two loads per phase.
@@ -280,8 +279,8 @@ again. Where a decode overlay's code goes follows from these costs (`decode/page
 ## Keeping the page store: the prologue
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-stale-dark.svg">
-  <img alt="A timeline of dispatches: a prologue before the model's first decode step; a prefill dispatch of another hardware context, then a prologue; an idle gap of a second or more, then a prologue; another process's dispatch, then a prologue. The configuration band stays whole; the page store band is hatched from each event to the next prologue" src="images/paging-stale.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/stale-dark.svg">
+  <img alt="Dispatches in time over the state of the page store: a prologue writes the store before the first decode step, after a prefill, after an idle second and after another process's turn; between each event and the next prologue the store may be gone" src="images/paging/stale.svg">
 </picture>
 
 The page stores and their BDs are not part of the decode design's configuration: the host writes them. The firmware
@@ -303,14 +302,15 @@ Point). The self-DMA overlays need no prologue, since their pages travel with ev
 ## How a page is built
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/paging-link-dark.svg">
-  <img alt="Left: the call graph of a core's kernel object; the control code reaches the main loop, the GEMM, the pager and a helper as ordinary calls, so they are resident; the main loop reaches ext_a and ext_ln only through state words, so ext_a and attn form page a and ext_ln, norm and geglu page ln; attn calls the resident helper. Right: aiecc's link has the resident code and then _main_init; each page's link has the same resident code and its .ptxt section at the slot, _main_init's address" src="images/paging-link.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/paging/link-dark.svg">
+  <img alt="Left: the main loop, the GEMM, the matrix kernel and the pager call each other directly and are resident; the main loop reaches the norm and the attention, and the GEMM the GEGLU and GELU, only through state words, so they are the norm's and the attention's pages; the attention calls the resident matrix kernel. Right: aiecc's link has the resident code, then the startup code; each page's link has the same resident code, then the page at the slot" src="images/paging/link.svg">
 </picture>
 
-Pages come from the same C++ source and object file as the rest of the core's program. Calls through state words leave
-no relocation in the object, so the call graph itself separates the two kinds of code: what the core's control code
-reaches through ordinary calls is resident, and what only a page's entries reach is that page's. A page may call
-resident code (a math helper the GEMM also uses), but never the pager. `paging.link` builds the pages:
+Pages come from the same C++ source and object file as the rest of the core's program. Calls through state words
+(dashed in the figure) leave no relocation in the object, so the call graph itself separates the two kinds of code:
+what the core's control code reaches through ordinary calls is resident, and what only a page's entries reach is that
+page's. A page may call resident code (the attention calls the GEMM's matrix kernel), but never the pager.
+`paging.link` builds the pages:
 
 1. aiecc links the core's ELF as usual. Its code up to the startup function `_main_init`, which runs once and is linked
    last, is the resident code, and the slot starts at `_main_init`.
@@ -374,5 +374,4 @@ overlay's eleven roles, the DiT overlay's command kinds, ten weight formats on S
   a page that grew or an entry that dropped shows up in the ledger's diff.
 - A hang's report (`artlite.coredump`) names the page each core holds and resolves a program counter in the slot to
   the function of that page.
-- `python docs/paging_diagrams.py` draws this page's figures. Their byte counts are copied from
-  `tests.program_memory`'s output.
+- `python docs/paging_diagrams.py` draws this page's figures, with the byte counts of the schedule ledger.

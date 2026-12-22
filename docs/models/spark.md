@@ -4,6 +4,20 @@ XHToken's Spark-X2.6 4B and 1.7B (and Spark-X2.5, the same architecture: GGUF `s
 DSpark drafters. Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the file's
 (temperature 1, top-p 0.95).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/spark-x2.6-4b-dark.svg">
+  <img alt="Spark-X2.6 4B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter" src="../images/charts/spark-x2.6-4b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/spark-x2.6-1.7b-dark.svg">
+  <img alt="Spark-X2.6 1.7B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter" src="../images/charts/spark-x2.6-1.7b.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

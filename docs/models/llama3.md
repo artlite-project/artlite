@@ -4,6 +4,26 @@ Llama-3.2-1B-Instruct, Llama-3.2-3B-Instruct and Llama-3.1-8B-Instruct (the shap
 from the GGUF file's metadata), GGUF files of Q4_K_M / Q4_K_S, Q5_K_M, Q6_K, Q4_0, Q4_1, Q3_K_M / Q3_K_L, Q2_K and
 BF16 weights (BF16 tensors as bfp16 tiles). Running them: [artlite-cli](../cli.md).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/llama-3.2-1b-instruct-dark.svg">
+  <img alt="Llama 3.2 1B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/llama-3.2-1b-instruct.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/llama-3.2-3b-instruct-dark.svg">
+  <img alt="Llama 3.2 3B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/llama-3.2-3b-instruct.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/llama-3.1-8b-instruct-dark.svg">
+  <img alt="Llama 3.1 8B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/llama-3.1-8b-instruct.svg">
+</picture>
+
+FastFlowLM's bar beside Llama 3.1 8B is DeepSeek R1 Distill Llama 8B, a model of the same shapes. How the speeds are
+measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="290" viewBox="0 0 880 290" role="img" aria-labelledby="d">
+<desc id="d">A decode core sends a request to its memory tile's TileControl, which queues the page on MM2S 5; the page streams from the memory tile's page store, which holds the main and helper cores' pages of four formats, into the core's own TileControl, which writes it into the slot and wakes the core. The host writes the store</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="290" fill="#ffffff"/>
+<rect x="0" y="0" width="370" height="224" rx="8" class="tile"/>
+<text x="12" y="20" class="h" xml:space="preserve">Main core</text>
+<rect x="490" y="0" width="390" height="224" rx="8" class="tile"/>
+<text x="502" y="20" class="h" xml:space="preserve">Memory tile</text>
+<rect x="196" y="42" width="110" height="44" rx="6" class="card"/>
+<text x="251" y="60" class="t" text-anchor="middle" xml:space="preserve">core</text>
+<text x="251" y="76" class="s" text-anchor="middle" xml:space="preserve">asleep</text>
+<rect x="14" y="34" width="150" height="176" rx="6" class="card"/>
+<text x="28" y="56" class="t" xml:space="preserve">program memory</text>
+<rect x="28" y="66" width="122" height="52" rx="4" class="res"/>
+<text x="89" y="96" class="v" text-anchor="middle" xml:space="preserve">resident</text>
+<rect x="28" y="125" width="122" height="73" rx="6" class="slot"/>
+<rect x="31.5" y="128.5" width="115" height="56" rx="3" class="solid code"/>
+<text x="89" y="164" class="v on-code" text-anchor="middle" xml:space="preserve">Q6_K</text>
+<rect x="326.397" y="151" width="87.205" height="18" rx="4" class="port code"/>
+<text x="370" y="164" class="m" text-anchor="middle" xml:space="preserve">TileControl</text>
+<rect x="463.035" y="151" width="53.93" height="18" rx="4" class="port code"/>
+<text x="490" y="164" class="m" text-anchor="middle" xml:space="preserve">MM2S 5</text>
+<rect x="446.397" y="55" width="87.205" height="18" rx="4" class="port ctl"/>
+<text x="490" y="68" class="m" text-anchor="middle" xml:space="preserve">TileControl</text>
+<path d="M306,64L444,64" class="a ctl"/>
+<text x="398" y="56" class="s halo on-surface" text-anchor="middle" xml:space="preserve">request</text>
+<path d="M459,160L420,160" class="a code"/>
+<path d="M323,160L152,160" class="a code"/>
+<path d="M251,160L251,88" class="a code"/>
+<text x="259" y="122" class="s halo on-tile" xml:space="preserve">wake lock</text>
+<path d="M490,73L490,149" class="a ctl"/>
+<text x="500" y="116" class="s" xml:space="preserve">queue</text>
+<rect x="566" y="34" width="300" height="176" rx="6" class="card"/>
+<text x="580" y="56" class="t" xml:space="preserve">page store</text>
+<text x="630" y="80" class="s" text-anchor="middle" xml:space="preserve">main</text>
+<rect x="580" y="88" width="100" height="24" rx="4" class="buf code"/>
+<text x="716" y="104" class="v" text-anchor="middle" xml:space="preserve">BFP16</text>
+<rect x="580" y="118" width="100" height="24" rx="4" class="buf code"/>
+<text x="716" y="134" class="v" text-anchor="middle" xml:space="preserve">Q4_K</text>
+<rect x="580" y="148" width="100" height="24" rx="4" class="solid code"/>
+<text x="716" y="164" class="v" text-anchor="middle" xml:space="preserve">Q6_K</text>
+<rect x="580" y="178" width="100" height="24" rx="4" class="buf code"/>
+<text x="716" y="194" class="v" text-anchor="middle" xml:space="preserve">Q6_KH</text>
+<text x="802" y="80" class="s" text-anchor="middle" xml:space="preserve">helper</text>
+<rect x="752" y="88" width="100" height="24" rx="4" class="buf code"/>
+<rect x="752" y="118" width="100" height="24" rx="4" class="buf code"/>
+<rect x="752" y="148" width="100" height="24" rx="4" class="buf code"/>
+<rect x="752" y="178" width="100" height="24" rx="4" class="buf code"/>
+<path d="M580,160L523,160" class="a code"/>
+<rect x="650" y="250" width="132" height="38" rx="6" class="card"/>
+<text x="716" y="273" class="t" text-anchor="middle" xml:space="preserve">host</text>
+<path d="M716,250L716,212" class="a code"/>
+<text x="726" y="241" class="s halo on-surface" xml:space="preserve">prologue</text>
+</svg>

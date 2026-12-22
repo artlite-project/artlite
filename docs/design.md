@@ -8,7 +8,7 @@ Components:
 - **artlite._native** - Python bindings via nanobind (C++ extension)
 - **artlite.operators** - Python AIE runtime compiler (JIT compilation, HIP RTC style)
 - **artlite**'s subsystems - what the models share: tile formats, GEMMs, the decode overlay, the prefill, MoE layers,
-  the vision overlay
+  the vision overlay, the DiT overlay
 - **models** - the models on the NPU ([Models](models/README.md)) and the tools `artlite-cli`, `artlite-server`,
   `artlite-bench`
 
@@ -18,21 +18,13 @@ Building: [Installation](install.md); tests and kernel tools: [Development](deve
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    tools["artlite-cli, artlite-server, artlite-bench<br>(package models: the models)"] --> sub
-    tools --> py
-    sub["artlite's subsystems: tile formats, GEMMs, decode<br>overlay, prefill, MoE, vision overlay"] --> ops
-    ops["artlite.operators: render, compile,<br>cache, dispatch"] --> py
-    ops -.->|build| tc["Peano, aiecc: kernel.cc, design.mlir<br>to main.pdi + insts.bin, or an ELF"]
-    py["artlite: Device, Tensor, Program"] --> nat["artlite._native (nanobind)"]
-    capp["C++ application"] --> cpp
-    nat --> cpp["artlite (C++): Executable, Kernel, Profiler, errors"]
-    cpp --> shim["shim_xdna (C++): device, bo, hw_ctx"]
-    shim -->|"DRM ioctls on /dev/accel/accel0"| drv["amdxdna driver"] --> npu["NPU: AIE2P array"]
-    cpp -.->|"XRT backend"| xshim["shim_xrt (C++): the same over XRT"]
-    xshim -->|"xrt_coreutil"| xrt["XRT: amdxdna (Linux), the MCDM driver (Windows)"] --> npu
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/design/architecture-dark.svg">
+  <img alt="Artlite's layers, top to bottom: the commands; the models; the subsystems they share; the overlay runtime and the operator framework, which builds with Peano and aiecc; the Python API; its C++ extension, beside which a C++ application uses the same C++ library; the library; its shim over the amdxdna driver, or over XRT, which runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU" src="images/design/architecture.svg">
+</picture>
+
+A layer uses the ones under it, not only the next: the models build and dispatch operators themselves too. The dashed
+boxes are not Artlite's: the compilers, an application on the C++ library, XRT and Windows' driver.
 
 **Layer separation:**
 - **artlite namespace**: High-level wrappers for kernel dispatch and executable loading
@@ -108,8 +100,9 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
 - **`device`** - Opens `/dev/accel/accel0`, allocates buffers, creates contexts.
   Auto-detects `n_rows` and `n_cols` from hardware metadata.
 - **`bo` (buffer object)** - DRM buffer object with `map()`, `sync()`, and `get_properties()`.
-  Two allocation modes: `alloc_bo(size, XCL_BO_FLAGS_HOST_ONLY)` (uncached) and
-  `alloc_bo(size, XRT_BO_FLAGS_CACHEABLE)` (cacheable). `alloc_user_bo(size)` (Python
+  Two allocation modes: `alloc_bo(size, XCL_BO_FLAGS_HOST_ONLY)` (a data buffer in host memory) and
+  `alloc_bo(size, XRT_BO_FLAGS_CACHEABLE)` (an instruction or PDI buffer in the driver's device heap); the CPU caches
+  both, so `sync()` them. `alloc_user_bo(size)` (Python
   `Device.alloc_user_buffer`) is a host-only BO in the process's own memory: 2 MB pages faulted in and
   flushed by several threads, then pinned by the driver (a userptr BO); 16 GB in ~0.3 s, where the driver
   allocates a SHMEM BO's pages in one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a
@@ -217,8 +210,9 @@ Q5_K, Q6_K, Q2_K, Q2_0, Q3_K, IQ1_S / IQ1_M, IQ2_XXS / IQ2_XS / IQ2_S, IQ3_XXS, 
 tensors), the GEMMs on the decode tiles (``gemm/``: GemmQ, GemmQd,
 their MAC loop), the decode overlay (``decode/``: GEMV cores, the weight image, the KV record format, the attention
 core of Gemma and Llama, the models' shared host side), the prefill's chunk programs, GEMM planner, norms and
-attention (``prefill/``), MoE layers (``moe/``), the vision overlay (``vision/``: an image network per dispatch); then
-each model's own (``models/llama/``: weight image, decode design, prefill; ``models/qwen35/``; ``models/gemma4/``;
+attention (``prefill/``), MoE layers (``moe/``), the vision overlay (``vision/``: an image network per dispatch), the DiT
+overlay (``dit/``: a diffusion transformer and its VAE decoder); then each model's own (``models/llama/``: weight image,
+decode design, prefill; ``models/qwen35/``; ``models/gemma4/``;
 ``models/minicpmv/``; ``models/sd15/``).
 
 Build-time checks (``operators/checks.py``, every compile): kernel stack depth vs
@@ -235,26 +229,26 @@ C++ specialized for its shapes, data formats and place on the array, plus an IRO
 oneDNN generates such kernels (brgemm, fused graph partitions) as machine code with xbyak; Artlite generates C++ and
 lets Peano optimize it, steered by hints chosen per loop.
 
-`ArtcOperator.compile()` (`src/artlite/operators/build.py`) builds two
+`ArtcOperator.compile()` (`src/artlite/operators/base.py`) builds two
 artifacts that Artlite loads directly, cached per content hash in
 `~/.cache/artlite/tc-<toolchain>/rtc_<hash>/` (`artlite-cache path` prints the directory):
 
 - **PDI binary** (`main.pdi`) - the device image (CDOs wrapped by bootgen)
 - **NPU instructions** (`insts.bin`) - shim DMA programming (uint32 arrays)
 
-```
-get_kernel_src()  ->  kernel.cc   (Jinja2-rendered C++, each name resolved to
-    |                             <stem>_<name>_<hash of its code>; "operators.h"
-    |                             as a precompiled header)
-    |  Peano clang++ -O2 -std=c++20 --target=aie2p-none-unknown-elf
-    v
-kernel.o
-get_mlir_artifact()  ->  design.mlir   (aie.iron design linking kernel.o)
-    |  aiecc --get-pdi --get-npu-insts --peano=<llvm-aie> \
-    |        --pdi-name=main.pdi --npu-insts-name=insts.bin
-    v
-main.pdi + insts.bin  (loaded by artlite.Program)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/design/compilation-dark.svg">
+  <img alt="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.mlir; aiecc lowers the design and links the kernel into main.pdi and insts.bin, or a fused program's designs into one ELF" src="images/design/compilation.svg">
+</picture>
+
+1. `get_kernel_src()` renders `kernel.cc`: C++ from the Jinja2 templates, each name resolved to
+   `<stem>_<name>_<hash of its code>`, `operators.h` as a precompiled header. Peano compiles it to `kernel.o`:
+   `clang++ -O2 -std=c++20 --target=aie2p-none-unknown-elf`.
+2. `get_mlir_artifact()` renders `design.mlir`, the IRON design (`aie.iron`) that links `kernel.o`. aiecc lowers it while
+   the kernel compiles, then links the cores and writes both artifacts:
+   `aiecc --get-pdi --get-npu-insts --peano=<llvm-aie> --pdi-name=main.pdi --npu-insts-name=insts.bin`.
+
+`artlite.Program` loads them.
 
 A fused program (`FusedOperator`, `Library`) builds its designs into one ELF the same way, its operators' kernels as
 one `kernel.cc`: a section per operator, each definition once (a name is a hash of its code, so the same helper of two

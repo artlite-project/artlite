@@ -6,6 +6,15 @@ one KV head, 12B, 26B-A4B and 31B more heads and no per-layer inputs). The archi
 template from the file itself. Running it: [artlite-cli](../cli.md);
 default sampling: the model's (temperature 1.0, top-k 64, top-p 0.95).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/gemma-4-e4b-it-dark.svg">
+  <img alt="Gemma 4 E4B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter, FastFlowLM's under the comparable file" src="../images/charts/gemma-4-e4b-it.svg">
+</picture>
+
+PARO: z-lab's [ParoQuant checkpoint](README.md). How the speeds are measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

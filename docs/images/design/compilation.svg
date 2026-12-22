@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="182" viewBox="0 0 880 182" role="img" aria-labelledby="d">
+<desc id="d">An operator renders kernel.cc, which Peano compiles to kernel.o, and design.mlir, which aiecc lowers meanwhile; aiecc links both into main.pdi and insts.bin, or a fused program's designs into one ELF</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
+<rect width="880" height="182" fill="#ffffff"/>
+<rect x="1" y="67" width="118" height="40" rx="6" class="card"/>
+<text x="60" y="91" class="t" text-anchor="middle" xml:space="preserve">operator</text>
+<rect x="178" y="16" width="118" height="40" rx="6" class="card"/>
+<text x="237" y="40" class="m" text-anchor="middle" xml:space="preserve">kernel.cc</text>
+<rect x="178" y="118" width="118" height="40" rx="6" class="card"/>
+<text x="237" y="142" class="m" text-anchor="middle" xml:space="preserve">design.mlir</text>
+<rect x="380" y="16" width="118" height="40" rx="6" class="card code"/>
+<text x="439" y="40" class="m" text-anchor="middle" xml:space="preserve">kernel.o</text>
+<rect x="566" y="67" width="118" height="40" rx="6" class="card"/>
+<text x="625" y="91" class="t" text-anchor="middle" xml:space="preserve">aiecc</text>
+<rect x="761" y="11" width="118" height="50" rx="6" class="card code"/>
+<text x="820" y="32" class="m" text-anchor="middle" xml:space="preserve">main.pdi</text>
+<text x="820" y="48" class="m" text-anchor="middle" xml:space="preserve">insts.bin</text>
+<rect x="761" y="118" width="118" height="40" rx="6" class="card code"/>
+<text x="820" y="142" class="t" text-anchor="middle" xml:space="preserve">ELF</text>
+<path d="M119,87L141,87Q148,87 148,80L148,43Q148,36 155,36L178,36" class="a ctl"/>
+<path d="M684,87L715,87Q722,87 722,80L722,43Q722,36 729,36L761,36" class="a code"/>
+<path d="M119,87L141,87Q148,87 148,94L148,131Q148,138 155,138L178,138" class="a ctl"/>
+<path d="M684,87L715,87Q722,87 722,94L722,131Q722,138 729,138L761,138" class="a code"/>
+<path d="M296,36L380,36" class="a ctl"/>
+<text x="338" y="28" class="s halo on-surface" text-anchor="middle" xml:space="preserve">Peano</text>
+<path d="M498,36L618,36Q625,36 625,43L625,65" class="a ctl"/>
+<path d="M296,138L618,138Q625,138 625,131L625,109" class="a ctl"/>
+<text x="820" y="76" class="s" text-anchor="middle" xml:space="preserve">one design</text>
+<text x="820" y="173" class="s" text-anchor="middle" xml:space="preserve">a fused program</text>
+</svg>

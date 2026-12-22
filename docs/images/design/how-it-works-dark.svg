@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="400" viewBox="0 0 880 400" role="img" aria-labelledby="d">
+<desc id="d">The host compiles each operator's design once and caches it, packs the model's weights into DRAM at every load, and patches a transaction for every step; the driver configures the array and runs the transactions; the NPU's eight columns stream the weights and the KV cache through one port to DRAM</desc>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#9198a1;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#f0f6fc}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#f0f6fc}.v{fill:#f0f6fc}.vb{font-weight:700;fill:#f0f6fc}.s,.b{font-weight:400}.b,.s{fill:#9198a1}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#f0f6fc}.m2{fill:#9198a1}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#0d1117}.on-tile{stroke:#242b35}.axis{stroke:#525a64;fill:none}.guide{stroke:#525a64;stroke-dasharray:3 3;fill:none}.panel{fill:#151b23}.tile{fill:#242b35}.card{fill:#0d1117;stroke:#3d444d}.still{fill:#22272d}.strong{fill:#565b63}.core{fill:#444a51}.mem{fill:#2d3138}.free{fill:none;stroke:#3d444d;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#7c3e26}.respanel{fill:#231a1a}.limit{stroke:#f0f6fc;stroke-width:1.5;fill:none}.zoom{fill:#242b35}.idle{fill:url(#hatch)}.slot{fill:#0d1117;stroke:#ea6a35;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#1f5295}.t1{fill:#7d3a1e}.gap{stroke:#0d1117;stroke-width:1.5}.outline{fill:#1f262e;stroke:#9198a1}.cut{fill:none;stroke:#9198a1;stroke-width:.75}.f0{fill:#3987e5}.f1{fill:#d95926}.f2{fill:#199e70}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#4a94ec}.a.data{marker-end:url(#data)}.card.data{fill:#131e2c;stroke:#2c5282}.port.data{fill:#18293d;stroke:#4a94ec}.buf.data{fill:#213b5b}.solid.data{fill:#4a94ec}.on-data{fill:#0d1117}.a.wts,.w.wts,.stream.wts{stroke:#22b07e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#0f2121;stroke:#18604a}.port.wts{fill:#112e2a;stroke:#22b07e}.buf.wts{fill:#144438}.solid.wts{fill:#22b07e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#ea6a35}.a.code{marker-end:url(#code)}.card.code{fill:#231a1a;stroke:#7c3e26}.port.code{fill:#35211c;stroke:#ea6a35}.buf.code{fill:#542d21}.solid.code{fill:#ea6a35}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#9198a1}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#1a1e25;stroke:#4f545c}.port.ctl{fill:#252930;stroke:#9198a1}.buf.ctl{fill:#373c43}.solid.ctl{fill:#9198a1}.on-ctl{fill:#0d1117}</style>
+<defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#4a94ec"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#22b07e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#ea6a35"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#9198a1"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#151b23"/><path d="M0,0V6" stroke="#3d444d" stroke-width="2"/></pattern></defs>
+<rect width="880" height="400" fill="#0d1117"/>
+<rect x="0" y="0" width="520" height="290" rx="10" class="panel"/>
+<text x="14" y="22" class="h" xml:space="preserve">Host</text>
+<rect x="590" y="0" width="290" height="290" rx="10" class="panel"/>
+<text x="604" y="22" class="h" xml:space="preserve">NPU</text>
+<rect x="0" y="328" width="880" height="72" rx="10" class="panel"/>
+<text x="14" y="368" class="h" xml:space="preserve">DRAM</text>
+<text x="14" y="54" class="t" xml:space="preserve"><tspan class="t">Build</tspan><tspan class="s">  once</tspan></text>
+<text x="14" y="140" class="t" xml:space="preserve"><tspan class="t">Run</tspan><tspan class="s">  every step</tspan></text>
+<text x="14" y="226" class="t" xml:space="preserve"><tspan class="t">Load</tspan><tspan class="s">  at start</tspan></text>
+<rect x="14" y="64" width="83" height="40" rx="6" class="card"/>
+<text x="55.5" y="88" class="t" text-anchor="middle" xml:space="preserve">operator</text>
+<path d="M97,84L115,84" class="a ctl"/>
+<rect x="115" y="64" width="83" height="40" rx="6" class="card"/>
+<text x="156.5" y="80" class="v" text-anchor="middle" xml:space="preserve">C++ kernel</text>
+<text x="156.5" y="96" class="v" text-anchor="middle" xml:space="preserve">IRON design</text>
+<path d="M198,84L216,84" class="a ctl"/>
+<rect x="216" y="64" width="83" height="40" rx="6" class="card"/>
+<text x="257.5" y="80" class="v" text-anchor="middle" xml:space="preserve">Peano</text>
+<text x="257.5" y="96" class="v" text-anchor="middle" xml:space="preserve">aiecc</text>
+<path d="M299,84L317,84" class="a ctl"/>
+<rect x="317" y="64" width="83" height="40" rx="6" class="card code"/>
+<text x="358.5" y="80" class="t" text-anchor="middle" xml:space="preserve">design</text>
+<text x="358.5" y="96" class="s" text-anchor="middle" xml:space="preserve">cached</text>
+<path d="M400,84L418,84" class="a code"/>
+<rect x="14" y="150" width="184" height="40" rx="6" class="card"/>
+<text x="106" y="174" class="t" text-anchor="middle" xml:space="preserve">artlite-cli, artlite-server</text>
+<path d="M198,170L216,170" class="a ctl"/>
+<rect x="216" y="150" width="184" height="40" rx="6" class="card"/>
+<text x="308" y="174" class="t" text-anchor="middle" xml:space="preserve">transaction</text>
+<path d="M400,170L418,170" class="a ctl"/>
+<rect x="418" y="64" width="88" height="126" rx="6" class="card"/>
+<text x="462" y="131" class="t" text-anchor="middle" xml:space="preserve">driver</text>
+<rect x="14" y="236" width="184" height="40" rx="6" class="card"/>
+<text x="106" y="260" class="t" text-anchor="middle" xml:space="preserve">GGUF file</text>
+<path d="M616,180L616,50" class="w wts"/>
+<path d="M641,180L641,50" class="w wts"/>
+<path d="M666,180L666,50" class="w wts"/>
+<path d="M691,180L691,50" class="w wts"/>
+<path d="M716,180L716,50" class="w wts"/>
+<path d="M741,180L741,50" class="w wts"/>
+<path d="M766,180L766,50" class="w wts"/>
+<path d="M791,180L791,50" class="w wts"/>
+<rect x="606" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="631" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="656" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="681" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="706" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="731" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="756" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="781" y="38" width="20" height="20" rx="4" class="core"/>
+<rect x="606" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="631" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="656" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="681" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="706" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="731" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="756" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="781" y="62" width="20" height="20" rx="4" class="core"/>
+<rect x="606" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="631" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="656" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="681" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="706" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="731" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="756" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="781" y="86" width="20" height="20" rx="4" class="core"/>
+<rect x="606" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="631" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="656" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="681" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="706" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="731" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="756" y="110" width="20" height="20" rx="4" class="core"/>
+<rect x="781" y="110" width="20" height="20" rx="4" class="core"/>
+<text x="812" y="88" class="s" xml:space="preserve">cores</text>
+<rect x="606" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="631" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="656" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="681" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="706" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="731" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="756" y="135" width="20" height="20" rx="4" class="mem"/>
+<rect x="781" y="135" width="20" height="20" rx="4" class="mem"/>
+<text x="812" y="149" class="s" xml:space="preserve">memory</text>
+<rect x="606" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="631" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="656" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="681" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="706" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="731" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="756" y="160" width="20" height="20" rx="4" class="mem"/>
+<rect x="781" y="160" width="20" height="20" rx="4" class="mem"/>
+<text x="812" y="174" class="s" xml:space="preserve">DMA</text>
+<path d="M703.5,246L703.5,219Q703.5,212 696.5,212L623,212Q616,212 616,205L616,182" class="a wts"/>
+<path d="M703.5,246L703.5,219Q703.5,212 696.5,212L648,212Q641,212 641,205L641,182" class="a wts"/>
+<path d="M703.5,246L703.5,219Q703.5,212 696.5,212L673,212Q666,212 666,205L666,182" class="a wts"/>
+<path d="M703.5,246L703.5,218.25Q703.5,212 697.25,212L697.25,212Q691,212 691,205.75L691,182" class="a wts"/>
+<path d="M703.5,246L703.5,218.25Q703.5,212 709.75,212L709.75,212Q716,212 716,205.75L716,182" class="a wts"/>
+<path d="M703.5,246L703.5,219Q703.5,212 710.5,212L734,212Q741,212 741,205L741,182" class="a wts"/>
+<path d="M703.5,246L703.5,219Q703.5,212 710.5,212L759,212Q766,212 766,205L766,182" class="a wts"/>
+<path d="M703.5,246L703.5,219Q703.5,212 710.5,212L784,212Q791,212 791,205L791,182" class="a wts"/>
+<rect x="653.5" y="244" width="100" height="26" rx="5" class="port wts"/>
+<text x="703.5" y="261" class="vb" text-anchor="middle" xml:space="preserve">57 GB/s</text>
+<path d="M506,84L602,84" class="a code"/>
+<text x="555" y="76" class="s halo on-surface" text-anchor="middle" xml:space="preserve">configures</text>
+<path d="M506,170L602,170" class="a ctl"/>
+<text x="555" y="162" class="s halo on-surface" text-anchor="middle" xml:space="preserve">runs</text>
+<rect x="66" y="340" width="633.5" height="48" rx="6" class="card wts"/>
+<text x="382.75" y="368" class="t" text-anchor="middle" xml:space="preserve">weights</text>
+<rect x="707.5" y="340" width="158.5" height="48" rx="6" class="card data"/>
+<text x="786.75" y="368" class="t" text-anchor="middle" xml:space="preserve">KV cache</text>
+<path d="M106,276L106,338" class="a wts"/>
+<text x="116" y="313" class="s halo on-surface" xml:space="preserve">packs</text>
+<path d="M678.5,340V270" class="stream wts"/>
+<path d="M721.5,340L721.5,272" class="a data"/>
+<path d="M737.5,270L737.5,338" class="a data"/>
+</svg>

@@ -7,6 +7,15 @@ controllers. Attention: 40 of the 48 visits a sliding window of 1024 keys, the o
 convolutions, a relative-position bias, learned sinks. Running it: [artlite-cli](../cli.md),
 [artlite-server](../server.md); default sampling: the file's (temperature 1, all tokens).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/inkling-2-mini-dark.svg">
+  <img alt="Inkling 2 Mini: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file" src="../images/charts/inkling-2-mini.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

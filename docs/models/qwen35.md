@@ -13,6 +13,41 @@ Running them: [artlite-cli](../cli.md); `--think` lets the model think (default:
 the file's (`general.sampling.*`), else the model card's (MiniCPM-V's: temperature 0.7, top-p 0.95, top-k 100,
 repetition penalty 1.03).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen3.5-9b-dark.svg">
+  <img alt="Qwen3.5 9B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter, OpenFlowLM's under the comparable file" src="../images/charts/qwen3.5-9b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen3.6-27b-dark.svg">
+  <img alt="Qwen3.6 27B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter" src="../images/charts/qwen3.6-27b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen3.8-27b-dark.svg">
+  <img alt="Qwen3.8 27B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/qwen3.8-27b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen3.6-35b-a3b-dark.svg">
+  <img alt="Qwen3.6 35B-A3B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/qwen3.6-35b-a3b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/occamy-1.0-35b-a3b-dark.svg">
+  <img alt="Occamy 1.0: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter" src="../images/charts/occamy-1.0-35b-a3b.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/minicpm-v-4.7-1b-dark.svg">
+  <img alt="MiniCPM-V 4.7 1B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's under the comparable file" src="../images/charts/minicpm-v-4.7-1b.svg">
+</picture>
+
+PARO: z-lab's and Launch80's [ParoQuant checkpoints](README.md). How the speeds are measured:
+[Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```
@@ -331,6 +366,11 @@ half switches on a huge activation, and the language model hardly notices: its a
 artlite-cli -m openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf \
     --mmproj openbmb/MiniCPM-V-4.7-1B-gguf/mmproj-model-f16.gguf --image photo.jpg -p "Describe the image."
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/minicpm-v-image-dark.svg">
+  <img alt="Seconds from an image question to the first token on MiniCPM-V 4.7 1B, for four image sizes with the 16x and the 4x encoder: Artlite, FastFlowLM and llama.cpp on the iGPU" src="../images/charts/minicpm-v-image.svg">
+</picture>
 
 `--mmproj` (artlite-cli and [artlite-server](../server.md), whose chat messages then take `image_url` parts) loads the
 vision encoder. An image is cut as the official processor cuts it (transformers' `MiniCPMV4_6ImageProcessor`): an

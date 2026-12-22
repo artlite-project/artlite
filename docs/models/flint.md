@@ -5,6 +5,15 @@ active) beside a shared expert, sliding-window attention layers of 513 keys and 
 learned attention sinks. Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the
 file's (temperature 1, top-p 0.95, top-k 20).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/flint-dark.svg">
+  <img alt="Flint: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file and drafter" src="../images/charts/flint.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```

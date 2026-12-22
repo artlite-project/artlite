@@ -5,6 +5,11 @@ run on the NPU rather than the iGPU is what this page measures.
 The measurements are on a Ryzen AI Max+ 395 (Strix Halo: 256-bit LPDDR5X-8000, 256 GB/s; Radeon 8060S iGPU), NPU
 power mode `default`.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/charts/npu-vs-igpu-dark.svg">
+  <img alt="For twelve workloads how many times faster the NPU or the iGPU is, and how many times less energy the NPU takes: the iGPU leads on text generation, speech to text and the shortest decision, the NPU on prompts, batches, embeddings, reranking and pictures, with 1.4 to 13 times less energy on all of them" src="images/charts/npu-vs-igpu.svg">
+</picture>
+
 ## Memory bandwidth
 
 On Strix Halo all of the NPU's DRAM traffic goes through one 32-byte-per-cycle port to the SoC's Infinity Fabric,
@@ -18,14 +23,15 @@ the same 1.81 GHz, with the same rates per DMA channel and per shim. Its decode 
 column streams its weights through one of its shim's two channels, and for K-quant weights the cores' work per tile
 comes next. `artlite-probe` measures a machine's clock and rates ([both machines' numbers](probe.md)).
 
-| DRAM reads, GB/s | alone | NPU + iGPU together |
-|---|---|---|
-| NPU (all 16 shim channels) | 56.5 | 40.9 |
-| iGPU (Vulkan compute) | 243.6 | 198.4 |
-| CPU (16 cores; each CCD's link: 64 GB/s) | 120.1 | |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/charts/bandwidth-dark.svg">
+  <img alt="DRAM read rates in GB/s against the bus's peak. Strix Halo, 256: NPU 56.5, CPU 120.1, iGPU 243.6, NPU and iGPU together 40.9 + 198.4. Krackan Point, 120: NPU 97.8. Strix Point, 90: NPU 53.2" src="images/charts/bandwidth.svg">
+</picture>
 
-Any mix with the iGPU stops at 236-240 GB/s, the bus's practical ceiling, and the iGPU wins the arbitration (the CPU
-keeps a quarter of its solo rate beside it).
+The NPU reads on all 16 shim channels, the iGPU in a Vulkan compute shader, the CPU on its 16 cores (each CCD's link
+carries 64 GB/s). A Strix Point laptop's NPU (Ryzen AI 9 HX PRO 370, two DDR5-5600 SO-DIMMs, Windows 11) reads 59% of
+its bus. Any mix of the NPU with the iGPU stops at 236-240 GB/s, about what the iGPU reads alone, and the iGPU wins
+the arbitration (the CPU keeps a quarter of its solo rate beside it).
 
 ## Decode and prefill
 
@@ -46,7 +52,7 @@ Qwen3.5 9B and Qwen3.6 27B Q4_K_M; Artlite's decode at one token per step, again
   NPU's limit already: what remains is more tokens
   per weight pass (a step of 4 tokens costs ~3-8% more than a step of one, Qwen3.8 27B's step of 8 tokens 4-7%: the draft
   tokens Artlite's generation takes from a drafter or from the context; Qwen3.8 27B with its DFlash2 drafter: 8.6 tokens/s
-  after a 1K-token essay prompt and 23.5 on code instead of 3.3) and fewer bytes per token (MoE, lower-bit weights).
+  after a 1K-token essay prompt and 23.5 on code instead of 3.5) and fewer bytes per token (MoE, lower-bit weights).
 - **Prefill** is compute-bound and on par with llama.cpp, at a fraction of the iGPU's power. Engines tuned for this
   iGPU go further: [a gufo fork](https://github.com/mikealanni/gufo) publishes GPU-only rates at 8192-token prompts of
   1.4x Artlite's on Qwen3.8 27B (629 vs 436 tokens/s) and 1.5x on Qwen3.6 35B-A3B (2862 vs 1888; UD-Q4_K_XL files).

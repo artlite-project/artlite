@@ -5,6 +5,15 @@ decision model Decision-2.0-Kai-0.6B (GGUF architectures `qwen3` and `vllm-decis
 layers, with q and k RMS-normed per head (a weight per dim) before RoPE. Running them: [artlite-cli](../cli.md),
 [artlite-server](../server.md) (embeddings, rerank, `/classify`, `/v1/systemone`).
 
+## Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/charts/qwen3-0.6b-dark.svg">
+  <img alt="Qwen3 0.6B: decode and prefill speed in tokens/s after a 1k- and a 32k-token prompt, a bar per file, FastFlowLM's and OpenFlowLM's under the comparable file" src="../images/charts/qwen3-0.6b.svg">
+</picture>
+
+How it is measured: [Benchmark methodology](../methodology.md).
+
 ## Model files
 
 ```
