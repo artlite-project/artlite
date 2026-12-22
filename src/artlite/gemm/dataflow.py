@@ -7,6 +7,8 @@ B (weights): shim -> memtile objects of ``b_obj`` words (one super-block slice o
 column's cores (``b_parts`` = 2: the memtile object in two segments, each written with ``b_wdims``, segment h read with
 ``b_rdims`` to the cores of half h). A: shim -> memtile objects of ``a_obj`` (bfp16 panels: the row's strip if ``a_res``,
 sent ``a_repeat`` times, else K chunks; written with ``a_wdims`` in MAC pop order) -> L1 objects of ``a_l1`` (one k-tile).
+A resident strip is a ring of ``a_pieces`` pieces (``l1_layout.ring_pools``): the next token chunk's comes in behind the
+last pass over this one's.
 C: each core's objects of ``c_l1`` joined in the memtile, sent to the shim with ``c_dims``. Sizes in elements of the
 FIFO object types: weights i32 words, A and C bf16 units.
 
@@ -46,6 +48,7 @@ class Dataflow:
     a_l1: int
     a_wdims: TensorAccessPattern | None
     a_repeat: int
+    a_pieces: int
     c_l1: int
     c_dims: TensorAccessPattern | None
     b_repeat: int  # (``w_res``: the pass's weight object sent once per token chunk)
@@ -102,7 +105,7 @@ class Dataflow:
             rdims = [(4, 128), (geo.tq, 512), (2, 64), (64, 1)]
         # A strip of a core row: resident in the memtile and resent per pass when it fits next to the
         # column's B and C FIFOs, else refetched per pass in K chunks. One pass per token chunk: K chunks (two deep,
-        # the next chunk's fetch overlaps this one's MACs; a resident strip, one deep, waits for their end)
+        # the next chunk's fetch overlaps this one's MACs; a resident strip's, one deep, its last pass: ``a_pieces``)
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
         # (``w_res``: the memtile object holds the pass's slices, one deep, each read as a slice object is)
         n_obj = geo.pass_fill_words // 2 // obj_w if geo.w_res else 1
@@ -140,6 +143,8 @@ class Dataflow:
             a_res=a_res, a_obj=a_obj, a_l1=m * 36, a_wdims=stream_walk(a_obj, a_wdims),
             # (``dual``: a pass pair takes the strip once, a part its half)
             a_repeat=geo.passes * geo.G // (2 if geo.dual else 1) if a_res and geo.passes * geo.G > 1 else 1,
+            # (whole k-tiles; ``a_split``'s strips come in one after another, not piece by piece)
+            a_pieces=next(n for n in (4, 2, 1) if ak // KT % n == 0) if a_res and not geo.a_split else 1,
             c_l1=c_l1,
             # the join of the 4 cores' 8x8 sub-blocks is un-panelized to row-major on the way to the shim
             # (packed C objects: row-major already, the columns past n_out dropped: a partial read of each

@@ -13,7 +13,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ..operators.design import COLS
-from ..operators.l1_layout import pin_l1_buffers
+from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from .dataflow import Dataflow
 
 
@@ -85,7 +85,10 @@ def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows:
     c_conses = [c_l3[c].cons(tile=Tile(c, 0)) for c in range(COLS)]
     sequence = op._sequence(a_prods, b_prods, c_conses, rows)
     rt = Runtime(sequence, [A_ty, W_ty, C_ty, [a_prods, b_prods, c_conses]])
-    return Program(NPU2(), rt, workers=workers).resolve_program()
+    module = Program(NPU2(), rt, workers=workers).resolve_program()
+    if op.flow.a_pieces > 1:
+        ring_pools(module, {f.name for f in a_l3}, op.flow.a_pieces)
+    return module
 
 
 def pin(module: Module, layout: dict[str, Any], roles: dict[str, str],
