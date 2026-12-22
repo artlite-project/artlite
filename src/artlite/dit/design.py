@@ -57,11 +57,12 @@ L_SEND, L_DONE, L_WAKE = 8, 9, 10  # (core locks of the pages: ``paging``)
 L1 = {"stack": 0, "o0": STACK, "rec": STACK + OCH, "ext": 0x4000 - C_HALF - 64, "c": 0x4000 - C_HALF,
       "o1": 0x4000 + C_HALF, "ws": 0x4000 + C_HALF + OCH, "r2": 0x8000, "r3": 0xC000}
 AB = {"a0": 0x8000, "b1": 0x8000 + A_OBJ, "a1": 0xC000, "b0": 0xC000 + A_OBJ}
-# attention (``core``'s K_ATTN): a pass's scratch in its junk A object (a pair's fp32 S [key panel 8][row block 2][64],
-# its P panels [key panel 8][row block 2], l fp32 [row block 6][64]); Q's pairs ATT_QP bytes apart
+# the VAE's attention (``core``'s K_VATT): a pass's scratch in its junk A object (a pair's fp32 S [key panel 8]
+# [row block 2][64], its P panels [key panel 8][row block 2], l fp32 [row block 2][64]); both attentions' Q: pairs ATT_QP
+# bytes apart
 ATT = {"s": 0, "p": 4096, "l": 4096 + 16 * 72}
 ATT_QP = 32 * 72
-assert ATT["l"] + 6 * 64 * 4 <= A_OBJ and 3 * ATT_QP == A_OBJ and all(v % 64 == 0 for v in ATT.values())
+assert ATT["l"] + 2 * 64 * 4 <= A_OBJ and 3 * ATT_QP == A_OBJ and all(v % 64 == 0 for v in ATT.values())
 assert L1["rec"] + REC <= L1["ext"] and L1["ws"] + WS <= 0x8000 and AB["b1"] + Q <= 0xC000 and AB["b0"] + Q <= 0x10000
 assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 
@@ -113,7 +114,7 @@ class DitDesign(ArrayDesign):
     GATE_WORDS, GATE_BD = 1, GATE_LAND
     PROBE_A = True
     L1_BUFS = (("ab", 0x8000, L1["r2"]), ("o0", OCH, L1["o0"]), ("o1", OCH, L1["o1"]), ("c", C_BYTES, L1["c"]),
-               ("ws", WS, L1["ws"]), ("rec", REC, L1["rec"]), ("ext", 16, L1["ext"]))
+               ("ws", WS, L1["ws"]), ("rec", REC, L1["rec"]), ("ext", 4 * (core.EXT_COL + 1), L1["ext"]))
 
     def core_dma(self, c: int, r: int, t: Tile, bufs: dict[str, Buffer], a: Flow, b: Flow, o: Flow) -> TileDma:
         ab = bufs["ab"]

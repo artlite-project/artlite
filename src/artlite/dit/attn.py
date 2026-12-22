@@ -16,7 +16,7 @@ rows 0 / 2 receive the head's key blocks on their B streams (64 keys: four bands
 block's 8 d-bands of 8 key panels), each core reads the other operand in its vertical neighbour's slot (``core``: rows 0
 and 1, rows 2 and 3 pair up). The passes run head-minor: pass p of head h is execution p H + h. Per execution the
 column's memtile receives the 12 bands of Q (a segment of ``SEG`` bytes, two in turn: the A strip's FULL / FREE locks
-and the gate, ``seq``), sends core row r its 3 bands and a junk object (the core's scratch for the pass), and the cores'
+and the gate, ``seq``), sends core row r its 3 bands twice (a copy for each of the core's A slots), and the cores'
 outputs (3 chunks each, a band of O's panels) drain to DDR through the rings, a round (a chunk of every row) at a time.
 
 The VAE decoder's attention (``VAttn``, ``core``'s K_VATT): one head of ``VD`` = 384 channels over the h x w tokens of
@@ -128,7 +128,7 @@ class Attn:
         for c in range(COLS):
             for r in range(ROWS):
                 s.core(c, r, a=2 * E, b=1 + E * self.nkb, o=QB * E)
-        # (the memtile: per execution a fill of the segment (index mod 2), each row's Q from it and a junk object; in
+        # (the memtile: per execution a fill of the segment (index mod 2), each row's Q from it twice; in
         # runs of at most 256, each starting at the segment the last one left: ``seq.DitSeq.mem``)
         runs = [(e0, min(256, E - e0)) for e0 in range(0, E, 256)]
         seg = {"addr": 0, "nwords": SEG // 4, "iteration": (SEG // 4, 2)}
@@ -140,9 +140,9 @@ class Attn:
         for c in range(COLS):
             for _, n in runs:
                 for r in range(ROWS):
-                    qb = {"addr": r * D.A_OBJ, "nwords": D.A_OBJ // 4, "iteration": (SEG // 4, 2),
-                          "acquire": (D.L_FULL + r, 1), "release": (D.L_FREE + r, 1)}
-                    s.mem(c, 1, r, Task([qb, {"addr": 0, "nwords": D.A_OBJ // 4}], repeat=n))
+                    qb = {"addr": r * D.A_OBJ, "nwords": D.A_OBJ // 4, "iteration": (SEG // 4, 2)}
+                    s.mem(c, 1, r, Task([qb | {"acquire": (D.L_FULL + r, 1)}, qb | {"release": (D.L_FREE + r, 1)}],
+                                        repeat=n))
             for r in range(ROWS):
                 s.receive(c, r, QB * E)
             s.drain(c, QB * E)

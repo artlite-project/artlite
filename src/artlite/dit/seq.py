@@ -115,7 +115,7 @@ class DitSeq:
         self.t = txn.Txn()
         for col in range(COLS):  # (each core's column, for its phase: ``core``)
             for row in range(ROWS):
-                self.t.write32(txn.tile_address(col, row + 2, D.L1["ws"] + 4 * K.WS_COL), col)
+                self.t.write32(txn.tile_address(col, row + 2, D.L1["ext"] + 4 * K.EXT_COL), col)
         self._q: dict[tuple, _Queue] = collections.defaultdict(_Queue)  # (row 0 / 1, col, dir, ch) -> its pushes
         self._mem_held: list[list[list[int] | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]
         self._mem_user: list[list[tuple | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]  # (queue key, push)

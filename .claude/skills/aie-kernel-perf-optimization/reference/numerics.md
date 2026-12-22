@@ -89,7 +89,11 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   only on the fractional part, fixing it requires a range split anyway. When softmax only needs an unscaled `P`,
   combining two offset chords (`km.exp2(bias=0, prec="chord2")`: `vexp2(x) + vexp2(x + 1/2) / sqrt 2` — two `vexp2`
   calls, an add, and two products) cancels the chord error to within 1.2% of `2.068 * 2^x` for `|x| <= 2` (minimax
-  weights over `|x| <= 2` gave higher error on SD's UNet).
+  weights over `|x| <= 2` gave higher error on SD's UNet). One chord is enough where every row has a reference of its
+  own that is an integer: its error (0 .. 6.1%, periodic in the argument) then has each row's own phase, and the
+  division by the row's sum removes its mean. On MOSS-Image's DiT the velocities stay nearly as close to the official
+  ones as with two chords (512², guided: 7.98% against 7.74%) at 15% fewer cycles per block of keys
+  (`dit/core.cc.jinja`).
 - The gather: lane `k` of an instruction reads table `ab` (`k % 4 < 2`) or `cd`, with odd lanes 32 bytes further;
   offset bits `5:4` select the entry in a 64-byte group and bits `3:0` are ignored. Each table is therefore stored in
   4 copies: groups of 4 entries duplicated in `ab` and `cd`, placed in two 16 KB regions (`bank-conflicts.md`). Each

@@ -138,6 +138,11 @@ Tools:
 - **Move a stream to the other load port when accumulator loads fill one**: the fp32-C MAC's 16 C loads can only use
   slot A; with A's pops on slot A too it is bound at 34 there, with both panel streams on slot B
   (`BInR<aie_dm_resource::b>`) the ports carry 16 and 36 and the loop schedules 1-8 cycles shorter (SD 1.5's UNet -7%).
+- **Two cores reading one block** (a neighbour's slot read directly: the DiT attention's partners) stall each other
+  when they read it in the same cycles: its region serves one access a cycle. Keep them apart by the hand-over: the
+  owner releases the block after its own first pass over it, and starts the next block only after the reader has given
+  the previous one back, which bounds the lag on both sides (`dit/core.cc.jinja`, `_block`; giving it back later let
+  the lag drift until both read together: 154 -> 363 stall cycles a block of 2500).
 - **When the streams outnumber the regions** (double-buffered A and D, a C tile, DMA writes of the next objects), list
   per window which buffers the core streams (a hard constraint: never two in one region) and which ones the DMA writes
   (a soft constraint: keep them out of the streamed regions), then pick the fitting assignment with the fewest soft

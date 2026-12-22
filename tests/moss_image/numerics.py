@@ -17,8 +17,8 @@ arithmetic (fp32).
 - ``f32``: the DiT in fp32 (exact arithmetic's stand-in).
 
 ``CONFIGS`` names the combinations measured for the DiT's arithmetic: ``all16`` (w, a, att, situ at bfp16, fp32 C),
-``d8`` (all16 with bf16 C at K 3072, fp32 C in the down projection, P from chord2: the NPU's arithmetic), and the
-single rounding points and narrower weights they are compared with.
+``d8`` (all16 with bf16 C at K 3072, fp32 C in the down projection, P from chord2: the NPU's arithmetic but for its P,
+one chord over integer references), and the single rounding points and narrower weights they are compared with.
 """
 
 import math
