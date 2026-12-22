@@ -99,8 +99,9 @@ struct PackOptions {
 };
 
 /// Write the tiles of every block into ``out`` (the PAD bytes and other gaps are left as they are), bit-identical
-/// to the slots' ``pack_tile``. Threads take items of about 2048 rows of a block's column (``item_rows``); the tiles go
-/// out with direct stores into DRAM (``memory::stream_copy``: no flush needed for the device after it).
+/// to the numpy packers of ``tests/formats/pack_ref.py``. Threads take items of about 2048 rows of a block's column
+/// (``item_rows``); the tiles go out with direct stores into DRAM (``memory::stream_copy``: no flush needed for the
+/// device after it).
 void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blocks, const PackOptions& opt = {});
 
 }  // namespace artlite

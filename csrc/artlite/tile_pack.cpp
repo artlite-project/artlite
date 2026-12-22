@@ -1,10 +1,17 @@
-// The tile packers of ``artlite.formats`` (q4k.py, q5k.py, q6k.py, q6h.py, q4.py, q8.py, q2k.py, q3k.py, iq1.py, iq2.py,
-// iq3.py, iq3s.py, iq4.py, nvfp4.py, q8h.py, bf16.py:
-// ``pack``) on GGUF blocks (and F32 rows: BFP16 planes), with AVX-512 VBMI / GFNI for the K-quants' code planes. A
-// super-block's 256 codes go out as words of 8 consecutive k (``formats.common._word_order``: [sb][s][i][j] = k 256 sb +
-// 32 i + 8 s + j, two codes per byte, the lower k in the low nibble), so byte 32 s + 4 i + jj of a super-block's
-// low-nibble planes holds codes 32 i + 8 s + 2 jj (+ 1); a word-major tile (Q4_K) takes them word by word, [i][s][row].
-// Compiled with -march=znver5 (CMakeLists.txt).
+// The tile packers of ``artlite.formats`` (its modules' tiles: q4k.py, q5k.py, q6k.py, q6h.py, q4.py, q8.py, q8h.py,
+// q2k.py, q20.py, q3k.py, iq1.py, iq2.py, iq3.py, iq3s.py, iq4.py, nvfp4.py, awq.py, bf16.py) on GGUF blocks (and F32
+// rows: BFP16 planes), with AVX-512 VBMI and GFNI. A super-block's 256 codes go out as words of 8 consecutive k
+// ([sb][s][i][j] = k 256 sb + 32 i + 8 s + j, two codes per byte, the lower k in the low nibble), so byte 32 s + 4 i +
+// jj of a super-block's low-nibble planes holds codes 32 i + 8 s + 2 jj (+ 1); a word-major tile (Q4_K) takes them word
+// by word, [i][s][row].
+//
+// What runs over a tile's rows is packed 8 rows at a time (``Rows8``): 16 bytes of each row in two vectors, their bits
+// put in the tile's order within each row's lane, then one ``vpermi2b`` transposes them (``elements`` computes its
+// indices at compile time), and the vectors are stored whole or in parts of 8 to 32 bytes (``Words``, ``put_qwords``,
+// ``put_lanes``): a vpscatterdd is microcode on Zen 5, 16 stores per vector. The bytes within a row's 32-byte planes
+// are permuted per row. fp16 scales are copied as they are and converted where the tile holds them side by side
+// (``bf16_in_place``); those of Q4_K, Q5_K, AWQ and Q4_1_64 are converted where they are read. Compiled with
+// -march=znver5 (CMakeLists.txt).
 
 #include "artlite/tile_pack.h"
 
@@ -12,12 +19,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <format>
 #include <memory>
 #include <unordered_map>
 
-#include "artlite/bfp16_simd.h"
 #include "artlite/error.h"
 #include "artlite/memory.h"
 #include "artlite/pack_run.h"
@@ -31,9 +38,251 @@ constexpr int64_t kItemRows = 2048;  // rows of a work item
 
 alignas(64) const uint8_t kZeroRow[kMaxNsb * 1024] = {};  // a padding row's blocks (-1)
 
+// ----------------------------------------------------------------------
+// Bytes, nibbles, crumbs (2 bits), bits
+// ----------------------------------------------------------------------
+
 using Idx = std::array<uint8_t, 64>;
-using pack::bfp16_blocks;
-using pack::bfp16_values;
+
+inline __m512i load_idx(const Idx& idx) { return _mm512_loadu_si512(idx.data()); }
+
+inline uint16_t get16(const uint8_t* p) {
+  uint16_t v;
+  std::memcpy(&v, p, 2);
+  return v;
+}
+
+inline uint32_t get32(const uint8_t* p) {
+  uint32_t v;
+  std::memcpy(&v, p, 4);
+  return v;
+}
+
+inline uint64_t get64(const uint8_t* p) {
+  uint64_t v;
+  std::memcpy(&v, p, 8);
+  return v;
+}
+
+inline void put16(uint8_t* p, uint16_t v) { std::memcpy(p, &v, 2); }
+
+/// 64 code bytes -> per 16-bit lane m: byte 0 = the low nibbles of bytes 2 m, 2 m + 1 (low first), byte 1 = their
+/// high nibbles (the middle nibbles of the lane swapped).
+inline __m512i nibble_pairs(__m512i w) {
+  const __m512i middle = _mm512_set1_epi64(0x3434242414140404);  // (a lane's bits 4 .. 11, for both its bytes)
+  return _mm512_ternarylogic_epi64(_mm512_set1_epi16(static_cast<short>(0xF00F)), w,
+                                   _mm512_multishift_epi64_epi8(middle, w), 0xCA);  // (a ? b : c)
+}
+
+/// Per 16-byte lane the crumbs of its bytes x (0 .. 7) and y (8 .. 15) as nibbles x + 4 y: byte b of the lane's first
+/// qword holds crumbs 0 and 2 (its high nibble) of x[b] and y[b], byte b of the second crumbs 1 and 3.
+inline __m512i crumb_nibbles(__m512i v) {
+  const __m512i other = _mm512_rolv_epi64(_mm512_shuffle_epi32(v, _MM_PERM_BADC),  // (y << 2 | x >> 2, by bytes)
+                                          _mm512_broadcast_i32x4(_mm_set_epi64x(62, 2)));
+  const __m512i own =
+      _mm512_broadcast_i32x4(_mm_set_epi64x(static_cast<int64_t>(0xCCCCCCCCCCCCCCCC), 0x3333333333333333));
+  return _mm512_ternarylogic_epi64(own, v, other, 0xCA);
+}
+
+/// GF2P8AFFINEQB's matrix of a map of a byte's bits: bit i of the result is the XOR of the source's bits in the mask
+/// from[i].
+constexpr int64_t bit_matrix(const std::array<uint8_t, 8>& from) {
+  uint64_t m = 0;
+  for (int i = 0; i < 8; i++) m |= uint64_t(from[i]) << (8 * (7 - i));
+  return static_cast<int64_t>(m);
+}
+
+/// A byte's middle crumbs swapped (its own inverse).
+constexpr int64_t kSwapCrumbs = bit_matrix({1 << 0, 1 << 1, 1 << 4, 1 << 5, 1 << 2, 1 << 3, 1 << 6, 1 << 7});
+
+inline __m512i map_bits(__m512i x, int64_t matrix) {
+  return _mm512_gf2p8affine_epi64_epi8(x, _mm512_set1_epi64(matrix), 0);
+}
+
+/// Per qword its transposed 8 x 8 bits, the rows reversed: byte p of the result holds bit p of byte 7 - r at bit r.
+inline __m512i transpose_bits(__m512i x) {
+  return _mm512_gf2p8affine_epi64_epi8(_mm512_set1_epi64(static_cast<int64_t>(0x8040201008040201)), x, 0);
+}
+inline __m256i transpose_bits(__m256i x) {
+  return _mm256_gf2p8affine_epi64_epi8(_mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201)), x, 0);
+}
+
+/// Per dword of four 7-bit sign fields (bits 7 l ..) and a 4-bit scale (bits 28 ..): byte l = the prefix XOR of field l
+/// | bit l of the scale at bit 7 (IQ3_XXS, IQ2_XXS).
+inline __m512i sign_bytes(__m512i w) {
+  constexpr int64_t prefix_xor = bit_matrix({0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0});
+  const __m512i fields = _mm512_set1_epi64(0x352E2720150E0700);  // (bits 7 l, 32 + 7 l)
+  const __m512i scales = _mm512_set1_epi64(0x3837363518171615);  // (bits 21 + l, 53 + l)
+  return _mm512_ternarylogic_epi64(_mm512_set1_epi8(static_cast<char>(0x80)), _mm512_multishift_epi64_epi8(scales, w),
+                                   map_bits(_mm512_multishift_epi64_epi8(fields, w), prefix_xor), 0xCA);
+}
+
+// ----------------------------------------------------------------------
+// bf16 of fp16
+// ----------------------------------------------------------------------
+
+/// The bf16 bits of fp32 values (rounded to nearest even).
+inline __m256i to_bf16(__m512 x) {
+  const __m512i u = _mm512_castps_si512(x);
+  const __m512i odd = _mm512_and_si512(_mm512_srli_epi32(u, 16), _mm512_set1_epi32(1));
+  const __m512i v = _mm512_add_epi32(_mm512_add_epi32(u, _mm512_set1_epi32(0x7FFF)), odd);
+  return _mm512_cvtepi32_epi16(_mm512_srli_epi32(v, 16));
+}
+
+inline __m512 from_bf16(__m256i b) { return _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu16_epi32(b), 16)); }
+
+/// The n fp16 values at p become their bf16 bits, times ``scale`` (a power of two: exact). A tile's scales are written
+/// as the blocks hold them, then converted where they lie side by side.
+inline void bf16_in_place(uint8_t* p, size_t n, float scale = 1.0f) {
+  const __m512 s = _mm512_set1_ps(scale);
+  for (size_t i = 0; i < n; i += 16) {
+    const __mmask16 m = n - i >= 16 ? __mmask16(0xFFFF) : __mmask16((1u << (n - i)) - 1);
+    const __m512 x = _mm512_cvtph_ps(_mm256_maskz_loadu_epi16(m, p + 2 * i));
+    _mm256_mask_storeu_epi16(p + 2 * i, m, to_bf16(scale == 1.0f ? x : _mm512_mul_ps(x, s)));
+  }
+}
+
+/// 8 16-bit values ``stride`` bytes apart.
+inline __m128i strided16(const uint8_t* p, size_t stride) {
+  auto v = [&](int i) { return static_cast<short>(get16(p + i * stride)); };
+  return _mm_set_epi16(v(7), v(6), v(5), v(4), v(3), v(2), v(1), v(0));
+}
+
+/// Prefetch the two super-blocks of B bytes after the one at b, in its row: the formats of 136 bytes and more per
+/// super-block do so at each. ``pack_tiles`` asks for the next tile at once, more lines than a core has misses under
+/// way; these requests spread over the tile (16 threads: 2 .. 7% faster).
+inline void prefetch_next(const uint8_t* b, size_t B) {
+  for (size_t o = B; o < 3 * B; o += 64) _mm_prefetch(reinterpret_cast<const char*>(b + o), _MM_HINT_T0);
+}
+
+// ----------------------------------------------------------------------
+// 8 rows at a time: a tile's parts that run over its rows
+// ----------------------------------------------------------------------
+
+/// Rows r0 .. r0 + 7 of a tile's R: their blocks (zero blocks past R) and which of them are the tile's.
+struct Rows8 {
+  const uint8_t* p[8];
+  __mmask8 m;
+
+  Rows8(const uint8_t* const* src, int r0, int R) : m(static_cast<__mmask8>((1 << std::clamp(R - r0, 0, 8)) - 1)) {
+    for (int r = 0; r < 8; r++) p[r] = r0 + r < R ? src[r0 + r] : kZeroRow;
+  }
+};
+
+inline void prefetch_next(const Rows8& g, size_t at, size_t B) {
+  for (int r = 0; r < 8; r++) prefetch_next(g.p[r] + at, B);
+}
+
+/// 16 bytes of each of 8 rows: rows 0 .. 3 in the lanes of a, 4 .. 7 in b's.
+struct Lanes {
+  __m512i a, b;
+};
+
+inline __m512i four_lanes(__m128i x0, __m128i x1, __m128i x2, __m128i x3) {
+  return _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_inserti128_si256(_mm256_castsi128_si256(x0), x1, 1)),
+                            _mm256_inserti128_si256(_mm256_castsi128_si256(x2), x3, 1), 1);
+}
+
+template <class F>  // (row -> its 16 bytes)
+inline Lanes lanes_of(F row) {
+  return {four_lanes(row(0), row(1), row(2), row(3)), four_lanes(row(4), row(5), row(6), row(7))};
+}
+
+/// The rows' 16 bytes from byte ``at`` of their blocks on.
+inline Lanes lanes(const Rows8& g, size_t at) {
+  return lanes_of([&](int r) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(g.p[r] + at)); });
+}
+
+template <class F>
+inline Lanes each(const Lanes& x, F f) {
+  return {f(x.a), f(x.b)};
+}
+
+/// vpermi2b indices of a transpose of ``Lanes``: 64 bytes [element e][row 8] of E bytes, byte k of element e of a row =
+/// byte f(e, k) of its lane.
+template <int E, class F>
+constexpr Idx elements(F f) {
+  Idx idx{};
+  for (int o = 0; o < 64; o++) idx[o] = static_cast<uint8_t>(16 * (o / E % 8) + f(o / (8 * E), o % E));
+  return idx;
+}
+
+inline __m512i transpose(const Lanes& x, const Idx& idx) { return _mm512_permutex2var_epi8(x.a, load_idx(idx), x.b); }
+
+/// The lanes' elements in order, in two vectors.
+template <int E>
+struct Elements {
+  static constexpr Idx lo = elements<E>([](int e, int k) { return E * e + k; });
+  static constexpr Idx hi = elements<E>([](int e, int k) { return 8 + E * e + k; });
+};
+
+/// ``Elements<1>`` with each element's 8 rows reversed: the bit matrices of ``transpose_bits``.
+constexpr Idx reversed_rows(const Idx& from) {
+  Idx idx{};
+  for (int o = 0; o < 64; o++) idx[o] = from[o ^ 7];
+  return idx;
+}
+constexpr Idx kBitRowsLo = reversed_rows(Elements<1>::lo), kBitRowsHi = reversed_rows(Elements<1>::hi);
+
+/// The code words of ``nibble_pairs``' lanes: the low nibbles of bytes 0 .. 7 | those of bytes 8 .. 15; the high ones.
+constexpr Idx kLowNibbles = elements<4>([](int e, int k) { return 8 * e + 2 * k; });
+constexpr Idx kHighNibbles = elements<4>([](int e, int k) { return 8 * e + 2 * k + 1; });
+
+/// Two words of each of 8 rows ([word][row]).
+struct WordPairs {
+  __m512i lo, hi;
+};
+
+/// 16 bytes of nibbles of 8 rows as words of 8 nibbles: lo = the low nibbles of bytes 0 .. 7 | of bytes 8 .. 15, hi =
+/// their high nibbles.
+inline WordPairs nibble_words(const Lanes& x) {
+  const Lanes n = each(x, nibble_pairs);
+  return {transpose(n, kLowNibbles), transpose(n, kHighNibbles)};
+}
+
+/// Rows r0 .. of a word-major slice [word][row R] (4 bytes): p = word 0 of row r0.
+struct Words {
+  uint32_t* p;
+  int R;
+  __mmask8 m;  // (the rows to write)
+
+  Words at(int w) const { return {p + size_t(w) * R, R, m}; }
+  void put(int w, __m256i x) const {
+    if (m == 0xFF)
+      _mm256_storeu_si256(reinterpret_cast<__m256i*>(p + size_t(w) * R), x);
+    else
+      _mm256_mask_storeu_epi32(p + size_t(w) * R, m, x);
+  }
+  void put(int w0, int w1, __m512i x) const {
+    put(w0, _mm512_castsi512_si256(x));
+    put(w1, _mm512_extracti64x4_epi64(x, 1));
+  }
+};
+
+/// x's 8 qwords ``pitch`` bytes apart (8 rows' bytes of 8 elements).
+inline void put_qwords(uint8_t* dst, size_t pitch, __m512i x) {
+  auto two = [&](int k, __m128i v) {
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + k * pitch), v);
+    _mm_storeh_pd(reinterpret_cast<double*>(dst + (k + 1) * pitch), _mm_castsi128_pd(v));
+  };
+  two(0, _mm512_castsi512_si128(x));
+  two(2, _mm512_extracti32x4_epi32(x, 1));
+  two(4, _mm512_extracti32x4_epi32(x, 2));
+  two(6, _mm512_extracti32x4_epi32(x, 3));
+}
+
+/// x's 4 lanes ``pitch`` bytes apart (8 rows' 16-bit values of 4 elements).
+inline void put_lanes(uint8_t* dst, size_t pitch, __m512i x) {
+  auto one = [&](int k, __m128i v) { _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + k * pitch), v); };
+  one(0, _mm512_castsi512_si128(x));
+  one(1, _mm512_extracti32x4_epi32(x, 1));
+  one(2, _mm512_extracti32x4_epi32(x, 2));
+  one(3, _mm512_extracti32x4_epi32(x, 3));
+}
+
+// ----------------------------------------------------------------------
+// The K-quants' code planes and words
+// ----------------------------------------------------------------------
 
 /// vpermi2b indices of a super-block's low-nibble planes (bytes 64 half .. 64 half + 63) from the nibble pairs of
 /// its 128 code bytes (``nibble_pairs``: byte 2 m + h = nibble h of code bytes 2 m and 2 m + 1). Q4_K / Q5_K: code
@@ -66,9 +315,9 @@ constexpr Idx q4_planes(int half) {
 constexpr Idx kQ40Lo = q4_planes(0), kQ40Hi = q4_planes(1);
 
 /// Q5_K's high-bit plane: byte 4 i + jj = bits i of qh[8 s + 2 jj] (s = 0 .. 3: the low nibble) and of
-/// qh[8 s + 2 jj + 1] (the high one), a transposed 8 x 8 bit matrix per jj (GF2P8AFFINEQB with the identity as
-/// data: result byte i bit k = matrix byte 7 - k bit i). kQ5Gather: the matrices (byte 7 - k of qword jj = row k
-/// = qh[8 (k % 4) + 2 jj + k / 4]); kQ5Out: byte 4 i + jj <- byte 8 jj + i of the transposes.
+/// qh[8 s + 2 jj + 1] (the high one), a transposed 8 x 8 bit matrix per jj (``transpose_bits``). kQ5Gather: the
+/// matrices (byte 7 - k of qword jj = row k = qh[8 (k % 4) + 2 jj + k / 4]); kQ5Out: byte 4 i + jj <- byte 8 jj + i of
+/// the transposes.
 constexpr Idx q5_gather() {
   Idx idx{};
   for (int jj = 0; jj < 4; jj++)
@@ -88,268 +337,209 @@ constexpr Idx q5_out() {
 
 constexpr Idx kQ5Gather = q5_gather(), kQ5Out = q5_out();
 
-/// Q6_K's high-crumb planes h = 0, 1 (byte 32 h + 4 i + jj, i = 4 n + m): crumbs m of a = qh[32 n + 16 h + 2 jj],
-/// b = a + 8 bytes, a' = a + 1 byte, b' = a + 9 bytes at bits 0, 2, 4, 6. Per (n, h, jj) a qword of the rows
-/// [a a b b a' a' b' b'] transposed: byte 2 m + e bit 2 t + e = bit 2 m + e of input t, so byte m of the result =
-/// (byte 2 m & 0x55) | (byte 2 m + 1 & 0xAA). kQ6Gather[n]: the matrices of qwords 4 h + jj (rows reversed, as
-/// for Q5_K); kQ6Out: byte 32 h + 4 i + jj <- byte 64 n + 8 (4 h + jj) + 2 m of the combined transposes.
-constexpr Idx q6_gather(int n) {
-  constexpr int off[4] = {0, 8, 1, 9};
+/// vpermb indices of Q6_K's high-crumb planes h = 0, 1: byte 32 h + 4 i + jj, i = 4 n + m, holds crumbs m of the bytes
+/// a, a + 8, a + 1, a + 9 of qh, a = 32 n + 16 h + 2 jj: byte 2 jj + 8 (m % 2) + m / 2 of lane 2 n + h of
+/// ``nibble_pairs(crumb_nibbles(qh))``.
+constexpr Idx q6_crumbs() {
   Idx idx{};
-  for (int q = 0; q < 8; q++)
-    for (int b = 0; b < 8; b++) {
-      int h = q >> 2, jj = q & 3, k = 7 - b;
-      idx[8 * q + b] = static_cast<uint8_t>(32 * n + 16 * h + 2 * jj + off[k >> 1]);
-    }
-  return idx;
-}
-
-constexpr Idx q6_out() {
-  Idx idx{};
-  for (int h = 0; h < 2; h++)
-    for (int i = 0; i < 8; i++)
-      for (int jj = 0; jj < 4; jj++)
-        idx[32 * h + 4 * i + jj] = static_cast<uint8_t>(64 * (i >> 2) + 8 * (4 * h + jj) + 2 * (i & 3));
-  return idx;
-}
-
-constexpr Idx kQ6Gather0 = q6_gather(0), kQ6Gather1 = q6_gather(1), kQ6Out = q6_out();
-
-inline __m512i load_idx(const Idx& idx) { return _mm512_loadu_si512(idx.data()); }
-
-/// 64 code bytes -> per 16-bit lane m: byte 0 = the low nibbles of bytes 2 m, 2 m + 1 (low first), byte 1 = their
-/// high nibbles (the middle nibbles of the lane swapped).
-inline __m512i nibble_pairs(__m512i w) {
-  const __m512i m_mid = _mm512_set1_epi16(0x00F0), m_keep = _mm512_set1_epi16(static_cast<short>(0xF00F));
-  __m512i mid = _mm512_ternarylogic_epi64(m_mid, _mm512_srli_epi16(w, 4), _mm512_slli_epi16(w, 4), 0xCA);
-  return _mm512_ternarylogic_epi64(m_keep, w, mid, 0xCA);  // (a ? b : c)
-}
-
-/// bf16 bits of an fp16 value (as fp32, rounded to nearest even), negated first with ``neg``, times ``scale`` (a
-/// power of two: exact).
-inline uint16_t bf16_of(const uint8_t* f16, bool neg = false, float scale = 1.0f) {
-  uint16_t h;
-  std::memcpy(&h, f16, 2);
-  float f = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(h))) * scale;  // (_cvtsh_ss: not in MSVC)
-  if (neg) f = -f;
-  uint32_t u;
-  std::memcpy(&u, &f, 4);
-  return static_cast<uint16_t>((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
-}
-
-inline void put16(uint8_t* p, uint16_t v) { std::memcpy(p, &v, 2); }
-
-/// The nibble pairs of four Q4_0-ordered blocks' 16 code bytes side by side (p: the first's, the next ``stride`` bytes
-/// after; 16: one load).
-inline __m512i q4_four(const uint8_t* p, int stride) {
-  if (stride == 16) return nibble_pairs(_mm512_loadu_si512(p));
-  __m512i x = _mm512_castsi128_si512(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
-  x = _mm512_inserti32x4(x, _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + stride)), 1);
-  x = _mm512_inserti32x4(x, _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 2 * stride)), 2);
-  x = _mm512_inserti32x4(x, _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 3 * stride)), 3);
-  return nibble_pairs(x);
-}
-
-/// A Q4_0 / Q4_1 super-block's 128 tile code bytes (q: block 0's 16 code bytes, block i's stride i bytes after) -> c.
-inline void q4_codes(uint8_t* c, const uint8_t* q, int stride) {
-  const __m512i x0 = q4_four(q, stride), x1 = q4_four(q + 4 * stride, stride);
-  _mm512_storeu_si512(c, _mm512_permutex2var_epi8(x0, load_idx(kQ40Lo), x1));
-  _mm512_storeu_si512(c + 64, _mm512_permutex2var_epi8(x0, load_idx(kQ40Hi), x1));
-}
-
-/// The 6-bit scales and mins of a Q4_K / Q5_K super-block (its 12 scale bytes).
-inline void scales_k(const uint8_t* s, uint8_t* sc, uint8_t* mn) {
-  for (int j = 0; j < 4; j++) {
-    sc[j] = s[j] & 63;
-    mn[j] = s[j + 4] & 63;
-    sc[j + 4] = (s[j + 8] & 0xF) | ((s[j] >> 6) << 4);
-    mn[j + 4] = (s[j + 8] >> 4) | ((s[j + 4] >> 6) << 4);
+  for (int o = 0; o < 64; o++) {
+    const int h = o >> 5, i = (o >> 2) & 7, n = i >> 2, m = i & 3;
+    idx[o] = static_cast<uint8_t>(16 * (2 * n + h) + 2 * (o & 3) + 8 * (m & 1) + (m >> 1));
   }
+  return idx;
 }
 
-inline uint8_t nib(uint8_t lo, uint8_t hi) { return static_cast<uint8_t>((lo & 15) | (hi << 4)); }
+constexpr Idx kQ6Crumbs = q6_crumbs();
 
-/// Where a row's code words of a super-block's low-nibble planes go in a word-major slice [i 8][s 4][row R] (dwords from
-/// the slice's start, less the row): word 16 half + 8 s' + i (step s = 2 half + s') -> (4 i + s) R.
-inline __m512i word_major_index(int half, int R) {
-  alignas(64) int32_t idx[16];
-  for (int j = 0; j < 16; j++) idx[j] = (4 * (j & 7) + 2 * half + (j >> 3)) * R;
-  return _mm512_load_si512(idx);
+/// The scale fields of a super-block of 8 rows (Q4_K, Q5_K: 16 bytes d | dmin | the 6-bit scales sc and mins mn), two
+/// words per row each: ``low`` = the low nibbles of sc (nibble i: sub-block i) | of mn, ``high`` = their high crumbs, a
+/// nibble each (0 .. 3) | mn's, ``d`` = bf16 d and -dmin (the word's high half).
+struct ScalesK {
+  __m512i low, high;
+  __m256i d;
+};
+
+/// (bytes 4 .. 7: sc 0 .. 3 | the high crumbs of sc 4 .. 7; 8 .. 11: the same of mn; 12 .. 15: nibbles sc 4 .. 7 | mn 4
+/// .. 7; of ``nibble_pairs``: an even byte the low nibbles of two bytes, an odd one their high ones)
+constexpr Idx kScaleLow = elements<4>([](int e, int k) {
+  return e ? std::array{8, 10, 13, 15}[k] : std::array{4, 6, 12, 14}[k];
+});
+constexpr Idx kScaleHigh = elements<4>([](int e, int k) { return 5 + 4 * e + 2 * (k & 1); });
+
+inline ScalesK scales_k(const Rows8& g, size_t at) {
+  const Lanes x = lanes(g, at), n = each(x, nibble_pairs);
+  // (a high nibble: the crumb of sub-block i | of i + 4 << 2: the word's bytes 0, 1 take the former, 2, 3 the latter)
+  const __m512i h = transpose(n, kScaleHigh);
+  const __m512i first = _mm512_and_si512(h, _mm512_set1_epi32(0x00003333));
+  const __m512i high =
+      _mm512_ternarylogic_epi64(first, _mm512_srli_epi32(h, 2), _mm512_set1_epi32(0x33330000), 0xF8);  // (a | b & c)
+  const __m256i d = _mm512_castsi512_si256(transpose(x, Elements<4>::lo));
+  return {transpose(n, kScaleLow), high,
+          to_bf16(_mm512_cvtph_ps(_mm256_xor_si256(d, _mm256_set1_epi32(static_cast<int>(0x80000000)))))};
+}
+
+/// The words of two super-blocks' ``ScalesK::d``: d of both | -dmin of both.
+inline __m512i d_pairs(__m256i d0, __m256i d1) {
+  const __m256i d = _mm256_mask_blend_epi16(0xAAAA, d0, _mm256_slli_epi32(d1, 16));
+  const __m256i m = _mm256_mask_blend_epi16(0xAAAA, _mm256_srli_epi32(d0, 16), d1);
+  return _mm512_inserti64x4(_mm512_castsi256_si512(d), m, 1);
+}
+
+/// 8 rows' words a0 | a1, b0 | b1, c0 | c1, d0 | d1 (two per row each) as the rows' records of 32 bytes
+/// [a0 b0 a1 b1 c0 d0 c1 d1]: the first n of them.
+inline void put_records(uint8_t* dst, __m512i a, __m512i b, __m512i c, __m512i d, int n) {
+  alignas(64) uint8_t part[256];
+  uint8_t* out = n < 8 ? part : dst;
+  const __m512i even = _mm512_setr_epi64(0, 4, 8, 12, 1, 5, 9, 13), odd = _mm512_setr_epi64(2, 6, 10, 14, 3, 7, 11, 15);
+  const __m512i x0 = _mm512_unpacklo_epi32(a, b), y0 = _mm512_unpacklo_epi32(c, d);  // (rows 0, 1 | 4, 5 per word pair)
+  const __m512i x2 = _mm512_unpackhi_epi32(a, b), y2 = _mm512_unpackhi_epi32(c, d);  // (rows 2, 3 | 6, 7)
+  _mm512_storeu_si512(out, _mm512_permutex2var_epi64(x0, even, y0));
+  _mm512_storeu_si512(out + 64, _mm512_permutex2var_epi64(x2, even, y2));
+  _mm512_storeu_si512(out + 128, _mm512_permutex2var_epi64(x0, odd, y0));
+  _mm512_storeu_si512(out + 192, _mm512_permutex2var_epi64(x2, odd, y2));
+  if (n < 8) std::memcpy(dst, part, 32 * size_t(n));
+}
+
+/// The code words [i 8][s 4][row] of a super-block of 8 rows whose 4-bit codes lie in Q4_K's order from byte ``at`` on.
+inline void words_q4k(const Words& c, const Rows8& g, size_t at) {
+  // (bytes 16 k ..: groups i = 2 (k / 2) in the low nibbles, i + 1 in the high ones; steps s = 2 (k % 2), + 1)
+  for (int k = 0; k < 8; k++) {
+    const WordPairs w = nibble_words(lanes(g, at + 16 * k));
+    const int j = 8 * (k / 2) + 2 * (k % 2);
+    c.put(j, j + 1, w.lo);
+    c.put(j + 4, j + 5, w.hi);
+  }
 }
 
 /// Q4_K (q4k.py, word-major [word][row] 4 bytes): the header words of a row's record [sl | ml | sh | mh | d | -dmin] (4
 /// nsb words), then per super-block the code words [i 8][s 4][row].
 void tile_q4k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const __m512i lo = load_idx(kQ4Lo), hi = load_idx(kQ4Hi);
-  const __m512i at0 = word_major_index(0, R), at1 = word_major_index(1, R);
-  const int g = 8 * nsb, nw = 4 * nsb;
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* codes = hw + size_t(nw) * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t sc[8 * kMaxNsb], mn[8 * kMaxNsb];
-    uint8_t h[16 * kMaxNsb];  // the row's record
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(4 * nsb);
+    ScalesK sc[kMaxNsb];
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 144 * sb;
-      scales_k(b + 4, sc + 8 * sb, mn + 8 * sb);
-      put16(h + 12 * nsb + 2 * sb, bf16_of(b));
-      put16(h + 14 * nsb + 2 * sb, bf16_of(b + 2, true));
-      __m512i x0 = nibble_pairs(_mm512_loadu_si512(b + 16)), x1 = nibble_pairs(_mm512_loadu_si512(b + 80));
-      uint32_t* c = codes + size_t(sb) * 32 * R + r;
-      _mm512_i32scatter_epi32(c, at0, _mm512_permutex2var_epi8(x0, lo, x1), 4);
-      _mm512_i32scatter_epi32(c, at1, _mm512_permutex2var_epi8(x0, hi, x1), 4);
+      prefetch_next(g, 144 * size_t(sb), 144);
+      sc[sb] = scales_k(g, 144 * size_t(sb));
+      h.put(sb, nsb + sb, sc[sb].low);
+      words_q4k(codes.at(32 * sb), g, 144 * size_t(sb) + 16);
     }
-    for (int k = 0; k < g / 2; k++) {
-      h[k] = nib(sc[2 * k], sc[2 * k + 1] & 15);
-      h[4 * nsb + k] = nib(mn[2 * k], mn[2 * k + 1] & 15);
+    const int half = nsb / 2;
+    for (int p = 0; p < half; p++) {  // (sh, mh: nibble = the crumb of super-block p | of p + nsb / 2 << 2)
+      h.put(2 * nsb + p, 2 * nsb + half + p, _mm512_or_si512(sc[p].high, _mm512_slli_epi32(sc[half + p].high, 2)));
+      h.put(3 * nsb + p, 3 * nsb + half + p, d_pairs(sc[2 * p].d, sc[2 * p + 1].d));
     }
-    auto top = [&](const uint8_t* v, int k) { return static_cast<uint8_t>((v[k] >> 4) + 4 * (v[k + g / 2] >> 4)); };
-    for (int k = 0; k < g / 4; k++) {
-      h[8 * nsb + k] = nib(top(sc, 2 * k), top(sc, 2 * k + 1));
-      h[10 * nsb + k] = nib(top(mn, 2 * k), top(mn, 2 * k + 1));
-    }
-    for (int w = 0; w < nw; w++) std::memcpy(hw + size_t(w) * R + r, h + 4 * w, 4);
   }
 }
 
+/// The header words of an AWQ super-block of 8 rows (awq_rows' blocks: two groups' fp16 scales s, then their zeros z, a
+/// byte each), bf16 pairs: ``sb`` = s | B = -s z, ``v`` = V hi | V lo, V = s (center - z) (exact in fp32).
+struct ScalesAwq {
+  __m512i sb, v;
+};
+
+inline ScalesAwq scales_awq(const Rows8& g, size_t at, float center) {
+  static constexpr Idx idx = elements<4>([](int e, int k) { return e ? 4 + k / 2 : k; });  // (s | z in 16 bits each)
+  const __m512i x = transpose(lanes(g, at), idx);
+  const __m256i s = to_bf16(_mm512_cvtph_ps(_mm512_castsi512_si256(x)));
+  const __m512 sv = from_bf16(s);
+  const __m512i zeros = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(x, 1));  // (the zero in the low byte)
+  const __m512 z = _mm512_cvtepi32_ps(_mm512_and_si512(zeros, _mm512_set1_epi32(0xFF)));
+  const __m512 v = _mm512_mul_ps(sv, _mm512_sub_ps(_mm512_set1_ps(center), z));
+  const __m256i hi = to_bf16(v);
+  const __m256i lo = to_bf16(_mm512_sub_ps(v, from_bf16(hi)));
+  const __m256i b = to_bf16(_mm512_mul_ps(_mm512_xor_ps(sv, _mm512_set1_ps(-0.0f)), z));
+  return {_mm512_inserti64x4(_mm512_castsi256_si512(s), b, 1), _mm512_inserti64x4(_mm512_castsi256_si512(hi), lo, 1)};
+}
+
 /// P4_128 (awq.py, Q4_K's tile): the header words of a row [s | B = -s z | V hi | V lo] (bf16 pairs, a word per
-/// super-block each: 4 nsb words; V = s (8 - z) exact in fp32), then Q4_K's code words, from awq_rows' blocks.
+/// super-block each: 4 nsb words), then Q4_K's code words, from awq_rows' blocks.
 void tile_p4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const __m512i lo = load_idx(kQ4Lo), hi = load_idx(kQ4Hi);
-  const __m512i at0 = word_major_index(0, R), at1 = word_major_index(1, R);
-  const int nw = 4 * nsb;
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* codes = hw + size_t(nw) * R;
-  auto bf = [](float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, 4);
-    return static_cast<uint16_t>((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
-  };
-  auto val = [](uint16_t b) {
-    const uint32_t u = uint32_t(b) << 16;
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
-  };
-  for (int r = 0; r < R; r++) {
-    uint16_t h[8 * kMaxNsb];  // the row's words: [s | B | V hi | V lo] x 2 nsb groups
-    const int g = 2 * nsb;
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(4 * nsb);
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 144 * sb;
-      for (int j = 0; j < 2; j++) {
-        const uint16_t s = bf16_of(b + 2 * j);
-        const float sv = val(s), z = float(b[4 + j]), v = sv * (8.0f - z);
-        const uint16_t vh = bf(v);
-        h[2 * sb + j] = s;
-        h[g + 2 * sb + j] = bf(-sv * z);
-        h[2 * g + 2 * sb + j] = vh;
-        h[3 * g + 2 * sb + j] = bf(v - val(vh));
-      }
-      __m512i x0 = nibble_pairs(_mm512_loadu_si512(b + 16)), x1 = nibble_pairs(_mm512_loadu_si512(b + 80));
-      uint32_t* c = codes + size_t(sb) * 32 * R + r;
-      _mm512_i32scatter_epi32(c, at0, _mm512_permutex2var_epi8(x0, lo, x1), 4);
-      _mm512_i32scatter_epi32(c, at1, _mm512_permutex2var_epi8(x0, hi, x1), 4);
+      prefetch_next(g, 144 * size_t(sb), 144);
+      const ScalesAwq x = scales_awq(g, 144 * size_t(sb), 8.0f);
+      h.put(sb, nsb + sb, x.sb);
+      h.put(2 * nsb + sb, 3 * nsb + sb, x.v);
+      words_q4k(codes.at(32 * sb), g, 144 * size_t(sb) + 16);
     }
-    for (int w = 0; w < nw; w++) std::memcpy(hw + size_t(w) * R + r, h + 2 * w, 4);
   }
+}
+
+/// The code planes [sb][plane: 4 low-nibble planes, the high bits][row] (32 bytes) of rows of 176-byte super-blocks: the
+/// high bits (qh) from byte 16, the nibbles from byte 48.
+void planes_5bit(uint8_t* codes, const uint8_t* const* src, int R, int nsb) {
+  const __m512i lo = load_idx(kQ4Lo), hi = load_idx(kQ4Hi);
+  const __m256i gather = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Gather.data()));
+  const __m256i order = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Out.data()));
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++) {
+      const uint8_t* b = src[r] + 176 * sb;
+      prefetch_next(b, 176);
+      __m512i x0 = nibble_pairs(_mm512_loadu_si512(b + 48)), x1 = nibble_pairs(_mm512_loadu_si512(b + 112));
+      __m512i p01 = _mm512_permutex2var_epi8(x0, lo, x1), p23 = _mm512_permutex2var_epi8(x0, hi, x1);
+      auto plane = [&](int p) { return reinterpret_cast<__m256i*>(codes + ((size_t(sb) * 5 + p) * R + r) * 32); };
+      _mm256_storeu_si256(plane(0), _mm512_castsi512_si256(p01));
+      _mm256_storeu_si256(plane(1), _mm512_extracti64x4_epi64(p01, 1));
+      _mm256_storeu_si256(plane(2), _mm512_castsi512_si256(p23));
+      _mm256_storeu_si256(plane(3), _mm512_extracti64x4_epi64(p23, 1));
+      __m256i m = _mm256_permutexvar_epi8(gather, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 16)));
+      _mm256_storeu_si256(plane(4), _mm256_permutexvar_epi8(order, transpose_bits(m)));
+    }
 }
 
 /// Q5_K (q5k.py): [pair][row] 32-byte records [sc lo 2 x 4 | mn lo 2 x 4 | crumbs 2 x 4 | d 2 | -dmin 2], then
 /// [sb][plane: 4 low-nibble planes, the high bits][row] 32 bytes.
 void tile_q5k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const __m512i lo = load_idx(kQ4Lo), hi = load_idx(kQ4Hi);
-  const __m256i gather = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Gather.data()));
-  const __m256i order = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Out.data()));
-  const __m256i ident = _mm256_set1_epi64x(0x8040201008040201);
-  uint8_t* codes = t + 16 * nsb * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t sc[8 * kMaxNsb], mn[8 * kMaxNsb];
-    for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 176 * sb;
-      scales_k(b + 4, sc + 8 * sb, mn + 8 * sb);
-      uint8_t* rec = t + (size_t(sb / 2) * R + r) * 32;
-      put16(rec + 24 + 2 * (sb & 1), bf16_of(b));
-      put16(rec + 28 + 2 * (sb & 1), bf16_of(b + 2, true));
-      __m512i x0 = nibble_pairs(_mm512_loadu_si512(b + 48)), x1 = nibble_pairs(_mm512_loadu_si512(b + 112));
-      __m512i p01 = _mm512_permutex2var_epi8(x0, lo, x1), p23 = _mm512_permutex2var_epi8(x0, hi, x1);
-      auto plane = [&](int p) { return reinterpret_cast<__m256i*>(codes + ((size_t(sb) * 5 + p) * R + r) * 32); };
-      _mm256_storeu_si256(plane(0), _mm512_castsi512_si256(p01));
-      _mm256_storeu_si256(plane(1), _mm512_extracti64x4_epi64(p01, 1));
-      _mm256_storeu_si256(plane(2), _mm512_castsi512_si256(p23));
-      _mm256_storeu_si256(plane(3), _mm512_extracti64x4_epi64(p23, 1));
-      __m256i m = _mm256_permutexvar_epi8(gather, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 16)));
-      _mm256_storeu_si256(plane(4), _mm256_permutexvar_epi8(order, _mm256_gf2p8affine_epi64_epi8(ident, m, 0)));
-    }
-    for (int sb = 0; sb < nsb; sb++) {
-      uint8_t* rec = t + (size_t(sb / 2) * R + r) * 32 + 4 * (sb & 1);
-      const uint8_t *s = sc + 8 * sb, *n = mn + 8 * sb;
-      for (int k = 0; k < 4; k++) {
-        rec[k] = nib(s[2 * k], s[2 * k + 1] & 15);
-        rec[8 + k] = nib(n[2 * k], n[2 * k + 1] & 15);
-        rec[16 + k] = nib((s[2 * k] >> 4) | (n[2 * k] >> 4) << 2, (s[2 * k + 1] >> 4) | (n[2 * k + 1] >> 4) << 2);
-      }
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    for (int p = 0; p < nsb / 2; p++) {
+      const ScalesK x = scales_k(g, 352 * size_t(p)), y = scales_k(g, 352 * size_t(p) + 176);
+      const __m512i d = d_pairs(x.d, y.d);
+      auto last = [&](const ScalesK& s, __m256i dd) {  // (the crumbs' word: sc's | mn's << 2; then a word of d)
+        const __m256i mins = _mm256_slli_epi32(_mm512_extracti64x4_epi64(s.high, 1), 2);
+        const __m256i cr = _mm256_or_si256(_mm512_castsi512_si256(s.high), mins);
+        return _mm512_inserti64x4(_mm512_castsi256_si512(cr), dd, 1);
+      };
+      put_records(t + (size_t(p) * R + r0) * 32, x.low, y.low, last(x, _mm512_castsi512_si256(d)),
+                  last(y, _mm512_extracti64x4_epi64(d, 1)), R - r0);
     }
   }
+  planes_5bit(t + 16 * size_t(nsb) * R, src, R, nsb);
 }
 
 /// P5_128 (awq.py, Q5_K's tile): [pair][row] 32-byte records of the AWQ words [s (2 p) | s (2 p + 1) | B = -s z (..) |
-/// V hi (..) | V lo (..)] (bf16 pairs; V = s (16 - z) exact in fp32), then Q5_K's code planes, from awq_rows' 176-byte
-/// blocks (the codes at a Q5_K block's offsets: qh at 16, the nibbles at 48).
+/// V hi (..) | V lo (..)] (bf16 pairs; V = s (16 - z)), then Q5_K's code planes, from awq_rows' 176-byte blocks (the
+/// codes at a Q5_K block's offsets).
 void tile_p5(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const __m512i lo = load_idx(kQ4Lo), hi = load_idx(kQ4Hi);
-  const __m256i gather = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Gather.data()));
-  const __m256i order = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kQ5Out.data()));
-  const __m256i ident = _mm256_set1_epi64x(0x8040201008040201);
-  uint8_t* codes = t + 16 * nsb * R;
-  auto bf = [](float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, 4);
-    return static_cast<uint16_t>((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
-  };
-  auto val = [](uint16_t b) {
-    const uint32_t u = uint32_t(b) << 16;
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
-  };
-  for (int r = 0; r < R; r++) {
-    for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 176 * sb;
-      uint8_t* rec = t + (size_t(sb / 2) * R + r) * 32 + 4 * (sb & 1);  // (word 2 field + sb % 2)
-      for (int j = 0; j < 2; j++) {
-        const uint16_t s = bf16_of(b + 2 * j);
-        const float sv = val(s), z = float(b[4 + j]), v = sv * (16.0f - z);
-        const uint16_t vh = bf(v);
-        put16(rec + 2 * j, s);
-        put16(rec + 8 + 2 * j, bf(-sv * z));
-        put16(rec + 16 + 2 * j, vh);
-        put16(rec + 24 + 2 * j, bf(v - val(vh)));
-      }
-      __m512i x0 = nibble_pairs(_mm512_loadu_si512(b + 48)), x1 = nibble_pairs(_mm512_loadu_si512(b + 112));
-      __m512i p01 = _mm512_permutex2var_epi8(x0, lo, x1), p23 = _mm512_permutex2var_epi8(x0, hi, x1);
-      auto plane = [&](int p) { return reinterpret_cast<__m256i*>(codes + ((size_t(sb) * 5 + p) * R + r) * 32); };
-      _mm256_storeu_si256(plane(0), _mm512_castsi512_si256(p01));
-      _mm256_storeu_si256(plane(1), _mm512_extracti64x4_epi64(p01, 1));
-      _mm256_storeu_si256(plane(2), _mm512_castsi512_si256(p23));
-      _mm256_storeu_si256(plane(3), _mm512_extracti64x4_epi64(p23, 1));
-      __m256i m = _mm256_permutexvar_epi8(gather, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 16)));
-      _mm256_storeu_si256(plane(4), _mm256_permutexvar_epi8(order, _mm256_gf2p8affine_epi64_epi8(ident, m, 0)));
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    for (int p = 0; p < nsb / 2; p++) {
+      const ScalesAwq x = scales_awq(g, 352 * size_t(p), 16.0f), y = scales_awq(g, 352 * size_t(p) + 176, 16.0f);
+      put_records(t + (size_t(p) * R + r0) * 32, x.sb, y.sb, x.v, y.v, R - r0);
     }
   }
+  planes_5bit(t + 16 * size_t(nsb) * R, src, R, nsb);
 }
 
 /// Q6_K (q6k.py): [row][sb] bf16 d (padded to 32 bytes), [pair][row] 32-byte scale planes ([sb % 2][h][i] = sc[2 i +
 /// h]), then [half super-block 2 sb + h][plane: low-nibble planes s = 2 h, 2 h + 1, the high crumbs][row] 32 bytes.
 void tile_q6k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   const __m512i lo = load_idx(kQ6Lo), hi = load_idx(kQ6Hi);
-  const __m512i g0 = load_idx(kQ6Gather0), g1 = load_idx(kQ6Gather1), order = load_idx(kQ6Out);
-  const __m512i ident = _mm512_set1_epi64(0x8040201008040201), even = _mm512_set1_epi16(0x0055);
+  const __m512i order = load_idx(kQ6Crumbs);
+  const __m128i halves_of = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
   const size_t n_d = (2 * size_t(nsb) * R + 31) / 32 * 32;
   uint8_t* planes = t + n_d;
-  uint8_t* halves = planes + 16 * nsb * R;
+  uint8_t* halves = planes + 16 * size_t(nsb) * R;
   for (int r = 0; r < R; r++) {
     for (int sb = 0; sb < nsb; sb++) {
       const uint8_t* b = src[r] + 210 * sb;
-      put16(t + 2 * (size_t(nsb) * r + sb), bf16_of(b + 208));
+      prefetch_next(b, 210);
+      put16(t + 2 * (size_t(nsb) * r + sb), get16(b + 208));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(planes + (size_t(sb / 2) * R + r) * 32 + 16 * (sb % 2)),
+                       _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b + 192)), halves_of));
       __m512i x0 = nibble_pairs(_mm512_loadu_si512(b)), x1 = nibble_pairs(_mm512_loadu_si512(b + 64));
       __m512i p01 = _mm512_permutex2var_epi8(x0, lo, x1), p23 = _mm512_permutex2var_epi8(x0, hi, x1);
       auto plane = [&](int h, int p) {
@@ -359,55 +549,73 @@ void tile_q6k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
       _mm256_storeu_si256(plane(0, 1), _mm512_extracti64x4_epi64(p01, 1));
       _mm256_storeu_si256(plane(1, 0), _mm512_castsi512_si256(p23));
       _mm256_storeu_si256(plane(1, 1), _mm512_extracti64x4_epi64(p23, 1));
-      __m512i qh = _mm512_loadu_si512(b + 128);
-      __m512i t0 = _mm512_gf2p8affine_epi64_epi8(ident, _mm512_permutexvar_epi8(g0, qh), 0);
-      __m512i t1 = _mm512_gf2p8affine_epi64_epi8(ident, _mm512_permutexvar_epi8(g1, qh), 0);
-      t0 = _mm512_ternarylogic_epi64(even, t0, _mm512_srli_epi16(t0, 8), 0xCA);
-      t1 = _mm512_ternarylogic_epi64(even, t1, _mm512_srli_epi16(t1, 8), 0xCA);
-      __m512i crumbs = _mm512_permutex2var_epi8(t0, order, t1);
+      const __m512i qh = _mm512_loadu_si512(b + 128);
+      const __m512i crumbs = _mm512_permutexvar_epi8(order, nibble_pairs(crumb_nibbles(qh)));
       _mm256_storeu_si256(plane(0, 2), _mm512_castsi512_si256(crumbs));
       _mm256_storeu_si256(plane(1, 2), _mm512_extracti64x4_epi64(crumbs, 1));
     }
-    for (int p = 0; p < nsb / 2; p++) {
-      uint8_t* dst = planes + (size_t(p) * R + r) * 32;
-      for (int e = 0; e < 2; e++) {
-        const uint8_t* s = src[r] + 210 * (2 * p + e) + 192;
-        for (int h = 0; h < 2; h++)
-          for (int i = 0; i < 8; i++) dst[16 * e + 8 * h + i] = s[2 * i + h];
-      }
-    }
   }
+  bf16_in_place(t, size_t(nsb) * R);
+}
+
+// ----------------------------------------------------------------------
+// The 32-k block formats
+// ----------------------------------------------------------------------
+
+/// A Q4_0 / Q4_1 super-block's 128 tile code bytes (q: block 0's 16 code bytes, block i's stride i bytes after) -> c.
+inline void q4_codes(uint8_t* c, const uint8_t* q, size_t stride) {
+  auto four = [&](const uint8_t* p) {
+    auto x = [&](int i) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i * stride)); };
+    return nibble_pairs(four_lanes(x(0), x(1), x(2), x(3)));
+  };
+  const __m512i x0 = four(q), x1 = four(q + 4 * stride);
+  _mm512_storeu_si512(c, _mm512_permutex2var_epi8(x0, load_idx(kQ40Lo), x1));
+  _mm512_storeu_si512(c + 64, _mm512_permutex2var_epi8(x0, load_idx(kQ40Hi), x1));
 }
 
 /// Q4_0 (q4.py): per row [sb][group 8] bf16 d (16 nsb bytes), then [sb][row] 128 code bytes in word order: byte
 /// 32 s + 4 i + jj holds codes 8 s + 2 jj (low nibble), + 1 of group i (a GGUF block's byte e holds codes e, e + 16).
 void tile_q4_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  uint8_t* codes = t + 16 * nsb * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t* h = t + 16 * nsb * r;
+  const size_t n_d = 16 * size_t(nsb) * R;
+  for (int r = 0; r < R; r++)
     for (int sb = 0; sb < nsb; sb++) {
       const uint8_t* b = src[r] + 144 * sb;
-      for (int i = 0; i < 8; i++) put16(h + 16 * sb + 2 * i, bf16_of(b + 18 * i));
-      q4_codes(codes + (size_t(sb) * R + r) * 128, b + 2, 18);
+      prefetch_next(b, 144);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 16 * (size_t(nsb) * r + sb)), strided16(b, 18));
+      q4_codes(t + n_d + (size_t(sb) * R + r) * 128, b + 2, 18);
     }
-  }
+  bf16_in_place(t, n_d / 2);
 }
 
 /// Q8_0 (q8.py): per super-block and row group of 8 a sub-unit [codes | d [row 8][i] bf16] (2176 bytes), the codes as
 /// the decode's MMUL panels [group i][step s][row 8][8 bytes] (codes 8 s .. 8 s + 7 of group i); a super-block's unit
 /// holds its sub-units of the tile's row groups.
 void tile_q8_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  for (int r = 0; r < R; r++)
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
     for (int sb = 0; sb < nsb; sb++) {
-      uint8_t* su = t + 272 * (size_t(sb) * R + 8 * (r / 8));
-      uint8_t* h = su + 2048 + 16 * (r % 8);
-      for (int i = 0; i < 8; i++) {
-        const uint8_t* b = src[r] + 272 * sb + 34 * i;
-        put16(h + 2 * i, bf16_of(b));
-        uint8_t* c = su + 256 * i + 8 * (r % 8);
-        for (int s = 0; s < 4; s++) std::memcpy(c + 64 * s, b + 2 + 8 * s, 8);
+      uint8_t* su = t + 272 * (size_t(sb) * R + r0);
+      prefetch_next(g, 272 * size_t(sb), 272);
+      for (int i = 0; i < 8; i++) {  // (group i's 32 codes: steps 0 .. 3)
+        const size_t at = 272 * size_t(sb) + 34 * i + 2;
+        auto two = [&](int r) {  // (rows r, r + 2)
+          auto x = [&](int q) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(g.p[q] + at)); };
+          return _mm512_inserti64x4(_mm512_castsi256_si512(x(r)), x(r + 2), 1);
+        };
+        const __m512i r02 = two(0), r13 = two(1), r46 = two(4), r57 = two(5);
+        // (a0, b0: steps 0 | 2 of rows 0 .. 3, 4 .. 7; a1, b1: steps 1 | 3)
+        const __m512i a0 = _mm512_unpacklo_epi64(r02, r13), a1 = _mm512_unpackhi_epi64(r02, r13);
+        const __m512i b0 = _mm512_unpacklo_epi64(r46, r57), b1 = _mm512_unpackhi_epi64(r46, r57);
+        _mm512_storeu_si512(su + 256 * i, _mm512_shuffle_i64x2(a0, b0, 0x88));
+        _mm512_storeu_si512(su + 256 * i + 64, _mm512_shuffle_i64x2(a1, b1, 0x88));
+        _mm512_storeu_si512(su + 256 * i + 128, _mm512_shuffle_i64x2(a0, b0, 0xDD));
+        _mm512_storeu_si512(su + 256 * i + 192, _mm512_shuffle_i64x2(a1, b1, 0xDD));
       }
+      for (int r = 0; r < 8; r++)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(su + 2048 + 16 * r), strided16(g.p[r] + 272 * sb, 34));
     }
+  }
+  for (size_t u = 0; u < size_t(nsb) * R / 8; u++) bf16_in_place(t + 2176 * u + 2048, 64);
 }
 
 /// Q8_0H (q8h.py: Q8_0's high plane in Q4_0's tile) from Q8_0 blocks: per row [sb][group 8] bf16 16 d, then [sb][row] 128
@@ -422,11 +630,12 @@ void tile_q8_0h(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   }
   const __m512i plo = _mm512_load_si512(lo), phi = _mm512_load_si512(hi);
   const __m512i m4 = _mm512_set1_epi8(15), x8 = _mm512_set1_epi8(8), w16 = _mm512_set1_epi16(0x1001);
-  uint8_t* codes = t + 16 * nsb * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t* h = t + 16 * nsb * r;
+  const size_t n_d = 16 * size_t(nsb) * R;
+  for (int r = 0; r < R; r++)
     for (int sb = 0; sb < nsb; sb++) {
       const uint8_t* b = src[r] + 272 * sb;
+      prefetch_next(b, 272);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 16 * (size_t(nsb) * r + sb)), strided16(b, 34));
       __m256i y[4];  // (groups 2 u, 2 u + 1: their code bytes m = 16 i + 4 s + jj)
       for (int u = 0; u < 4; u++) {
         const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 68 * u + 2));
@@ -434,262 +643,301 @@ void tile_q8_0h(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
         const __m512i x = _mm512_inserti64x4(_mm512_castsi256_si512(a), c, 1);
         const __m512i n = _mm512_xor_si512(_mm512_and_si512(_mm512_srli_epi16(x, 4), m4), x8);
         y[u] = _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(n, w16));  // (n0 + 16 n1 per pair)
-        put16(h + 16 * sb + 4 * u, bf16_of(b + 68 * u, false, 16.0f));
-        put16(h + 16 * sb + 4 * u + 2, bf16_of(b + 68 * u + 34, false, 16.0f));
       }
       const __m512i z0 = _mm512_inserti64x4(_mm512_castsi256_si512(y[0]), y[1], 1);
       const __m512i z1 = _mm512_inserti64x4(_mm512_castsi256_si512(y[2]), y[3], 1);
-      uint8_t* c = codes + (size_t(sb) * R + r) * 128;
+      uint8_t* c = t + n_d + (size_t(sb) * R + r) * 128;
       _mm512_storeu_si512(c, _mm512_permutex2var_epi32(z0, plo, z1));
       _mm512_storeu_si512(c + 64, _mm512_permutex2var_epi32(z0, phi, z1));
     }
-  }
+  bf16_in_place(t, n_d / 2, 16.0f);
 }
 
 /// Q4_1 (q4.py): per row [sb][group 8] bf16 d, then m (16 nsb bytes each), then the codes as Q4_0's.
 void tile_q4_1(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  uint8_t* m = t + 16 * nsb * R;
-  uint8_t* codes = t + 32 * nsb * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t* h = t + 16 * nsb * r;
+  const size_t n_d = 16 * size_t(nsb) * R;
+  for (int r = 0; r < R; r++)
     for (int sb = 0; sb < nsb; sb++) {
       const uint8_t* b = src[r] + 160 * sb;
-      for (int i = 0; i < 8; i++) {
-        put16(h + 16 * sb + 2 * i, bf16_of(b + 20 * i));
-        put16(m + 16 * nsb * r + 16 * sb + 2 * i, bf16_of(b + 20 * i + 2));
-      }
-      q4_codes(codes + (size_t(sb) * R + r) * 128, b + 4, 20);
+      prefetch_next(b, 160);
+      const size_t at = 16 * (size_t(nsb) * r + sb);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + at), strided16(b, 20));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + n_d + at), strided16(b + 2, 20));
+      q4_codes(t + 2 * n_d + (size_t(sb) * R + r) * 128, b + 4, 20);
     }
-  }
+  bf16_in_place(t, n_d);
 }
 
 /// Q4_1_64 (q4.py) from Q4_1 blocks in equal pairs (MLX's affine INT4 of groups of 64 stored as GGUF's Q4_1): per row
 /// [sb][d of the 4 pairs | m of the 4 pairs] bf16 (16 nsb bytes), then the codes as Q4_0's. Throws on a pair of
 /// unequal (d, m) or a d / m that bf16 does not hold exactly (the tile would change the weights).
 void tile_q4_1_64(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  uint8_t* codes = t + 16 * nsb * R;
-  for (int r = 0; r < R; r++) {
-    uint8_t* h = t + 16 * nsb * r;
+  uint8_t* codes = t + 16 * size_t(nsb) * R;
+  for (int r = 0; r < R; r++)
     for (int sb = 0; sb < nsb; sb++) {
-      q4_codes(codes + (size_t(sb) * R + r) * 128, src[r] + 160 * sb + 4, 20);
-      for (int p = 0; p < 4; p++) {
-        const uint8_t* b = src[r] + 160 * sb + 40 * p;
-        const uint16_t d = bf16_of(b), m = bf16_of(b + 2);
-        auto exact = [](const uint8_t* f16, uint16_t v) {
-          uint16_t x;
-          std::memcpy(&x, f16, 2);
-          const float f = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(x)));
-          uint32_t u;
-          std::memcpy(&u, &f, 4);
-          return (u & 0xFFFF) == 0 && uint16_t(u >> 16) == v;
-        };
-        if (std::memcmp(b, b + 20, 4) || !exact(b, d) || !exact(b + 2, m))
-          throw Error(std::format("Q4_1_64: row {} super-block {} blocks {}, {}: (d, m) not an equal pair exact in "
-                                  "bf16 (not group-64 Q4_1)", r, sb, 2 * p, 2 * p + 1));
-        put16(h + 16 * sb + 2 * p, d);
-        put16(h + 16 * sb + 8 + 2 * p, m);
+      const uint8_t* b = src[r] + 160 * sb;
+      prefetch_next(b, 160);
+      q4_codes(codes + (size_t(sb) * R + r) * 128, b + 4, 20);
+      // (d, m) of blocks 2 p, of blocks 2 p + 1, as fp32
+      const __m128i x = _mm_setr_epi32(get32(b), get32(b + 40), get32(b + 80), get32(b + 120));
+      const __m128i y = _mm_setr_epi32(get32(b + 20), get32(b + 60), get32(b + 100), get32(b + 140));
+      const __m256i u = _mm256_castps_si256(_mm256_cvtph_ps(x));
+      const __mmask8 inexact = _mm256_test_epi32_mask(u, _mm256_set1_epi32(0xFFFF));  // (two bits per pair)
+      if (const unsigned bad = _mm_cmpneq_epi32_mask(x, y) | _pext_u32(inexact, 0x55) | _pext_u32(inexact, 0xAA)) {
+        const int p = std::countr_zero(bad);
+        throw Error(std::format("Q4_1_64: row {} super-block {} blocks {}, {}: (d, m) not an equal pair exact in "
+                                "bf16 (not group-64 Q4_1)", r, sb, 2 * p, 2 * p + 1));
       }
+      const __m128i dm = _mm256_cvtepi32_epi16(_mm256_srli_epi32(u, 16));  // (d m d m ..)
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 16 * (size_t(nsb) * r + sb)),
+                       _mm_shuffle_epi8(dm, _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15)));
     }
-  }
 }
 
-/// The 2-bit code of element e of a Q2_K / Q3_K block's qs (element 128 n + 32 j + 16 h + l: bits 2 j of
-/// qs[32 n + 16 h + l]).
-inline uint32_t k23_code(const uint8_t* qs, int e) {
-  const int n = e >> 7, j = (e >> 5) & 3, hl = e & 31;
-  return (qs[32 * n + hl] >> (2 * j)) & 3;
-}
-
-/// A word of 8 nibbles, nibble b = v[b].
-inline uint32_t nib_word(const uint32_t* v) {
-  uint32_t w = 0;
-  for (int b = 0; b < 8; b++) w |= (v[b] & 15) << (4 * b);
-  return w;
-}
+// ----------------------------------------------------------------------
+// The 2 and 3 bit K-quants, Q2_0
+// ----------------------------------------------------------------------
 
 /// Header words per row of Q2_K (q2k.py ``header_words``) and Q3_K (q3k.py's).
 inline int q2k_header_words(int nsb) { return 5 * nsb; }
 inline int q3k_header_words(int nsb) { return (7 * nsb + 1) / 2; }
-/// IQ3_XXS: bytes of a super-block's unit (iq3.py ``Iq3Slot.unit``): the indices of 8-row panels, the sign / scale words
-/// and d, padded to 16 bytes.
-inline size_t iq3xxs_unit(int R) { return (512 * size_t((R + 7) / 8) + 34 * size_t(R) + 15) / 16 * 16; }
+
+/// The 16 code words of a super-block of 8 rows of 2-bit codes c, word j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b);
+/// the codes in Q2_K's order from byte ``at`` on (element 128 n + 32 j' + 16 h + l: bits 2 j' of byte 32 n + 16 h + l).
+inline void words_q2k(const Words& c, const Rows8& g, size_t at) {
+  for (int k = 0; k < 4; k++) {  // (bytes 16 k ..: words 8 n + 2 j' + h, n = k / 2, h = k % 2)
+    const WordPairs w = nibble_words(each(lanes(g, at + 16 * k), crumb_nibbles));
+    const int j = 8 * (k / 2) + k % 2;
+    c.put(j, j + 2, w.lo);
+    c.put(j + 4, j + 6, w.hi);
+  }
+}
 
 /// Q2_K (q2k.py, word-major [word][row] 4 bytes): header words [sb][sc h 0, sc h 1, mn h 0, mn h 1] (nibble s: sub-block
-/// 8 h + s) | [sb] bf16 d | bf16 dmin << 16, then per super-block 16 code words, word j:
-/// nibble b = c(16 j + b) + 4 c(16 j + 8 + b).
+/// 8 h + s) | [sb] bf16 d | bf16 dmin << 16, then per super-block 16 code words (``words_q2k``).
 void tile_q2k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   const int nw = q2k_header_words(nsb);
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* cw = hw + size_t(nw) * R;
-  for (int r = 0; r < R; r++) {
-    for (int w = 5 * nsb; w < nw; w++) hw[size_t(w) * R + r] = 0;
+  uint8_t* d = t + 16 * size_t(nsb) * R;
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(nw);
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 84 * sb;
-      const uint8_t *sc = b, *qs = b + 16;
-      for (int u = 0; u < 4; u++) {  // (sc | mn, h)
-        uint32_t v[8];
-        for (int s = 0; s < 8; s++) v[s] = u < 2 ? sc[8 * (u & 1) + s] & 15 : sc[8 * (u & 1) + s] >> 4;
-        hw[size_t(4 * sb + u) * R + r] = nib_word(v);
-      }
-      hw[size_t(4 * nsb + sb) * R + r] = uint32_t(bf16_of(b + 80)) | (uint32_t(bf16_of(b + 82)) << 16);
-      for (int j = 0; j < 16; j++) {
-        uint32_t v[8];
-        for (int bb = 0; bb < 8; bb++) v[bb] = k23_code(qs, 16 * j + bb) + 4 * k23_code(qs, 16 * j + 8 + bb);
-        cw[(size_t(sb) * 16 + j) * R + r] = nib_word(v);
-      }
+      const WordPairs w = nibble_words(lanes(g, 84 * size_t(sb)));
+      h.put(4 * sb, 4 * sb + 1, w.lo);
+      h.put(4 * sb + 2, 4 * sb + 3, w.hi);
+      words_q2k(codes.at(16 * sb), g, 84 * size_t(sb) + 16);
     }
   }
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++) std::memcpy(d + 4 * (size_t(sb) * R + r), src[r] + 84 * sb + 80, 4);
+  bf16_in_place(d, 2 * size_t(nsb) * R);
 }
 
 /// Q6_KH (q6h.py: Q6_K's high plane in Q2_K's layout, from Q6_K blocks): header words [sb][4 words: the int8 scales of
 /// sub-blocks 4 w .., a byte each] | [sb] bf16 (16 d), then per super-block 16 code words of the codes' top 2 bits
-/// (a Q6_K block's qh: Q2_K's qs), word j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b).
+/// (a Q6_K block's qh: Q2_K's qs).
 void tile_q6kh(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   const int nw = q2k_header_words(nsb);
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* cw = hw + size_t(nw) * R;
-  for (int r = 0; r < R; r++) {
+  uint8_t* d = t + 16 * size_t(nsb) * R;
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(nw);
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 210 * sb;
-      const uint8_t *qh = b + 128, *sc = b + 192;
-      for (int u = 0; u < 4; u++) {
-        uint32_t w;
-        std::memcpy(&w, sc + 4 * u, 4);
-        hw[size_t(4 * sb + u) * R + r] = w;
-      }
-      hw[size_t(4 * nsb + sb) * R + r] = bf16_of(b + 208, false, 16.0f);
-      for (int j = 0; j < 16; j++) {
-        uint32_t v[8];
-        for (int bb = 0; bb < 8; bb++) v[bb] = k23_code(qh, 16 * j + bb) + 4 * k23_code(qh, 16 * j + 8 + bb);
-        cw[(size_t(sb) * 16 + j) * R + r] = nib_word(v);
-      }
+      const Lanes sc = lanes(g, 210 * size_t(sb) + 192);
+      h.put(4 * sb, 4 * sb + 1, transpose(sc, Elements<4>::lo));
+      h.put(4 * sb + 2, 4 * sb + 3, transpose(sc, Elements<4>::hi));
+      words_q2k(codes.at(16 * sb), g, 210 * size_t(sb) + 128);
     }
   }
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++) {
+      const uint32_t v = get16(src[r] + 210 * sb + 208);
+      std::memcpy(d + 4 * (size_t(sb) * R + r), &v, 4);
+    }
+  bf16_in_place(d, 2 * size_t(nsb) * R, 16.0f);
 }
 
 /// Q2_0 (q20.py, word-major): header words [sb][2 words w: bf16 d of the 64-k blocks 2 w | 2 w + 1 << 16], then per
 /// super-block 16 code words, word j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b) (Q2_K's); a block's element e: bits
 /// 2 (e % 4) of qs[e / 4].
 void tile_q20(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* cw = hw + size_t(2 * nsb) * R;
-  for (int r = 0; r < R; r++)
-    for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 72 * sb;
-      for (int w = 0; w < 2; w++)
-        hw[size_t(2 * sb + w) * R + r] = uint32_t(bf16_of(b + 36 * w)) | (uint32_t(bf16_of(b + 36 * w + 18)) << 16);
-      auto c = [&](int k) {  // (element k of the super-block)
-        const uint8_t* qs = b + 18 * (k >> 6) + 2;
-        return uint32_t(qs[(k & 63) >> 2] >> (2 * (k & 3))) & 3;
-      };
-      for (int j = 0; j < 16; j++) {
-        uint32_t v[8];
-        for (int bb = 0; bb < 8; bb++) v[bb] = c(16 * j + bb) + 4 * c(16 * j + 8 + bb);
-        cw[(size_t(sb) * 16 + j) * R + r] = nib_word(v);
-      }
+  // (a word's 4 bytes: crumbs b = 0 .. 7 in bytes 0, 1 and 8 + b in bytes 2, 3, interleaved: bytes, then nibbles, then
+  // crumbs swapped)
+  static constexpr Idx lo = elements<4>([](int e, int k) { return 4 * e + (k >> 1) + 2 * (k & 1); });
+  static constexpr Idx hi = elements<4>([](int e, int k) { return 8 + 4 * e + (k >> 1) + 2 * (k & 1); });
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(2 * nsb);
+    for (int k = 0; k < 4 * nsb; k++) {  // (block k: words 4 k ..)
+      const Lanes x = lanes(g, 18 * size_t(k) + 2);
+      codes.put(4 * k, 4 * k + 1, map_bits(nibble_pairs(transpose(x, lo)), kSwapCrumbs));
+      codes.put(4 * k + 2, 4 * k + 3, map_bits(nibble_pairs(transpose(x, hi)), kSwapCrumbs));
     }
+  }
+  for (int r = 0; r < R; r++)
+    for (int k = 0; k < 4 * nsb; k++) put16(t + 4 * (size_t(k / 2) * R + r) + 2 * (k % 2), get16(src[r] + 18 * k));
+  bf16_in_place(t, 4 * size_t(nsb) * R);
+}
+
+/// Where the bits of a Q3_K code word's nibbles lie, as ``bit_matrix`` maps. A GGUF block (a super-block) starts with
+/// the codes' high bits hm (32 B), then their low crumbs qs (64 B; ``tile_q3k``). ``q3_bits(n, j, part)``: of the
+/// nibbles of p = 4 n + j (a byte's low nibble) and p + 2 (its high one), per qword t = 2 part, 2 part + 1: ``low`` of
+/// byte b of qs[32 n + 8 t ..] (the low crumb), ``high`` of hm[8 t ..] (bit 2), ``last`` bit 3's from qs[32 n + 24 ..]
+/// (part 0: bits 0, 1 of its codes) or hm[24 ..] (part 1: bit 2).
+struct Q3Bits {
+  int64_t low, high, last[2];
+};
+
+constexpr Q3Bits q3_bits(int n, int j, int part) {
+  auto bit = [](int i) { return static_cast<uint8_t>(1 << i); };
+  auto last = [&](int t) {
+    const int at = part ? 4 * n + j : 2 * j + t, step = part ? 2 : 4;
+    return bit_matrix({0, 0, 0, bit(at), 0, 0, 0, bit(at + step)});
+  };
+  return {bit_matrix({bit(2 * j), bit(2 * j + 1), 0, 0, bit(2 * j + 4), bit(2 * j + 5), 0, 0}),
+          bit_matrix({0, 0, bit(4 * n + j), 0, 0, 0, bit(4 * n + j + 2), 0}), {last(0), last(1)}};
+}
+
+template <int N, int J, int Part>
+inline void words_q3k(const Words& c, const Lanes& q, const Lanes& hm, const Lanes& top) {
+  constexpr Q3Bits bits = q3_bits(N, J, Part);
+  const __m512i last = _mm512_broadcast_i32x4(_mm_set_epi64x(bits.last[1], bits.last[0]));
+  auto nibbles = [&](__m512i x, __m512i h, __m512i y) {
+    return _mm512_ternarylogic_epi64(map_bits(x, bits.low), map_bits(h, bits.high),
+                                     _mm512_gf2p8affine_epi64_epi8(y, last, 0), 0xFE);  // (a | b | c)
+  };
+  const WordPairs w = nibble_words({nibbles(q.a, hm.a, top.a), nibbles(q.b, hm.b, top.b)});
+  const int j = 3 * (4 * N + J) + 2 * Part;
+  if constexpr (Part == 0) {
+    c.put(j, j + 1, w.lo);
+    c.put(j + 6, j + 7, w.hi);
+  } else {  // (t = 2 only: the second halves, t = 3, are no code word)
+    c.put(j, _mm512_castsi512_si256(w.lo));
+    c.put(j + 6, _mm512_castsi512_si256(w.hi));
+  }
 }
 
 /// Q3_K (q3k.py, word-major): header words [sb][h 2] the low nibbles of u = sc + 32 of sub-blocks 8 h .. | [sb] the
 /// high crumbs, nibble s = c(s) + 4 c(s + 8) | [sb pair] bf16 d of both, then per super-block
-/// 24 code words, word 3 p + t (t < 3): nibble b = q(32 p + 8 t + b) + 8 (bit t of q(32 p + 24 + b)).
+/// 24 code words, word 3 p + t (t < 3): nibble b = q(32 p + 8 t + b) + 8 (bit t of q(32 p + 24 + b)). A block (110 B):
+/// the codes' high bits hm (32 B: bit p of byte l = that of element 32 p + l), their low crumbs qs (64 B: element
+/// 128 n + 32 j + l: bits 2 j of byte 32 n + l), 12 B of scales, d.
 void tile_q3k(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  // the header fields from bytes 94 .. 109 of a block (qs' last 2, the scales s[12], d), as ``nibble_pairs``: u's low
+  // nibbles are those of s[0 .. 7], then their high nibbles; its crumbs 4 k + i those of s[8 + i], k = 0 .. 3
+  static constexpr Idx low = elements<4>([](int e, int k) { return 2 + 2 * k + e; });
+  static constexpr Idx crumbs = elements<4>([](int, int k) { return 10 + 2 * (k & 1) + (k >> 1); });
   const int nw = q3k_header_words(nsb);
-  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
-  uint32_t* cw = hw + size_t(nw) * R;
-  for (int r = 0; r < R; r++) {
-    for (int w = 3 * nsb + nsb / 2; w < nw; w++) hw[size_t(w) * R + r] = 0;
-    uint16_t d[kMaxNsb];
+  uint8_t* d = t + 12 * size_t(nsb) * R;
+  auto second = [](const Lanes& x) { return each(x, [](__m512i v) { return _mm512_unpackhi_epi64(v, v); }); };
+  for (int r0 = 0; r0 < R; r0 += 8) {
+    const Rows8 g(src, r0, R);
+    const Words h{reinterpret_cast<uint32_t*>(t) + r0, R, g.m}, codes = h.at(nw);
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 110 * sb;
-      const uint8_t *hm = b, *qs = b + 32, *s = b + 96;
-      d[sb] = bf16_of(b + 108);
-      uint32_t u[16];  // the 6-bit scales: low nibbles of bytes 0 .. 7 then their high nibbles, the high crumbs of
-                       // scale 4 k + i in bits 2 k of byte 8 + i
-      for (int i = 0; i < 16; i++) u[i] = (i < 8 ? s[i] & 15 : s[i - 8] >> 4) | (((s[8 + (i & 3)] >> (2 * (i >> 2))) & 3) << 4);
-      for (int h = 0; h < 2; h++) hw[size_t(2 * sb + h) * R + r] = nib_word(u + 8 * h);
-      uint32_t c[8];
-      for (int s2 = 0; s2 < 8; s2++) c[s2] = (u[s2] >> 4) + 4 * (u[s2 + 8] >> 4);
-      hw[size_t(2 * nsb + sb) * R + r] = nib_word(c);
-      auto q = [&](int e) {
-        const int n = e >> 7, j = (e >> 5) & 3, hl = e & 31;
-        return k23_code(qs, e) | (((hm[hl] >> (4 * n + j)) & 1) << 2);
+      const size_t at = 110 * size_t(sb);
+      const Lanes s = lanes(g, at + 94);
+      h.put(2 * sb, 2 * sb + 1, transpose(each(s, nibble_pairs), low));
+      const Lanes sw = each(s, [](__m512i v) { return nibble_pairs(map_bits(v, kSwapCrumbs)); });
+      h.put(2 * nsb + sb, _mm512_castsi512_si256(transpose(sw, crumbs)));
+      const Words c = codes.at(24 * sb);
+      const Lanes hm0 = lanes(g, at), hm1 = lanes(g, at + 16), hm3 = second(hm1);
+      auto half = [&]<int N>() {
+        const Lanes q0 = lanes(g, at + 32 + 32 * N), q1 = lanes(g, at + 48 + 32 * N), q3 = second(q1);
+        words_q3k<N, 0, 0>(c, q0, hm0, q3);
+        words_q3k<N, 1, 0>(c, q0, hm0, q3);
+        words_q3k<N, 0, 1>(c, q1, hm1, hm3);
+        words_q3k<N, 1, 1>(c, q1, hm1, hm3);
       };
-      for (int p = 0; p < 8; p++)
-        for (int tt = 0; tt < 3; tt++) {
-          uint32_t v[8];
-          for (int bb = 0; bb < 8; bb++) v[bb] = q(32 * p + 8 * tt + bb) + 8 * ((q(32 * p + 24 + bb) >> tt) & 1);
-          cw[(size_t(sb) * 24 + 3 * p + tt) * R + r] = nib_word(v);
-        }
+      half.template operator()<0>();
+      half.template operator()<1>();
     }
-    for (int pp = 0; pp < nsb / 2; pp++)
-      hw[size_t(3 * nsb + pp) * R + r] = uint32_t(d[2 * pp]) | (uint32_t(d[2 * pp + 1]) << 16);
   }
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++)
+      put16(d + 4 * (size_t(sb / 2) * R + r) + 2 * (sb % 2), get16(src[r] + 110 * sb + 108));
+  bf16_in_place(d, size_t(nsb) * R);
 }
+
+// ----------------------------------------------------------------------
+// The grid formats: bytes [8-k block][row 8] (``put_qwords``), sign words, bit planes of the indices' high bits
+// ----------------------------------------------------------------------
+
+/// IQ3_XXS: bytes of a super-block's unit (iq3.py ``Iq3Slot.unit``): the indices of 8-row panels, the sign / scale words
+/// and d, padded to 16 bytes.
+inline size_t iq3xxs_unit(int R) { return (512 * size_t((R + 7) / 8) + 34 * size_t(R) + 15) / 16 * 16; }
 
 /// IQ3_XXS (iq3.py): per super-block a unit of ``iq3xxs_unit`` bytes: the index bytes [32-k group i][panel pair h][8-k
 /// panel l' 2][row group g][row 8][2] (the block's qs; rows past R stay zero), the sign / scale words [i][row]: byte l =
 /// the prefix XOR of sign field l (bits 7 l .. 7 l + 6) | bit l of the scale (bits 28 ..) at bit 7, then d [row] bf16;
 /// odd super-blocks' units in the reverse order of the three parts (the indices at the unit's end).
 void tile_iq3xxs(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const int ng = (R + 7) / 8;  // (row groups)
-  const size_t I = 512 * size_t(ng), S = 32 * size_t(R), U = iq3xxs_unit(R);
+  const size_t ng = (R + 7) / 8;  // (row groups)
+  const size_t I = 512 * ng, S = 32 * size_t(R), U = iq3xxs_unit(R);
   for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = 98 * size_t(sb);
     uint8_t* u = t + U * sb;
     uint8_t* ix = sb % 2 ? u + U - I : u;
-    uint32_t* sw = reinterpret_cast<uint32_t*>(sb % 2 ? u + U - I - S : u + I);
+    uint8_t* sw = sb % 2 ? u + U - I - S : u + I;
     uint8_t* d = sb % 2 ? u : u + I + S;
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + 98 * sb;
-      put16(d + 2 * r, bf16_of(b));
-      for (int i = 0; i < 8; i++) {
-        for (int l = 0; l < 4; l++)
-          std::memcpy(ix + ((((size_t(i) * 2 + l / 2) * 2 + l % 2) * ng + r / 8) * 8 + r % 8) * 2, b + 2 + 8 * i + 2 * l, 2);
-        uint32_t w, o = 0;
-        std::memcpy(&w, b + 66 + 4 * i, 4);
-        for (int l = 0; l < 4; l++) {
-          uint32_t c = (w >> (7 * l)) & 0x7F;
-          c ^= c << 1;
-          c ^= c << 2;
-          c ^= c << 4;
-          o |= ((c & 0x7F) | (((w >> (28 + l)) & 1) << 7)) << (8 * l);
-        }
-        sw[size_t(i) * R + r] = o;
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      const Rows8 g(src, r0, R);
+      for (int k = 0; k < 4; k++) {  // (index pairs 8 k ..: panels 4 i + 2 h + l')
+        const Lanes x = lanes(g, at + 2 + 16 * k);
+        put_lanes(ix + 16 * (8 * k * ng + r0 / 8), 16 * ng, transpose(x, Elements<2>::lo));
+        put_lanes(ix + 16 * ((8 * k + 4) * ng + r0 / 8), 16 * ng, transpose(x, Elements<2>::hi));
+      }
+      const Words w{reinterpret_cast<uint32_t*>(sw) + r0, R, g.m};
+      for (int k = 0; k < 2; k++) {  // (groups i = 4 k ..)
+        const Lanes x = each(lanes(g, at + 66 + 16 * k), sign_bytes);
+        w.put(4 * k, 4 * k + 1, transpose(x, Elements<4>::lo));
+        w.put(4 * k + 2, 4 * k + 3, transpose(x, Elements<4>::hi));
       }
     }
+    for (int r = 0; r < R; r++) put16(d + 2 * r, get16(src[r] + at));
+    bf16_in_place(d, R);
   }
 }
 
-/// IQ3_S (iq3s.py): per super-block a unit of 2304 bytes (17 .. 20 rows): A, the index records [32-k group i][panel pair
-/// h][panel l' 2] of 48 B (rows 0 .. 15 at 2 r, rows 16 .. at 32 + 2 (r - 16), row r's two indices j of panel l = 2 h + l':
-/// qs[8 i + 2 l + j]; at 40 the 16-bit masks of the 9th bits per row group, bit 2 (r % 8) + j), then B, the sign records
-/// [i][l 4] of 24 B (row r's byte signs[4 i + l] at r; at 20 slot 4 i + l of C: row r's 4 scale bytes in slot r, rows 2 s,
-/// 2 s + 1's bf16 d in slot R + s).
+/// IQ3_S (iq3s.py): per super-block a unit of 2304 bytes (17 .. 20 rows): A, the index records [32-k group i][panel
+/// pair h][panel l' 2] of 48 B (row r's two indices j of panel l = 2 h + l' at 2 r: qs[8 i + 2 l + j]; at 40 the 16-bit
+/// masks of the 9th bits per row group, bit 2 (r % 8) + j), then B, the sign records [i][l 4] of 24 B (row r's byte
+/// signs[4 i + l] at r; at 20 slot 4 i + l of C: row r's 4 scale bytes in slot r, rows 2 s, 2 s + 1's bf16 d in slot
+/// R + s).
 constexpr size_t kIq3sUnit = 2304;
 
 void tile_iq3s(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = 110 * size_t(sb);
     uint8_t* a = t + kIq3sUnit * sb;
     uint8_t* bs = a + 1536;
-    uint16_t mask[8][4][3] = {};  // ([i][l][g])
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + 110 * sb;
-      const uint8_t *qs = b + 2, *qh = b + 66, *sg = b + 74, *sc = b + 106;
-      const int g = r / 8, rr = r % 8, o = g < 2 ? 16 * g + 2 * rr : 32 + 2 * rr;
-      for (int i = 0; i < 8; i++)
-        for (int l = 0; l < 4; l++) {
-          uint8_t* rec = a + 48 * (4 * i + l);
-          for (int j = 0; j < 2; j++) {
-            rec[o + j] = qs[8 * i + 2 * l + j];
-            mask[i][l][g] |= uint16_t(((qh[i] >> (2 * l + j)) & 1) << (2 * rr + j));
-          }
-          bs[24 * (4 * i + l) + r] = sg[4 * i + l];
-        }
-      std::memcpy(bs + 24 * r + 20, sc, 4);
-      put16(bs + 24 * (R + r / 2) + 20 + 2 * (r % 2), bf16_of(b));
+    for (int r0 = 0; r0 < R; r0 += 8) {  // (8 rows' bytes past R: zeros where the masks and C go next)
+      const Rows8 g(src, r0, R);
+      for (int k = 0; k < 4; k++) {  // (index pairs 8 k ..)
+        const Lanes x = lanes(g, at + 2 + 16 * k);
+        put_lanes(a + 48 * (8 * k) + 2 * r0, 48, transpose(x, Elements<2>::lo));
+        put_lanes(a + 48 * (8 * k + 4) + 2 * r0, 48, transpose(x, Elements<2>::hi));
+      }
+      for (int k = 0; k < 2; k++) {  // (signs 16 k ..)
+        const Lanes x = lanes(g, at + 74 + 16 * k);
+        put_qwords(bs + 24 * (16 * k) + r0, 24, transpose(x, Elements<1>::lo));
+        put_qwords(bs + 24 * (16 * k + 8) + r0, 24, transpose(x, Elements<1>::hi));
+      }
     }
-    for (int n = 0; n < 32; n++)
-      for (int g = 0; g < 3; g++) put16(a + 48 * n + 40 + 2 * g, mask[n / 4][n % 4][g]);
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      alignas(64) uint64_t qh[8];  // (byte r of qh[i]: the 9th bits of row r0 + r's group i, crumb l panel l's)
+      _mm512_store_si512(qh, transpose(lanes(Rows8(src, r0, R), at + 66), Elements<1>::lo));
+      for (int n = 0; n < 32; n++) {
+        const uint64_t crumb = 0x0303030303030303ull << (2 * (n % 4));
+        put16(a + 48 * n + 40 + r0 / 4, static_cast<uint16_t>(_pext_u64(qh[n / 4], crumb)));
+      }
+    }
+    uint8_t d[64] = {};
+    for (int r = 0; r < R; r++) {
+      put16(d + 2 * r, get16(src[r] + at));
+      std::memcpy(bs + 24 * r + 20, src[r] + at + 106, 4);
+    }
+    bf16_in_place(d, R);
+    for (int s = 0; s < (R + 1) / 2; s++) std::memcpy(bs + 24 * (R + s) + 20, d + 4 * s, 4);
   }
 }
 
@@ -697,194 +945,257 @@ void tile_iq3s(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
 /// the grid indices' low bytes in panel order p = (4 i + l) 3 + g (row 8 g + r's 8-k block 4 i + l), SG [i][row 32][l]
 /// the signs (XXS, XS: the prefix XOR of the 7-bit field, XXS with bit l of ls at bit 7; S: the 8 signs), SC [i][g 4][r]
 /// the scales byte and HB [half 2][bit 2][word 12] the indices' bits 8 and 9 (XS, S: bit n of word m = entry 32 m + n
-/// of the half's panels), D [row] bf16(d) / 2 (XXS) or / 8.
+/// of the half's panels: byte p of a bit's 48 = the 8 rows of panel p), D [row] bf16(d) / 2 (XXS) or / 8.
 constexpr size_t kIq2Unit = 2304;
 enum class Iq2 { XXS, XS, S };
-
-inline uint8_t prefix_xor7(uint32_t f) {
-  f &= 0x7F;
-  f ^= f << 1;
-  f ^= f << 2;
-  f ^= f << 4;
-  return static_cast<uint8_t>(f & 0x7F);
-}
 
 template <Iq2 F>
 void tile_iq2(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   constexpr size_t bb = F == Iq2::XXS ? 66 : F == Iq2::XS ? 74 : 82;
   for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = bb * sb;
     uint8_t* u = t + kIq2Unit * sb;
-    uint32_t hb[2][2][12] = {};
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + bb * sb;
-      const int g = r / 8, rr = r % 8;
-      uint16_t d = bf16_of(b);  // (/ 2 or / 8: the exponent less 1 or 3; d a normal fp16 or zero)
-      if (d & 0x7FFF) d = static_cast<uint16_t>(d - ((F == Iq2::XXS ? 1 : 3) << 7));
-      put16(u + 2240 + 2 * r, d);
-      for (int i = 0; i < 8; i++) {
-        uint32_t w0 = 0, w1 = 0;  // (IQ2_XXS: the 32-group's index and sign / scale words)
-        if constexpr (F == Iq2::XXS) {
-          std::memcpy(&w0, b + 2 + 8 * i, 4);
-          std::memcpy(&w1, b + 6 + 8 * i, 4);
-        } else {
-          u[1792 + 32 * i + r] = b[bb - 8 + i];
+    uint8_t *lo = u, *sg = u + 768, *sc = u + 1792, *hb = u + 2048, *d = u + 2240;
+    alignas(64) uint8_t bits[3][64];  // ([g] the bytes of HB: XS [block 32]; S [i][2 l + bit])
+    for (int g8 = 0; g8 < 3; g8++) {
+      const Rows8 g(src, 8 * g8, R);
+      const Words signs{reinterpret_cast<uint32_t*>(sg) + 8 * g8, 32, 0xFF};
+      if constexpr (F == Iq2::XXS) {
+        for (int k = 0; k < 4; k++) {  // (groups i = 2 k, 2 k + 1: 4 indices, a word of signs and ls each)
+          const Lanes x = lanes(g, at + 2 + 16 * k);
+          static constexpr Idx idx = elements<1>([](int e, int) { return e + (e & 4); });
+          static constexpr Idx sw = elements<4>([](int e, int j) { return 8 * e + 4 + j; });
+          put_qwords(lo + 24 * (8 * k) + 8 * g8, 24, transpose(x, idx));
+          signs.put(2 * k, 2 * k + 1, sign_bytes(transpose(x, sw)));
         }
-        for (int l = 0; l < 4; l++) {
-          const int e = 8 * ((4 * i + l) * 3 + g) + rr;  // (the entry in panel order)
-          uint32_t idx;
-          uint8_t s;
-          if constexpr (F == Iq2::XXS) {
-            idx = (w0 >> (8 * l)) & 0xFF;
-            s = static_cast<uint8_t>(prefix_xor7(w1 >> (7 * l)) | (((w1 >> (28 + l)) & 1) << 7));
-          } else if constexpr (F == Iq2::XS) {
-            uint16_t q;
-            std::memcpy(&q, b + 2 + 2 * (4 * i + l), 2);
-            idx = q & 0x1FF;
-            s = prefix_xor7(q >> 9);
-          } else {
-            idx = b[2 + 4 * i + l] | (((b[66 + i] >> (2 * l)) & 3u) << 8);
-            s = b[34 + 4 * i + l];
-          }
-          u[e] = static_cast<uint8_t>(idx);
-          u[768 + 128 * i + 4 * r + l] = s;
-          if constexpr (F != Iq2::XXS) {
-            const int q = e / 384, m = e % 384 / 32, n = e % 32;
-            hb[q][0][m] |= ((idx >> 8) & 1) << n;
-            hb[q][1][m] |= ((idx >> 9) & 1) << n;
-          }
+      } else if constexpr (F == Iq2::XS) {
+        constexpr int64_t prefix_xor = bit_matrix({0x02, 0x06, 0x0E, 0x1E, 0x3E, 0x7E, 0xFE, 0});  // (of bits 1 .. 7)
+        for (int k = 0; k < 4; k++) {  // (blocks 8 k ..: 16 bits each, the index in the low 9, then the signs)
+          const Lanes x = lanes(g, at + 2 + 16 * k);
+          static constexpr Idx low = elements<1>([](int e, int) { return 2 * e; });
+          static constexpr Idx high = elements<1>([](int e, int) { return 2 * e + 1; });
+          static constexpr Idx sw = elements<4>([](int e, int j) { return 8 * e + 2 * j + 1; });
+          put_qwords(lo + 24 * (8 * k) + 8 * g8, 24, transpose(x, low));
+          signs.put(2 * k, 2 * k + 1, map_bits(transpose(x, sw), prefix_xor));
+          const uint64_t ninth = _mm512_test_epi8_mask(transpose(x, high), _mm512_set1_epi8(1));
+          std::memcpy(bits[g8] + 8 * k, &ninth, 8);
+        }
+      } else {
+        for (int k = 0; k < 2; k++) {  // (blocks 16 k ..)
+          const Lanes x = lanes(g, at + 2 + 16 * k), s = lanes(g, at + 34 + 16 * k);
+          put_qwords(lo + 24 * (16 * k) + 8 * g8, 24, transpose(x, Elements<1>::lo));
+          put_qwords(lo + 24 * (16 * k + 8) + 8 * g8, 24, transpose(x, Elements<1>::hi));
+          signs.put(4 * k, 4 * k + 1, transpose(s, Elements<4>::lo));
+          signs.put(4 * k + 2, 4 * k + 3, transpose(s, Elements<4>::hi));
         }
       }
+      if constexpr (F != Iq2::XXS) {  // (the block's last 16 bytes: S's high bits in the first 8, the scales in the last)
+        const Lanes x = lanes(g, at + bb - 16);
+        put_qwords(sc + 8 * g8, 32, transpose(x, Elements<1>::hi));
+        if constexpr (F == Iq2::S) _mm512_store_si512(bits[g8], transpose_bits(transpose(x, kBitRowsLo)));
+      }
     }
-    if constexpr (F != Iq2::XXS) std::memcpy(u + 2048, hb, sizeof hb);
+    if constexpr (F != Iq2::XXS)
+      for (int n = 0; n < 32; n++)
+        for (int g8 = 0; g8 < 3; g8++) {
+          uint8_t* p = hb + 96 * (n / 16) + 3 * (n % 16) + g8;
+          if constexpr (F == Iq2::XS) {
+            p[0] = bits[g8][n];
+          } else {
+            p[0] = bits[g8][2 * n];
+            p[48] = bits[g8][2 * n + 1];
+          }
+        }
+    // (d / 2 or / 8: the exponent less 1 or 3; a finite d)
+    for (int r = 0; r < R; r++) put16(d + 2 * r, get16(src[r] + at));
+    bf16_in_place(d, R);
+    for (int r = 0; r < R; r++) {
+      const uint16_t v = get16(d + 2 * r);
+      if (v & 0x7FFF) put16(d + 2 * r, static_cast<uint16_t>(v - ((F == Iq2::XXS ? 1 : 3) << 7)));
+    }
   }
 }
 
-/// IQ1_S / IQ1_M (iq1.py): per super-block a unit of 2240 / 1856 bytes (R <= 32 rows; rows past R zero), entries in
-/// panel order e = 128 i + 32 l + 8 g + r (row 8 g + r's 8-k block 4 i + l). IQ1_S: MK [e / 16][A 16 | B 16] the entries'
-/// grid masks (``masks``: A | B << 8; rows past R: zero), SC [g][r][i' 4] the nibbles s | dneg << 3 of groups 2 i', 2 i' + 1, D [row] bf16(d);
-/// IQ1_M: LO [e] the grid indices' low bytes, HB [q 2][bit 4][m 16] u32 (bit n of word (q, b, m) = bit 8 + b of the index
-/// of entry 512 q + 32 m + n; b 3: the block's delta negative), SC [g][r][i 8] the halves' scales s0 | s1 << 4, D [row]
-/// bf16 of the fp16 of the scale words' top nibbles.
-template <bool M>
-void tile_iq1(uint8_t* t, const uint8_t* const* src, const uint16_t* masks, int R, int nsb) {
-  constexpr size_t bb = M ? 56 : 50, unit = M ? 1856 : 2240, kSC = M ? 1536 : 2048, kD = M ? 1792 : 2176;
-  for (int sb = 0; sb < nsb; sb++) {
-    uint8_t* u = t + unit * sb;
-    uint32_t hb[2][4][16] = {};
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + bb * sb;
-      const int g = r / 8, rr = r % 8;
-      uint16_t sw[4] = {};  // (IQ1_M: the scale words)
-      if constexpr (M) {
-        std::memcpy(sw, b + 48, 8);
-        const uint16_t h = static_cast<uint16_t>((sw[0] >> 12) | ((sw[1] >> 8) & 0xF0) | ((sw[2] >> 4) & 0xF00) |
-                                                 (sw[3] & 0xF000));
-        uint8_t hh[2];
-        std::memcpy(hh, &h, 2);
-        put16(u + kD + 2 * r, bf16_of(hh));
-      } else {
-        put16(u + kD + 2 * r, bf16_of(b));
-      }
-      uint8_t nib = 0;  // (IQ1_S: group 2 i''s nibble, until group 2 i' + 1's)
-      for (int i = 0; i < 8; i++) {
-        uint16_t qh = 0;
-        if constexpr (M) {
-          const unsigned w = sw[i / 2] >> (6 * (i % 2));
-          u[kSC + 64 * g + 8 * rr + i] = static_cast<uint8_t>((w & 7) | ((w >> 3) & 7) << 4);
-        } else {
-          std::memcpy(&qh, b + 34 + 2 * i, 2);
-          const uint8_t n = static_cast<uint8_t>(((qh >> 12) & 7) | ((qh >> 15) << 3));
-          if (i % 2)
-            u[kSC + 32 * g + 4 * rr + i / 2] = static_cast<uint8_t>(nib | n << 4);
-          else
-            nib = n;
-        }
-        for (int l = 0; l < 4; l++) {
-          const int e = 128 * i + 32 * l + 8 * g + rr;
-          if constexpr (M) {
-            const unsigned h = b[32 + 2 * i + l / 2] >> (4 * (l % 2));
-            const uint32_t idx = b[4 * i + l] | ((h & 7u) << 8);
-            u[e] = static_cast<uint8_t>(idx);
-            const int q = e / 512, m = e % 512 / 32, n = e % 32;
-            for (int k = 0; k < 3; k++) hb[q][k][m] |= ((idx >> (8 + k)) & 1) << n;
-            hb[q][3][m] |= ((h >> 3) & 1u) << n;
-          } else {
-            const uint16_t k = masks[b[2 + 4 * i + l] | (((qh >> (3 * l)) & 7u) << 8)];
-            u[32 * (e / 16) + e % 16] = static_cast<uint8_t>(k);
-            u[32 * (e / 16) + 16 + e % 16] = static_cast<uint8_t>(k >> 8);
-          }
-        }
-      }
+/// IQ1_S: the grid masks of 4 x 64 entries (index: bits 0 .. 7 in ``low``, 8 .. 10 in ``high``) from their two planes
+/// (A, B): 16 lookups of 128 entries (gathers and scalar loads take twice as long).
+inline void iq1_lookup(__m512i (&a)[4], __m512i (&b)[4], const __m512i (&low)[4], const __m512i (&high)[4],
+                       const uint8_t (&plane)[2][2048]) {
+  __m512i part[4];
+  for (int v = 0; v < 4; v++) {  // (index / 128)
+    part[v] = _mm512_ternarylogic_epi64(_mm512_slli_epi16(high[v], 1), _mm512_srli_epi16(low[v], 7), _mm512_set1_epi8(1),
+                                        0xF8);  // (a | b & c)
+    a[v] = b[v] = _mm512_setzero_si512();
+  }
+  for (int p = 0; p < 16; p++) {
+    const __m512i a0 = _mm512_load_si512(plane[0] + 128 * p), a1 = _mm512_load_si512(plane[0] + 128 * p + 64);
+    const __m512i b0 = _mm512_load_si512(plane[1] + 128 * p), b1 = _mm512_load_si512(plane[1] + 128 * p + 64);
+    for (int v = 0; v < 4; v++) {
+      const __mmask64 m = _mm512_cmpeq_epi8_mask(part[v], _mm512_set1_epi8(static_cast<char>(p)));
+      a[v] = _mm512_mask_mov_epi8(a[v], m, _mm512_permutex2var_epi8(a0, low[v], a1));
+      b[v] = _mm512_mask_mov_epi8(b[v], m, _mm512_permutex2var_epi8(b0, low[v], b1));
     }
-    if constexpr (M) std::memcpy(u + 1024, hb, sizeof hb);
   }
 }
+
+/// IQ1_S (iq1.py): per super-block a unit of 2240 bytes (R <= 32 rows; rows past R zero), entries in panel order e =
+/// 128 i + 32 l + 8 g + r (row 8 g + r's 8-k block 4 i + l): MK [e / 16][A 16 | B 16] the entries' grid masks
+/// (``masks``: A | B << 8; rows past R: zero), SC [g][r][i' 4] the nibbles s | dneg << 3 of groups 2 i', 2 i' + 1, D
+/// [row] bf16(d).
+void tile_iq1s(uint8_t* t, const uint8_t* const* src, const uint16_t* masks, int R, int nsb) {
+  alignas(64) uint8_t plane[2][2048];
+  for (int n = 0; n < 2048; n++) {
+    plane[0][n] = static_cast<uint8_t>(masks[n]);
+    plane[1][n] = static_cast<uint8_t>(masks[n] >> 8);
+  }
+  // (blocks 4 i + l of two copies of 4 groups' 16 high bits each: bits 16 (i % 4) + 3 l ..)
+  constexpr auto fields = [](int i) {
+    uint64_t v = 0;
+    for (int b = 0; b < 8; b++) v |= uint64_t(16 * (i + b / 4) + 3 * (b % 4)) << (8 * b);
+    return static_cast<int64_t>(v);
+  };
+  const __m512i shifts = _mm512_broadcast_i32x4(_mm_set_epi64x(fields(2), fields(0)));
+  for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = 50 * size_t(sb);
+    uint8_t* u = t + 2240 * size_t(sb);
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      const Rows8 g(src, r0, R);
+      const Lanes qh = lanes(g, at + 34);
+      __m512i low[4], high[4], a[4], b[4];  // ([blocks 8 k ..][row 8])
+      for (int k = 0; k < 4; k++) {
+        const Idx& idx = k % 2 ? Elements<1>::hi : Elements<1>::lo;
+        low[k] = transpose(lanes(g, at + 2 + 16 * (k / 2)), idx);
+        high[k] = transpose(each(qh, [&](__m512i x) {
+          const __m512i half = k / 2 ? _mm512_unpackhi_epi64(x, x) : _mm512_unpacklo_epi64(x, x);
+          return _mm512_and_si512(_mm512_multishift_epi64_epi8(shifts, half), _mm512_set1_epi8(7));
+        }), idx);
+      }
+      iq1_lookup(a, b, low, high, plane);
+      const __mmask64 live = 0x0101010101010101u * g.m;  // (rows past R: zero masks)
+      for (int k = 0; k < 4; k++) {
+        uint8_t* mk = u + 64 * (8 * k) + 32 * (r0 / 16) + r0 % 16;
+        put_qwords(mk, 64, _mm512_maskz_mov_epi8(live, a[k]));
+        put_qwords(mk + 16, 64, _mm512_maskz_mov_epi8(live, b[k]));
+      }
+    }
+    for (int r = 0; r < R; r++) {  // (a group's 16 high bits: s, dneg in the top nibble)
+      const uint8_t* b = src[r] + at;
+      const uint32_t s = static_cast<uint32_t>(_pext_u64(get64(b + 34), 0xF000F000F000F000) |
+                                               _pext_u64(get64(b + 42), 0xF000F000F000F000) << 16);
+      std::memcpy(u + 2048 + 4 * r, &s, 4);
+      put16(u + 2176 + 2 * r, get16(b));
+    }
+    bf16_in_place(u + 2176, R);
+  }
+}
+
+/// IQ1_M (iq1.py): per super-block a unit of 1856 bytes (R <= 32 rows; rows past R zero), entries in IQ1_S's order: LO
+/// [e] the grid indices' low bytes, HB [q 2][bit 4][m 16] u32 (bit n of word (q, b, m) = bit 8 + b of the index of entry
+/// 512 q + 32 m + n; b 3: the block's delta negative), SC [g][r][i 8] the halves' scales s0 | s1 << 4, D [row] bf16 of
+/// the fp16 of the scale words' top nibbles.
+void tile_iq1m(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = 56 * size_t(sb);
+    uint8_t* u = t + 1856 * size_t(sb);
+    __m512i bits[2][4];  // ([q][g] bytes [bit 4][m 16] of HB: 8 rows of block 16 q + m)
+    for (int g8 = 0; g8 < 4; g8++) {
+      const Rows8 g(src, 8 * g8, R);
+      for (int c = 0; c < 2; c++) {  // (blocks 16 c ..)
+        const Lanes x = lanes(g, at + 16 * c);
+        put_qwords(u + 32 * (16 * c) + 8 * g8, 32, transpose(x, Elements<1>::lo));
+        put_qwords(u + 32 * (16 * c + 8) + 8 * g8, 32, transpose(x, Elements<1>::hi));
+      }
+      // (a nibble per block: its index's bits 8 .. 10 and the delta's sign; per byte of two blocks 8 rows' bits, then
+      // the bytes of bit b of block m from byte 4 (m % 2) + b of pair m / 2)
+      static constexpr Idx back = [] {
+        Idx idx{};
+        for (int o = 0; o < 64; o++) idx[o] = static_cast<uint8_t>(8 * (o % 16 / 2) + 4 * (o % 2) + o / 16);
+        return idx;
+      }();
+      const Lanes x = lanes(g, at + 32);
+      for (int q = 0; q < 2; q++)  // (bytes [pair of blocks][row 8])
+        bits[q][g8] = _mm512_permutexvar_epi8(load_idx(back), transpose_bits(transpose(x, q ? kBitRowsHi : kBitRowsLo)));
+    }
+    for (int q = 0; q < 2; q++) {
+      const __m512i a = _mm512_unpacklo_epi8(bits[q][0], bits[q][1]), b = _mm512_unpackhi_epi8(bits[q][0], bits[q][1]);
+      const __m512i c = _mm512_unpacklo_epi8(bits[q][2], bits[q][3]), d = _mm512_unpackhi_epi8(bits[q][2], bits[q][3]);
+      uint8_t* hb = u + 1024 + 256 * q;
+      put_lanes(hb, 64, _mm512_unpacklo_epi16(a, c));
+      put_lanes(hb + 16, 64, _mm512_unpackhi_epi16(a, c));
+      put_lanes(hb + 32, 64, _mm512_unpacklo_epi16(b, d));
+      put_lanes(hb + 48, 64, _mm512_unpackhi_epi16(b, d));
+    }
+    for (int r = 0; r < R; r++) {  // (the scale words: 4 fields of 3 bits, a nibble of d)
+      const uint64_t sw = get64(src[r] + at + 48);
+      const uint64_t s = _pdep_u64(_pext_u64(sw, 0x0FFF0FFF0FFF0FFF), 0x7777777777777777);
+      std::memcpy(u + 1536 + 8 * r, &s, 8);
+      put16(u + 1792 + 2 * r, static_cast<uint16_t>(_pext_u64(sw, 0xF000F000F000F000)));
+    }
+    bf16_in_place(u + 1792, R);
+  }
+}
+
+// ----------------------------------------------------------------------
+// The 4-bit formats of 32-k groups, word-major
+// ----------------------------------------------------------------------
 
 /// IQ4_NL / IQ4_XS (iq4.py): per super-block a unit: the codes [32-k group i][step s 4][row group][row 8][4 B] (byte b of
 /// word (i, s) = codes 8 s + 2 b and 8 s + 2 b + 1 of group i, the lower k in the low nibble), then IQ4_NL: d [i][row]
 /// bf16; IQ4_XS: the scales' low nibbles [i][row], their high crumbs [i' 4][row] (nibble = crumb i' | crumb i' + 4 << 2),
 /// d [row] bf16 (nibbles in pairs per byte, the first low). A block's codes are Q4_0's (IQ4_XS: its 8 groups' 16 bytes
-/// side by side), so a row's code words are ``q4_codes``' words, scattered word-major as Q4_K's; the scales' nibbles are
-/// written a byte (two rows) at a time.
+/// side by side).
 template <bool XS>
 void tile_iq4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   constexpr size_t B = XS ? 136 : 144;  // (a GGUF super-block's bytes)
   constexpr int stride = XS ? 16 : 18, q0 = XS ? 8 : 2;  // (group i's code bytes at q0 + stride i)
-  const __m512i lo = load_idx(kQ40Lo), hi = load_idx(kQ40Hi);
-  const __m512i at0 = word_major_index(0, R), at1 = word_major_index(1, R);
-  const size_t U = B * size_t(R);
   for (int sb = 0; sb < nsb; sb++) {
-    uint8_t* u = t + U * sb;
-    uint32_t* c = reinterpret_cast<uint32_t*>(u);
+    const size_t at = B * sb;
+    uint8_t* u = t + B * R * sb;
     uint8_t* hd = u + 128 * size_t(R);
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + B * sb;
-      // (the row's next two super-blocks: without it the loads miss behind the microcoded scatters, a layer's slab
-      // packs 30% slower)
-      for (size_t o = 0; o < 2 * B; o += 64) _mm_prefetch(reinterpret_cast<const char*>(b + B + o), _MM_HINT_T0);
-      const __m512i x0 = q4_four(b + q0, stride), x1 = q4_four(b + q0 + 4 * stride, stride);
-      _mm512_i32scatter_epi32(c + r, at0, _mm512_permutex2var_epi8(x0, lo, x1), 4);
-      _mm512_i32scatter_epi32(c + r, at1, _mm512_permutex2var_epi8(x0, hi, x1), 4);
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      const Rows8 g(src, r0, R);
+      const Words c{reinterpret_cast<uint32_t*>(u) + r0, R, g.m};
+      prefetch_next(g, at, B);
+      for (int i = 0; i < 8; i++) {
+        const WordPairs w = nibble_words(lanes(g, at + q0 + stride * i));
+        c.put(4 * i, 4 * i + 1, w.lo);
+        c.put(4 * i + 2, 4 * i + 3, w.hi);
+      }
       if constexpr (XS) {
-        put16(hd + 6 * R + 2 * r, bf16_of(b));
-      } else {
-        for (int i = 0; i < 8; i++) put16(hd + 2 * (size_t(i) * R + r), bf16_of(b + 18 * i));
-      }
-    }
-    if constexpr (XS) {
-      for (int r = 0; r < R; r += 2) {  // (R is a multiple of 8: rows r, r + 1 share each byte)
-        const uint8_t *b0 = src[r] + B * sb, *b1 = src[r + 1] + B * sb;
-        uint32_t l0, l1;
-        std::memcpy(&l0, b0 + 4, 4);
-        std::memcpy(&l1, b1 + 4, 4);
-        const uint32_t h0 = b0[2] | b0[3] << 8, h1 = b1[2] | b1[3] << 8;
-        for (int i = 0; i < 8; i++) hd[(size_t(i) * R + r) / 2] = uint8_t((l0 >> 4 * i & 15) | (l1 >> 4 * i & 15) << 4);
-        auto crumbs = [](uint32_t h, int i) { return (h >> 2 * i & 3) | (h >> (2 * i + 8) & 3) << 2; };
+        // a block's first bytes: d | the high crumbs of scales 0 .. 7, 2 B | their low nibbles, 4 B. Bytes [byte][row
+        // 8]: the nibbles' 4 | the crumbs' 2 | d; rows 2 m, 2 m + 1 share a byte of each nibble's 4
+        static constexpr Idx bytes = [] {
+          Idx idx{};
+          for (int o = 0; o < 48; o++) idx[o] = static_cast<uint8_t>(16 * (o % 8) + std::array{4, 5, 6, 7, 2, 3}[o / 8]);
+          for (int o = 0; o < 16; o++) idx[48 + o] = static_cast<uint8_t>(16 * (o / 2) + o % 2);
+          return idx;
+        }();
+        const __m512i x = transpose(lanes(g, at), bytes);
+        // (crumb nibbles i' = 0, 2 | 1, 3)
+        const __m512i n = nibble_pairs(_mm512_mask_mov_epi64(x, 0x30, crumb_nibbles(x)));
+        const __m512i order =
+            _mm512_broadcast_i32x4(_mm_setr_epi8(0, 2, 4, 6, 1, 3, 5, 7, 8, 10, 12, 14, 9, 11, 13, 15));
+        alignas(64) uint32_t w[16];  // (nibble i's 4 bytes; crumb nibbles 0, 2, 1, 3)
+        _mm512_store_si512(w, _mm512_shuffle_epi8(n, order));
+        for (int i = 0; i < 8; i++) std::memcpy(hd + (size_t(i) * R + r0) / 2, w + i, 4);
         for (int i = 0; i < 4; i++)
-          hd[4 * size_t(R) + (size_t(i) * R + r) / 2] = uint8_t(crumbs(h0, i) | crumbs(h1, i) << 4);
+          std::memcpy(hd + 4 * size_t(R) + (size_t(i) * R + r0) / 2, w + 8 + std::array{0, 2, 1, 3}[i], 4);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(hd + 6 * size_t(R) + 2 * r0), _mm512_extracti32x4_epi32(x, 3));
+      } else {
+        const Lanes d = lanes_of([&](int r) { return strided16(g.p[r] + at, 18); });
+        put_lanes(hd + 2 * r0, 2 * size_t(R), transpose(d, Elements<2>::lo));
+        put_lanes(hd + 8 * size_t(R) + 2 * r0, 2 * size_t(R), transpose(d, Elements<2>::hi));
       }
     }
+    if constexpr (XS)
+      bf16_in_place(hd + 6 * size_t(R), R);
+    else
+      bf16_in_place(hd, 8 * size_t(R));
   }
 }
 
-/// vpermi2b indices of an NVFP4 super-block's low-nibble planes (bytes 64 half .. 64 half + 63, the word order of
-/// ``low_planes``) from the nibble pairs of its 4 blocks' 128 code bytes side by side: code 32 i + l is nibble (l / 8) % 2
-/// of byte 16 i + 8 (l / 16) + l % 8 (per 16-k group 8 bytes: Q4_0's order), so codes 8 s + 2 jj, + 1 of group i are
-/// nibble s % 2 of bytes 2 m, 2 m + 1, m = 8 i + 4 (s / 2) + jj.
-constexpr Idx nvfp4_planes(int half) {
-  Idx idx{};
-  for (int o = 0; o < 64; o++) {
-    int b = 64 * half + o, s = b >> 5, i = (b >> 2) & 7, jj = b & 3;
-    idx[o] = static_cast<uint8_t>(2 * (8 * i + 4 * (s >> 1) + jj) + (s & 1));
-  }
-  return idx;
-}
-
-constexpr Idx kNvLo = nvfp4_planes(0), kNvHi = nvfp4_planes(1);
-
-/// The scale code of each UE4M3 byte (nvfp4.py ``scale_codes``): 0 for a zero value (0x00, 0x7F: ggml's NaN, 0x80),
-/// else (E + 11) 8 + f for the value d = 2^E (1 + f / 8) of ggml's ``ggml_ue4m3_to_fp32`` (half the UE4M3 value, bit 7
-/// ignored).
+/// The scale code of each UE4M3 byte (``formats.nvfp4``'s module docstring): 0 for a zero value (0x00, 0x7F: ggml's
+/// NaN, 0x80), else (E + 11) 8 + f for the value d = 2^E (1 + f / 8) of ggml's ``ggml_ue4m3_to_fp32`` (half the UE4M3
+/// value, bit 7 ignored).
 constexpr std::array<uint8_t, 256> nvfp4_scale_codes() {
   std::array<uint8_t, 256> out{};
   for (int x = 0; x < 256; x++) {
@@ -909,55 +1220,135 @@ constexpr std::array<uint8_t, 256> nvfp4_scale_codes() {
 
 constexpr std::array<uint8_t, 256> kNvScale = nvfp4_scale_codes();
 
+/// 64 scale bytes -> their codes (``kNvScale``).
+inline __m512i nvfp4_scales(__m512i x) {
+  auto part = [](int k) { return _mm512_loadu_si512(kNvScale.data() + 64 * k); };
+  const __m512i low = _mm512_permutex2var_epi8(part(0), x, part(1));
+  const __m512i high = _mm512_permutex2var_epi8(part(2), x, part(3));
+  return _mm512_mask_mov_epi8(low, _mm512_movepi8_mask(x), high);
+}
+
 /// NVFP4 (nvfp4.py: IQ4_NL's tile): per super-block a unit: the codes [32-k group i][step s 4][row R] words (byte b of
 /// word (i, s) = codes 8 s + 2 b and 8 s + 2 b + 1 of group i, the lower k in the low nibble), then the scale codes
-/// [16-k group j 16][row] (``kNvScale``). A GGUF block (64 k, 36 B): 4 UE4M3 scales, then per 16-k group 8 code bytes.
+/// [16-k group j 16][row] (``kNvScale``). A GGUF block (64 k, 36 B): 4 UE4M3 scales, then per 16-k group 8 code bytes
+/// (Q4_0's order: codes l and l + 8 in byte l).
 void tile_nvfp4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const __m512i lo = load_idx(kNvLo), hi = load_idx(kNvHi);
-  const __m512i at0 = word_major_index(0, R), at1 = word_major_index(1, R);
-  const size_t U = 144 * size_t(R);
-  auto codes2 = [](const uint8_t* b) {  // (two blocks' 32 code bytes side by side, as nibble pairs)
-    const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 4));
-    const __m256i c = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + 40));
-    return nibble_pairs(_mm512_inserti64x4(_mm512_castsi256_si512(a), c, 1));
-  };
   for (int sb = 0; sb < nsb; sb++) {
-    uint8_t* u = t + U * sb;
-    uint32_t* c = reinterpret_cast<uint32_t*>(u);
+    const size_t at = 144 * size_t(sb);
+    uint8_t* u = t + at * R;
     uint8_t* hd = u + 128 * size_t(R);
-    for (int r = 0; r < R; r++) {
-      const uint8_t* b = src[r] + 144 * sb;
-      const __m512i x0 = codes2(b), x1 = codes2(b + 72);
-      _mm512_i32scatter_epi32(c + r, at0, _mm512_permutex2var_epi8(x0, lo, x1), 4);
-      _mm512_i32scatter_epi32(c + r, at1, _mm512_permutex2var_epi8(x0, hi, x1), 4);
-      for (int j = 0; j < 16; j++) hd[size_t(j) * R + r] = kNvScale[b[36 * (j / 4) + j % 4]];
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      const Rows8 g(src, r0, R);
+      const Words c{reinterpret_cast<uint32_t*>(u) + r0, R, g.m};
+      prefetch_next(g, at, 144);
+      for (int i = 0; i < 8; i++) {  // (its 16 code bytes: steps 0 (low nibbles), 1 (high) | 2, 3)
+        const WordPairs w = nibble_words(lanes(g, at + 36 * (i / 2) + 4 + 16 * (i % 2)));
+        c.put(4 * i, 4 * i + 2, w.lo);
+        c.put(4 * i + 1, 4 * i + 3, w.hi);
+      }
+      const Lanes sc = lanes_of([&](int r) {
+        const uint8_t* b = g.p[r] + at;
+        return _mm_setr_epi32(get32(b), get32(b + 36), get32(b + 72), get32(b + 108));
+      });
+      put_qwords(hd + r0, R, nvfp4_scales(transpose(sc, Elements<1>::lo)));
+      put_qwords(hd + 8 * size_t(R) + r0, R, nvfp4_scales(transpose(sc, Elements<1>::hi)));
     }
   }
 }
 
-/// BFP16 (bf16.py) of BF16 or F16 rows: 8 rows of [k8][row][exp, 8 int8] blocks.
-template <bool F16>
-void tile_bfp16(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  const int nk8 = 32 * nsb;
-  for (int r = 0; r < R; r++)
-    for (int k = 0; k < nk8; k += 2) {
-      const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src[r] + 16 * k));
-      const __m512 x = F16 ? _mm512_cvtph_ps(v) : _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu16_epi32(v), 16));
-      bfp16_blocks(x, t + (size_t(k) * R + r) * 9, t + (size_t(k + 1) * R + r) * 9);
+// ----------------------------------------------------------------------
+// BFP16
+// ----------------------------------------------------------------------
+
+/// The bfp16ebs8 blocks of 16 values of 4 rows (``operators.bfp16.blocks``' rounding; finite values): m = the
+/// mantissas (dword r of lane j: values 4 j .. of row r), e = the exponent bytes (dword r of lanes 2 b, 2 b + 1: block b
+/// of row r).
+struct Bfp16Rows {
+  __m512i m, e;
+};
+
+inline Bfp16Rows bfp16_rows(const __m512 (&x)[4]) {
+  // a value's key: its magnitude's bits, a positive one's plus 2^16, which carries into the exponent field exactly
+  // where its 8-bit mantissa rounds up to 128 (from 127.5 on; a negative one stays at -128). The block's exponent is
+  // that of its largest key; a largest key of 0 marks an all-zero block
+  __m512i k[4];
+  for (int r = 0; r < 4; r++) {
+    const __m512i u = _mm512_castps_si512(x[r]), a = _mm512_and_si512(u, _mm512_set1_epi32(0x7FFFFFFF));
+    k[r] = _mm512_mask_add_epi32(a, _mm512_cmpgt_epi32_mask(u, _mm512_setzero_si512()), a, _mm512_set1_epi32(0x10000));
+  }
+  auto max2 = [](__m512i a, __m512i b) {
+    return _mm512_max_epu32(_mm512_unpacklo_epi64(a, b), _mm512_unpackhi_epi64(a, b));
+  };
+  const __m512i a = _mm512_unpacklo_epi32(k[0], k[1]), b = _mm512_unpackhi_epi32(k[0], k[1]);
+  const __m512i c = _mm512_unpacklo_epi32(k[2], k[3]), d = _mm512_unpackhi_epi32(k[2], k[3]);
+  __m512i mx = max2(_mm512_max_epu32(a, b), _mm512_max_epu32(c, d));  // (dword r of each lane: its 4 values' largest)
+  mx = _mm512_max_epu32(mx, _mm512_shuffle_i32x4(mx, mx, _MM_SHUFFLE(2, 3, 0, 1)));
+  const __m512i e = _mm512_max_epu32(_mm512_srli_epi32(mx, 23), _mm512_set1_epi32(7));  // (at least 2^-120)
+  const __m512i scale = _mm512_slli_epi32(_mm512_sub_epi32(_mm512_set1_epi32(260), e), 23);  // (2^(6 - (e - 127)))
+  auto mant = [](__m512 v, __m512i s) {
+    return _mm512_cvt_roundps_epi32(_mm512_mul_ps(v, _mm512_castsi512_ps(s)),
+                                    _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  };
+  const __m512i m0 = mant(x[0], _mm512_shuffle_epi32(scale, _MM_PERM_AAAA));
+  const __m512i m1 = mant(x[1], _mm512_shuffle_epi32(scale, _MM_PERM_BBBB));
+  const __m512i m2 = mant(x[2], _mm512_shuffle_epi32(scale, _MM_PERM_CCCC));
+  const __m512i m3 = mant(x[3], _mm512_shuffle_epi32(scale, _MM_PERM_DDDD));
+  return {_mm512_packs_epi16(_mm512_packs_epi32(m0, m1), _mm512_packs_epi32(m2, m3)),
+          _mm512_maskz_mov_epi32(_mm512_test_epi32_mask(mx, mx), e)};
+}
+
+/// The values of row r's blocks: m 2^(e - 133).
+inline __m512 row_values(const Bfp16Rows& b, int r) {
+  const __m128i row0 = _mm_setr_epi8(0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 34, 35, 48, 49, 50, 51);
+  const __m128i at = _mm_add_epi8(row0, _mm_set1_epi8(static_cast<char>(4 * r)));
+  const __m512i m = _mm512_cvtepi8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_castsi128_si512(at), b.m)));
+  const __m512i block = _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 8, 8, 8, 8);
+  const __m512i e = _mm512_permutexvar_epi32(_mm512_add_epi32(block, _mm512_set1_epi32(r)), b.e);
+  return _mm512_scalef_ps(_mm512_cvtepi32_ps(m), _mm512_cvtepi32_ps(_mm512_sub_epi32(e, _mm512_set1_epi32(133))));
+}
+
+/// BFP16 (bf16.py): 8 rows of [k8][row][exp, 8 int8] blocks. ``values(r, k)``: values 8 k .. 8 k + 15 of row r; ``lo``:
+/// the rows' planes (0: bfp16(w), 1: bfp16(w - plane 0); w - plane 0 is exact in fp32).
+template <class F>
+inline void bfp16_tile(uint8_t* t, const uint8_t* lo, int R, int nsb, F values) {
+  constexpr auto blocks = [](int b) {  // (4 rows' blocks b: 36 bytes)
+    Idx idx{};
+    for (int o = 0; o < 36; o++) {
+      const int r = o / 9, j = o % 9 - 1, v = 8 * b + j;
+      idx[o] = static_cast<uint8_t>(j < 0 ? 64 + 32 * b + 4 * r : 16 * (v / 4) + 4 * r + v % 4);
+    }
+    return idx;
+  };
+  static constexpr Idx b0 = blocks(0), b1 = blocks(1);
+  const __mmask64 bytes = (1ull << 36) - 1;
+  for (int k = 0; k < 32 * nsb; k += 2)
+    for (int r0 = 0; r0 < R; r0 += 4) {
+      __m512 x[4];
+      for (int r = 0; r < 4; r++) x[r] = values(r0 + r, k);
+      Bfp16Rows b = bfp16_rows(x);
+      if (lo && get32(lo + r0)) {
+        for (int r = 0; r < 4; r++)
+          if (lo[r0 + r]) x[r] = _mm512_sub_ps(x[r], row_values(b, r));
+        b = bfp16_rows(x);
+      }
+      uint8_t* out = t + (size_t(k) * R + r0) * 9;
+      _mm512_mask_storeu_epi8(out, bytes, _mm512_permutex2var_epi8(b.m, load_idx(b0), b.e));
+      _mm512_mask_storeu_epi8(out + 9 * size_t(R), bytes, _mm512_permutex2var_epi8(b.m, load_idx(b1), b.e));
     }
 }
 
-/// BFP16 planes of F32 rows (bf16.py): row r's plane lo[r] (0: bfp16(w), 1: bfp16(w - plane 0); w - plane 0 is exact
-/// in fp32).
+/// BFP16 of BF16 or F16 rows.
+template <bool F16>
+void tile_bfp16(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  bfp16_tile(t, nullptr, R, nsb, [&](int r, int k) {
+    const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src[r] + 16 * k));
+    return F16 ? _mm512_cvtph_ps(v) : from_bf16(v);
+  });
+}
+
+/// BFP16 planes of F32 rows: row r's plane lo[r].
 void tile_bfp16_f32(uint8_t* t, const uint8_t* const* src, const uint8_t* lo, int R, int nsb) {
-  const int nk8 = 32 * nsb;
-  for (int r = 0; r < R; r++)
-    for (int k = 0; k < nk8; k += 2) {
-      uint8_t *b0 = t + (size_t(k) * R + r) * 9, *b1 = t + (size_t(k + 1) * R + r) * 9;
-      const __m512 x = _mm512_loadu_ps(src[r] + 32 * k);
-      bfp16_blocks(x, b0, b1);
-      if (lo[r]) bfp16_blocks(_mm512_sub_ps(x, bfp16_values(b0, b1)), b0, b1);
-    }
+  bfp16_tile(t, lo, R, nsb, [&](int r, int k) { return _mm512_loadu_ps(src[r] + 32 * k); });
 }
 
 /// What a format's packer takes besides the rows: ``lo[r]`` (BFP16 of F32 rows only) the plane of row r; the IQ1_S grid's
@@ -975,9 +1366,8 @@ void plain(uint8_t* t, const uint8_t* const* src, const TileAux&, int R, int nsb
   F(t, src, R, nsb);
 }
 
-template <bool M>
-void iq1(uint8_t* t, const uint8_t* const* src, const TileAux& aux, int R, int nsb) {
-  tile_iq1<M>(t, src, aux.iq1_masks, R, nsb);
+void iq1s(uint8_t* t, const uint8_t* const* src, const TileAux& aux, int R, int nsb) {
+  tile_iq1s(t, src, aux.iq1_masks, R, nsb);
 }
 
 void bfp16_f32(uint8_t* t, const uint8_t* const* src, const TileAux& aux, int R, int nsb) {
@@ -1013,9 +1403,9 @@ constexpr FormatInfo kFormats[] = {
     {TileFormat::IQ3_XXS, "IQ3_XXS", 98, true, false, [](int R, int nsb) { return iq3xxs_unit(R) * size_t(nsb); },
      plain<tile_iq3xxs>},
     {TileFormat::IQ1_S, "IQ1_S", 50, false, false, [](int R, int nsb) { return R <= 32 ? 2240 * size_t(nsb) : ~size_t(0); },
-     iq1<false>},
+     iq1s},
     {TileFormat::IQ1_M, "IQ1_M", 56, false, false, [](int R, int nsb) { return R <= 32 ? 1856 * size_t(nsb) : ~size_t(0); },
-     iq1<true>},
+     plain<tile_iq1m>},
     {TileFormat::IQ2_XXS, "IQ2_XXS", 66, false, false, [](int R, int nsb) { return R <= 24 ? kIq2Unit * nsb : ~size_t(0); },
      plain<tile_iq2<Iq2::XXS>>},
     {TileFormat::IQ2_XS, "IQ2_XS", 74, false, false, [](int R, int nsb) { return R <= 24 ? kIq2Unit * nsb : ~size_t(0); },
@@ -1056,6 +1446,16 @@ static_assert(formats_in_enum_order() && kFormats[std::size(kFormats) - 1].fmt =
               "kFormats lists every TileFormat, in the enum's order");
 
 const FormatInfo& info(TileFormat f) { return kFormats[static_cast<size_t>(f)]; }
+
+/// Prefetch the cache lines of n bytes from byte ``at`` on of each row (null: a zero row).
+inline void prefetch_rows(const uint8_t* const* rows, int count, size_t at, size_t n) {
+  for (int r = 0; r < count; r++) {
+    if (!rows[r]) continue;
+    const uint8_t* p = rows[r] + at;
+    for (const uint8_t* q = p - reinterpret_cast<uintptr_t>(p) % 64; q < p + n; q += 64)
+      _mm_prefetch(reinterpret_cast<const char*>(q), _MM_HINT_T0);
+  }
+}
 
 struct Item {
   int block, col;
@@ -1156,8 +1556,8 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
                                                            // then zero ones)
     return std::function<void(size_t)>([&, tile, part](size_t k) {
       const uint8_t* src[256];
-      const uint8_t* base[256];
-      uint8_t lo[256];
+      const uint8_t *rows_a[256], *rows_b[256], **base = rows_a, **next = rows_b;  // (this row tile's rows, the next's)
+      uint8_t lo_a[256], lo_b[256], *lo = lo_a, *next_lo = lo_b;
       const Item& it = items[k];
       const PackBlock& b = blocks[it.block];
       const bool f32 = b.fmt == TileFormat::BFP16_F32;
@@ -1186,42 +1586,29 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
           }
         }
       };
-      const uint8_t* base2[256];  // (pair: the other row tile's rows, for the tail tile)
-      uint8_t lo2[256];
       const int qg = b.qt ? b.nsb / b.qt : 1;
-      for (int64_t rt = it.t0; rt < it.t0 + it.nt; rt++) {
-        row_bases(rt, base, lo);
+      row_bases(it.t0, base, lo);
+      for (int64_t rt = it.t0; rt < it.t0 + it.nt; rt++, std::swap(base, next), std::swap(lo, next_lo)) {
+        const bool more = rt + 1 < it.t0 + it.nt;
+        row_bases(rt + 1, next, next_lo);
         const int odd = b.pair ? int(rt % 2) : 0;
-        if (b.qt && rt % qg == 0) {  // (the group's tail tile: per tile row its row tiles' last qt super-blocks)
-          const int64_t m = std::min<int64_t>(qg, tiles - rt);
-          const size_t ts = size_t(b.qt) * bb, at = size_t(b.n_kc - 1) * b.nsb * bb;
-          if (part->size() < size_t(b.R) * b.nsb * bb) part->assign(size_t(b.R) * b.nsb * bb, 0);
-          for (int r = 0; r < b.R; r++) std::memset(part->data() + size_t(r) * b.nsb * bb, 0, size_t(b.nsb) * bb);
-          uint8_t tlo[256] = {};
-          for (int64_t j = 0; j < m; j++) {
-            row_bases(rt + j, base2, lo2);
-            for (int r = 0; r < b.R; r++) {
-              if (!base2[r]) continue;
-              std::memcpy(part->data() + size_t(r) * b.nsb * bb + j * ts, base2[r] + at, ts);
-              tlo[r] = lo2[r];  // (F32 planes: a tile row's plane is the same in every row tile of the group)
-            }
-          }
-          for (int r = 0; r < b.R; r++) src[r] = part->data() + size_t(r) * b.nsb * bb;
-          fi.pack(tile.get(), src, TileAux{tlo, opt.iq1_masks}, b.R, b.nsb);
-          memory::stream_copy(col + (b.tile0 + rt / qg * (qg * (b.n_kc - 1) + 1) + m * (b.n_kc - 1)) * b.S, tile.get(), b.S);
-        }
-        for (int kc = 0; kc < b.n_kc - (b.qt ? 1 : 0); kc++) {
-          const size_t at = size_t(kc) * b.nsb * bb;  // (the chunk's first byte in a row)
-          const bool tail = b.pair && kc == b.n_kc - 1;
-          if (tail && odd) continue;  // (the pair's tail tile: its first row tile's)
-          if (tail) {  // [this row tile's last nsb / 2 super-blocks | the next one's] per tile row
-            row_bases(rt + 1, base2, lo2);
+        // (the tail tile of a pair: packed with its first row tile's; of a group: after its last row tile's)
+        const int chunks = b.n_kc - (b.qt || odd ? 1 : 0);
+        for (int kc = 0; kc < chunks; kc++) {
+          const size_t chunk = size_t(b.nsb) * bb, at = kc * chunk;  // (the chunk's first byte in a row)
+          // (the next tile's rows on their way from DRAM while this one is packed: a packer is faster than its loads)
+          const bool last = kc + 1 == chunks;
+          if ((!last || b.qt) && at + chunk < kb)  // (qt: the group's tail tile reads the row's last super-blocks)
+            prefetch_rows(base, tile_rows, at + chunk, std::min(kb - at - chunk, chunk));
+          if (last && more) prefetch_rows(next, tile_rows, 0, std::min(kb, chunk));
+          if (b.pair && !odd && kc == b.n_kc - 2) prefetch_rows(next, tile_rows, at + chunk, kb - at - chunk);
+          if (b.pair && kc == b.n_kc - 1) {  // [this row tile's last nsb / 2 super-blocks | the next one's] per tile row
             const int h = b.nsb / 2;
             if (part->size() < size_t(b.R) * b.nsb * bb) part->assign(size_t(b.R) * b.nsb * bb, 0);
             for (int r = 0; r < b.R; r++) {
               uint8_t* p = part->data() + size_t(r) * b.nsb * bb;
               std::memcpy(p, base[r] ? base[r] + at : kZeroRow, h * bb);
-              std::memcpy(p + h * bb, base2[r] ? base2[r] + at : kZeroRow, h * bb);
+              std::memcpy(p + h * bb, next[r] ? next[r] + at : kZeroRow, h * bb);
               src[r] = p;
             }
             fi.pack(tile.get(), src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
@@ -1229,7 +1616,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             continue;
           }
           // (the chunk's bytes of a row: its super-blocks, a slice's last part of one)
-          const size_t have = std::min(kb - std::min(kb, at), size_t(b.nsb) * bb);
+          const size_t have = std::min(kb - std::min(kb, at), chunk);
           if ((have < b.nsb * bb || b.G > 1) && part->size() < size_t(b.R) * b.nsb * bb)
             part->assign(size_t(b.R) * b.nsb * bb, 0);
           for (int r = 0; r < b.R; r++) {
@@ -1257,6 +1644,25 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
           const int64_t idx = b.pair ? b.tile0 + rt / 2 * (2 * b.n_kc - 1) + (odd ? b.n_kc : 0) + kc
                               : b.qt ? b.tile0 + rt / qg * (qg * (b.n_kc - 1) + 1) + rt % qg * (b.n_kc - 1) + kc
                               : b.tile0 >= 0 ? b.tile0 + rt * b.n_kc + kc : (kc / g * b.n_rt + b.rt0 + rt) * g + kc % g;
+          memory::stream_copy(col + idx * b.S, tile.get(), b.S);
+        }
+        if (b.qt && (rt % qg == qg - 1 || rt + 1 == tiles)) {
+          // the group's tail tile: per tile row its row tiles' last qt super-blocks
+          const int64_t g0 = rt / qg * qg, m = rt + 1 - g0;
+          const size_t row = size_t(b.nsb) * bb, ts = size_t(b.qt) * bb, at = size_t(b.n_kc - 1) * row;
+          part->assign(size_t(b.R) * row, 0);
+          uint8_t tlo[256] = {};
+          for (int64_t j = 0; j < m; j++) {
+            row_bases(g0 + j, base, lo);  // (this row tile's rows are done with)
+            for (int r = 0; r < b.R; r++) {
+              if (!base[r]) continue;
+              std::memcpy(part->data() + r * row + j * ts, base[r] + at, ts);
+              tlo[r] = lo[r];  // (F32 planes: a tile row's plane is the same in every row tile of the group)
+            }
+          }
+          for (int r = 0; r < b.R; r++) src[r] = part->data() + r * row;
+          fi.pack(tile.get(), src, TileAux{tlo, opt.iq1_masks}, b.R, b.nsb);
+          const int64_t idx = b.tile0 + g0 / qg * (qg * (b.n_kc - 1) + 1) + m * (b.n_kc - 1);
           memory::stream_copy(col + idx * b.S, tile.get(), b.S);
         }
       }

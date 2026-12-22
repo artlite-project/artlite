@@ -1,7 +1,7 @@
 #pragma once
 
-// The bfp16ebs8 blocks of 16 fp32 values (``operators.bfp16.blocks``) as AVX-512 code: for the weight packers
-// (tile_pack.cpp, slot_pack.cpp), compiled with -march=znver5 (CMakeLists.txt).
+// The bfp16ebs8 blocks of 16 fp32 values (``operators.bfp16.blocks``) as AVX-512 code: for the overlays' B slots
+// (slot_pack.cpp) and a host matrix's panels (panels.cpp), compiled with -march=znver5 (CMakeLists.txt).
 
 #include <immintrin.h>
 
