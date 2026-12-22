@@ -105,6 +105,12 @@ A dispatch that hangs only after a pause: the idle NPU powered down (on Linux 5 
 across dispatches is written again by `OverlayDevice.set_prologue`; test with an 8 s sleep between two dispatches and
 `power/control` `auto`.
 
+A paged design that hangs now and then, its cores waiting for a page (`pg_request`), the memtile's page channel on an
+invalid BD and no prologue in the report: something took the page store without the host noticing. The creation of a
+hardware context does (any process's, before its first dispatch: `turn::NewContext` counts it), and so would any new
+path to the driver that takes no turn. Reproduce it with a second process that only creates contexts beside a loop of
+decode steps.
+
 ## 4. Wrong output
 
 - A change that keeps the arithmetic order gives identical bits (AGENTS.md): compare bit for bit against a build of

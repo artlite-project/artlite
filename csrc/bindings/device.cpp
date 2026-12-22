@@ -75,8 +75,8 @@ void bind_device(nb::module_& m) {
       "process's dispatch runs meanwhile. turn_leave gives a hold back.");
   m.def("turn_leave", [] { artlite::turn::leave(); }, "Give back a turn_enter hold.");
   m.def("turn_foreign", &artlite::turn::foreign,
-        "The turns this process took after another process's: a change means another process's hardware context "
-        "may have run on the NPU since.");
+        "The turns this process took after another process's, and the hardware contexts it created: a change means that "
+        "the array may have lost what a design keeps on it beyond its configuration.");
   m.def("turn_waited", &artlite::turn::waited,
         "Seconds this process has waited, over its lifetime, for another process's NPU turn to end; subtract it when "
         "timing this process's own work.");
@@ -264,6 +264,8 @@ void bind_device(nb::module_& m) {
           "create_context",
           [](shim_xdna::device& self, const artlite::Executable& exe) {
             auto& e = exe.entry();
+            nb::gil_scoped_release release;
+            artlite::turn::NewContext turn;
             return self.create_hw_context(e.pdi);
           },
           "exe"_a, nb::keep_alive<0, 1>())
@@ -272,6 +274,8 @@ void bind_device(nb::module_& m) {
           "create_context",
           [](shim_xdna::device& self, Array<const uint8_t> pdi) {
             std::span<const uint8_t> sp(pdi.data(), pdi.shape(0));
+            nb::gil_scoped_release release;
+            artlite::turn::NewContext turn;
             return self.create_hw_context(sp);
           },
           "pdi"_a, nb::keep_alive<0, 1>())

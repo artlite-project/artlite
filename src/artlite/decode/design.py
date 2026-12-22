@@ -158,7 +158,7 @@ before a tile of it (``gemv.render(paged=)``) from a store in their memtile (``P
 per core half: ``pg_split``; the pager's state words and wake lock on both cores), which ``page_store`` links and the device
 loads before a dispatch
 whenever it is stale (``artlite.overlay.OverlayDevice.set_prologue``: first, then after another hardware context ran or
-the NPU may have powered down).
+was created, or the NPU may have powered down).
 """
 
 from __future__ import annotations

@@ -128,13 +128,15 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   pending (a `Kernel`'s submit takes it, the wait that retires the command gives it back), so another process's commands
   never run between two of its commands; `turn::foreign()` counts the turns other processes took in between (Python:
   `artlite.overlay.npu_turn`, `_native.turn_foreign`). A switch to another process's hardware context loses what a
-  design keeps on the array beyond its configuration: an overlay with code pages loads its page store again after one. A
-  pipelined run of pieces (`Library.run`) lets a waiting process in between its pieces; while another process uses the
-  NPU (`turn::peers()`: each process holds a slot byte of the file) it queues no piece ahead and a prefill's pieces are
-  shorter (`prefill.chunks.PEER_PIECE_S`), so a waiter waits for one piece at most. `turn::waited()` counts the time a
-  process waited for another's turn, and code that times the process's own work subtracts it (the drafts' planner, the
-  pace calibration). A lock file every user's processes share (`/dev/shm/artlite-npu.lock`; Windows: the temp
-  directory).
+  design keeps on the array beyond its configuration: an overlay with code pages loads its page store again after one.
+  Creating a hardware context loses it too, without a dispatch, so a creation takes the turn as well
+  (`turn::NewContext`) and counts in the creating process's own `foreign()`; a process creates its contexts between its
+  dispatches, never while one of them runs. A pipelined run of pieces (`Library.run`) lets a waiting process in between
+  its pieces; while another process uses the NPU (`turn::peers()`: each process holds a slot byte of the file) it queues
+  no piece ahead and a prefill's pieces are shorter (`prefill.chunks.PEER_PIECE_S`), so a waiter waits for one piece at
+  most. `turn::waited()` counts the time a process waited for another's turn, and code that times the process's own work
+  subtracts it (the drafts' planner, the pace calibration). A lock file every user's processes share
+  (`/dev/shm/artlite-npu.lock`; Windows: the temp directory).
 
 ---
 

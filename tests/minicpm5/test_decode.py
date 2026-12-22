@@ -186,8 +186,9 @@ def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> 
 
 
 def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> None:
-    """Steps of 2 slots give the logits of steps of one, bit for bit (a dense and an MoE layer); so do steps that continue
-    from one slot after a step of two (a generation's rejected draft: the second slot held another token)."""
+    """Steps of 2 slots give the logits of steps of one, bit for bit (a dense and an MoE layer); so do steps that
+    continue from one slot after a step of two (a generation's rejected draft: the second slot held another token), and
+    steps after a hardware context was created (the array has lost the code pages: ``csrc/artlite/turn.h``)."""
     g, cfg = minicpm5
     x = _embeddings(g, 80)
     ov = MiniCPM5Overlay(g, layers=[0, 1], vocab=VOCAB, max_positions=512)
@@ -206,6 +207,12 @@ def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> No
         got = np.asarray(ov.step(xs, p), np.float32)
         assert np.array_equal(got[:acc], one[p:p + acc]), p
         p += acc
+    ov.reset()
+    contexts = []
+    for p in range(8):
+        if p % 4 == 2:
+            contexts.append(ov.dev.device.create_context(np.fromfile(ov.op.program.pdi_path, np.uint8)))
+        assert np.array_equal(np.asarray(ov.step(x[p:p + 1], p), np.float32), one[p:p + 1]), p
 
 
 def test_minicpm5_overlay_sequences(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> None:

@@ -191,6 +191,13 @@ void leave(size_t n) {
   if (s.held == 0 && s.h != kNone) lock(s.h, kTurn, Mode::kUnlock, false);
 }
 
+NewContext::NewContext() { enter(); }
+
+NewContext::~NewContext() {
+  state().foreign.fetch_add(1, std::memory_order_relaxed);
+  leave();
+}
+
 uint64_t foreign() { return state().foreign.load(std::memory_order_relaxed); }
 
 double waited() { return 1e-9 * static_cast<double>(state().waited_ns.load(std::memory_order_relaxed)); }

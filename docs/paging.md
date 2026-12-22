@@ -289,6 +289,8 @@ after:
 
 - a dispatch of another hardware context, such as a prefill, whose designs reconfigure the array;
 - another process's turn on the NPU (Artlite's processes take turns, and each knows when another one ran);
+- the creation of a hardware context, by any process and before it dispatches anything: the firmware loads the new
+  context's configuration (a creation counts as a turn);
 - a second without dispatches: Linux's driver suspends an idle NPU 5 s after its last job, Windows gates the array
   after about 4.5 s, the whole system may sleep, and the array comes back with its configuration alone;
 - a failed dispatch, after which the driver resets the context.

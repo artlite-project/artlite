@@ -314,9 +314,8 @@ class NpuQwen(OverlayModel):
             if self.dflash is not None:
                 self.dflash.prepare(S)
         if self.dflash is not None:
-            self.dflash.dev.open()  # (its hardware context took the array: the model's code pages load again)
+            self.dflash.dev.open()
             self.dflash.prepare(0)
-            self.stale()
 
     def stats(self) -> str:
         """(and the rounds' siblings, an expert pool's counters, its MTP drafter's)"""

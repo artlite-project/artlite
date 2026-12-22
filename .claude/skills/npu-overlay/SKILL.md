@@ -140,7 +140,7 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   `memory::stream_copy`; NPU writes are fetched before the host reads them (`docs/development.md` "NPU pitfalls").
 - **State across dispatches**: the cores' positions in their streams persist across dispatches (`vision.seq`'s NOP
   parity), and what a design keeps on the array beyond its configuration (pages, memtile stores) is gone after another
-  context has run or the device has suspended (`OverlayDevice.set_prologue`).
+  context has run or was created or the device has suspended (`OverlayDevice.set_prologue`).
 
 ## 3. Checks on the host
 

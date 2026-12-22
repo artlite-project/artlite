@@ -1,12 +1,21 @@
-"""The NPU's turn between processes (``csrc/artlite/turn.h``) on the host (a lock file: no NPU): another process that
-used the turn is a peer (``turn_peers``) until it ends; a wait for another's turn is counted (``turn_waited``)."""
+"""The NPU's turn between processes (``csrc/artlite/turn.h``: a lock file), on the host: another process that used the
+turn is a peer (``turn_peers``) until it ends; a wait for another's turn is counted (``turn_waited``). On the NPU: the
+creation of a hardware context is a turn (``NewContext``)."""
 
+import select
 import subprocess
 import sys
 import threading
 import time
 
-from artlite import _native
+import pytest
+
+from artlite import _native, planning
+
+from .operators.elementwise import GeluOperator
+
+# (the background compilation's planning run would take turns beside these)
+alone = pytest.mark.skipif(planning.planning_active(), reason="host only")
 
 PEER = """
 import sys
@@ -18,6 +27,7 @@ sys.stdin.read()
 """
 
 
+@alone
 def test_peers() -> None:
     before = _native.turn_peers()  # (another NPU process of the machine is a peer too)
     p = subprocess.Popen([sys.executable, "-c", PEER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -45,6 +55,7 @@ sys.stdin.read()
 """
 
 
+@alone
 def test_waited() -> None:
     """A process waiting for another's turn: a waiter (``turn_contended`` in the holder), the wait counted
     (``turn_waited``, which a process subtracts when timing its own work), the turn then a foreign one."""
@@ -70,6 +81,45 @@ def test_waited() -> None:
         _native.turn_enter()  # (no other holder: no wait counted)
         _native.turn_leave()
         assert _native.turn_waited() == w1
+    finally:
+        p.stdin.close()
+        p.wait(30)
+
+
+CREATOR = """
+import sys
+import numpy as np
+from artlite import _native
+dev, pdi = _native.Device(), np.fromfile(sys.argv[1], np.uint8)
+print("ready", flush=True)
+sys.stdin.readline()
+f = _native.turn_foreign()
+context = dev.create_context(pdi)
+print(_native.turn_foreign() - f, flush=True)
+sys.stdin.read()
+"""
+
+
+def test_new_context() -> None:
+    """A process creates a hardware context: once this process's turn has ended, whose next turn is then a foreign one (an
+    overlay with code pages loads them again); the creation counts in the creating process as well."""
+    prog = GeluOperator(size=512, num_columns=1, tile_size=512).compile().program
+    p = subprocess.Popen([sys.executable, "-c", CREATOR, prog.pdi_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         text=True)
+    try:
+        assert p.stdout.readline().strip() == "ready"
+        _native.turn_enter()
+        f = _native.turn_foreign()
+        p.stdin.write("\n")
+        p.stdin.flush()
+        assert not select.select([p.stdout], [], [], 0.3)[0], "a context created in another process's turn"
+        _native.turn_leave()
+        assert int(p.stdout.readline()) == 2  # (its turn after this process's, the context)
+        _native.turn_enter()
+        _native.turn_leave()
+        assert _native.turn_foreign() == f + 1
+        prog.kernel()
+        assert _native.turn_foreign() == f + 2
     finally:
         p.stdin.close()
         p.wait(30)

@@ -357,10 +357,10 @@ class OverlayDevice:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
         beyond its configuration (code pages' stores: ``paging.Store``): another hardware context ran on the device, of
         this process (another overlay device's: noticed, ``_last_prog``; any other's: its owner then sets ``stale``) or
-        of another (the NPU's turn says so: ``npu_turn``; another program's: ``portable.FOREIGN_CONTEXTS``), a dispatch
-        failed (the driver's recovery resets the context), or the device's last dispatch ended ``IDLE_S`` ago (the NPU
-        powered down since: the context comes back with its configuration alone). It is queued ahead of the dispatch,
-        with no wait between them. Stale from here on."""
+        of another (the NPU's turn says so: ``npu_turn``; another program's: ``portable.FOREIGN_CONTEXTS``), one was
+        created (counted with the turns), a dispatch failed (the driver's recovery resets the context), or the device's
+        last dispatch ended ``IDLE_S`` ago (the NPU powered down since: the context comes back with its configuration
+        alone). It is queued ahead of the dispatch, with no wait between them. Stale from here on."""
         self._prologue = Transaction(self, words)
         self.stale = True
 
