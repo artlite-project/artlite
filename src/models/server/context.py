@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import structured
 from ..sampling import TOP_K_ALL, Sampling
 from ..sequence import token_ids
-from ..templating import effort_levels, thought_end
+from ..templating import chat_template, effort_levels, thought_end
 from . import agents, call_grammar
 from .constraints import constraint_of
 from .engine import Engine
@@ -49,11 +49,29 @@ OTHER_PARAMS = {"dynatemp_range": 0.0, "dynatemp_exponent": 1.0, "top_n_sigma": 
 EFFORT_BUDGETS = {"minimal": 0, "low": 1024, "medium": 4096}
 
 
+def keeps_reasoning(template: str) -> bool:
+    """Whether a chat template can keep the earlier answers' thoughts (``preserve_reasoning``): it has Qwen's switch
+    ``preserve_thinking``, or it is one of MiniCPM5's calls (``<param name=``) that writes an earlier reply's
+    ``reasoning_content`` wherever a message has it (its model drops it when the thoughts are not kept)."""
+    if "preserve_thinking" in template:
+        return True
+    if '<param name="' not in template:
+        return False
+    thought = "\ue002"  # (a private-use character, which no template changes)
+    turns = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning_content": thought},
+             {"role": "user", "content": "Q"}]
+    try:
+        return thought in chat_template(template, turns, enable_thinking=True)
+    except Exception:  # noqa: BLE001 (any failure of the template's: nothing to keep)
+        return False
+
+
 class ApiContext:
     """The state of one model's server that its routes share: ``engine``, ``options``, ``info``, the template's
     properties (``syntax``: its tool calls, None: it takes no tools; ``typed``: content as text parts; ``first``: a
     system message only first; ``efforts``: the ``reasoning_effort`` levels it renders distinctly (``none`` among them
-    where it renders a dedicated one: Inkling's effort 0); ``thought_end``: what
+    where it renders a dedicated one: Inkling's effort 0); ``keeps_reasoning``: it
+    can keep the earlier answers' thoughts, ``keeps_reasoning``; ``thought_end``: what
     it writes after a thought, ``templating.thought_end``), ``store`` (the Responses API's, for
     ``previous_response_id``), ``replies`` (the spoken replies: their audio ids in later turns)."""
 
@@ -64,6 +82,7 @@ class ApiContext:
         self.typed = takes_parts(info.chat_template)
         self.first = system_first(info.chat_template)
         self.efforts = effort_levels(info.chat_template) if info.chat_template else []
+        self.keeps_reasoning = keeps_reasoning(info.chat_template)
         self.store = agents.Store()
         self.replies = Replies()
         self.prompts = PromptBuilder(self)
@@ -328,7 +347,7 @@ class ApiContext:
         # thoughts, and with a prompt that opens a thought when the client sends the answer back without it or the
         # thought is empty (Qwen's "<think>\n" then becomes "<think>\n\n</think>", which changes the prompt's last
         # token). A checkpoint where the last message begins lets the next turn continue from there.
-        keeps = prompts.template_options(req.chat_template_kwargs)[1] and "preserve_thinking" in self.info.chat_template
+        keeps = prompts.template_options(req.chat_template_kwargs)[1] and self.keeps_reasoning
         mark = not keeps or (cont is None and prompts.inside(ids))
         return self.job(req, ids, think=think, reasoning=reasoning, max_tokens=req.max_completion_tokens,
                         conv_id=conv_id, tools=calls, answer_mark=mark, grammar=grammar, ban=ban,

@@ -15,6 +15,7 @@ from artlite.model_config import (
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
+    minicpm5_gguf,
     minicpmv_gguf,
     qwen4_gguf,
     qwen_gguf,
@@ -27,6 +28,7 @@ from models.server.tools import (
     INKLING,
     INPUT,
     LLAMA3,
+    MINICPM5,
     QWEN_XML,
     Custom,
     InputStream,
@@ -332,6 +334,125 @@ def test_glm_streams_strings() -> None:
     assert "".join(c.arguments for k, c in out if k == "tool_call") == '"}' and p.calls == 1
 
 
+def cpm_call(tool_name: str, /, **args: str) -> str:
+    """A MiniCPM5 call as its template writes it: a value with ``<``, ``&`` or a newline in CDATA."""
+    params = "".join(f'<param name="{k}">' + (f"<![CDATA[{v}]]>" if any(c in v for c in "<&\n") else v) + "</param>"
+                     for k, v in args.items())
+    return f'<function name="{tool_name}">{params}</function>'
+
+
+def cpm_raw(tool_name: str, /, **args: str) -> str:
+    """A MiniCPM5 call with its values as given."""
+    params = "".join(f'<param name="{k}">{v}</param>' for k, v in args.items())
+    return f'<function name="{tool_name}">{params}</function>'
+
+
+CODE = 'if a < b and c & d:\n    print("</param>")  \n\n'  # (markers, newlines and trailing blanks in a value)
+MINICPM = [
+    (cpm_call("special_function", arg1="1"), "", [("special_function", {"arg1": 1})]),
+    (cpm_call("special_function", arg1="1") + "\n" + cpm_call("special_function_with_opt", arg1="1", arg2="2"), "",
+     [("special_function", {"arg1": 1}), ("special_function_with_opt", {"arg1": 1, "arg2": 2})]),
+    (cpm_call("python", code='def hello():\n    print("Hello, world!")\n\nhello()\n'), "",
+     [("python", {"code": 'def hello():\n    print("Hello, world!")\n\nhello()\n'})]),
+    (cpm_call("python", code=CODE), "", [("python", {"code": CODE})]),
+    (cpm_call("python", code='x = "\\u00e9" < 1'), "", [("python", {"code": 'x = "\\u00e9" < 1'})]),
+    (cpm_call("python", code="a<b]]>c[d]]>&]]"), "", [("python", {"code": "a<b]]>c[d]]>&]]"})]),
+    (cpm_call("python", code="a]]></para </param> </function> <param"), "",
+     [("python", {"code": "a]]></para </param> </function> <param"})]),
+    (cpm_call("python", code="x ]]> y"), "", [("python", {"code": "x ]]> y"})]),  # (no "<": as it is)
+    (cpm_call("python", code="  two  "), "", [("python", {"code": "  two  "})]),
+    (cpm_call("python", code=""), "", [("python", {"code": ""})]),
+    (cpm_raw("python", code="<![CDATA[]]>"), "", [("python", {"code": ""})]),
+    (cpm_raw("python", code="<![CDATA[<![CDATA[x]]>"), "", [("python", {"code": "<![CDATA[x"})]),
+    (cpm_raw("python", code=" <![CDATA[x]]>"), "", [("python", {"code": " <![CDATA[x]]>"})]),  # (not at its start)
+    (cpm_raw("python", code="<![CDATAx"), "", [("python", {"code": "<![CDATAx"})]),
+    (cpm_raw("python", code="<![CD"), "", [("python", {"code": "<![CD"})]),
+    (cpm_raw("python", code='a<b & "c"\nd '), "", [("python", {"code": 'a<b & "c"\nd '})]),  # (no CDATA: as it is)
+    (cpm_call("empty_args"), "", [("empty_args", {})]),
+    ("Let me check.\n\n" + cpm_call("get_time", city="Paris"), "Let me check.", [("get_time", {"city": "Paris"})]),
+    (cpm_call("get_time", city="A") + "\nThen: " + cpm_call("get_time", city="B") + " Done.", "Then:Done.",
+     [("get_time", {"city": "A"}), ("get_time", {"city": "B"})]),
+    (cpm_call("mixed", n="7", flag="true", any='{"a": [1]}', items="[1, 2]"), "",
+     [("mixed", {"n": 7, "flag": True, "any": {"a": [1]}, "items": [1, 2]})]),
+    # (a JSON value the template wraps: its "<" or "&")
+    (cpm_call("mixed", any='{"a": "x<y&z"}', items='["]]>", "<"]'), "",
+     [("mixed", {"any": {"a": "x<y&z"}, "items": ["]]>", "<"]})]),
+    (cpm_call("mixed", n="seven", flag="maybe", any="plain text", items="not json"), "",
+     [("mixed", {"n": "seven", "flag": "maybe", "any": "plain text", "items": "not json"})]),
+    (cpm_call("mixed", n='"7"'), "", [("mixed", {"n": '"7"'})]),  # (a string's text as written)
+    (cpm_call("mixed", flag="True", items="(1, 2)"), "", [("mixed", {"flag": True, "items": [1, 2]})]),
+    (cpm_call("unknown", x="1"), "", [("unknown", {"x": 1})]),
+    # lenient: white space between the elements
+    ('<function name="get_time">\n<param name="city">Rome</param>\n</function>', "", [("get_time", {"city": "Rome"})]),
+    ("Hello, world!\nWhat's up?", "Hello, world!\nWhat's up?", []),
+    ("a <function b", "a <function b", []),
+    ("a <function> b </function> c", "a <function> b </function> c", []),
+    ('text <function name="', 'text <function name="', []),
+    ('see <function name="x" then ' + cpm_call("get_time", city="Oslo"), 'see <function name="x" then',
+     [("get_time", {"city": "Oslo"})]),
+    (f'<function name="{"f" * 257}">', f'<function name="{"f" * 257}">', []),  # (a name over the parser's longest)
+    ("x\n\n", "x", []),
+]
+
+
+@pytest.mark.parametrize("text,content,calls", MINICPM)
+def test_minicpm5(text: str, content: str, calls: list) -> None:
+    check(MINICPM5, text, content, calls)
+
+
+def test_minicpm5_streams_strings() -> None:
+    """A string-only value goes out as it comes, holding back only what may begin its end (``</param>``; a CDATA
+    section's, ``]]></param>``)."""
+    def args(out: list) -> str:
+        return "".join(c.arguments for k, c in out if k == "tool_call")
+
+    p = MINICPM5.parser(TOOLS)
+    out = p.parts([("content", '<function name="python"><param name="code"><![CDA')])
+    assert args(out) == '{"code": "' and p.calling
+    out = p.parts([("content", "TA[print(1)\nprint(2)]]></par")])
+    assert args(out) == "print(1)\\nprint(2)" and not p.done
+    out = p.parts([("content", "t]]></param>")])
+    assert args(out) == ']]></part"'
+    assert args(p.parts([("content", "</function>")]) + p.flush()) == "}" and p.calls == 1
+    p = MINICPM5.parser(TOOLS)
+    out = p.parts([("content", '<function name="python"><param name="code">a]]></par')])
+    assert args(out) == '{"code": "a]]>'
+
+
+def test_minicpm5_not_parallel() -> None:
+    text = cpm_call("get_time", city="A") + "\n" + cpm_call("get_time", city="B")
+    check(MINICPM5, text, "", [("get_time", {"city": "A"})], parallel=False)
+    p = MINICPM5.parser(TOOLS, parallel=False)
+    p.parts([("content", cpm_call("get_time", city="A"))])
+    assert p.done
+
+
+CUT = [  # (the text's end inside a call: the content, the arguments so far, whether the call is complete)
+    ('ok <function name="python"><param name="code"><![CDATA[x = 1]]', "ok", '{"code": "x = 1', False),
+    ('ok <function name="python"><param name="code">x = 1</par', "ok", '{"code": "x = 1', False),
+    ('<function name="mixed"><param name="n">12', "", '{"n": ', False),
+    ('<function name="python"><param name="code">x</param>', "", '{"code": "x"}', True),  # (as Qwen's: ended)
+    ('<function name="python">', "", "{}", True),
+    ('<function name="python"><param name="code">x</param>\n<param na', "", '{"code": "x"}', True),  # (in a tag)
+    ('<function name="python"></func', "", "{}", True),
+]
+
+
+@pytest.mark.parametrize("text,content,args,complete", CUT)
+def test_minicpm5_unfinished(text: str, content: str, args: str, complete: bool) -> None:
+    """A call cut off (max_tokens) inside a value is not complete; between parameters it ends."""
+    for step in (len(text), 3, 1):
+        p = MINICPM5.parser(TOOLS)
+        parts = [("reasoning_content", "hmm")]
+        for i in range(0, len(text), step):
+            parts += p.parts([("content", text[i:i + step])])
+        parts += p.flush()
+        assert parts[0] == ("reasoning_content", "hmm")
+        assert "".join(v for k, v in parts if k == "content") == content, step
+        assert "".join(c.arguments for k, c in parts if k == "tool_call") == args, step
+        assert (p.started, p.calls) == (1, int(complete)), step
+
+
 def test_typed() -> None:
     """Strings where a schema allows none: the value they encode, if of an allowed type."""
     i, b, arr = {"type": "integer"}, {"type": "boolean"}, {"type": "array"}
@@ -352,12 +473,14 @@ def test_openers() -> None:
                                (LLAMA3, 'get_time", "parameters": {"city": "Oslo"}}', None),
                                (LLAMA3, '{"city": "Oslo"}}', "get_time"),
                                (GLM45, "get_time<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>", None),
-                               (GLM45, "<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>", "get_time")]:
+                               (GLM45, "<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>", "get_time"),
+                               (MINICPM5, 'get_time"><param name="city">Oslo</param></function>', None),
+                               (MINICPM5, '<param name="city">Oslo</param></function>', "get_time")]:
         check(syntax, syntax.opener(name) + rest, "", [("get_time", {"city": "Oslo"})])
 
 
 def test_detection() -> None:
-    """The five syntaxes from templates like the model files' (their marker lines), none from a template without
+    """The six syntaxes from templates like the model files' (their marker lines), none from a template without
     tools."""
     qwen = "{{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}{{- '<parameter=' + args_name + '>\\n' }}"
     gemma = "{{- '<|tool_call>call:' + function['name'] + '{' -}}"
@@ -367,6 +490,11 @@ def test_detection() -> None:
     inkling = '{{- "<|message_model|>" ~ fn.name ~ "<|content_invoke_tool_json|>" -}}'
     assert syntax_of(qwen) is QWEN_XML and syntax_of(gemma) is GEMMA4 and syntax_of(llama) is LLAMA3
     assert syntax_of(glm) is GLM45 and syntax_of(inkling) is INKLING
+    cpm = ("{{- '\\nTool usage guidelines:\\n' }}{{- '<function name=\"' ~ name ~ '\">' }}"
+           "{{- '<param name=\"' ~ k ~ '\">' }}")
+    assert syntax_of(cpm) is MINICPM5
+    k2 = '{{- "<param name=" + name }}{{- "<function name=" + fn.name + ">" }}'  # (K2 Horizon's: not this syntax)
+    assert syntax_of(k2) is None
     assert syntax_of("{% for message in messages %}{{ message['content'] }}{% endfor %}") is None
 
 
@@ -391,7 +519,7 @@ def test_functions_and_arguments() -> None:
 FILES = {"qwen": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), QWEN_XML), "minicpmv": (minicpmv_gguf, QWEN_XML),
          "gemma": (gemma_gguf, GEMMA4), "llama": (lambda: llama_gguf("Q4_K_M", "8B"), LLAMA3),
          "lfm3": (lambda: lfm3_gguf("QAD-Q4_0"), QWEN_XML), "spark": (lambda: spark_gguf("1.7B"), GLM45),
-         "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML)}
+         "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML), "minicpm5": (minicpm5_gguf, MINICPM5)}
 
 
 @pytest.mark.parametrize("family", FILES)
@@ -433,6 +561,28 @@ def test_model_templates(family: str) -> None:
         assert '<|message_model|>get_time<|content_invoke_tool_json|>{"name":"get_time","args":{"city":"Oslo"}}' \
             '<|end_message|>' in text and '"name":"get_time"' in text
         assert text.endswith("<|message_tool|>get_time<|content_text|>09:30<|end_message|>")  # (no turn opened)
+    elif family == "minicpm5":
+        from models.minicpm5.minicpm5 import MiniCPM5
+        m = MiniCPM5(path)
+
+        def chat_prompt(g: GGUFFile, msgs: list, tools: list, preserve_thinking: bool = False) -> str:
+            return m.chat_text(msgs, tools=tools, preserve=preserve_thinking)
+        text = chat_prompt(g, msgs, tools=fns)
+        assert 'Checking.\n<function name="get_time"><param name="city">Oslo</param></function><|im_end|>' in text
+        assert '"name": "get_time"' in text
+        # (the parser reads the template's calls of an earlier turn back: every kind of value)
+        args = {"code": CODE, "n": 3, "flag": True, "any": {"a": "<x>\n", "b": None}, "items": [1.5, "]]>&"]}
+        call = {"id": "c0", "type": "function", "function": {"name": "mixed", "arguments": args}}
+        twice = {"role": "assistant", "content": "", "tool_calls": [call, call]}
+        rendered = chat_prompt(g, [msgs[0], twice], tools=fns)
+        calls = rendered[rendered.index('<function name="mixed">'):rendered.rindex("</function>") + len("</function>")]
+        mixed = functions([tool("mixed", {"code": {"type": "string"}, "n": {"type": "integer"},
+                                          "flag": {"type": "boolean"}, "any": {"type": "object"},
+                                          "items": {"type": "array"}})])
+        p = MINICPM5.parser(mixed)
+        parts = p.parts([("content", calls)]) + p.flush()
+        got = [json.loads("".join(c.arguments for k, c in parts if k == "tool_call" and c.index == i)) for i in (0, 1)]
+        assert got == [args, args] and not [v for k, v in parts if k == "content"]
     elif family == "spark":
         from models.spark.spark import Spark
         m = Spark(path)

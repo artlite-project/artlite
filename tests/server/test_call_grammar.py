@@ -3,28 +3,66 @@ llama.cpp's test vectors (``test_tools``) as a toy tokenizer gives them, every v
 and every other refused; each template's form of a call through the model files' tokenizers (where they are here),
 token by token under the mask; random walks under the grammar parsed back into calls their schemas take; the
 ``tool_choice`` modes, a response format beside the tools, ``tool_choice`` none's ban; strict tools' errors; custom
-tools' inputs (a Lark grammar, a regex, text)."""
+tools' inputs (a Lark grammar, a regex, text). MiniCPM5 also over byte tokens with its markers as control tokens, and
+its values of markers, CDATA ends, newlines and blanks over the file's tokens, read back as the server reads them."""
 
 import functools
 import json
 import os
 import random
+import re
 from collections.abc import Callable
 
 import numpy as np
 import pytest
 
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import gemma_gguf, inkling_gguf, lfm3_gguf, llama_gguf, minicpmv_gguf, spark_gguf
+from artlite.model_config import (
+    gemma_gguf,
+    inkling_gguf,
+    lfm3_gguf,
+    llama_gguf,
+    minicpm5_gguf,
+    minicpmv_gguf,
+    spark_gguf,
+)
 from models import model_class
 from models import structured as S
-from models.detokenizer import Marks
+from models.detokenizer import Marks, StreamDecoder
 from models.inkling2.inkling import Inkling
 from models.server import call_grammar as CG
 from models.server.textflow import BlockSplitter
-from models.server.tools import GEMMA4, GLM45, INKLING, LLAMA3, QWEN_XML, Calls, Syntax, customs, functions
+from models.server.tools import (
+    GEMMA4,
+    GLM45,
+    INKLING,
+    LLAMA3,
+    MINICPM5,
+    QWEN_XML,
+    Calls,
+    Syntax,
+    customs,
+    functions,
+    visible_parts,
+)
 
-from .test_tools import GEMMA, GLM, INKLING_VECTORS, LLAMA, QWEN, TOOLS, glm_call, inkling_parse, parse, qwen_call
+from .test_tools import (
+    CODE,
+    GEMMA,
+    GLM,
+    INKLING_VECTORS,
+    LLAMA,
+    MINICPM,
+    QWEN,
+    TOOLS,
+    check,
+    cpm_call,
+    cpm_raw,
+    glm_call,
+    inkling_parse,
+    parse,
+    qwen_call,
+)
 
 TAGS = ["<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", '<|"|>']  # (user-defined: text, one token)
 BLOCKS = Inkling.blocks
@@ -71,6 +109,26 @@ TOY = Toy()
 V = S.Vocab(TOY, 0, [TOY.pieces.index(b"<|end|>")])
 
 
+class MarkedToy(Toy):
+    """``Toy`` with MiniCPM5's call markers as control tokens, as its file has them."""
+
+    MARKS = ("<function", "</function>", "<param", "</param>")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.marks = {m: len(self.pieces) + i for i, m in enumerate(self.MARKS)}
+        self.pieces += [m.encode() for m in self.MARKS]
+        self.special += self.marks.values()
+
+    def encode(self, text: str) -> list[int]:
+        parts = re.split("(" + "|".join(map(re.escape, self.MARKS)) + ")", text)
+        return [t for p in parts for t in ([self.marks[p]] if p in self.marks else super().encode(p))]
+
+
+MARKED = MarkedToy()
+MV = S.Vocab(MARKED, 0, [MARKED.pieces.index(b"<|end|>")])
+
+
 def grammar(syntax: Syntax, fns: list[dict], v: S.Vocab = V, **kw: object) -> str:
     return S.compiled(CG.answer(Calls(syntax, fns, **kw), v, blocks=BLOCKS if syntax is INKLING else None), v).grammar
 
@@ -114,19 +172,25 @@ def _is(v: object, s: dict) -> bool:
 # values (but Qwen's True / False), not Python's tuples
 LENIENT = {"<tool_call><function=get_time><parameter=city>Rome</parameter></function>",
            '{"type": "function", "name": "get_time", "parameters": {"city": "Paris"}}', qwen_call("mixed", flag="True",
-                                                                                                items="(1, 2)")}
+                                                                                                items="(1, 2)"),
+           cpm_call("mixed", flag="True", items="(1, 2)"),
+           '<function name="get_time">\n<param name="city">Rome</param>\n</function>',
+           'see <function name="x" then ' + cpm_call("get_time", city="Oslo")}  # (an opener in free text)
 
 
-@pytest.mark.parametrize("syntax,vectors", [(QWEN_XML, QWEN), (GEMMA4, GEMMA), (LLAMA3, LLAMA), (GLM45, GLM)],
-                         ids=["qwen", "gemma", "llama", "glm"])
-def test_vectors(syntax: Syntax, vectors: list) -> None:
+@pytest.mark.parametrize("syntax,vectors,tok,v", [
+    (QWEN_XML, QWEN, TOY, V), (GEMMA4, GEMMA, TOY, V), (LLAMA3, LLAMA, TOY, V), (GLM45, GLM, TOY, V),
+    (MINICPM5, MINICPM, TOY, V), (MINICPM5, MINICPM, MARKED, MV)],
+    ids=["qwen", "gemma", "llama", "glm", "minicpm5", "minicpm5-marked"])
+def test_vectors(syntax: Syntax, vectors: list, tok: Toy, v: S.Vocab) -> None:
     """llama.cpp's vectors: the grammar (tool_choice auto) takes a text exactly when its calls are complete, of the
     functions, their arguments the schemas' (the parser reads more: invented names, mistyped values, cut calls)."""
-    g = grammar(syntax, TOOLS)
+    g = grammar(syntax, TOOLS, v)
     for text, _content, calls in vectors:
         good = bool(calls) and all(valid(n, a) for n, a in calls) and text not in LENIENT and \
             parse(syntax, text, len(text))[1] == calls and (syntax is not QWEN_XML or "</tool_call>" in text) and \
-            (syntax is not GLM45 or text.endswith("</tool_call>"))
+            (syntax is not GLM45 or text.endswith("</tool_call>")) and \
+            (syntax is not MINICPM5 or "</function>" in text)
         if syntax is LLAMA3 and calls:  # (Llama's arguments as written: the parser types quoted values)
             try:
                 written = json.loads(text)
@@ -136,7 +200,9 @@ def test_vectors(syntax: Syntax, vectors: list) -> None:
         if not calls:  # (free text: any but a Llama call's, or an opener (a special token) that begins no call)
             good = (syntax is not LLAMA3 or not text.lstrip().startswith("{")) and \
                 not any(o in text for o in ("<tool_call>", "<|tool_call>"))
-        assert takes(g, TOY.encode(text)) == good or (not calls and syntax is GLM45), (text, calls)
+            # (MiniCPM5's opener is "<function"; a control token begins no free text)
+            good = good and (syntax is not MINICPM5 or "<function" not in text)
+        assert takes(g, tok.encode(text), v) == good or (not calls and syntax is GLM45), (text, calls)
 
 
 def test_inkling_vectors() -> None:
@@ -204,6 +270,10 @@ TEMPLATES = {  # (each syntax's call as its template writes it; a function of ev
     "spark": [GLM45, lambda: spark_gguf("1.7B"), glm_call("get_time", city="Paris"),
               glm_call("special_function_with_opt", "\n", arg1="1", arg2="2")],
     "llama": [LLAMA3, lambda: llama_gguf("Q4_K_M", "8B"), '{"name": "get_time", "parameters": {"city": "Paris"}}'],
+    "minicpm5": [MINICPM5, minicpm5_gguf, cpm_call("get_time", city="Paris"),
+                 cpm_call("special_function_with_opt", arg1="1", arg2="2") + "\n" + cpm_call("python", code=CODE),
+                 cpm_call("edit", filename="a.c", oldString="x]]></para", newString="<param name=\"q\">\n"),
+                 cpm_call("mixed", any='{"a": "x<y&z"}', items='["]]>", "<"]')],
     "inkling": [INKLING, inkling_gguf, ink_call("get_time", '{"city":"Paris"}'),
                 ink_call("special_function_with_opt", '{"arg1":1,"arg2":2}')],
 }
@@ -214,7 +284,9 @@ def tokenizer_of(syntax: Syntax, path: str) -> object:
         from models.gemma4.tokenizer import GemmaTokenizer
         return GemmaTokenizer(GGUFFile(path))
     from models.tokenizer import BpeTokenizer
-    return BpeTokenizer(GGUFFile(path))
+    g = GGUFFile(path)
+    return BpeTokenizer(g, preserved=model_class(g.meta["general.architecture"]).markers
+                        if syntax is MINICPM5 else ())
 
 
 @functools.cache  # (a model file's tokenizer and vocabulary: seconds to build, read-only)
@@ -254,7 +326,7 @@ def test_templates(family: str) -> None:
         assert calls and all(valid(n, a) for n, a in calls)
 
 
-@pytest.mark.parametrize("family", ["qwen", "lfm3", "gemma", "spark"])
+@pytest.mark.parametrize("family", ["qwen", "lfm3", "gemma", "spark", "minicpm5"])
 def test_spelled_opener(family: str) -> None:
     """A call's opener is the model's marker token (``Model.marks``): free text that spells it (other tokens: the model
     quotes it) stays free text, any text may follow and the turn may end; the marker's token opens a call."""
@@ -322,6 +394,9 @@ def test_random_walks(family: str) -> None:
             m.accept(t)
             assert m.active, (family, walk)
         text = tok.decode_bytes(ids, special=True).decode("utf-8", errors="replace")
+        if syntax is MINICPM5:  # (as the server reads it: a marker that other tokens spell marked)
+            dec = StreamDecoder(tok, marks=Marks(tok, model_class("minicpm5_moe").markers))
+            text = "".join(dec.feed(t) for t in ids)
         p = syntax.parser(TYPED, parallel=False)
         split = BlockSplitter(BLOCKS) if syntax is INKLING else None
         content = [("content", text)] if split is None else split.feed(text) + split.flush()
@@ -332,7 +407,8 @@ def test_random_walks(family: str) -> None:
         assert name is not None and _valid_typed(name, args), (family, walk, text)
 
 
-@pytest.mark.parametrize("syntax", [QWEN_XML, GEMMA4, GLM45, LLAMA3], ids=["qwen", "gemma", "glm", "llama"])
+@pytest.mark.parametrize("syntax", [QWEN_XML, GEMMA4, GLM45, LLAMA3, MINICPM5],
+                         ids=["qwen", "gemma", "glm", "llama", "minicpm5"])
 def test_modes(syntax: Syntax) -> None:
     """auto: free text, calls; parallel false: one call, then the end; required: a call (leading blanks: a forced
     opener's gap), no text; a named function: its call alone; a JSON response format beside the tools: a call or the
@@ -340,7 +416,8 @@ def test_modes(syntax: Syntax) -> None:
     call = {QWEN_XML: qwen_call("get_time", city="Paris"),
             GEMMA4: '<|tool_call>call:get_time{city:<|"|>Paris<|"|>}<tool_call|>',
             GLM45: glm_call("get_time", city="Paris"),
-            LLAMA3: '{"name": "get_time", "parameters": {"city": "Paris"}}'}[syntax]
+            LLAMA3: '{"name": "get_time", "parameters": {"city": "Paris"}}',
+            MINICPM5: cpm_call("get_time", city="Paris")}[syntax]
     other = call.replace("get_time", "get_weather")
     sep = "; " if syntax is LLAMA3 else "\n"
     text = "" if syntax is LLAMA3 else "Sure. "
@@ -374,7 +451,7 @@ def test_strict() -> None:
     fns = functions([{"type": "function", "function": {"name": "mail", "parameters": {
         "type": "object", "properties": {"to": {"type": "string", "format": "email"},
                                          "ids": {"type": "array", "uniqueItems": True}}}}}])
-    for syntax in (QWEN_XML, GEMMA4, GLM45):
+    for syntax in (QWEN_XML, GEMMA4, GLM45, MINICPM5):
         with pytest.raises(S.ConstraintError, match="'mail'"):
             CG.answer(Calls(syntax, fns, strict=frozenset({"mail"})), V)
         assert grammar(syntax, fns)
@@ -426,6 +503,25 @@ CUSTOM = [{"type": "custom", "custom": {"name": "calc", "description": "Arithmet
               "syntax": "lark", "definition": "start: SOURCE\nSOURCE: /[\\s\\S]+/\n"}}}}]
 
 
+@pytest.mark.parametrize("syntax,tok,v", [(QWEN_XML, TOY, V), (GEMMA4, TOY, V), (GLM45, TOY, V), (MINICPM5, TOY, V),
+                                          (MINICPM5, MARKED, MV)],
+                         ids=["qwen", "gemma", "glm", "minicpm5", "minicpm5-marked"])
+def test_patterns(syntax: Syntax, tok: Toy, v: S.Vocab) -> None:
+    """A string's ``pattern``: the texts that contain a match, each alternative with its own anchors, and no call whose
+    value lacks its closing text."""
+    for pattern, good, bad in [("^foo$|^bar$", ["foo", "bar"], ["xfoo", "foox", "", "foo|bar"]),
+                               ("^a|b$", ["a", "ac", "cb"], ["ca", "bc", ""]), ("b$", ["b", "ab"], ["ba"]),
+                               ("a|b", ["xay", "b"], ["c"]), ("^[|]$", ["|"], ["", "||"]),
+                               (r"^(a|b\|)$", ["a", "b|"], ["b", "a|"]), (r"a\$", ["a$", "xa$y"], ["a"])]:
+        fns = functions([{"type": "function", "function": {"name": "t", "parameters": {
+            "type": "object", "properties": {"input": {"type": "string", "pattern": pattern}}}}}])
+        g = grammar(syntax, fns, v)
+        for text in good + bad:
+            assert takes(g, tok.encode(custom_call(syntax, "t", text)), v) == (text in good), (pattern, text)
+        if syntax is MINICPM5:  # (a section begun, its end missing)
+            assert not takes(g, tok.encode(cpm_raw("t", input="<![CDATA[" + good[0])), v), pattern
+
+
 def custom_call(syntax: Syntax, name: str, text: str) -> str:
     """A custom tool's call (a function of one string parameter ``input``) as the template writes it."""
     if syntax is QWEN_XML:
@@ -436,17 +532,20 @@ def custom_call(syntax: Syntax, name: str, text: str) -> str:
         return f'<|tool_call>call:{name}{{input:<|"|>{text}<|"|>}}<tool_call|>'
     if syntax is INKLING:
         return ink_call(name, json.dumps({"input": text}))
+    if syntax is MINICPM5:
+        return cpm_call(name, input=text)
     return json.dumps({"name": name, "parameters": {"input": text}})
 
 
-@pytest.mark.parametrize("syntax", [QWEN_XML, GEMMA4, GLM45, LLAMA3, INKLING],
-                         ids=["qwen", "gemma", "glm", "llama", "inkling"])
-def test_custom(syntax: Syntax) -> None:
+@pytest.mark.parametrize("syntax,tok,v", [(QWEN_XML, TOY, V), (GEMMA4, TOY, V), (GLM45, TOY, V), (LLAMA3, TOY, V),
+                                          (INKLING, TOY, V), (MINICPM5, TOY, V), (MINICPM5, MARKED, MV)],
+                         ids=["qwen", "gemma", "glm", "llama", "inkling", "minicpm5", "minicpm5-marked"])
+def test_custom(syntax: Syntax, tok: Toy, v: S.Vocab) -> None:
     """Custom tools: a Lark grammar's input, a regex's (anchored or not), any text, each taken exactly and read back by
     the parser as written; a grammar whose regex runs over the call's closing text (a catch-all), or any Lark grammar in Llama 3's
     and Inkling's JSON calls, leaves the input free; a grammar that does not compile: an error that names the tool."""
     fns = functions(CUSTOM)
-    g = grammar(syntax, fns, custom=customs(CUSTOM))
+    g = grammar(syntax, fns, v, custom=customs(CUSTOM))
     free = syntax in (LLAMA3, INKLING)  # (a JSON string holds no Lark grammar)
     cases = [("calc", "12+3-4", True), ("calc", "12+", free), ("calc", "1 + 2", free),
              ("code", "ab-12", True), ("code", "a-1", False), ("note", "any\ntext, <b>", True),
@@ -454,7 +553,7 @@ def test_custom(syntax: Syntax) -> None:
              ("run", "print(1)\nprint(2)", True)]
     for name, text, good in cases:
         call = custom_call(syntax, name, text)
-        assert takes(g, TOY.encode(call)) == good, (name, text)
+        assert takes(g, tok.encode(call), v) == good, (name, text)
         if good and syntax is INKLING:
             calls = [(n, json.loads(a)) for n, a in inkling_parse(call, len(call))[2]]
             assert calls == [(name, {"input": text})], (name, text, calls)
@@ -464,4 +563,151 @@ def test_custom(syntax: Syntax) -> None:
     bad = [{"type": "custom", "custom": {"name": "calc", "format": {"type": "grammar", "grammar": {
         "syntax": "lark", "definition": "start: nope\n"}}}}]
     with pytest.raises(S.ConstraintError, match="custom tool 'calc'"):
-        CG.answer(Calls(syntax, functions(bad), custom=customs(bad)), V, blocks=BLOCKS if syntax is INKLING else None)
+        CG.answer(Calls(syntax, functions(bad), custom=customs(bad)), v, blocks=BLOCKS if syntax is INKLING else None)
+
+
+CPM = functions([{"type": "function", "function": {"name": "set", "parameters": {"type": "object", "properties": {
+    "s": {"type": "string"}, "l": {"type": "string", "maxLength": 3}, "lo": {"type": "string", "minLength": 2},
+    "e": {"type": "string", "enum": ["", "a<b"]}, "p": {"type": "string", "pattern": "^a*$"}, "n": {"type": "integer"},
+    "o": {"type": "object"}}}}}])
+
+CPM_VALUES = [  # (a parameter, its value, whether the schema takes it)
+    ("s", "x", True), ("s", "", True), ("s", "a<b", True), ("s", "a</param>b", True), ("s", "x]]>y<", True),
+    ("s", '<param name="q">v</param></function><function', True), ("s", "  two \n\n ", True), ("s", CODE, True),
+    ("l", "", True), ("l", "abc", True), ("l", "a<b", True), ("l", "abcd", False),
+    ("lo", "ab", True), ("lo", "a&", True), ("lo", "a", False), ("lo", "", False),
+    ("e", "", True), ("e", "a<b", True), ("e", "b", False), ("p", "", True), ("p", "aaa", True), ("p", "b", False),
+    ("n", "3", True), ("n", "x", False), ("o", '{"a": "x<y"}', True), ("o", '{"a": 1}', True)]
+
+
+@pytest.mark.parametrize("tok,v", [(TOY, V), (MARKED, MV)], ids=["text", "marked"])
+def test_minicpm5_values(tok: Toy, v: S.Vocab) -> None:
+    """MiniCPM5 values as the template writes them, under each schema's keywords, markers as text or control tokens:
+    a CDATA section ends at its first ``]]></param>``, a raw value does not begin as one."""
+    g = grammar(MINICPM5, CPM, v)
+    for key, value, good in CPM_VALUES:
+        assert takes(g, tok.encode(cpm_call("set", **{key: value})), v) == good, (key, value)
+    for text, good in [(cpm_raw("set", s="<![CDATA[a</param>"), False),
+                       (cpm_raw("set", s="<![CDATA[a]]></param>b]]>"), False),
+                       (cpm_raw("set", s="a</param>b"), False), (cpm_raw("set", s=" <![CDATA[x"), True),
+                       (cpm_raw("set", s="<![CDATAx"), True), (cpm_raw("set", s="<![CDATA[]]>"), True),
+                       (cpm_raw("set", o='<![CDATA[{"a": 1}'), False), (cpm_raw("set", n="<![CDATA[1]]>"), True),
+                       ('<function name="set"></function>', True), ('<function name="set">', False),
+                       ('<function name="other"></function>', False),
+                       (cpm_call("set", n="1", s="x"), False)]:  # (the schema's order)
+        assert takes(g, tok.encode(text), v) == good, text
+    fns = functions([{"type": "function", "function": {"name": "any", "parameters": {}}}])  # (parameters of any name)
+    g = grammar(MINICPM5, fns, v)
+    for n, good in [(1, True), (256, True), (257, False)]:
+        call = cpm_raw("any", **{"k" * n: "<b"})
+        assert takes(g, tok.encode(call), v) == good, n
+        if good:
+            check(MINICPM5, call, "", [("any", {"k" * n: "<b"})])
+
+
+PIECES = ["</param>", "<param", "<function", "</function>", ' name="', '">', "]]>", "<![CDATA[", "]]", "]", ">", "<",
+          "&", "\n", " ", "  ", "a", "Zurich", "\u6771", "\\", '"', "</", "<think>", "</think>"]
+
+
+def read(tok: object, ids: list[int], fns: list[dict]) -> tuple[str, list[tuple[str, object]]]:
+    """A generation's tokens as the server reads them (``StreamDecoder`` with the model's marks, the parser token by
+    token, what is sent without the marks)."""
+    dec = StreamDecoder(tok, marks=Marks(tok, model_class("minicpm5_moe").markers))
+    p = MINICPM5.parser(fns)
+    parts = [x for t in ids for x in p.parts([("content", dec.feed(t))])] + p.flush()
+    calls: list[list[str]] = []
+    for kind, c in visible_parts(parts):
+        if kind == "tool_call":
+            if c.index == len(calls):
+                calls.append([c.name, ""])
+            calls[c.index][1] += c.arguments
+    assert p.calls == len(calls)
+    return "".join(x for k, x in parts if k == "content"), [(n, json.loads(a)) for n, a in calls]
+
+
+def test_minicpm5_round_trip() -> None:
+    """Over the file's tokens: random values of the markers, CDATA's ends, newlines and blanks, rendered by the chat
+    template (which is ``cpm_call``'s form) and tokenized, are taken token by token and read back as they were; one
+    that holds ``]]></param>`` ends its section there for parser and grammar, so it is refused."""
+    syntax, tok, v = model_vocab("minicpm5")
+    m = model_class("minicpm5_moe")(minicpm5_gguf())
+    fns = functions([{"type": "function", "function": {"name": "set", "parameters": {
+        "type": "object", "properties": {"s": {"type": "string"}, "t": {"type": "string"}}}}}])
+    g = grammar(syntax, fns, v)
+    rng = random.Random(0)
+    refused = 0
+    for walk in range(300):
+        args = {k: "".join(rng.choice(PIECES) for _ in range(rng.randrange(9))) for k in ("s", "t")}
+        call = cpm_call("set", **args)
+        rendered = m.chat_text([{"role": "user", "content": "Q"}, {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "set", "arguments": args}}]}], tools=fns)
+        assert call + "<|im_end|>" in rendered, args
+        ids = tok.encode(call)
+        mask = S.GrammarMask(v, g, thought=None)
+        taken = True
+        for t in ids:
+            b = mask.bits()
+            if b is not None and not (b[t >> 5] >> (t & 31)) & 1:
+                taken = False
+                break
+            mask.accept(t)
+        taken = taken and takes(g, ids, v)
+        if any("]]></param>" in x and any(c in x for c in "<&\n") for x in args.values()):
+            refused += not taken
+            assert not taken or read(tok, ids, fns)[1] != [("set", args)], args
+            continue
+        assert taken, (walk, args)
+        assert read(tok, ids, fns) == ("", [("set", args)]), (walk, args)
+    assert refused < 100
+
+
+def test_minicpm5_spelled_markers() -> None:
+    """A marker that other tokens spell is data to the grammar and to the parser alike: a raw value, a section and the
+    text around the calls may hold one."""
+    syntax, tok, v = model_vocab("minicpm5")
+    fns = functions([{"type": "function", "function": {"name": "set", "parameters": {
+        "type": "object", "properties": {"s": {"type": "string"}}}}}])
+    g = grammar(syntax, fns, v)
+    head, tail = tok.encode('<function name="set"><param name="s">'), tok.encode("</param></function>")
+    for marker in ("</param>", "</function>", "<param", "<function"):
+        spelled = tok.encode_plain(f"a{marker[:2]}") + tok.encode_plain(marker[2:] + "b")
+        assert not set(spelled) & set(Marks(tok, [marker]).ids), marker
+        for open_, close in (("", ""), ("<![CDATA[", "]]>")):
+            ids = head + tok.encode_plain(open_) + spelled + tok.encode_plain(close) + tail
+            assert takes(g, ids, v), (marker, open_)
+            assert read(tok, ids, fns) == ("", [("set", {"s": f"a{marker}b"})]), (marker, open_)
+
+
+@pytest.mark.parametrize("tok,v", [(TOY, V), (MARKED, MV)], ids=["text", "marked"])
+def test_minicpm5_custom_section(tok: Toy, v: S.Vocab) -> None:
+    """A MiniCPM5 custom tool's Lark input that needs a CDATA section (``<``, a newline) comes in one, the grammar held
+    between its ends, and as it is."""
+    tools = [{"type": "custom", "custom": {"name": "compare", "format": {"type": "grammar", "grammar": {
+        "syntax": "lark", "definition": 'start: NUM "<\\n" NUM\nNUM: /[0-9]+/\n'}}}}]
+    g = grammar(MINICPM5, functions(tools), v, custom=customs(tools))
+    for call in (cpm_call("compare", input="1<\n2"), cpm_raw("compare", input="1<\n2")):
+        assert takes(g, tok.encode(call), v), call
+        assert parse(MINICPM5, call, 3)[1] == [("compare", {"input": "1<\n2"})], call
+    for bad in (cpm_call("compare", input="1<\nx"), cpm_raw("compare", input="<![CDATA[1<\n2"),
+                cpm_raw("compare", input="1<\n2]]>")):
+        assert not takes(g, tok.encode(bad), v), bad
+
+
+@pytest.mark.parametrize("tok,v", [(TOY, V), (MARKED, MV)], ids=["text", "marked"])
+def test_minicpm5_custom_opener(tok: Toy, v: S.Vocab) -> None:
+    """A MiniCPM5 custom tool whose Lark input may begin as a section does: such an input comes in a section alone, and
+    is free text where the grammar can go on with the section's end (a catch-all), so the parser reads what the grammar
+    took."""
+    grammars = {"any": "start: /[\\s\\S]+/\n", "lines": "start: LINE+\nLINE: /[^\\n]*\\n/\n",
+                "xml": 'start: "<![CDATA[" /[a-z]+/ "]]>"\n'}
+    tools = [{"type": "custom", "custom": {"name": k, "format": {"type": "grammar", "grammar": {
+        "syntax": "lark", "definition": x}}}} for k, x in grammars.items()]
+    g = grammar(MINICPM5, functions(tools), v, custom=customs(tools))
+    for name, value, text in [("any", "a", "a"), ("any", "<![CDATA[a</param>\nb]]>", "a</param>\nb"),
+                              ("any", "<![CDATA[a", None), ("any", "<![CDATA[a]]>b", None), ("lines", "a\n", "a\n"),
+                              ("lines", "<![CDATA[a<\n]]>", "a<\n"), ("lines", "<![CDATA[a\n", None),
+                              ("xml", "<![CDATA[<![CDATA[a]]>]]>", "<![CDATA[a]]>"), ("xml", "<![CDATA[a]]>", None)]:
+        call = cpm_raw(name, input=value)
+        assert takes(g, tok.encode(call), v) == (text is not None), call
+        if text is not None:
+            assert parse(MINICPM5, call, 3)[1] == [(name, {"input": text})], call

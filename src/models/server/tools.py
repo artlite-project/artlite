@@ -11,14 +11,17 @@ model writes a call, parsed as the text streams (``Parser``: text in, content an
 | ``Llama3`` | Llama 3.1 / 3.2 | the whole message ``{"name": NAME, "parameters": {...}}`` |
 | ``Glm45`` | Spark-X2.5 / X2.6 (GLM-4.5's syntax) | ``<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value></tool_call>`` |
 | ``Inkling`` | Inkling 2 | a block of the turn ``<|message_model|>NAME<|content_invoke_tool_json|>{"name":NAME,"args":{...}}<|end_message|>`` |
+| ``MiniCPM5`` | MiniCPM5 | ``<function name="NAME"><param name="K">V</param>...</function>``, no wrapper; V as it is or in ``<![CDATA[...]]>`` |
 
 A Qwen parameter's value is the text up to ``</parameter>`` (one newline after the tag and one before the closing tag
 are the syntax's): a string where the function's schema allows only strings, streamed as it comes; otherwise JSON when
 it parses to a type the schema allows, else the text (llama.cpp's rule), a Python literal where the schema allows no
 string (Qwen writes True and False). A GLM-4.5 value (``<arg_value>``) the same, white space between the tags
-(GLM-4.5's newlines) dropped. A Gemma or Llama call goes out whole at its end, its arguments typed the same way
-(``typed``). An Inkling call's name is its JSON's (llama.cpp's: a model may write none before the marker), its
-arguments the JSON as written, streamed. A call that does not parse is content.
+(GLM-4.5's newlines) dropped, and a MiniCPM5 value (``<param>``) the same, nothing dropped but the CDATA markers
+around it (llama.cpp's; a ``]]>`` that ``</param>`` does not follow is the value's). A Gemma or Llama call goes out
+whole at its end, its arguments typed the same way (``typed``). An Inkling call's name is its JSON's (llama.cpp's: a
+model may write none before the marker), its arguments the JSON as written, streamed. A call that does not parse is
+content.
 
 A call is held to the request's functions by a grammar built from these parsers' texts (``call_grammar``): its name
 is one of theirs, its arguments follow the function's schema in this syntax. Without it a model invents names
@@ -599,6 +602,113 @@ class Glm45Parser(ArgsParser):
         return False
 
 
+class MiniCPM5Parser(ArgsParser):
+    """MiniCPM5's calls: ``<function name="NAME"><param name="K">V</param>..</function>``. A value that begins with
+    ``<![CDATA[`` (the template's form of one with ``<``, ``&`` or a newline) ends at ``]]></param>`` and is the text
+    between, another at ``</param>``; typed as a Qwen parameter's (``ArgsParser._value``), a string-only one streamed.
+    States: text, name (after ``<function``), args, value."""
+
+    OPEN, FUNCTION_END = "<function", "</function>"
+    PARAM, END = "<param", "</param>"
+    CDATA, CDATA_END = "<![CDATA[", "]]>"
+    NAME_HEAD, NAME_END = ' name="', '">'
+    LONGEST = 256  # a name's characters at most
+    NAME = re.compile(rf' name="([^"\n]{{1,{LONGEST}}})">')
+    PARAMETER = re.compile(rf'\s*<param name="([^"\n]{{1,{LONGEST}}})">')
+
+    def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
+        super().__init__(functions, parallel=parallel)
+        self.cdata: bool | None = None  # (whether the value is a CDATA section; None: not yet seen)
+
+    def _may_name(self, s: str, head: str) -> bool:
+        """Whether ``s`` may go on to be ``head``, a name and ``">``."""
+        if len(s) <= len(head):
+            return head.startswith(s)
+        name = s[len(head):].removesuffix('"')
+        return s.startswith(head) and len(name) <= self.LONGEST and '"' not in name and "\n" not in name
+
+    def _end_call(self, out: list[Part]) -> None:
+        self._arg(out, "}" if self.n_args else "{}")
+        self._ended()
+        self.state = "text"
+
+    def _step(self, out: list[Part], *, final: bool = False) -> bool:
+        b = self.buf
+        if self.state == "text":
+            if self.done:  # (the generation ends here)
+                self.buf = ""
+                return False
+            if self._text(out, self.OPEN, final=final) < 0:
+                return False
+            self.state = "name"
+            return True
+        if self.state == "name":
+            m = self.NAME.match(b)
+            if m:
+                self.name, self.n_args, self.buf = m.group(1), 0, b[m.end():]
+                out.append(("tool_call", self._begin(self.name)))
+                self.state = "args"
+                return True
+            if not final and self._may_name(b, self.NAME_HEAD):
+                return False
+            self._content(out, self.gap + self.OPEN)  # (not a call: what follows is read as text again)
+            self.state = "text"
+            return True
+        if self.state == "args":
+            m = self.PARAMETER.match(b)
+            if m:
+                self.key, self.buf = m.group(1), b[m.end():]
+                self._arg(out, ("{" if self.n_args == 0 else ", ") + json.dumps(self.key, ensure_ascii=False) + ": ")
+                self.n_args += 1
+                self.value, self.cdata = "", None
+                if self._param_types(self.key) == {"string"}:
+                    self._arg(out, '"')
+                self.state = "value"
+                return True
+            s = b.lstrip()
+            if s.startswith(self.FUNCTION_END):
+                self.buf = s[len(self.FUNCTION_END):]
+                self._end_call(out)
+                return True
+            if self.FUNCTION_END.startswith(s) or self._may_name(s, self.PARAM + self.NAME_HEAD):
+                if not final:
+                    return False
+                self.buf = ""  # (a tag cut off is no content)
+            self._end_call(out)  # (something else: the call ends here)
+            return True
+        # value: the text up to </param>, a CDATA section's up to ]]></param>
+        if self.cdata is None:
+            if b.startswith(self.CDATA):
+                b = self.buf = b[len(self.CDATA):]
+                self.cdata = True
+            elif not final and self.CDATA.startswith(b):
+                return False
+            else:
+                self.cdata = False
+        end = self.CDATA_END + self.END if self.cdata else self.END
+        stream = self._param_types(self.key) == {"string"}
+        i = b.find(end)
+        if i >= 0:
+            text, self.buf = self.value + b[:i], b[i + len(end):]
+            if stream:
+                self._arg(out, json.dumps(text, ensure_ascii=False)[1:] if text else '"')
+            else:
+                self._arg(out, json.dumps(self._value(text), ensure_ascii=False))
+            self.state = "args"
+            return True
+        if final:
+            self.buf = ""
+            return False
+        k = held(b, (end,))
+        text, self.buf = b[:len(b) - k], b[len(b) - k:]
+        if stream and text:
+            self._arg(out, json.dumps(self.value + text, ensure_ascii=False)[1:-1])
+            self.value = ""
+        else:
+            self.value += text
+        return False
+
+
 class GemmaValue:
     """Gemma 4's value syntax (its template's ``format_argument``): strings between ``<|"|>``, numbers, true / false /
     null, ``{key:value,...}`` with bare keys, ``[value,...]``."""
@@ -978,15 +1088,19 @@ LLAMA3 = Syntax("llama3-json", LlamaParser, '{"name": "', '{{"name": "{name}", "
 GLM45 = Syntax("glm-4.5", Glm45Parser, "<tool_call>", "<tool_call>{name}")
 INKLING = Syntax("inkling", InklingParser, InklingParser.OPEN,
                  InklingParser.OPEN + "{name}" + InklingParser.CALL + '{{"name":{qname},"args":')
+MINICPM5 = Syntax("minicpm5", MiniCPM5Parser, '<function name="', '<function name="{name}">', gap="\n\n")
 
 
 def syntax_of(template: str) -> Syntax | None:
     """The tool-call syntax of a chat template's source (as llama.cpp's ``common_chat_template_detect_params_init``
-    and its autoparser find these five), or None: the template takes no tools."""
+    and its autoparser find these six), or None: the template takes no tools."""
     if InklingParser.CALL in template and "<|message_model|>" in template:
         return INKLING
     if "'<|tool_call>call:'" in template:
         return GEMMA4
+    # (the guidelines' line too: K2 Horizon's template writes ``<function name=`` and ``<param name=`` unquoted)
+    if "Tool usage guidelines:" in template and '<function name="' in template and '<param name="' in template:
+        return MINICPM5
     if "<tool_call>" in template and "<arg_key>" in template and "<arg_value>" in template:
         return GLM45
     if "<tool_call>" in template and "<function=" in template and "<parameter=" in template:
