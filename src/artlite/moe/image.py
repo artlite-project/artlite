@@ -30,14 +30,15 @@ from ml_dtypes import bfloat16
 from ..decode import phases as mp
 from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
 from ..decode.route import column_experts
-from ..gguf_model import QTensor
+from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
 
 
 class MoeImage:
     """An image's MoE layers (``_moe``) and their router planes at pack time (``scaled_planes``). The model's image
-    holds ``cfg`` (``hidden_size``, ``n_experts``, ``expert_ffn``, ``shared_ffn``) and ``kc``."""
+    holds ``gguf``, ``cfg`` (``hidden_size``, ``n_experts``, ``expert_ffn``, ``shared_ffn``) and ``kc``."""
 
+    gguf: GGUFFile
     cfg: Any
     kc: int
 
@@ -49,7 +50,10 @@ class MoeImage:
         """An MoE layer's regions (module docstring); gated: the shared expert's sigmoid gate row ("sgate")."""
         cfg, b = self.cfg, f"blk.{layer}."
         H, E, F, Fs, KC = cfg.hidden_size, cfg.n_experts, cfg.expert_ffn, cfg.shared_ffn, self.kc
-        assert E % COLS == 0 and Fs % (64 * COLS) == 0 and KC % Fs == 0 and KC % (F // 2) == 0 and F % 128 == 0, cfg
+        if E % COLS or not F or F % 128 or KC % (F // 2) or not Fs or Fs % (64 * COLS) or KC % Fs:
+            raise NotImplementedError(f"{self.gguf.path}: {E} experts of {F} and a shared expert of {Fs}: this code takes "
+                                      f"experts in multiples of {COLS}, their FFN in multiples of 128 with half of it "
+                                      f"dividing {KC}, and a shared FFN in multiples of {64 * COLS} that divides {KC}")
         planes = (b + "ffn_gate_inp.weight", *((b + "ffn_gate_inp_shexp.weight",) if gated else ()))  # (rows 0 .. E)
         self.__dict__.setdefault("_planes", set()).update(planes)
         R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]

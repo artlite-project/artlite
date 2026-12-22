@@ -4,26 +4,28 @@ official file: ``model_config.minicpm5_gguf()``.
 
 A decode dispatch runs 1 or 2 consecutive tokens through every layer and the LM head on one stream of the weights
 (``minicpm5.overlay.MiniCPM5Overlay``): the projections and the experts on the main cores and their helpers, the routing
-on the helpers (the experts' tiles pushed by the columns themselves: ``decode.route``), the attention, its output gate and
-its KV caches on the attention cores. Prompts run as decode steps. The host reads the tokens' embedding rows from the
-mapped file and samples from the logits.
+on the helpers (the experts' tiles pushed by the columns themselves: ``decode.route``), the attention, its output gate
+and its KV caches on the attention cores. Prompts run as decode steps. The host reads the tokens' embedding rows from
+the mapped file and samples from the logits.
 
-Without a drafter, rounds of drafts come from the context alone (a step's second slot: ``speculative``). A device may hold
-several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes that
-generate share their decode steps, a slot each.
+Without a drafter, rounds of drafts come from the context alone (a step's second slot: ``speculative``). A device may
+hold several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes
+that generate share their decode steps, a slot each.
 
 The KV caches hold K as hi + lo bfp16 blocks by default (``kv_k``; "single": one block per 8 dims, a third fewer bytes).
 
 The chat template (the file's): ChatML turns ``<|im_start|>`` role .. ``<|im_end|>`` after the file's BOS (the template
-writes it); a reply begins ``<think>`` (thinking) or with an empty thought; every earlier reply keeps the thought its
-``reasoning_content`` has (``preserve``; else dropped); tool results in ``<tool_response>`` in a user turn; tools as JSON
-lines in ``<tools>``, calls as ``<function name="F"><param name="K">V</param></function>``, a value with ``<``, ``&``
-or a newline in CDATA (``server.tools``). The markers of the calls are control tokens, which a generation's text keeps
-(``Model.markers``). An argument of an earlier call that is not a string goes to the template as its JSON text
-(``json_arguments``): the file's template writes such a value as Python does (``True``, ``{'a': 1}``), the Hugging Face
-repository's as JSON. A generation ends at ``</s>`` or ``<|im_end|>``."""
+writes it); a reply begins ``<think>`` (thinking) or with an empty thought; every earlier reply keeps its thought, from
+``reasoning_content`` or from the start of its content (``preserve``; else dropped); tool results in ``<tool_response>``
+in a user turn; tools as JSON lines in ``<tools>``, calls as
+``<function name="F"><param name="K">V</param></function>``, a value with ``<``, ``&`` or a newline in CDATA
+(``server.tools``). The markers of the calls are control tokens, which a generation's text keeps (``Model.markers``). An
+argument of an earlier call that is not a string goes to the template as its JSON text (``json_arguments``): the file's
+template writes such a value as Python does (``True``, ``{'a': 1}``), the Hugging Face repository's as JSON. A
+generation ends at ``</s>`` or ``<|im_end|>``."""
 
 import json
+import re
 
 from artlite.decode.kv import kv_precision
 from artlite.gguf_model import GGUFFile
@@ -39,22 +41,23 @@ from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import MiniCPM5Image
 from .overlay import MiniCPM5Overlay
 
+_INLINE_THOUGHT = re.compile(r"\A\s*<think>.*?</think>\n*", re.DOTALL)
+
 
 class NpuMiniCPM5(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("hilo",
-    "single"); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the
-    device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of each; their generations share
-    decode steps)."""
+    "single"); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences
+    the device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of each; their generations
+    share decode steps)."""
 
     STEP_COST = (1.0, 1.4)  # (a step of 2 slots: each slot's own experts)
-    DRAFTS = 1  # (``MiniCPM5Overlay.step_slots`` - 1)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", weights: WeightBuffer,
                  sequences: int = 1):
         self.gguf = gguf
         self.overlay = MiniCPM5Overlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
-        assert self.overlay.step_slots == self.DRAFTS + 1
+        self.DRAFTS = self.overlay.step_slots - 1
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
         self.prefill = None
@@ -68,6 +71,26 @@ class NpuMiniCPM5(OverlayModel):
         ov = self.overlay
         return (f"{ov.image.nbytes / 1e9:.2f} GB of weights ({ov.image.streamed_bytes() / 1e9:.2f} GB dense), "
                 f"{self._kv_phrase()} ({self.capacity} positions, K {'hi + lo' if ov.kp == 2 else 'single'})")
+
+
+def _joined(message: dict[str, object]) -> dict[str, object]:
+    """The message with its content's text parts as one string (the file's template takes a string alone: a list would
+    render as an empty message). ValueError: a part that is not text."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    if not all(isinstance(p, dict) and p.get("type") == "text" for p in content):
+        kinds = [p.get("type") if isinstance(p, dict) else type(p).__name__ for p in content]
+        raise ValueError(f"MiniCPM5 takes text parts alone, not parts of types {kinds}")
+    return {**message, "content": "\n".join(str(p.get("text", "")) for p in content)}
+
+
+def _without_thoughts(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The messages without their thoughts: every ``reasoning_content``, and a thought written at the start of an
+    assistant's content (the template would read it from there)."""
+    return [{**m, "content": _INLINE_THOUGHT.sub("", m["content"])}
+            if m.get("role") == "assistant" and isinstance(m.get("content"), str) else m
+            for m in drop_reasoning(messages)]
 
 
 def _json_values(call: dict[str, object]) -> dict[str, object]:
@@ -95,9 +118,9 @@ def json_arguments(messages: list[dict[str, object]]) -> list[dict[str, object]]
 
 
 class MiniCPM5(Model):
-    """A minicpm5_moe GGUF file: the architecture, tokenizer and chat template from its metadata (module docstring). Opening
-    the file allocates the weight image's buffer and packs it in a thread (``WeightBuffer``) while the tokenizer and the
-    designs load. ``kv_k``: the KV caches' K precision ("hilo", the default; "single")."""
+    """A minicpm5_moe GGUF file: the architecture, tokenizer and chat template from its metadata (module docstring).
+    Opening the file allocates the weight image's buffer and packs it in a thread (``WeightBuffer``) while the tokenizer
+    and the designs load. ``kv_k``: the KV caches' K precision ("hilo", the default; "single")."""
 
     name = "MiniCPM5"
     parallel = True
@@ -110,10 +133,12 @@ class MiniCPM5(Model):
         kv_precision(kv_k)  # (a K precision the overlays take, before the file opens)
         self.gguf = open_weights(path)
         self.cfg = MiniCPM5Config.from_gguf(self.gguf)
+        if (bos := self.gguf.meta.get("tokenizer.ggml.bos_token_id")) is None:
+            raise ValueError(f"{self.gguf.path}: no tokenizer.ggml.bos_token_id in the metadata")
         self.weights = WeightBuffer(MiniCPM5Image(self.gguf, self.cfg))
         self.tokenizer = BpeTokenizer(self.gguf, preserved=self.markers)
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.bos = int(self.gguf.meta["tokenizer.ggml.bos_token_id"])
+        self.bos = int(bos)
         self.bos_token = self.tokenizer.decode([self.bos], special=True)
         self.kv_k = kv_k
 
@@ -126,11 +151,13 @@ class MiniCPM5(Model):
                   tools: list[dict[str, object]] | None = None, preserve: bool = False,
                   variables: dict[str, object] | None = None) -> str:
         """The chat template's text of a conversation up to the assistant's turn (``preserve``: the earlier replies keep
-        their ``reasoning_content``; a continued last message keeps its own either way)."""
+        their thoughts; a continued last message keeps its own either way). Content given as text parts is joined by
+        newlines; ValueError: a part that is not text."""
         think, preserve, variables = switches(variables, think=think, preserve=preserve)
+        messages = [_joined(m) for m in messages]
         if not preserve:
-            continued = variables.get("continue_final_message") is not None
-            messages = [*drop_reasoning(messages[:-1]), messages[-1]] if continued else drop_reasoning(messages)
+            end = len(messages) - (variables.get("continue_final_message") is not None)
+            messages = [*_without_thoughts(messages[:end]), *messages[end:]]
         return chat_prompt(self.gguf, json_arguments(messages), enable_thinking=think, tools=tools,
                            preserve_thinking=preserve, template=self.chat_template,
                            **{"bos_token": self.bos_token, **variables})

@@ -1,7 +1,7 @@
 """MiniCPM5-15B-A2.5B's host side (models.minicpm5.minicpm5) on the official Q4_K_M: the chat template as llama-server's
 ``/apply-template`` renders it with the file's own template (llama.cpp's CPU build), earlier calls with arguments that
-are not strings as it renders them with the model's current template (the Hugging Face repository's), the prompt's tokens
-as llama-tokenize's, the thoughts kept and dropped, the sampling and end tokens (no NPU)."""
+are not strings as it renders them with the model's current template (the Hugging Face repository's), the prompt's
+tokens as llama-tokenize's, the thoughts kept and dropped, the sampling and end tokens (no NPU)."""
 
 import functools
 import json
@@ -159,7 +159,10 @@ def test_preserve(model: MiniCPM5) -> None:
     kept = model.chat_text(CASES["thoughts"][0], think=True, preserve=True)
     dropped = model.chat_text(CASES["thoughts"][0], think=True)
     assert "<think>\nA greeting.\nSay hello.\n</think>\n\nHello!" in kept and "A greeting." not in dropped
-    assert f"{empty}Hello!" in dropped and "<think>\ninline\n</think>\n\nArithmetic." in dropped  # (its content's)
+    assert f"{empty}Hello!" in dropped
+    # a thought written at the start of a reply's content is kept and dropped as the others
+    assert "<think>\ninline\n</think>\n\nArithmetic." in kept
+    assert f"{empty}Arithmetic." in dropped and "inline" not in dropped
     # a continued last message keeps its own thought
     last = [*THOUGHTS[:2], _user("Again"), _said("Sure", thought="Once more.")]
     cont = model.chat_text(last, think=True, variables={"continue_final_message": "content"})

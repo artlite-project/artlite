@@ -74,6 +74,7 @@ SMOKE = (
     "moe/test_mailbox.py::test_forget", "moe/test_mailbox.py::test_waits",
     "spark/test_host.py",
     "moss/test_host.py",
+    "minicpm5/test_chat.py::test_typed_arguments",
     "vision/test_weights.py", "test_probe.py::test_page_cases", "qwen3vl/test_ref.py::test_sizes",
     "qwen3vl/test_encoder.py::test_layout[64-64]",
     "gemm/test_dma.py::test_gemm_q_dataflow", "gemm/test_dma.py::test_gemm_qd_planar_dataflow",

@@ -1,13 +1,14 @@
 """The MiniCPM5 decode overlay (models/minicpm5: ``MiniCPM5Overlay``) on the NPU:
 
-- slices of layers with a truncated vocabulary against the numpy reference (``ref.layer``, fp32 weights) in steps of 1 and
-  2 tokens: layer 0 (dense), 1 and 3 (MoE, the experts' downs Q6_K and Q4_K) over 600 positions with K cached as hi + lo
-  blocks, and an MoE layer with single K blocks: the logits, the residual after the last layer's attention;
-- a layer whose attention scores pass 2^14 (log2 units), over all columns of the chain: the residual after the attention;
-- an MoE layer's routing in steps of 1 and 2 tokens: the router's logits, the experts and weights the cores choose, their
-  control packets, the layer's output;
-- steps of two slots give each slot the logits of a step of one, bit for bit, also where a step continues from fewer slots
-  than the last one ran (rejected drafts);
+- slices of layers with a truncated vocabulary against the numpy reference (``ref.layer``, fp32 weights) in steps of 1
+  and 2 tokens: layer 0 (dense), 1 and 3 (MoE, the experts' downs Q6_K and Q4_K) over 600 positions with K cached as hi
+  + lo blocks, and an MoE layer with single K blocks: the logits, the residual after the last layer's attention;
+- a layer whose attention scores pass 2^14 (log2 units), over all columns of the chain: the residual after the
+  attention;
+- an MoE layer's routing in steps of 1 and 2 tokens: the router's logits, the experts and weights the cores choose,
+  their control packets, the layer's output;
+- steps of two slots give each slot the logits of a step of one, bit for bit, also where a step continues from fewer
+  slots than the last one ran (rejected drafts);
 - several sequences on one device, alternated and in joint steps: every slot the logits of its sequence alone, bit for
   bit.
 """
@@ -38,10 +39,10 @@ from . import ref
 VOCAB = 1024
 STEPS = (1, 2, 2, 1, 1, 2, 2, 2)  # (step sizes, repeated: every alignment to the records and their pairs)
 TOL = 0.015  # (a layer's relative rms error: bfp16 x panels, bf16 sums, the caches' blocks)
-# The logits' errors after MoE layers against those of llama.cpp's activations (``ref``'s ``q8``: Q8_K blocks), both to the
-# fp32 reference: a small error of a router's input swaps experts of near-equal rank (the 16th and 17th), each of ~1 / 16 of
-# the weight, so an absolute bound says little (200 positions: medians 0.020 here, 0.070 for llama.cpp's; the same experts
-# in both MoE layers in 57% and 26% of them)
+# The logits' errors after MoE layers against those of llama.cpp's activations (``ref``'s ``q8``: Q8_K blocks), both to
+# the fp32 reference: a small error of a router's input swaps experts of near-equal rank (the 16th and 17th), each of ~1
+# / 16 of the weight, so an absolute bound says little (200 positions: medians 0.020 here, 0.070 for llama.cpp's; the
+# same experts in both MoE layers in 57% and 26% of them)
 OF_Q8 = {50: 0.6, 95: 0.8}  # (by percentile; the tail is the swapped experts, whose size both share)
 ROUTER = 4e-6  # (a router logit's error over |w| |x|: the hi + lo bfp16 planes of both, 2.5e-6 of themselves)
 
@@ -94,9 +95,9 @@ def test_minicpm5_overlay_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], laye
 
 def test_minicpm5_large_scores(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> None:
     """The last layer after a first token whose residual lies in one dim, as BOS's almost does there (q and k have no
-    norms): its key's scores reach 1e5 (log2 units), where the steps of a bf16 are wider than the softmax's range, while the
-    other columns of the chain see scores of 1e2 - 1e4. The residual after the attention: closer to the fp32 reference's
-    than with llama.cpp's activations (such scores enlarge every rounding of q's and k's input)."""
+    norms): its key's scores reach 1e5 (log2 units), where the steps of a bf16 are wider than the softmax's range, while
+    the other columns of the chain see scores of 1e2 - 1e4. The residual after the attention: closer to the fp32
+    reference's than with llama.cpp's activations (such scores enlarge every rounding of q's and k's input)."""
     g, cfg = minicpm5
     L, n = cfg.num_hidden_layers - 1, 200
     x = _embeddings(g, n)
@@ -138,9 +139,9 @@ def _errors(got: np.ndarray, want: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("L", [1, 3], ids=["Q6_K", "Q4_K"])
 def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> None:
-    """An MoE layer (its experts' downs Q6_K, Q4_K) after a step's attention: the logits in the route object (its quads of
-    experts in id order), the items of every column with their weights and control packets as the host's routing of these
-    logits deals them, the layer's output against the fp32 reference's from the same input."""
+    """An MoE layer (its experts' downs Q6_K, Q4_K) after a step's attention: the logits in the route object (its quads
+    of experts in id order), the items of every column with their weights and control packets as the host's routing of
+    these logits deals them, the layer's output against the fp32 reference's from the same input."""
     g, cfg = minicpm5
     b = f"blk.{L}."
     ov = MiniCPM5Overlay(g, layers=[L], vocab=VOCAB, max_positions=512)

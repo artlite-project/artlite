@@ -413,8 +413,9 @@ class TileImage:
                 fmts = list(own)
             if len(set(fmts)) > 1:
                 if name not in GU_REGIONS or len(tensors) != 2 or G > 1:
-                    raise NotImplementedError(f"{', '.join(tensors)}: one tile format per block, not {sorted(set(fmts))} "
-                                              f"(gate and up of two formats: a dense layer's gate / up only)")
+                    raise NotImplementedError(f"{self.gguf.path}: {', '.join(tensors)}: one tile format per block, not "
+                                              f"{sorted(set(fmts))} (gate and up of two formats: a dense layer's gate / "
+                                              f"up only)")
                 ffn, (fa, fb) = self.tensor(tensors[0]).rows, fmts
                 blocks.append(Block(bname, tensors, split_rows(ffn, self.R[fa], self.R[fb], rows.shape[0]), fa,
                                     self.R[fa], fmt2=fb, R2=self.R[fb]))
@@ -422,7 +423,9 @@ class TileImage:
             fmt = fmts[0]
             R = self.R[fmt]
             assert G == 1 or rows.shape[1] % (R * G) == 0, (name, bname)
-            assert G == 1 or cat or fmt in RG_FORMATS + RG_ALL, f"{name}: {fmt} tiles have no decode kernel of row groups"
+            if G > 1 and not cat and fmt not in RG_FORMATS + RG_ALL:
+                raise NotImplementedError(f"{self.gguf.path}: {', '.join(tensors)}: {fmt} tiles have no decode kernel of "
+                                          f"row groups")
             pairs = all(self.qtype(t) == "F32" for t in tensors) and bool((rows[rows >= 0] % 2).any())
             # (a tail tile's halves: the super-block split's)
             pt = half and not pairs and not slot(fmt).mmv_split(fmt, self.nsb) and self.pairs(name, bname, fmt, R)

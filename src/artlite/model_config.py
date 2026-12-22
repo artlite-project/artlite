@@ -1016,42 +1016,56 @@ class MiniCPM5Config:
     @classmethod
     def from_gguf(cls, gguf: Any) -> MiniCPM5Config:
         """From an ``artlite.gguf_model.GGUFFile``. Files without ``expert_gating_func`` are sigmoid-gated, as every one
-        that has it; the shared expert's size is the experts' times ``expert_shared_count``."""
+        that has it; the shared expert's size is the experts' times ``expert_shared_count``. ValueError: a key the file
+        must have is missing; NotImplementedError: a variant of the architecture that this code does not run."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
         m = gguf.arch_meta
+
+        def need(key: str) -> Any:
+            full = key if key.startswith("tokenizer.") else f"{gguf.arch}.{key}"
+            if (value := gguf.meta.get(full)) is None:
+                raise ValueError(f"{gguf.path}: no {full} in the metadata")
+            return value
+
         if m("rope.scaling.type", "none") != "none":
             raise NotImplementedError(f"{gguf.path}: RoPE scaling {m('rope.scaling.type')!r}")
-        hd = int(m("attention.key_length"))
-        assert int(m("attention.value_length", hd)) == hd and int(m("rope.dimension_count", hd)) == hd
+        hd = int(need("attention.key_length"))
+        value_hd, rot = int(m("attention.value_length", hd)), int(m("rope.dimension_count", hd))
+        if value_hd != hd or rot != hd:
+            raise NotImplementedError(f"{gguf.path}: keys of {hd}, values of {value_hd}, {rot} rotated dims: one head "
+                                      f"size for all three only")
         gating = int(m("expert_gating_func", 2))
         if gating != 2 or not bool(m("expert_weights_norm", True)):
             raise NotImplementedError(f"{gguf.path}: expert gating {gating}, normalized weights "
                                       f"{m('expert_weights_norm', True)}: sigmoid gating with normalized weights only")
+        if not gguf.has_strings("tokenizer.ggml.tokens"):
+            raise ValueError(f"{gguf.path}: no tokenizer.ggml.tokens in the metadata")
         vocab = gguf.string_count("tokenizer.ggml.tokens")
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos = [int(need("tokenizer.ggml.eos_token_id"))]
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", 0)) if t in cls.EOG]
-        ffn = int(m("expert_feed_forward_length"))
+        eos += [int(x) for x in gguf.meta.get("tokenizer.ggml.eog_token_ids", ())]
+        ffn = int(need("expert_feed_forward_length"))
         return cls(
             vocab_size=vocab,
-            hidden_size=int(m("embedding_length")),
-            intermediate_size=int(m("feed_forward_length")),
-            num_hidden_layers=int(m("block_count")),
-            num_attention_heads=int(m("attention.head_count")),
-            num_key_value_heads=int(m("attention.head_count_kv")),
+            hidden_size=int(need("embedding_length")),
+            intermediate_size=int(need("feed_forward_length")),
+            num_hidden_layers=int(need("block_count")),
+            num_attention_heads=int(need("attention.head_count")),
+            num_key_value_heads=int(need("attention.head_count_kv")),
             head_dim=hd,
-            rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")),
-            rope_base=float(m("rope.freq_base")),
-            max_position_embeddings=int(m("context_length")),
+            rms_norm_eps=float(need("attention.layer_norm_rms_epsilon")),
+            rope_base=float(need("rope.freq_base")),
+            max_position_embeddings=int(need("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
             sampling={k: float(gguf.meta[f"general.sampling.{k}"])
                       for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
                       if f"general.sampling.{k}" in gguf.meta},
-            n_dense=int(m("leading_dense_block_count")),
-            n_experts=int(m("expert_count")),
-            n_experts_used=int(m("expert_used_count")),
+            n_dense=int(need("leading_dense_block_count")),
+            n_experts=int(need("expert_count")),
+            n_experts_used=int(need("expert_used_count")),
             expert_ffn=ffn,
-            shared_ffn=ffn * int(m("expert_shared_count")),
-            expert_scale=float(m("expert_weights_scale", 1.0)),
+            shared_ffn=ffn * int(need("expert_shared_count")),
+            expert_scale=float(need("expert_weights_scale")),
         )
 
     def layers(self, kind: str) -> list[int]:

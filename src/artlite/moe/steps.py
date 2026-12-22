@@ -1,4 +1,4 @@
-"""A step's MoE layers on the decode overlay (qwen35moe's, flint's): the transfers of an MoE layer's FFN
+"""A step's MoE layers on the decode overlay (qwen35moe's, flint's, minicpm5_moe's): the transfers of an MoE layer's FFN
 (``MoeTransfers.build``) and its metadata objects (``meta_writes``: per layer the route object's and expert objects'
 templates, the combine's).
 
