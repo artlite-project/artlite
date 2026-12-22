@@ -36,6 +36,7 @@ void bind_text(nb::module_& m) {
   pre("pretokenize_spark2_5", artlite::pretokenize_spark2_5);
   pre("pretokenize_flint", artlite::pretokenize_flint);
   pre("pretokenize_gpt4o", artlite::pretokenize_gpt4o);
+  pre("pretokenize_minicpm5", artlite::pretokenize_minicpm5);
   nb::class_<artlite::BpeEncoder>(m, "BpeEncoder",
                                   "A byte-level BPE vocabulary's merges (the lowest rank first, as llama.cpp).")
       .def(nb::init<const std::vector<std::string>&, const std::vector<std::string>&, bool>(), "tokens"_a, "merges"_a,

@@ -44,12 +44,36 @@ size_t run(size_t i, size_t e, Pred pred) {
   return i;
 }
 
+// (?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD]): its length at i, 0 if none
+size_t contraction(const uint32_t* cp, size_t i, size_t e) {
+  if (i + 1 >= e || cp[i] != '\'') return 0;
+  auto lower = [&](size_t k) { return k < e && cp[k] < 0x80 ? char(cp[k] | 0x20) : '\0'; };
+  const char a = lower(i + 1), b = lower(i + 2);
+  if (a == 's' || a == 't' || a == 'm' || a == 'd') return 2;
+  if ((a == 'r' || a == 'v') && b == 'e') return 3;
+  if (a == 'l' && b == 'l') return 3;
+  return 0;
+}
+
+// \s*[\r\n]+|\s+(?!\S)|\s+ at a whitespace codepoint i: the length of the match
+size_t spaces(const uint32_t* cp, const uint8_t* cls, size_t i, size_t e) {
+  const size_t j = run(i, e, [&](size_t k) { return cls[k] == PC_WS; });
+  for (size_t k = j; k > i; k--)  // \s*[\r\n]+: to the run's last line break
+    if (cp[k - 1] == '\r' || cp[k - 1] == '\n') return k - i;
+  return j == e || j - i == 1 ? j - i : j - i - 1;  // \s+(?!\S), else \s+
+}
+
+// \p{N}{1,3} over the whole text, the first regex of spark2_5's, flint's and minicpm5's pre-tokenizers
+Pieces digits(const uint8_t* cls, size_t n) {
+  auto num = [&](size_t i) { return cls[i] == PC_N; };
+  const Pieces p{{0, n}};
+  return split(p, [&](size_t i, size_t e) { return num(i) ? run(i, std::min(i + 3, e), num) - i : 0; });
+}
+
 // The first two regexes of spark2_5's and flint's pre-tokenizers: \p{N}{1,3}, then [一-龥぀-ゟ゠-ヿ]+ (std::wregex on the
 // codepoints).
 Pieces digits_cjk(const uint32_t* cp, const uint8_t* cls, size_t n) {
-  auto num = [&](size_t i) { return cls[i] == PC_N; };
-  Pieces p{{0, n}};
-  p = split(p, [&](size_t i, size_t e) { return num(i) ? std::min<size_t>(run(i, e, num) - i, 3) : 0; });
+  const Pieces p = digits(cls, n);
   auto cjk = [&](size_t i) {
     const uint32_t c = cp[i];
     return (c >= 0x4E00 && c <= 0x9FA5) || (c >= 0x3040 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF);
@@ -104,18 +128,7 @@ std::vector<uint32_t> pretokenize_flint(const uint32_t* cp, const uint8_t* cls, 
   if (!n) return {};
   auto lm = [&](size_t i) { return cls[i] == PC_L || cls[i] == PC_M; };
   auto ps = [&](size_t i) { return cls[i] == PC_P || cls[i] == PC_S; };
-  auto ws = [&](size_t i) { return cls[i] == PC_WS; };
   auto nl = [&](size_t i) { return cp[i] == '\r' || cp[i] == '\n'; };
-  // (?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?: its length at i
-  auto contraction = [&](size_t i, size_t e) -> size_t {
-    if (i + 1 >= e || cp[i] != '\'') return 0;
-    auto lower = [&](size_t k) { return k < e && cp[k] < 0x80 ? char(cp[k] | 0x20) : '\0'; };
-    const char a = lower(i + 1), b = lower(i + 2);
-    if (a == 's' || a == 't' || a == 'm' || a == 'd') return 2;
-    if ((a == 'r' || a == 'v') && b == 'e') return 3;
-    if (a == 'l' && b == 'l') return 3;
-    return 0;
-  };
 
   Pieces p = digits_cjk(cp, cls, n);
   // the o200k-style split as llama.cpp runs it (std::regex on the categories, case classes collapsed to \p{L}):
@@ -124,18 +137,13 @@ std::vector<uint32_t> pretokenize_flint(const uint32_t* cp, const uint8_t* cls, 
     const bool pre = !nl(i) && cls[i] != PC_L && cls[i] != PC_N;
     if ((pre && i + 1 < e && lm(i + 1)) || lm(i)) {
       const size_t j = run(lm(i) ? i : i + 1, e, lm);
-      return j - i + contraction(j, e);
+      return j - i + contraction(cp, j, e);
     }
     if (ps(i) || (cp[i] == ' ' && i + 1 < e && ps(i + 1))) {
       const size_t j = run(run(i + !ps(i), e, ps), e, nl);
       return j - i;
     }
-    if (ws(i)) {
-      const size_t j = run(i, e, ws);
-      for (size_t k = j; k > i; k--)  // \s*[\r\n]+: to the run's last line break
-        if (nl(k - 1)) return k - i;
-      return j == e || j - i == 1 ? j - i : j - i - 1;  // \s+(?!\S), else \s+
-    }
+    if (cls[i] == PC_WS) return spaces(cp, cls, i, e);
     return 0;
   });
   return lengths(p);
@@ -153,15 +161,6 @@ std::vector<uint32_t> pretokenize_gpt4o(const uint32_t* cp, const uint8_t* cls, 
   // [^\r\n\p{L}\p{N}] (a mark too: \p{M} is no \p{L}) and [^\s\p{L}\p{N}]
   auto pre = [&](size_t i) { return !nl(i) && cls[i] != PC_L && !num(i); };
   auto other = [&](size_t i) { return !ws(i) && cls[i] != PC_L && !num(i); };
-  auto contraction = [&](size_t i, size_t e) -> size_t {  // (?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?
-    if (i + 1 >= e || cp[i] != '\'') return 0;
-    auto lower = [&](size_t k) { return k < e && cp[k] < 0x80 ? char(cp[k] | 0x20) : '\0'; };
-    const char a = lower(i + 1), b = lower(i + 2);
-    if (a == 's' || a == 't' || a == 'm' || a == 'd') return 2;
-    if ((a == 'r' || a == 'v') && b == 'e') return 3;
-    if (a == 'l' && b == 'l') return 3;
-    return 0;
-  };
   // up* lo+ from j, std::regex's backtracking: the longest run of up whose next character starts a run of lo, else
   // shorter; the end of that lo run, 0 if none
   auto upper_lower = [&](size_t j, size_t e) -> size_t {
@@ -175,28 +174,45 @@ std::vector<uint32_t> pretokenize_gpt4o(const uint32_t* cp, const uint8_t* cls, 
   p = split(p, [&](size_t i, size_t e) -> size_t {
     for (const size_t j : {i + 1, i}) {  // up* lo+, with the optional character, then without it
       if (j == i + 1 && !(pre(i) && j < e)) continue;
-      if (const size_t k = upper_lower(j, e)) return k - i + contraction(k, e);
+      if (const size_t k = upper_lower(j, e)) return k - i + contraction(cp, k, e);
     }
     for (const size_t j : {i + 1, i}) {  // up+ lo*
       if (j == i + 1 && !(pre(i) && j < e)) continue;
       if (j < e && up(j)) {
         const size_t k = run(run(j, e, up), e, lo);
-        return k - i + contraction(k, e);
+        return k - i + contraction(cp, k, e);
       }
     }
-    if (num(i)) return std::min<size_t>(run(i, e, num) - i, 3);
+    if (num(i)) return run(i, std::min(i + 3, e), num) - i;
     if (other(i) || (cp[i] == ' ' && i + 1 < e && other(i + 1))) {
       const size_t j = run(i + (cp[i] == ' ' ? 1 : 0), e, other);
       return run(j, e, [&](size_t k) { return nl(k) || cp[k] == '/'; }) - i;
     }
-    if (ws(i)) {
-      const size_t j = run(i, e, ws);
-      for (size_t k = j; k > i; k--)  // \s*[\r\n]+: to the run's last line break
-        if (nl(k - 1)) return k - i;
-      return j == e || j - i == 1 ? j - i : j - i - 1;  // \s+(?!\S), else \s+
-    }
+    if (ws(i)) return spaces(cp, cls, i, e);
     return 0;
   });
+  return lengths(p);
+}
+
+std::vector<uint32_t> pretokenize_minicpm5(const uint32_t* cp, const uint8_t* cls, size_t n) {
+  if (!n) return {};
+  auto letter = [&](size_t i) { return cls[i] == PC_L; };  // (a mark is no \p{L})
+  auto nl = [&](size_t i) { return cp[i] == '\r' || cp[i] == '\n'; };
+  auto other = [&](size_t i) { return cls[i] != PC_WS && cls[i] != PC_L && cls[i] != PC_N; };  // [^\s\p{L}\p{N}]
+
+  Pieces p = digits(cls, n);
+  // the main split: its alternatives in order, the first that matches at i (no match inside a number's piece)
+  p = split(p, [&](size_t i, size_t e) -> size_t {
+    if (const size_t k = contraction(cp, i, e)) return k;
+    // [^\r\n\p{L}\p{N}]?\p{L}+ (the optional character taken when a letter follows it)
+    if (!nl(i) && !letter(i) && cls[i] != PC_N && i + 1 < e && letter(i + 1)) return run(i + 1, e, letter) - i;
+    if (letter(i)) return run(i, e, letter) - i;
+    // ?[^\s\p{L}\p{N}]+[\r\n]*
+    if (other(i) || (cp[i] == ' ' && i + 1 < e && other(i + 1))) return run(run(i + !other(i), e, other), e, nl) - i;
+    if (cls[i] == PC_WS) return spaces(cp, cls, i, e);
+    return 0;
+  });
+  // (the third regex, \p{N}+: a piece is all numbers or holds none)
   return lengths(p);
 }
 

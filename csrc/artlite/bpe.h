@@ -37,6 +37,11 @@ std::vector<uint32_t> pretokenize_flint(const uint32_t* cp, const uint8_t* cls, 
 // either case).
 std::vector<uint32_t> pretokenize_gpt4o(const uint32_t* cp, const uint8_t* cls, size_t n);
 
+// The same of llama.cpp's "minicpm5" pre-tokenizer: \p{N}{1,3}, then (?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|
+// '[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+, then \p{N}+
+// (which finds no number that is not a piece already). The digits split first: whitespace before a number ends a piece.
+std::vector<uint32_t> pretokenize_minicpm5(const uint32_t* cp, const uint8_t* cls, size_t n);
+
 // A vocabulary's merges as token ids.
 class BpeEncoder {
  public:

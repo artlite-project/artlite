@@ -1,6 +1,6 @@
 """The GPT-2 BPE tokenizer and the chat template of a GGUF file, from the file's metadata: the qwen35 architecture's
 files (Qwen3.5 on), the llama package's (Llama 3, whose chat template call is its own: ``llama.tokenizer``; Qwen3, its
-embedding, reranker and decision models), LFM3's, Spark-X's, Flint's and Inkling 2's.
+embedding, reranker and decision models), LFM3's, Spark-X's, Flint's, Inkling 2's and MiniCPM5's.
 
 ``tokenizer.ggml.model == "gpt2"``: GPT-2 byte-level BPE, run by gigatoken (its native API) from a tokenizer.json built
 from the file's vocabulary and merges (``gguf_model.bpe_tokenizer_json``). The split regex is the tokenizer.json form of
@@ -11,11 +11,12 @@ say; ``llama-bpe`` and ``lfm2``: Llama 3's split, ``ignore_merges`` too); contro
 message's text where the file's chat protocol has it as data (Qwen4's: ``as_data``). A pre-tokenizer gigatoken has no
 scanner for (``SPLITS``: ``spark2_5``, four regexes in sequence, a CJK run split before the main one; ``flint``: three,
 the last o200k's as llama.cpp runs it, the letter cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs
-it, only the ASCII letters with a case, and ``ignore_merges``) encodes natively: the special tokens cut out, the rest
-split as llama.cpp's regexes split it (``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` over the text's
-codepoints and their classes, ``unicode_classes``: the categories the regexes collapse a codepoint to) and each piece
-merged (``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No BOS (the
-chat templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py).
+it, only the ASCII letters with a case, and ``ignore_merges``; ``minicpm5``: three, the digits split first, so
+whitespace before a number ends a piece, and ``ignore_merges``) encodes natively: the special tokens cut out, the rest
+split as llama.cpp's regexes split it (``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` / ``_minicpm5`` over
+the text's codepoints and their classes, ``unicode_classes``: the categories the regexes collapse a codepoint to) and
+each piece merged (``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No
+BOS (the chat templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py).
 """
 
 import functools
@@ -59,13 +60,14 @@ PATTERNS = {"qwen35": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
 PATTERNS["qwen4"] = PATTERNS["qwen35"]
 PATTERNS["llama-bpe"] = PATTERNS["lfm2"]  # (Llama 3's split, which LFM3's files take over)
 # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
-IGNORE_MERGES = {"llama-bpe", "lfm2", "inkling2", "qwen4"}
+IGNORE_MERGES = {"llama-bpe", "lfm2", "inkling2", "minicpm5", "qwen4"}
 # the pre-tokenizers of the files whose chat protocol has a message's text as data, which holds no control token (Qwen4's
 # encoder: its data segments, tokenize_segment(allow_special=False)); ``as_data`` marks a control token's text in it
 # after its first character (``DATA``; a message's own U+FDD0 is dropped)
 PLAIN_DATA = {"qwen4"}
 SPLITS = {"spark2_5": _native.pretokenize_spark2_5,  # (the pre-tokenizers split natively: module docstring)
-          "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o}
+          "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o,
+          "minicpm5": _native.pretokenize_minicpm5}
 T_NORMAL, T_CONTROL, T_USER = 1, 3, 4  # tokenizer.ggml.token_type (5: unused, [PAD...]: not in the tokenizer)
 
 # A codepoint's class for the native splits (``_native.pretokenize_spark2_5``'s PreClass): an ASCII one by the ranges
@@ -79,11 +81,33 @@ for _c in range(128):
                   else C_S if _ch in "$+<=>^`|~" else C_P if 0x21 <= _c <= 0x7E and not _ch.isalnum() else C_OTHER)
 _WHITESPACE = frozenset((0x85, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000))
 _CATEGORY = {"N": C_N, "L": C_L, "P": C_P, "M": C_M, "S": C_S}
+# llama.cpp's table of categories (src/unicode-data.cpp) is Unicode 15.1's, whatever unicodedata's version is: what 15.1
+# added, by class (a Python with 15.0 has no category for it), and what 16 and 17 assigned (within these inclusive
+# ranges), which has none there
+_ADDED_15_1 = ((0x2FFC, 0x2FFF, C_S), (0x31EF, 0x31EF, C_S), (0x2EBF0, 0x2EE5D, C_L))
+_UNASSIGNED = ((0x088F, 0x088F), (0x0897, 0x0897), (0x0C5C, 0x0C5C), (0x0CDC, 0x0CDC), (0x1ACF, 0x1AEB),
+               (0x1B4E, 0x1B4F), (0x1B7F, 0x1B7F), (0x1C89, 0x1C8A), (0x20C1, 0x20C1), (0x2427, 0x2429),
+               (0x2B96, 0x2B96), (0x31E4, 0x31E5), (0xA7CB, 0xA7CF), (0xA7D2, 0xA7D2), (0xA7D4, 0xA7D4),
+               (0xA7DA, 0xA7F1), (0xFBC3, 0xFBD2), (0xFD90, 0xFD91), (0xFDC8, 0xFDCE), (0x105C0, 0x105F3),
+               (0x10940, 0x10959), (0x10D40, 0x10D8F), (0x10EC2, 0x10EFC), (0x11380, 0x113E2), (0x116D0, 0x116E3),
+               (0x11B60, 0x11BF9), (0x11DB0, 0x11DE9), (0x11F5A, 0x11F5A), (0x13460, 0x143FA), (0x16100, 0x16139),
+               (0x16D40, 0x16D79), (0x16EA0, 0x16ED3), (0x16FF2, 0x16FF6), (0x187F8, 0x187FF), (0x18CFF, 0x18CFF),
+               (0x18D09, 0x18DF2), (0x1CC00, 0x1CEF0), (0x1E5D0, 0x1E6FF), (0x1F6D8, 0x1F6D8), (0x1F777, 0x1F77A),
+               (0x1F8B2, 0x1F8D8), (0x1FA54, 0x1FA57), (0x1FA89, 0x1FA8F), (0x1FABE, 0x1FABE), (0x1FAC6, 0x1FACD),
+               (0x1FADC, 0x1FADF), (0x1FAE9, 0x1FAEF), (0x1FBCB, 0x1FBEF), (0x1FBFA, 0x1FBFA), (0x2B73A, 0x2B73F),
+               (0x2CEA2, 0x2CEAD), (0x323B0, 0x33479))
 
 
 @functools.cache
 def _class(c: int) -> int:
-    return C_WS if c in _WHITESPACE else _CATEGORY.get(unicodedata.category(chr(c))[0], C_OTHER)
+    if c in _WHITESPACE:
+        return C_WS
+    for first, last, cls in _ADDED_15_1:
+        if first <= c <= last:
+            return cls
+    if any(first <= c <= last for first, last in _UNASSIGNED):
+        return C_OTHER
+    return _CATEGORY.get(unicodedata.category(chr(c))[0], C_OTHER)
 
 
 def unicode_classes(cps: np.ndarray) -> np.ndarray:

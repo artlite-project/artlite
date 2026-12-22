@@ -1,6 +1,7 @@
 """The GGUF files' BPE tokenizer (models.tokenizer) against llama.cpp's llama-tokenize, on a file of each pre-tokenizer
 (qwen35: Qwen3.5-9B, qwen4: Qwen4-35B-A3B (a llama.cpp build with its architecture), qwen2: Qwen3 0.6B, lfm2: LFM3-1.7B; split natively: spark2_5: Spark-X2.6-1.7B, flint: Flint,
-inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in ``TEXTS``' last lines): essays, code,
+inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in ``TEXTS``' last lines; minicpm5: MiniCPM5-15B-A2.5B, its
+digits split first in ``TEXTS``' last line, and the whole essay corpus and source files too): essays, code,
 Unicode (CJK runs between digits and Latin, full-width digits), special tokens, the chat template's
 prompts; a template in place of the file's and the template's variables; LFM3's template (its ``generation`` block,
 thinking, tool calls) as llama-server renders it (no NPU)."""
@@ -12,13 +13,22 @@ import jinja2
 import pytest
 
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import flint_gguf, inkling_gguf, lfm3_gguf, qwen3_gguf, qwen4_gguf, qwen_gguf, spark_gguf
+from artlite.model_config import (
+    flint_gguf,
+    inkling_gguf,
+    lfm3_gguf,
+    minicpm5_gguf,
+    qwen3_gguf,
+    qwen4_gguf,
+    qwen_gguf,
+    spark_gguf,
+)
 from models.detokenizer import DATA
 from models.model import QWEN_MARKERS
 from models.templating import chat_template, effort_levels, template_option, thought_end
 from models.tokenizer import BpeTokenizer, as_data, chat_prompt
 
-from .common import ESSAYS_DIR, essay
+from .common import ESSAYS_DIR, essay, essays
 from .llama_cpp import QWEN4, llama_tokenize, require_name
 from .model_files import require
 
@@ -44,23 +54,28 @@ TEXTS = [
     "<|system|>sys<|user|>hi\n<|assistant|><think>t</think>a<|observation|><tool_response>{}</tool_response><|end_of_text|>",
     "camelCaseWord HTTPServer getHTTPResponse iPhone McDonald's ÀÉÎ ǅ x'S y'Ll z'VE \t\tq ;\n\n  \r\n x",
     "ÉCOLE École HELLOworld HELLOé x\u0301abc \u0301abc ABCdéf 'S'T a/b\n/c .\n/ ./\n\n/x ΣΊΣΥΦΟΣ МИР мир \x00\x7f\u0085y",
+    "a  123 pi is  3.14159\n\n  42\t\t7   1234567's  ٣٤٥٦  Ⅻ1  x\u03012  \u3000 5 \u00a06\r\n  7  ",
 ]
 MESSAGES = [{"role": "system", "content": "You are terse."}, {"role": "user", "content": "Factorize x^2 + x - 6 = 0"}]
 
 
 # (essays per pre-tokenizer: prose is plain English, the pre-tokenizers differ in what TEXTS holds; qwen35's regex is
 # the long-text sensitive one)
-ESSAYS = {"qwen35": 2, "qwen4": 1, "qwen2": 1, "lfm2": 1, "spark2_5": 1, "flint": 1, "inkling2": 1}
+ESSAYS = {"qwen35": 2, "qwen4": 1, "qwen2": 1, "lfm2": 1, "spark2_5": 1, "flint": 1, "inkling2": 1, "minicpm5": 1}
+MINICPM5 = ("minicpm5", "MiniCPM5-15B-A2.5B")  # (``require_name``: its pre-tokenizer)
 _TOKENIZERS: dict[str, tuple[str, BpeTokenizer]] = {}
 
 
 def _tok(pre: str) -> tuple[str, BpeTokenizer]:
     if pre not in _TOKENIZERS:
         path = {"qwen35": qwen_gguf("Q4_K_M", "9B"), "qwen4": qwen4_gguf(), "qwen2": qwen3_gguf("0.6B"),
-                "lfm2": lfm3_gguf(), "spark2_5": spark_gguf("1.7B"), "flint": flint_gguf(), "inkling2": inkling_gguf()}[pre]
+                "lfm2": lfm3_gguf(), "spark2_5": spark_gguf("1.7B"), "flint": flint_gguf(), "inkling2": inkling_gguf(),
+                "minicpm5": minicpm5_gguf()}[pre]
         require(path)
         if pre == "qwen4":
             require_name(QWEN4)
+        elif pre == "minicpm5":
+            require_name(MINICPM5)
         _TOKENIZERS[pre] = path, BpeTokenizer(GGUFFile(path))
     return _TOKENIZERS[pre]
 
@@ -78,6 +93,16 @@ def test_encode(pre: str, i: int) -> None:
     if i >= len(texts):
         pytest.skip("no essay")
     text = texts[i]
+    ids = t.encode(text)
+    assert ids == llama_tokenize(path, text)
+    assert t.decode(ids, special=True) == text
+
+
+@pytest.mark.parametrize("source", ["essays", "tests/test_tokenizer.py", "csrc/artlite/bpe.cpp"])
+def test_encode_minicpm5_long(source: str) -> None:
+    """MiniCPM5's split on long texts: the essay corpus in one, and source code."""
+    path, t = _tok("minicpm5")
+    text = essays() if source == "essays" else (Path(__file__).parents[1] / source).read_text()
     ids = t.encode(text)
     assert ids == llama_tokenize(path, text)
     assert t.decode(ids, special=True) == text
