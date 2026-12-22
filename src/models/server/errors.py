@@ -1,6 +1,6 @@
 """The server's error responses: ``ApiError`` (OpenAI's error shape, which ``app_base.new_app``'s handlers answer
-with, Anthropic's and AUTOMATIC1111's on their routes) and the constructors of the errors the routes share. A leaf module: every route
-module imports it, none is imported."""
+with, Anthropic's and AUTOMATIC1111's on their routes) and the constructors of the errors the routes share. A leaf
+module: every route module imports it, none is imported."""
 
 from typing import Any
 

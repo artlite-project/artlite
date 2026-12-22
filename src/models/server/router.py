@@ -40,8 +40,8 @@ Image models (a diffusers directory's pipeline: ``catalog``) are models like the
 being loaded. ``/v1/images/generations`` goes by ``model``. AUTOMATIC1111's ``/sdapi/v1/txt2img`` names no model: it
 goes to ``override_settings.sd_model_checkpoint``'s, else the one of the last ``POST /sdapi/v1/options``
 (``Router.checkpoint``), else the only image model (else a 400). The router answers the API's other routes itself, so
-that a front end's connecting and polling load no model: the image models, the selected one's samplers and options, and
-``/sdapi/v1/progress``, which is asked of an image model's server that has a request running."""
+that a front end's connecting and polling load no model: the image models, the selected one's samplers and options, the
+schedulers, and ``/sdapi/v1/progress``, which is asked of an image model's server that has a request running."""
 
 import argparse
 import asyncio
@@ -78,7 +78,7 @@ from . import cli_options
 from .app_base import NO_CACHE, CancellingResponse, add_ui, add_unsupported, key_check, key_valid, new_app, sse
 from .catalog import Catalog, Entry, read_preset, stamped
 from .errors import ApiError, bad_request, not_supported
-from .image_api import NO_IMAGES, ignored_fields, images_only, progress_body, sampler_list, sd_model
+from .image_api import NO_IMAGES, ignored_fields, images_only, progress_body, sampler_list, scheduler_list, sd_model
 from .image_engine import Progress
 from .listing import IMAGE_ARCHITECTURE, architecture, model_entries, model_meta
 from .process import Server, end_now, listen
@@ -956,6 +956,10 @@ def create_router_app(router: Router, options: RouterOptions) -> FastAPI:
         await router.scanned.wait()
         entries = [entry] if (entry := router.selected()) is not None else router.image_models()
         return sampler_list(dict.fromkeys(s for e in entries for s in pipeline_class(e.path).samplers))
+
+    @api.get("/sdapi/v1/schedulers")
+    async def schedulers() -> list[dict[str, Any]]:
+        return scheduler_list()
 
     @api.get("/sdapi/v1/options")
     async def get_options() -> dict[str, Any]:

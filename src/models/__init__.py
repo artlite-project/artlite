@@ -6,10 +6,11 @@ image pipeline's server).
 
 ``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a Hugging Face checkpoint
 directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it with the ``Model`` of its package;
-``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which opens it.
-A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
+``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which ``open_pipeline``
+opens. A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
 ``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
-runs, ``txt2img`` returns a ``Txt2Img``, and ``samplers`` names its samplers.
+runs, ``txt2img`` returns a ``Txt2Img``, and ``samplers`` names its samplers. ``check_options`` checks a command's or
+a request's options against both.
 
 Which architecture opens which package: ``ARCHITECTURES`` and ``PIPELINES`` below; the tested files:
 ``docs/models/README.md``.
@@ -21,6 +22,7 @@ import importlib
 import inspect
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -116,6 +118,27 @@ def pipeline_class(path: str) -> type[StableDiffusion | MossImage]:
         raise NotImplementedError(f"{path}: pipeline {name!r} is not supported (supported: {', '.join(PIPELINES)})")
     module, cls = PIPELINES[name]
     return getattr(importlib.import_module(module), cls)
+
+
+def open_pipeline(path: str, *, text_encoder: str | None = None) -> StableDiffusion | MossImage:
+    """The pipeline of a diffusers directory (``pipeline_class``), with ``text_encoder`` as its text encoder's file
+    (``--text-encoder``; ValueError: the pipeline takes none)."""
+    cls = pipeline_class(path)
+    load = {"text_encoder": text_encoder} if text_encoder else {}
+    if load and "text_encoder" not in inspect.signature(cls).parameters:
+        raise ValueError(f"{cls.name} has no option --text-encoder")
+    return cls(path, **load)
+
+
+def check_options(pipe: StableDiffusion | MossImage, options: Mapping[str, Any], *,
+                  names: Mapping[str, str] | None = None) -> None:
+    """ValueError for what ``pipe.txt2img(prompt, **options)`` would refuse before anything runs: an option it does
+    not take (``names``: how the caller spells it) and what ``check_request`` refuses."""
+    takes = inspect.signature(pipe.txt2img).parameters
+    if unknown := [(names or {}).get(name, name) for name in options if name not in takes]:
+        raise ValueError(f"{pipe.name} has no option {', '.join(unknown)}")
+    checks = inspect.signature(pipe.check_request).parameters
+    pipe.check_request(**{name: value for name, value in options.items() if name in checks})
 
 
 @dataclass

@@ -496,7 +496,8 @@ AUTOMATIC1111's `POST /sdapi/v1/txt2img` takes `prompt`, `negative_prompt`, `wid
 `seed`, `batch_size` and `n_iter` (together 100 images at most), `sampler_name` and the pipeline's options below. It
 answers `images` (base64 PNG), `parameters` (the request) and `info` (a JSON string, with `all_seeds` and
 `infotexts`). What would change the image and Artlite does not have is refused: `enable_hr`, scripts, `tiling`,
-`restore_faces`, variation seeds and a `scheduler` other than `Automatic`.
+`restore_faces`, variation seeds and a `scheduler` other than `Automatic` (the pipeline's own schedule; `normal` and
+`default`, which some clients always send, name it too).
 
 ```bash
 curl http://127.0.0.1:8080/sdapi/v1/txt2img -H "Content-Type: application/json" \
@@ -506,9 +507,11 @@ open("fox.png", "wb").write(base64.b64decode(json.load(sys.stdin)["images"][0]))
 ```
 
 The other routes of the API: `GET /sdapi/v1/progress` (the running request's step and estimated time left, without a
-preview image), `/sdapi/v1/sd-models`, `/sdapi/v1/samplers`, and `GET` and `POST /sdapi/v1/options` (a POST is
-accepted when `sd_model_checkpoint` names the loaded model). `/v1/models`, `/health`, `/props` and API keys work as
-on a chat model's server; its chat routes answer 501.
+preview image), `/sdapi/v1/sd-models`, `/sdapi/v1/samplers`, `/sdapi/v1/schedulers`, and `GET` and `POST
+/sdapi/v1/options` (a POST is accepted when `sd_model_checkpoint` names the loaded model). `/v1/models`, `/health`,
+`/props` and API keys work as on a chat model's server; its chat routes answer 501. AUTOMATIC1111's clients send a key
+as HTTP Basic authentication: on the `/sdapi/` routes it is accepted as the credentials or as the password of
+`user:password` (Open WebUI's API auth string, SillyTavern's auth field).
 
 | option (a field of either request) | |
 |---|---|
@@ -525,8 +528,9 @@ on a chat model's server; its chat routes answer 501.
 - Each PNG holds its generation parameters as text ([artlite-cli](cli.md#images)).
 - A size or option that the pipeline does not run is a 400 before the request is queued. Requests answer 503 while
   the model loads.
-- An image model's server takes `-m`, `-a`, `--host`, `--port`, the API keys, `--cors-origins`, `-to`, `--no-ui`,
-  `-s`, `-v`, `--log-file` and `--text-encoder` ([options](#options)), and refuses the others.
+- An image model's server takes `-m`, `-a`, `--host`, `--port`, the API keys, `--cors-origins`, `-to`, `--no-ui`
+  (without effect: it has no web UI), `-s`, `-v`, `--log-file` and `--text-encoder` ([options](#options)), and refuses
+  the others.
 - [Router mode](#image-models) serves image models beside the others.
 
 ## Requests
@@ -705,11 +709,12 @@ The image models take the [image APIs](#images)' requests:
 - `POST /v1/images/generations` goes to its `model`; without one, to the image model loaded, or to the only one.
 - `POST /sdapi/v1/txt2img` goes to `override_settings.sd_model_checkpoint`, else to the checkpoint of the last `POST
   /sdapi/v1/options`, else to the only image model. With several and none selected it is a 400.
-- `GET /sdapi/v1/sd-models`, `/sdapi/v1/samplers` and `/sdapi/v1/options` are answered without loading a model, and
-  `/sdapi/v1/progress` reports the running image request.
+- `GET /sdapi/v1/sd-models`, `/sdapi/v1/samplers`, `/sdapi/v1/schedulers` and `/sdapi/v1/options` are answered without
+  loading a model, and `/sdapi/v1/progress` reports the running image request.
 
-A chat route with an image model's name, or an image route with another model's, answers 501 without loading it. The web
-chat's model picker lists the image models too, but cannot chat with them: once one is loaded, it leaves it out.
+A chat route with an image model's name, or `/v1/images/generations` with another model's, answers 501 without loading
+it; a `sd_model_checkpoint` that names no image model is a 400. The web chat's model picker lists the image models too,
+but cannot chat with them: once one is loaded, it leaves it out.
 
 An image model is a model like the others: it loads when a request asks for it, and counts towards `--models-max`. It
 holds much memory, ~16 GB for MOSS-Image (20 GB at 2048 x 2048: [memory](models/moss-image.md#speed-and-memory-strix-halo))
@@ -794,7 +799,7 @@ Server:
 | option | |
 |---|---|
 | `--host`, `--port` | the address to listen on (default 127.0.0.1:8080) |
-| `--api-key KEYS`, `--api-key-file FILE` | keys clients must send (`Authorization: Bearer` or `X-Api-Key`): comma-separated, or one per line in a file (`#` starts a comment) |
+| `--api-key KEYS`, `--api-key-file FILE` | keys clients must send (`Authorization: Bearer` or `X-Api-Key`; on `/sdapi/` routes also Basic, [Images](#images)): comma-separated, or one per line in a file (`#` starts a comment) |
 | `--cors-origins LIST` | origins allowed by CORS, comma-separated (default `*`) |
 | `--path DIR`, `--no-ui` | serve the web UI from this directory; no web UI |
 | `-to S`, `--timeout` | seconds an idle connection is kept open (default 3600) |
@@ -816,7 +821,7 @@ Generation:
 | `--spec-draft-n-max N` | draft tokens per step at most, as [artlite-cli](cli.md)'s; a request's `speculative.n_max` lowers it for its generation |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
 | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`, `--frequency-penalty` | sampling defaults (default: the model's), as [artlite-cli](cli.md)'s |
-| `-s SEED`, `--seed` | sampling seed (default -1: random per request) |
+| `-s SEED`, `--seed` | sampling seed, or an image model's noise seed (default -1: random per request) |
 | `-rea on\|off\|auto`, `--reasoning` | let a model with a thinking mode think first (auto: when it has one; default off); a request's `chat_template_kwargs.enable_thinking` and the UI's toggle override it |
 | `--reasoning-format auto\|deepseek\|none` | thoughts in `reasoning_content` (auto, deepseek) or in `content` (none: but beside a constrained answer, [Structured output](#structured-output)) (default auto); a request's `reasoning_format` overrides it |
 | `--reasoning-preserve`, `--no-reasoning-preserve` | earlier answers keep their thoughts in the prompt where the template can (the templates' `preserve_thinking`; default on); a request's `chat_template_kwargs.preserve_reasoning` (or `preserve_thinking`) overrides it |

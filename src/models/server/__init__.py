@@ -1,8 +1,10 @@
 """artlite-server: an OpenAI-compatible HTTP server and web chat for GGUF models on the NPU, as llama.cpp's
 ``llama-server`` (its options and the subset of its API that applies), for trying models more conveniently than
-``artlite-cli``: one model, or the models of a directory (router mode: ``router``):
+``artlite-cli``: one model, or the models of a directory (router mode: ``router``). It also serves image pipelines
+(MOSS-Image, Stable Diffusion 1.5) through OpenAI's images API and AUTOMATIC1111's:
 
     artlite-server -m ggml-org/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_0.gguf    # then http://127.0.0.1:8080
+    artlite-server -m OpenMOSS-Team/MOSS-Image-SFT                             # an image model: the API alone
     artlite-server                                                            # the models directory's models
 
 Modules: ``cli_options`` (the command line's option table), ``main`` (one model's server: its engine, uvicorn, the
@@ -16,11 +18,13 @@ realtime websocket); ``agents`` (Anthropic's Messages and OpenAI's Responses API
 their responses and streams, the stored responses), ``engine`` (the NPU worker) with ``generation`` (one job's run),
 ``jobs`` (its work and events, timings) and ``textflow`` (stop strings, the reasoning split), ``cache`` (the prompt
 cache), ``tools`` (tool calls: a template's syntax, the parsers of generated calls, the mask of their names), ``ui``
-(llama.cpp's prebuilt web UI, pinned by build and sha256; MIT license, copyright The ggml authors); router mode:
+(llama.cpp's prebuilt web UI, pinned by build and sha256; MIT license, copyright The ggml authors); an image model:
+``image_api`` (its app) over ``image_engine`` (its NPU worker); router mode:
 ``router`` (a model server process per model, loads and unloads, the proxy), ``child`` (a model server under the
 router), ``catalog`` (the directory's models, their ids, presets).
 
-What follows is one model's server (router mode runs one per loaded model).
+What follows is one GGUF model's server (router mode runs one per loaded model; an image model's server: ``image_api``
+and ``image_engine``).
 
 Threads: uvicorn's event loop serves HTTP; one worker thread (``engine.Engine``) owns the model and makes every NPU
 call. It opens and loads the model after the server starts - until then the API answers 503 ``Loading model``, which

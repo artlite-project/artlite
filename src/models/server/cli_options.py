@@ -1,8 +1,9 @@
 """artlite-server's command line: the option table (``arg_parser``: llama-server's options where it has an
 equivalent; each also reads ``ARTLITE_ARG_<NAME>``, the long option's name in upper case, dashes as underscores:
 ``ARTLITE_ARG_CTX_SIZE``, which the command line overrides), the sets of options that belong to the router, to one
-model's server or to an image model's, and what the options turn into (the KV cache's size, the API keys, the web UI). Shared by ``main`` (one
-model's server), ``router`` (router mode) and ``catalog`` (a model's options as presets and arguments)."""
+model's server or to an image model's, and what the options turn into (the KV cache's size, the API keys, the web UI).
+Shared by ``main`` (one model's server), ``router`` (router mode) and ``catalog`` (a model's options as presets and
+arguments)."""
 
 import argparse
 import json

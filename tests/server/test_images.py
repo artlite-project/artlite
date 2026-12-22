@@ -211,7 +211,7 @@ def test_defaults() -> None:
     pipe = SlowPipe()
     with serve(pipe, seed=5) as (_engine, client):
         assert client.post("/v1/images/generations", json={"prompt": "a", "size": "auto"}).status_code == 200
-        assert client.post("/sdapi/v1/txt2img", json={}).status_code == 200
+        assert client.post("/sdapi/v1/txt2img", json={"scheduler": "normal"}).status_code == 200
     assert pipe.calls == [{"prompt": "a", "steps": 4, "seed": 5, "width": 16, "height": 16},
                           {"prompt": "", "steps": 4, "seed": 5, "width": 16, "height": 16}]
 
@@ -438,6 +438,7 @@ def test_routes() -> None:
             "title": "<img>", "model_name": "<img>", "hash": None, "sha256": None, "filename": "/models/org/img",
             "config": None}
         assert client.get("/sdapi/v1/samplers").json() == [{"name": "Euler", "aliases": ["euler"], "options": {}}]
+        assert client.get("/sdapi/v1/schedulers").json() == [{"name": "automatic", "label": "Automatic"}]
         assert client.get("/sdapi/v1/options").json()["sd_model_checkpoint"] == "<img>"
         for name in ("<img>", "img"):  # (the alias, the directory's name)
             r = client.post("/sdapi/v1/options", json={"sd_model_checkpoint": name, "CLIP_stop_at_last_layers": 2})
@@ -455,12 +456,29 @@ def test_routes() -> None:
             assert client.post(path, json={}).status_code == 501, path
 
 
+def test_sdapi_basic_auth() -> None:
+    """AUTOMATIC1111's clients' HTTP Basic: on the /sdapi/ routes alone, a key as the credentials or as the password."""
+
+    def basic(credentials: str) -> dict[str, str]:
+        return {"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode("ascii")}
+
+    with serve(SlowPipe(), api_keys=frozenset({"k"})) as (_engine, client):
+        for credentials in ("k", "user:k"):
+            r = client.post("/sdapi/v1/txt2img", json={"prompt": "a"}, headers=basic(credentials))
+            assert r.status_code == 200, r.text
+        for headers in (basic("x"), basic("k:x"), basic(""), {"Authorization": "Basic k!"}):
+            assert client.get("/sdapi/v1/options", headers=headers).status_code == 401, headers
+        assert client.get("/sdapi/v1/options", headers={"Authorization": "Bearer k"}).status_code == 200
+        assert client.get("/v1/models", headers=basic("k")).status_code == 401
+
+
 def test_chat_server_refuses_images() -> None:
     with client_of() as (_model, _npu, _engine, client):
         r = client.post("/v1/images/generations", json={"prompt": "a"})
         assert r.status_code == 501 and "does not generate images" in r.json()["error"]["message"]
         for method, path in (("POST", "/sdapi/v1/txt2img"), ("GET", "/sdapi/v1/progress"),
-                             ("GET", "/sdapi/v1/sd-models"), ("GET", "/sdapi/v1/options")):
+                             ("GET", "/sdapi/v1/sd-models"), ("GET", "/sdapi/v1/schedulers"),
+                             ("GET", "/sdapi/v1/options")):
             r = client.request(method, path)
             assert r.status_code == 501 and "does not generate images" in r.json()["detail"], path
 

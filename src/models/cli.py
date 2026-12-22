@@ -1,5 +1,5 @@
 """artlite-cli: generate text from a prompt with a GGUF model on the NPU, its architecture read from the file
-(``models.open_model``), or images with a diffusers pipeline (``models.pipeline_class``: MOSS-Image, Stable Diffusion
+(``models.open_model``), or images with a diffusers pipeline (``models.open_pipeline``: MOSS-Image, Stable Diffusion
 1.5). The options follow llama.cpp's ``llama-cli`` where it has an equivalent, the image options stable-diffusion.cpp's
 ``sd-cli`` where it has the same option, else the pipeline's own names (MOSS-Image's official ones).
 
@@ -23,7 +23,6 @@ is an error, and a request it refuses fails before the load (``check_request``);
 
 import argparse
 import dataclasses
-import inspect
 import json
 import os
 import re
@@ -37,7 +36,7 @@ import numpy as np
 from artlite import HeapFullError
 from artlite.model_config import MODELS_DIR, model_path
 
-from . import is_diffusers, open_model, pipeline_class, structured
+from . import check_options, is_diffusers, open_model, open_pipeline, structured
 from .audio import N_FFT, SR, load_audio
 from .detokenizer import StreamDecoder
 from .hostenv import memory_note, performance_mode, stale_install
@@ -251,16 +250,8 @@ def generate_image(args: argparse.Namespace) -> None:
     try:
         options = image_options(args)
         text = prompt_text(args)
-        cls = pipeline_class(args.model)
-        takes = inspect.signature(cls.txt2img).parameters
-        if unknown := [IMAGE_OPTIONS[k] for k in options if k not in takes]:
-            raise ValueError(f"{cls.name} has no option {', '.join(unknown)}")
-        load = {"text_encoder": args.text_encoder} if args.text_encoder else {}
-        if load and "text_encoder" not in inspect.signature(cls).parameters:
-            raise ValueError(f"{cls.name} has no option --text-encoder")
-        pipe = cls(args.model, **load)
-        checks = inspect.signature(pipe.check_request).parameters
-        pipe.check_request(**{k: v for k, v in options.items() if k in checks})
+        pipe = open_pipeline(args.model, text_encoder=args.text_encoder)
+        check_options(pipe, options, names=IMAGE_OPTIONS)
         t0 = time.perf_counter()
         backend = pipe.load()
     except (OSError, ValueError, NotImplementedError, HeapFullError) as e:

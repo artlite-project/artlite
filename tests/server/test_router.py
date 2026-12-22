@@ -805,6 +805,7 @@ def test_router_images(models_dir: str, tmp_path: object) -> None:
         assert get("/sdapi/v1/sd-models")[0]["filename"] == f"{models_dir}/org/base"
         assert get("/sdapi/v1/options") == {"sd_model_checkpoint": "", "samples_format": "png"}
         assert get("/sdapi/v1/samplers") == [{"name": "Euler", "aliases": ["euler"], "options": {}}]
+        assert get("/sdapi/v1/schedulers") == [{"name": "automatic", "label": "Automatic"}]
         idle = get("/sdapi/v1/progress")
         assert idle["progress"] == 0 and idle["state"]["job_count"] == 0
         r = txt2img(url)
@@ -935,6 +936,7 @@ def fake_child() -> None:
     only when killed), ``slow-*`` replies with 2000 more words, 5 ms each. An image pipeline is a ``FakePipe``."""
     from fakes import FakeAudio, FakeModel, FakeNpu
 
+    import models
     from models.server import child, main
 
     class FileModel(FakeModel):
@@ -965,7 +967,7 @@ def fake_child() -> None:
         return (AudioModel if os.path.basename(path).startswith("audio") else FileModel)(path, options)
 
     main.open_model = open_model
-    main.pipeline_class = lambda path: FakePipe
+    models.pipeline_class = lambda path: FakePipe  # (what main's ``open_pipeline`` opens)
     child.main()
 
 

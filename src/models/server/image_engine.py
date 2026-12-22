@@ -165,14 +165,14 @@ class ImageEngine:
                 raise Cancelled
             self.progress = Progress(job, k, 0, job.options.get("steps", 0), started)
             t0 = time.perf_counter()
-            out = self.pipe.txt2img(job.prompt, seed=seed, progress=functools.partial(self._step, job, k, started),
-                                    **job.options)
+            progress = functools.partial(self._step, job=job, image=k, started=started)
+            out = self.pipe.txt2img(job.prompt, seed=seed, progress=progress, **job.options)
             pictures.append(self._picture(job.prompt, out))
             log.info("image %d of %d: %dx%d, %d steps, seed %d in %.2f s", k + 1, len(job.seeds), out.params["width"],
                      out.params["height"], out.steps, out.seed, time.perf_counter() - t0)
         return pictures
 
-    def _step(self, job: ImageJob, image: int, started: float, step: int, steps: int) -> None:
+    def _step(self, step: int, steps: int, *, job: ImageJob, image: int, started: float) -> None:
         """``txt2img``'s ``progress``: a step of image ``image`` is done."""
         self.progress = Progress(job, image, step, steps, started)
         if job.cancel.is_set():

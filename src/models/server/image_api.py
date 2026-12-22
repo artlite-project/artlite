@@ -7,17 +7,18 @@
   ``quality``, ``style``, ``user`` and other fields are ignored, with a log line; ``stream`` is refused.
 - AUTOMATIC1111's API as far as front ends use it to generate from text: ``POST /sdapi/v1/txt2img`` (``batch_size``
   times ``n_iter`` images; ``info`` as A1111's JSON string, its ``infotexts`` the PNGs' parameters), ``GET
-  /sdapi/v1/progress``, ``/sdapi/v1/sd-models``, ``/sdapi/v1/samplers``, and ``/sdapi/v1/options`` (a POST is accepted
-  where ``sd_model_checkpoint`` names the loaded model). What would change the image and the pipelines do not have
-  (hires fix, scripts, variation seeds, another schedule) is refused.
+  /sdapi/v1/progress``, ``/sdapi/v1/sd-models``, ``/sdapi/v1/samplers``, ``/sdapi/v1/schedulers``, and
+  ``/sdapi/v1/options`` (a POST is accepted where ``sd_model_checkpoint`` names the loaded model). What would change
+  the image and the pipelines do not have (hires fix, scripts, variation seeds, another schedule) is refused; the
+  pipeline's own schedule goes by the names clients send by default (``SCHEDULERS``).
 - ``/v1/models``, ``/health``, ``/props``, and at ``/`` a page that names the endpoints.
 
-A request's options default to the pipeline's (``txt2img``'s), and an option its pipeline does not have is refused. Its
-image k has the seed ``seed + k`` (``image_engine``), a random ``seed`` when it is -1. ``check_request`` refuses a
-request before it is queued. A response comes once all its images are made; a client that goes away cancels its
-request. The chat model's routes answer 501, as these routes do on a chat model's server (``add_no_images``). The
-router answers the same routes for the image models of its directory (``router``), in these shapes (``sd_model``,
-``sampler_list``, ``progress_body``)."""
+A request's options default to the pipeline's (``txt2img``'s). Its image k has the seed ``seed + k``
+(``image_engine``), a random ``seed`` when it is -1. ``models.check_options`` refuses a request before it is queued (an
+option its pipeline does not have, and what ``check_request`` refuses). A response comes once all its images are made;
+a client that goes away cancels its request. The chat model's routes answer 501, as these routes do on a chat model's
+server (``add_no_images``). The router answers the same routes for the image models of its directory (``router``), in
+these shapes (``sd_model``, ``sampler_list``, ``scheduler_list``, ``progress_body``)."""
 
 import asyncio
 import base64
@@ -35,6 +36,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from .. import check_options
 from ..infotext import SAMPLER_NAMES
 from .app_base import add_unsupported, key_check, new_app
 from .errors import ApiError, bad_request, cancelled, not_supported, unavailable
@@ -47,10 +49,10 @@ from .settings import ImageOptions
 log = logging.getLogger("artlite.server")
 
 IMAGE_PATHS = ("/v1/images/generations", "/images/generations", "/sdapi/v1/txt2img", "/sdapi/v1/progress",
-               "/sdapi/v1/sd-models", "/sdapi/v1/samplers", "/sdapi/v1/options")
+               "/sdapi/v1/sd-models", "/sdapi/v1/samplers", "/sdapi/v1/schedulers", "/sdapi/v1/options")
 CHAT_PATHS = ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/completion",
-              "/v1/chat/completions/control", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/responses",
-              "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings", "/embeddings",
+              "/v1/chat/completions/control", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+              "/responses", "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings", "/embeddings",
               "/embedding", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking", "/classify", "/v1/systemone",
               "/v1/audio/transcriptions", "/audio/transcriptions", "/v1/audio/speech", "/audio/speech", "/tts",
               "/tokenize", "/detokenize", "/apply-template", "/slots")
@@ -59,6 +61,8 @@ OPTIONS = tuple(name for name in ImageRequest.model_fields if name != "seed")
 # a sampler's name in a request (A1111's, k-diffusion's, the pipelines') -> the pipelines'
 SAMPLERS = {name.lower(): sampler for sampler, name in SAMPLER_NAMES.items()} | \
     {sampler: sampler for sampler in SAMPLER_NAMES} | {"k_euler": "euler", "k_euler_a": "euler_a"}
+# a request's names for the pipeline's own schedule: A1111's, stable-diffusion.cpp's, SillyTavern's default
+SCHEDULERS = ("", "automatic", "default", "normal")
 NO_IMAGES = ("The current model does not generate images: start artlite-server -m with an image pipeline's diffusers "
              "directory (MOSS-Image, Stable Diffusion 1.5)")
 MAX_STEPS = 1000  # (the training timesteps of both pipelines' schedules)
@@ -110,6 +114,11 @@ def sampler_list(samplers: Iterable[str]) -> list[dict[str, Any]]:
     return [{"name": SAMPLER_NAMES[s], "aliases": [s], "options": {}} for s in samplers]
 
 
+def scheduler_list() -> list[dict[str, Any]]:
+    """``/sdapi/v1/schedulers``'s answer: the pipeline's own schedule alone."""
+    return [{"name": "automatic", "label": "Automatic"}]
+
+
 def progress_body(at: Progress) -> dict[str, Any]:
     """``/sdapi/v1/progress``'s answer for where the running job is (``Progress()``: idle), as A1111's (no preview
     image)."""
@@ -148,7 +157,6 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
     pipe = engine.pipe
     defaults = {name: p.default for name, p in inspect.signature(pipe.txt2img).parameters.items()
                 if p.default is not inspect.Parameter.empty and name != "progress"}
-    checks = inspect.signature(pipe.check_request).parameters
     names = (options.alias, os.path.basename(os.path.normpath(options.path)))  # (what names the loaded model)
     ignored = ignored_fields()
 
@@ -170,19 +178,15 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
         """``n`` images of ``prompt`` with the options ``given`` (``txt2img``'s names; None: not given), checked
         before they are queued; the client going away cancels them."""
         opts = {name: value for name, value in given.items() if value is not None}
-        takes = inspect.signature(pipe.txt2img).parameters
-        if unknown := [name for name in opts if name not in takes]:
-            raise bad_request(f"{pipe.name} has no option {', '.join(unknown)}")
         opts.setdefault("steps", defaults["steps"])  # (the progress counts them before the first step)
         if opts["steps"] > MAX_STEPS:
             raise bad_request(f"{opts['steps']} steps: {MAX_STEPS} at most")
         seed = options.seed if seed is None else seed
-        checked = {name: value for name, value in opts.items() if name in checks}
         try:
-            pipe.check_request(**checked, seed=seed)
+            check_options(pipe, opts | {"seed": seed})
             if seed == -1:
                 seed = secrets.randbelow(2**32)
-            pipe.check_request(**checked, seed=seed + n - 1)
+            check_options(pipe, opts | {"seed": seed + n - 1})
         except ValueError as e:
             raise bad_request(str(e)) from None
         job = ImageJob(prompt, opts, [seed + k for k in range(n)])
@@ -237,7 +241,7 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
             raise bad_request("subseed_strength: there are no variation seeds")
         if body.script_name:
             raise bad_request(f"script_name {body.script_name!r}: there are no scripts")
-        if (body.scheduler or "automatic").lower() != "automatic":
+        if (body.scheduler or "").lower() not in SCHEDULERS:
             raise bad_request(f"scheduler {body.scheduler!r}: the pipeline's own schedule only (Automatic)")
         override = dict(body.override_settings or {})
         if "sd_model_checkpoint" in override:
@@ -272,6 +276,10 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
     @api.get("/sdapi/v1/samplers")
     async def samplers() -> list[dict[str, Any]]:
         return sampler_list(pipe.samplers)
+
+    @api.get("/sdapi/v1/schedulers")
+    async def schedulers() -> list[dict[str, Any]]:
+        return scheduler_list()
 
     @api.get("/sdapi/v1/options")
     async def get_options() -> dict[str, Any]:
@@ -315,7 +323,8 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
             "<p>An image model: there is no web UI. Endpoints:</p><ul>"
             "<li><code>POST /v1/images/generations</code> (OpenAI's images API)</li>"
             "<li><code>POST /sdapi/v1/txt2img</code>, <code>GET /sdapi/v1/progress</code>, <code>/sdapi/v1/sd-models"
-            "</code>, <code>/sdapi/v1/samplers</code>, <code>/sdapi/v1/options</code> (AUTOMATIC1111's API)</li>"
+            "</code>, <code>/sdapi/v1/samplers</code>, <code>/sdapi/v1/schedulers</code>, <code>/sdapi/v1/options"
+            "</code> (AUTOMATIC1111's API)</li>"
             "<li><code>GET /v1/models</code>, <code>/props</code>, <code>/health</code></li></ul>")
 
     add_refusals(listed, CHAT_PATHS, images_only(pipe.name))

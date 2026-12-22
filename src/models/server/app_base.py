@@ -1,7 +1,9 @@
 """What the model's server and the router's app share: the FastAPI app whose errors all answer in the API's shape
-(OpenAI's, Anthropic's and AUTOMATIC1111's on their routes), the API keys, the routes of llama-server's features that Artlite does not have,
-the web UI's page, server-sent events and the streaming response that stops its work when its client goes away."""
+(OpenAI's, Anthropic's and AUTOMATIC1111's on their routes), the API keys, the routes of llama-server's features that
+Artlite does not have, the web UI's page, server-sent events and the streaming response that stops its work when its
+client goes away."""
 
+import base64
 import inspect
 import json
 import logging
@@ -93,19 +95,31 @@ def new_app(*, build_info: str, cors_origins: list[str], lifespan: Callable | No
     return app
 
 
-def key_valid(api_keys: frozenset[str], authorization: str | None, x_api_key: str | None) -> bool:
-    """Whether a request's ``Authorization: Bearer`` or ``X-Api-Key`` is one of the server's keys (any, without keys)."""
+def key_valid(api_keys: frozenset[str], authorization: str | None, x_api_key: str | None, *,
+              basic: bool = False) -> bool:
+    """Whether a request's ``Authorization: Bearer`` or ``X-Api-Key`` is one of the server's keys (any, without keys);
+    ``basic``: or its ``Authorization: Basic``, the credentials or the password of ``user:password`` (how
+    AUTOMATIC1111's clients authenticate)."""
     if not api_keys:
         return True
-    key = x_api_key or (authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else "")
-    return any(secrets.compare_digest(key.encode(), k.encode()) for k in api_keys)
+    authorization = authorization or ""
+    offered = [(x_api_key or (authorization[7:].strip() if authorization.startswith("Bearer ") else "")).encode()]
+    if basic and authorization.startswith("Basic "):
+        try:
+            credentials = base64.b64decode(authorization[6:].strip(), validate=True)
+        except ValueError:
+            credentials = b""
+        offered += [credentials, credentials.partition(b":")[2]]
+    return any(secrets.compare_digest(key, k.encode()) for key in offered for k in api_keys)
 
 
 def key_check(api_keys: frozenset[str]) -> Callable[..., Awaitable[None]]:
-    """The dependency of the routes that need an API key (``key_valid``), when the server has keys."""
+    """The dependency of the routes that need an API key (``key_valid``; Basic too on AUTOMATIC1111's routes), when the
+    server has keys."""
 
-    async def authorized(authorization: str | None = Header(None), x_api_key: str | None = Header(None)) -> None:
-        if not key_valid(api_keys, authorization, x_api_key):
+    async def authorized(request: Request, authorization: str | None = Header(None),
+                         x_api_key: str | None = Header(None)) -> None:
+        if not key_valid(api_keys, authorization, x_api_key, basic=request.url.path.startswith(SDAPI)):
             raise ApiError(401, "authentication_error", "Invalid API Key")
 
     return authorized

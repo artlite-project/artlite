@@ -11,7 +11,6 @@ of ``cli_options.IMAGE`` only; without, the models of a directory, each in a sep
 
 import argparse
 import dataclasses
-import inspect
 import logging
 import os
 import signal
@@ -26,7 +25,7 @@ from fastapi import FastAPI
 
 from artlite import settings
 
-from .. import is_diffusers, open_model, pipeline_class, structured
+from .. import is_diffusers, open_model, open_pipeline, structured
 from ..hostenv import memory_note, performance_mode, stale_install
 from ..model import Model
 from ..npu_model import NpuModel
@@ -153,11 +152,7 @@ def serve_images(args: argparse.Namespace, report: Report | None, explicit: set[
         if args.seed < -1:
             raise ValueError("--seed: -1 (random) or a seed")
         keys = api_keys(args)
-        cls = pipeline_class(args.model)
-        load = {"text_encoder": args.text_encoder} if args.text_encoder else {}
-        if load and "text_encoder" not in inspect.signature(cls).parameters:
-            raise ValueError(f"{cls.name} has no option --text-encoder")
-        pipe = cls(args.model, **load)
+        pipe = open_pipeline(args.model, text_encoder=args.text_encoder)
     except (OSError, ValueError, NotImplementedError) as e:
         refuse(report, str(e), e)
     alias = args.alias or name
