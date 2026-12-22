@@ -15,7 +15,9 @@
 A request's options default to the pipeline's (``txt2img``'s), and an option its pipeline does not have is refused. Its
 image k has the seed ``seed + k`` (``image_engine``), a random ``seed`` when it is -1. ``check_request`` refuses a
 request before it is queued. A response comes once all its images are made; a client that goes away cancels its
-request. The chat model's routes answer 501, as these routes do on a chat model's server (``add_no_images``)."""
+request. The chat model's routes answer 501, as these routes do on a chat model's server (``add_no_images``). The
+router answers the same routes for the image models of its directory (``router``), in these shapes (``sd_model``,
+``sampler_list``, ``progress_body``)."""
 
 import asyncio
 import base64
@@ -27,6 +29,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -35,8 +38,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from ..infotext import SAMPLER_NAMES
 from .app_base import add_unsupported, key_check, new_app
 from .errors import ApiError, bad_request, cancelled, not_supported, unavailable
-from .image_engine import ImageEngine, ImageJob, Picture
+from .image_engine import ImageEngine, ImageJob, Picture, Progress
 from .jobs import Cancelled
+from .listing import IMAGE_ARCHITECTURE
 from .schemas import ImageRequest, ImagesRequest, Txt2ImgRequest
 from .settings import ImageOptions
 
@@ -45,7 +49,8 @@ log = logging.getLogger("artlite.server")
 IMAGE_PATHS = ("/v1/images/generations", "/images/generations", "/sdapi/v1/txt2img", "/sdapi/v1/progress",
                "/sdapi/v1/sd-models", "/sdapi/v1/samplers", "/sdapi/v1/options")
 CHAT_PATHS = ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/completion",
-              "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/embeddings", "/embeddings",
+              "/v1/chat/completions/control", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/responses",
+              "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings", "/embeddings",
               "/embedding", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking", "/classify", "/v1/systemone",
               "/v1/audio/transcriptions", "/audio/transcriptions", "/v1/audio/speech", "/audio/speech", "/tts",
               "/tokenize", "/detokenize", "/apply-template", "/slots")
@@ -54,6 +59,8 @@ OPTIONS = tuple(name for name in ImageRequest.model_fields if name != "seed")
 # a sampler's name in a request (A1111's, k-diffusion's, the pipelines') -> the pipelines'
 SAMPLERS = {name.lower(): sampler for sampler, name in SAMPLER_NAMES.items()} | \
     {sampler: sampler for sampler in SAMPLER_NAMES} | {"k_euler": "euler", "k_euler_a": "euler_a"}
+NO_IMAGES = ("The current model does not generate images: start artlite-server -m with an image pipeline's diffusers "
+             "directory (MOSS-Image, Stable Diffusion 1.5)")
 MAX_STEPS = 1000  # (the training timesteps of both pipelines' schedules)
 MAX_IMAGES = 100  # (a txt2img request's)
 POLL = 0.5  # seconds between the checks that a waiting request's client is still there
@@ -71,8 +78,51 @@ def add_refusals(router: APIRouter, paths: tuple[str, ...], message: str) -> Non
 
 def add_no_images(router: APIRouter) -> None:
     """The image routes of a chat model's server: 501."""
-    add_refusals(router, IMAGE_PATHS, "The current model does not generate images: start artlite-server -m with an "
-                                      "image pipeline's diffusers directory (MOSS-Image, Stable Diffusion 1.5)")
+    add_refusals(router, IMAGE_PATHS, NO_IMAGES)
+
+
+def images_only(pipeline: str) -> str:
+    """What a chat route answers for an image model (``pipeline``: its pipeline's name)."""
+    return f"The current model generates images ({pipeline}): use /v1/images/generations or /sdapi/v1/txt2img"
+
+
+def ignored_fields() -> Callable[[str, dict[str, Any] | None], None]:
+    """``ignored(route, fields)``: a log line for each field of a request that nothing reads, the first time it
+    comes."""
+    warned: set[str] = set()
+
+    def ignored(route: str, fields: dict[str, Any] | None) -> None:
+        for name in fields or {}:
+            if (key := f"{route}: {name}") not in warned:
+                warned.add(key)
+                log.info("%s is not used: ignored", key)
+
+    return ignored
+
+
+def sd_model(name: str, path: str) -> dict[str, Any]:
+    """An image model's entry of ``/sdapi/v1/sd-models``."""
+    return {"title": name, "model_name": name, "hash": None, "sha256": None, "filename": path, "config": None}
+
+
+def sampler_list(samplers: Iterable[str]) -> list[dict[str, Any]]:
+    """``/sdapi/v1/samplers``'s answer for a pipeline's ``samplers``."""
+    return [{"name": SAMPLER_NAMES[s], "aliases": [s], "options": {}} for s in samplers]
+
+
+def progress_body(at: Progress) -> dict[str, Any]:
+    """``/sdapi/v1/progress``'s answer for where the running job is (``Progress()``: idle), as A1111's (no preview
+    image)."""
+    job, count, fraction, eta = at.job, 0, 0.0, 0.0
+    if job is not None:
+        count = len(job.seeds)
+        fraction = min((at.image + (at.step / at.steps if at.steps else 0.0)) / count, 1.0)
+        if fraction > 0:
+            eta = (time.perf_counter() - at.started) * (1 - fraction) / fraction
+    return {"progress": fraction, "eta_relative": eta, "current_image": None, "textinfo": None,
+            "state": {"skipped": False, "interrupted": job is not None and job.cancel.is_set(),
+                      "job": "" if job is None else "txt2img", "job_count": count, "job_timestamp": "0",
+                      "job_no": at.image, "sampling_step": at.step, "sampling_steps": at.steps}}
 
 
 def sampler_of(name: str | None) -> str | None:
@@ -100,7 +150,7 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
                 if p.default is not inspect.Parameter.empty and name != "progress"}
     checks = inspect.signature(pipe.check_request).parameters
     names = (options.alias, os.path.basename(os.path.normpath(options.path)))  # (what names the loaded model)
-    warned: set[str] = set()
+    ignored = ignored_fields()
 
     async def loaded() -> None:
         if not engine.ready:
@@ -110,13 +160,6 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
     public = APIRouter()  # no key, any state
     listed = APIRouter(dependencies=[Depends(authorized)])  # also while the pipeline loads
     api = APIRouter(dependencies=[Depends(authorized), Depends(loaded)])
-
-    def ignored(route: str, fields: dict[str, Any] | None) -> None:
-        """A line for each field of a request that nothing reads, the first time it comes."""
-        for name in fields or {}:
-            if (key := f"{route}: {name}") not in warned:
-                warned.add(key)
-                log.info("%s is not used: ignored", key)
 
     def check_checkpoint(name: object) -> None:
         if name not in names:
@@ -219,27 +262,16 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
 
     @api.get("/sdapi/v1/progress")
     async def progress() -> dict[str, Any]:
-        """Where the running request is, as A1111 answers it (no preview image)."""
-        at = engine.progress
-        job, count, fraction, eta = at.job, 0, 0.0, 0.0
-        if job is not None:
-            count = len(job.seeds)
-            fraction = min((at.image + (at.step / at.steps if at.steps else 0.0)) / count, 1.0)
-            if fraction > 0:
-                eta = (time.perf_counter() - at.started) * (1 - fraction) / fraction
-        return {"progress": fraction, "eta_relative": eta, "current_image": None, "textinfo": None,
-                "state": {"skipped": False, "interrupted": job is not None and job.cancel.is_set(),
-                          "job": "" if job is None else "txt2img", "job_count": count, "job_timestamp": "0",
-                          "job_no": at.image, "sampling_step": at.step, "sampling_steps": at.steps}}
+        """Where the running request is."""
+        return progress_body(engine.progress)
 
     @api.get("/sdapi/v1/sd-models")
     async def sd_models() -> list[dict[str, Any]]:
-        return [{"title": options.alias, "model_name": options.alias, "hash": None, "sha256": None,
-                 "filename": options.path, "config": None}]
+        return [sd_model(options.alias, options.path)]
 
     @api.get("/sdapi/v1/samplers")
     async def samplers() -> list[dict[str, Any]]:
-        return [{"name": SAMPLER_NAMES[s], "aliases": [s], "options": {}} for s in pipe.samplers]
+        return sampler_list(pipe.samplers)
 
     @api.get("/sdapi/v1/options")
     async def get_options() -> dict[str, Any]:
@@ -272,7 +304,7 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
     @listed.get("/models")
     async def models() -> dict[str, Any]:
         entry = {"id": options.alias, "object": "model", "created": int(time.time()), "owned_by": "artlite",
-                 "architecture": {"input_modalities": ["text"], "output_modalities": ["image"]}}
+                 "architecture": IMAGE_ARCHITECTURE}
         return {"object": "list", "data": [entry]}
 
     @public.get("/", include_in_schema=False)
@@ -286,8 +318,7 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
             "</code>, <code>/sdapi/v1/samplers</code>, <code>/sdapi/v1/options</code> (AUTOMATIC1111's API)</li>"
             "<li><code>GET /v1/models</code>, <code>/props</code>, <code>/health</code></li></ul>")
 
-    add_refusals(listed, CHAT_PATHS, f"The current model generates images ({pipe.name}): use /v1/images/generations "
-                                     f"or /sdapi/v1/txt2img")
+    add_refusals(listed, CHAT_PATHS, images_only(pipe.name))
     add_unsupported(listed)
     app.include_router(public)
     app.include_router(listed)

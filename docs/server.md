@@ -527,7 +527,7 @@ on a chat model's server; its chat routes answer 501.
   the model loads.
 - An image model's server takes `-m`, `-a`, `--host`, `--port`, the API keys, `--cors-origins`, `-to`, `--no-ui`,
   `-s`, `-v`, `--log-file` and `--text-encoder` ([options](#options)), and refuses the others.
-  [Router mode](#several-models-router-mode) does not serve image models.
+- [Router mode](#image-models) serves image models beside the others.
 
 ## Requests
 
@@ -644,7 +644,7 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   A Hugging Face checkpoint directory ([Models](models/README.md)) is named by its path, `<account>/<repository>`.
   Files Artlite does not run (another architecture, tensor types without kernels) are skipped with a log line that
   says why. Drafters (`mtp-`, `<name>-mtp-`, `dflash-`, the `-DFlash2-GGUF` repositories) and vision encoders are not
-  listed as separate models. Gemma 4, the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) and a dense Qwen file without an MTP
+  listed as separate models. An image pipeline's diffusers directory is one model ([below](#image-models)). Gemma 4, the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) and a dense Qwen file without an MTP
   layer (Qwen3.6 27B) find their `mtp-` drafters automatically (Qwen3.8 27B uses the DFlash2 repository's drafter, else
   its own MTP layer, as a file of unsloth's `-MTP-GGUF` repositories does; Qwen4 its repository's
   `MTP/dflash-*-Q4_K_M.gguf`, else its MTP block; Flint uses its DFlash2 repository's drafter; a preset's `spec-type`
@@ -691,6 +691,41 @@ Keys are the options' long names without dashes (`ctx-size`), their short ones (
 off, and `mmproj` and `spec-draft-model` (a drafter's file) are found as `model` is; `alias` adds names
 (comma-separated), `load-on-startup` loads the model when the server starts. A model's option comes from the command
 line, else its section, else `[*]`.
+
+### Image models
+
+A diffusers directory of [MOSS-Image](models/moss-image.md) or [Stable Diffusion 1.5](models/sd15.md) in the models
+directory is one model, named by its path (`OpenMOSS-Team/MOSS-Image-SFT`) and by its directory's name
+(`MOSS-Image-SFT`) when no other model has it. Its components (`transformer/`, `text_encoder/`, ...) are not listed,
+also when they are links elsewhere, such as a `text_encoder/` that two pipelines share. A pipeline Artlite does not run
+is skipped with a log line.
+
+The image models take the [image APIs](#images)' requests:
+
+- `POST /v1/images/generations` goes to its `model`; without one, to the image model loaded, or to the only one.
+- `POST /sdapi/v1/txt2img` goes to `override_settings.sd_model_checkpoint`, else to the checkpoint of the last `POST
+  /sdapi/v1/options`, else to the only image model. With several and none selected it is a 400.
+- `GET /sdapi/v1/sd-models`, `/sdapi/v1/samplers` and `/sdapi/v1/options` are answered without loading a model, and
+  `/sdapi/v1/progress` reports the running image request.
+
+A chat route with an image model's name, or an image route with another model's, answers 501 without loading it. The web
+chat's model picker lists the image models too, but cannot chat with them: once one is loaded, it leaves it out.
+
+An image model is a model like the others: it loads when a request asks for it, and counts towards `--models-max`. It
+holds much memory, ~16 GB for MOSS-Image (20 GB at 2048 x 2048: [memory](models/moss-image.md#speed-and-memory-strix-halo))
+and ~5 GB for Stable Diffusion 1.5. With `--models-max 1` (the default), a chat request unloads the image model and an
+image request the chat model, and each change loads again (MOSS-Image: ~8 s with its files in the page cache, and its
+first image of each size builds that size's programs again). `--models-max 2` keeps both, if the RAM holds both.
+
+A preset's section of an image model takes `seed`, `text-encoder` (a Qwen3.5-9B GGUF file, found as `model` is),
+`verbose`, `alias` and `load-on-startup`. Another option in it makes its load fail; the command line's and `[*]`'s other
+options are for the other models only.
+
+```ini
+[OpenMOSS-Team/MOSS-Image-SFT]
+alias = moss
+text-encoder = lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf
+```
 
 ### A side model beside a chat model
 

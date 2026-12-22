@@ -62,7 +62,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="the /slots endpoint (default: on)")
     models = p.add_argument_group("router mode (without -m)")
     models.add_argument("--models-dir", default=MODELS_DIR,
-                        help=f"serve the GGUF models of this directory (default: {MODELS_DIR}, ARTLITE_MODELS_DIR)")
+                        help=f"serve the models of this directory (default: {MODELS_DIR}, ARTLITE_MODELS_DIR)")
     models.add_argument("--models-preset", help="an INI file of models' options and more models (llama-server's "
                                                 "format: [*] for all, [<model id>] for one)")
     models.add_argument("--models-max", type=int, default=1,

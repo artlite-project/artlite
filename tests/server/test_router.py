@@ -1,8 +1,9 @@
-"""artlite-server's router mode on the host (no NPU): the catalog of a directory of small GGUF files (ids, skipped
-files, vision encoders, the header cache, presets), and the router under uvicorn with model servers that run
-``models.server.child`` with the fake model of ``fakes`` (it replies with its file's name; a file named ``fail-*`` fails
-to load, ``waitload-*`` loads slowly, ``stuckload-*`` never ends its load, ``slow-*`` replies slowly and long). Each model server is a process (~2 s to
-start). Serving the fake models with the web UI, for a manual check of its model picker in a browser:
+"""artlite-server's router mode on the host (no NPU): the catalog of a directory of small GGUF files and image
+pipelines' diffusers directories without weights (ids, skipped files, vision encoders, the header cache, presets), and
+the router under uvicorn with model servers that run ``models.server.child`` with the fake model of ``fakes`` (it
+replies with its file's name; a file named ``fail-*`` fails to load, ``waitload-*`` loads slowly, ``stuckload-*`` never
+ends its load, ``slow-*`` replies slowly and long) and with a fake image pipeline (``FakePipe``). Each model server is a
+process (~2 s to start). Serving the fake models with the web UI, for a manual check of its model picker in a browser:
 
     python tests/server/test_router.py [--port 8080]
 """
@@ -10,6 +11,7 @@ start). Serving the fake models with the web UI, for a manual check of its model
 import argparse
 import base64
 import contextlib
+import io
 import json
 import os
 import signal
@@ -18,18 +20,20 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 import numpy as np
 import pytest
 import uvicorn
 from gguf import GGMLQuantizationType, GGUFWriter
+from PIL import Image
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK, InvalidStatus
 from websockets.sync.client import connect as ws_connect
 
 from artlite import settings
 from artlite.model_config import checkpoint
+from models import Txt2Img
 from models.audio import wav_bytes
 from models.server import catalog as catalog_module
 from models.server import ui
@@ -105,6 +109,31 @@ def models_dir(tmp_path: object) -> str:
     write_gguf(f"{d}/top.gguf")
     write_gguf(f"{d}/org/split-GGUF/s-Q4_0-00001-of-00002.gguf")
     return d
+
+
+def write_pipeline(path: str, *, pipeline: str = "MOSSImagePipeline") -> str:
+    """A diffusers directory of ``pipeline`` with MOSS-Image's configurations (no weights: the fake child's ``FakePipe``
+    takes the pipeline's place)."""
+    index = {"_class_name": pipeline, "scheduler": ["pipeline_moss_image", "MOSSImageScheduler"],
+             "text_encoder": ["transformers", "Qwen3_5Model"], "transformer": ["pipeline_moss_image",
+                                                                               "MOSSImageTransformer"],
+             "vae": ["diffusers", "AutoencoderKLFlux2"]}
+    for name, config in (("", index), ("transformer", {"latent_channels": 128}), ("scheduler", {})):
+        os.makedirs(os.path.join(path, name), exist_ok=True)
+        with open(os.path.join(path, name, "config.json" if name == "transformer" else
+                               "scheduler_config.json" if name else "model_index.json"), "w") as f:
+            json.dump(config, f)
+    return path
+
+
+def write_checkpoint(path: str) -> str:
+    """A headless Qwen3.5 text model's directory, as a pipeline's ``text_encoder/`` (no weights)."""
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump({"architectures": ["Qwen3_5Model"], "model_type": "qwen3_5_text"}, f)
+    with open(os.path.join(path, "model.safetensors"), "wb"):
+        pass
+    return path
 
 
 def catalog_of(models_dir: str, tmp_path: object, **kw: object) -> Catalog:
@@ -202,21 +231,74 @@ def test_catalog_own_tower(tmp_path: object) -> None:
 
 
 def test_catalog_diffusers(tmp_path: object, caplog: pytest.LogCaptureFixture) -> None:
-    """A diffusers directory (an image pipeline) is not served, nor any of its components (MOSS-Image's text encoder:
-    a checkpoint directory), and the log says so once."""
+    """A diffusers directory is one image model, named by its path and its own name; its components are no models, not
+    when they link elsewhere (transformer/ outside the models directory, a text_encoder/ two pipelines share inside it);
+    a pipeline Artlite does not run is skipped; the log says why, once."""
     caplog.set_level("INFO")
     d = tmp_path / "models"
-    img = d / "OpenMOSS-Team" / "MOSS-Image-SFT"
-    (img / "text_encoder").mkdir(parents=True)
-    (img / "model_index.json").write_text('{"_class_name": "MOSSImagePipeline"}')
-    (img / "text_encoder" / "config.json").write_text('{"architectures": ["Qwen3_5Model"]}')
-    (img / "text_encoder" / "model.safetensors").write_bytes(b"")
-    write_gguf(f"{img}/text_encoder/te-Q4_0.gguf")
+    sft, base = str(d / "OpenMOSS-Team" / "MOSS-Image-SFT"), str(d / "OpenMOSS-Team" / "MOSS-Image-Base")
+    shared = write_checkpoint(str(d / "shared" / "text_encoder"))
+    write_gguf(f"{shared}/te-Q4_0.gguf")
+    for path in (sft, base):
+        write_pipeline(path)
+        os.symlink(shared, os.path.join(path, "text_encoder"))
+    elsewhere = tmp_path / "elsewhere" / "transformer"
+    elsewhere.parent.mkdir()
+    os.rename(os.path.join(sft, "transformer"), elsewhere)
+    os.symlink(elsewhere, os.path.join(sft, "transformer"))
+    write_pipeline(str(d / "other" / "xl"), pipeline="StableDiffusionXLPipeline")
+    write_checkpoint(str(d / "other" / "xl" / "text_encoder"))
     write_gguf(f"{d}/org/a-GGUF/a-Q4_0.gguf")
     cat = catalog_of(str(d), tmp_path)
-    assert list(cat.scan()) == list(cat.scan()) == ["org/a-GGUF:Q4_0"]
-    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("not served")]
-    assert logged == ["not served: OpenMOSS-Team/MOSS-Image-SFT (an image pipeline: serve it with -m, or run it with artlite-cli)"]
+    ids = ["OpenMOSS-Team/MOSS-Image-Base", "OpenMOSS-Team/MOSS-Image-SFT", "org/a-GGUF:Q4_0"]
+    assert list(cat.scan()) == list(cat.scan()) == ids
+    logged = sorted(r.getMessage() for r in caplog.records if r.getMessage().startswith("not served"))
+    assert len(logged) == 3, logged
+    assert "other/xl" in logged[0] and "'StableDiffusionXLPipeline' is not supported" in logged[0]
+    assert logged[1].startswith("not served: shared/text_encoder (a component of the image pipeline OpenMOSS-Team/")
+    assert logged[2].startswith("not served: shared/text_encoder/te-Q4_0.gguf (a component of the image pipeline")
+    e = cat.scan()["OpenMOSS-Team/MOSS-Image-SFT"]
+    assert e.image and e.header == {"pipeline": "MOSSImagePipeline"} and e.mmproj is None and e.media == []
+    assert e.names == ["OpenMOSS-Team/MOSS-Image-SFT", "MOSS-Image-SFT"]
+    cat.entries = cat.scan()
+    assert cat.find("MOSS-Image-SFT") is not None and cat.argv(e) == ["-m", sft, "-a", e.id]
+    m = next(m for m in router_of(cat, spare=False).listing()["data"] if m["id"] == e.id)
+    assert m["architecture"] == {"input_modalities": ["text"], "output_modalities": ["image"]}
+    assert m["meta"]["architecture"] == "MOSSImagePipeline" and m["meta"]["n_ctx"] == 0
+    # a models directory that is one pipeline: none of its components is a model
+    assert catalog_of(sft, tmp_path).scan() == {}
+
+
+def test_catalog_image_options(models_dir: str, tmp_path: object) -> None:
+    """An image model's server takes its own options only: the command line's and [*]'s others are left out (a chat
+    model's), its section's are passed on; [*]'s text-encoder goes to no chat model."""
+    img = write_pipeline(f"{models_dir}/org/img")
+    other = write_pipeline(str(tmp_path / "elsewhere" / "img2"))
+    preset = tmp_path / "models.ini"
+    encoder = write_gguf(str(tmp_path / "te-Q4_0.gguf"))
+    preset.write_text(f"""[*]
+c = 8192
+seed = 3
+text-encoder = {encoder}
+
+[org/img]
+alias = painter
+load-on-startup = true
+
+[mine]
+model = {other}
+text-encoder =
+""")
+    c = catalog_of(models_dir, tmp_path, preset=str(preset), options={"temp": 0.5, "verbose": True})
+    entries = c.scan()
+    e, a = entries["org/img"], entries["org/a-GGUF:Q4_0"]
+    assert e.options == {"seed": 3, "text_encoder": encoder, "verbose": True} and c.find("painter") is e
+    assert e.load_on_startup and c.argv(e) == ["-m", img, "-a", "org/img", "--seed", "3", "--text-encoder", encoder,
+                                               "--verbose"]
+    assert entries["mine"].image and entries["mine"].source == "preset"
+    assert entries["mine"].options == {"seed": 3, "text_encoder": None, "verbose": True}
+    assert "--text-encoder" not in c.argv(entries["mine"])
+    assert a.options == {"ctx_size": 8192, "seed": 3, "temp": 0.5, "verbose": True}
 
 
 def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,
@@ -693,14 +775,164 @@ def test_router_reload(models_dir: str, tmp_path: object) -> None:
 
 
 # ----------------------------------------------------------------------
+# Image models
+# ----------------------------------------------------------------------
+
+
+def txt2img(url: str, **body: object) -> httpx.Response:
+    return httpx.post(f"{url}/sdapi/v1/txt2img", json={"prompt": "a", **body}, timeout=60)
+
+
+def painted(r: httpx.Response) -> str:
+    """The model that made a txt2img response's image."""
+    assert r.status_code == 200, r.text
+    return json.loads(r.json()["info"])["sd_model_name"]
+
+
+def test_router_images(models_dir: str, tmp_path: object) -> None:
+    """Two image models beside the chat models: what a front end asks without loading anything, the checkpoint that
+    selects a txt2img's model, OpenAI's by ``model``, the refusals of one kind's routes for the other, and one model at
+    a time over both kinds."""
+    for name in ("org/sft", "org/base"):
+        write_pipeline(f"{models_dir}/{name}")
+    A = "org/a-GGUF:Q4_0"
+    with live_router(models_dir, tmp_path, ui=True) as (url, router):
+
+        def get(path: str) -> object:
+            return httpx.get(f"{url}{path}", timeout=30).json()
+
+        assert [m["title"] for m in get("/sdapi/v1/sd-models")] == ["org/base", "org/sft"]
+        assert get("/sdapi/v1/sd-models")[0]["filename"] == f"{models_dir}/org/base"
+        assert get("/sdapi/v1/options") == {"sd_model_checkpoint": "", "samples_format": "png"}
+        assert get("/sdapi/v1/samplers") == [{"name": "Euler", "aliases": ["euler"], "options": {}}]
+        idle = get("/sdapi/v1/progress")
+        assert idle["progress"] == 0 and idle["state"]["job_count"] == 0
+        r = txt2img(url)
+        assert r.status_code == 400 and "several image models" in r.json()["detail"] and set(r.json()) == \
+            {"error", "detail", "body", "errors"}
+        for name in ("nope", A, 3):
+            r = httpx.post(f"{url}/sdapi/v1/options", json={"sd_model_checkpoint": name})
+            assert r.status_code == 400 and "no such image model" in r.json()["detail"], r.text
+            assert txt2img(url, override_settings={"sd_model_checkpoint": name}).status_code == 400
+        # one kind's routes for the other: refused, nothing loaded
+        r = ask(url, "org/sft")
+        assert r.status_code == 501 and "generates images (MOSS-Image)" in r.json()["error"]["message"], r.text
+        r = httpx.post(f"{url}/v1/images/generations", json={"model": A, "prompt": "a"})
+        assert r.status_code == 501 and "does not generate images" in r.json()["error"]["message"], r.text
+        assert not router.instances
+        # the last POSTed checkpoint (by the directory's own name), then a request's own
+        assert httpx.post(f"{url}/sdapi/v1/options", json={"sd_model_checkpoint": "sft", "x": 1}).json() is None
+        assert get("/sdapi/v1/options")["sd_model_checkpoint"] == "org/sft" and not router.instances
+        r = txt2img(url)
+        assert painted(r) == "org/sft" and list(router.instances) == ["org/sft"]
+        assert get("/props?model=org/sft")["ui"] is False  # (the web UI leaves a loaded image model out)
+        r = txt2img(url, override_settings={"sd_model_checkpoint": "base"})
+        assert painted(r) == "org/base" and r.json()["parameters"]["override_settings"] == \
+            {"sd_model_checkpoint": "org/base"}
+        assert list(router.instances) == ["org/base"]  # (one at a time)
+        assert painted(txt2img(url)) == "org/sft"  # (the override did not select)
+        # OpenAI's: by model, else the one image model running; a chat model in between
+        r = httpx.post(f"{url}/v1/images/generations", json={"model": "org/base", "prompt": "a"}, timeout=60)
+        assert r.status_code == 200 and "Model: org/base" in png_text(r.json()["data"][0]["b64_json"]), r.text
+        r = httpx.post(f"{url}/images/generations", json={"prompt": "a"}, timeout=60)
+        assert r.status_code == 200 and "Model: org/base" in png_text(r.json()["data"][0]["b64_json"]), r.text
+        assert reply(ask(url, A)) == "a-Q4_0" and list(router.instances) == [A]
+        r = httpx.post(f"{url}/v1/images/generations", json={"prompt": "a"}, timeout=60)
+        assert r.status_code == 400 and "model name is missing" in r.json()["error"]["message"]
+        assert painted(txt2img(url)) == "org/sft"
+
+
+def test_router_image_progress(models_dir: str, tmp_path: object) -> None:
+    """The only image model needs no checkpoint; progress is its server's while a request runs, and a client that goes
+    away before the response (none is streamed) cancels the request there."""
+    write_pipeline(f"{models_dir}/org/img")
+    with live_router(models_dir, tmp_path, spare=False) as (url, router):
+        assert painted(txt2img(url)) == "org/img"
+
+        def progress() -> dict:
+            return httpx.get(f"{url}/sdapi/v1/progress", timeout=30).json()
+
+        out: list[httpx.Response] = []
+        t = threading.Thread(target=lambda: out.append(txt2img(url, prompt="slow", steps=40)))
+        t.start()
+        t0 = time.monotonic()
+        while progress()["state"]["sampling_step"] < 2:
+            assert time.monotonic() - t0 < 30
+            time.sleep(0.02)
+        at = progress()
+        assert at["state"]["sampling_steps"] == 40 and 0 < at["progress"] < 1 and router.instances["org/img"].requests
+        t.join(60)
+        assert out[0].status_code == 200 and progress()["state"]["job_count"] == 0
+        with pytest.raises(httpx.ReadTimeout):
+            httpx.post(f"{url}/sdapi/v1/txt2img", json={"prompt": "slow", "steps": 1000}, timeout=1.0)
+        inst = router.instances["org/img"]
+        key = {"Authorization": f"Bearer {inst.child.key}"}
+        t0 = time.monotonic()
+        while inst.requests or httpx.get(f"{inst.url}/sdapi/v1/progress", headers=key).json()["state"]["job_count"]:
+            assert time.monotonic() - t0 < 5  # (the request: 50 s)
+            time.sleep(0.05)
+        assert painted(txt2img(url)) == "org/img"
+
+
+def test_router_client_gone(models_dir: str, tmp_path: object) -> None:
+    """A client that goes away before a response that is not streamed cancels the generation at the model's server."""
+    write_gguf(f"{models_dir}/org/s-GGUF/slow-Q4_0.gguf")
+    S = "org/s-GGUF:Q4_0"
+    with live_router(models_dir, tmp_path, spare=False) as (url, router):
+        assert reply(ask(url, S, max_tokens=1))
+        with pytest.raises(httpx.ReadTimeout):
+            httpx.post(f"{url}/v1/chat/completions", json={"model": S, "messages": [{"role": "user", "content": "go"}]},
+                       timeout=1.0)
+        inst = router.instances[S]
+        key = {"Authorization": f"Bearer {inst.child.key}"}
+        t0 = time.monotonic()
+        while inst.requests or httpx.get(f"{inst.url}/slots", headers=key).json()[0]["is_processing"]:
+            assert time.monotonic() - t0 < 4  # (the reply: 10 s)
+            time.sleep(0.05)
+
+
+# ----------------------------------------------------------------------
 # The fake model servers (this file run with --child)
 # ----------------------------------------------------------------------
+
+
+class FakePipe:
+    """An image pipeline in the fake child: an 8 x 8 image per run; the prompt ``slow``'s steps take 50 ms each."""
+
+    name = "Fake"
+    samplers = ("euler",)
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def load(self) -> object:
+        return types.SimpleNamespace(load_times={})
+
+    def check_request(self, *, steps: int = 2, seed: int = 0) -> None:
+        pass
+
+    def txt2img(self, prompt: str, *, negative_prompt: str = "", steps: int = 2, cfg_scale: float = 1.0,
+                sampler: str = "euler", seed: int = 0, progress: Callable[[int, int], None] | None = None) -> Txt2Img:
+        for i in range(steps):
+            time.sleep(0.05 if prompt == "slow" else 0.0)
+            if progress is not None:
+                progress(i + 1, steps)
+        params = {"width": 8, "height": 8, "steps": steps, "sampler": sampler, "cfg_scale": cfg_scale, "seed": seed,
+                  "negative_prompt": negative_prompt}
+        return Txt2Img(images=[np.zeros((8, 8, 3), np.uint8)], latents=np.zeros(1), seed=seed, steps=steps,
+                       tokens=[(1, 1)], params=params, t_text=0.0, t_first=0.0, t_steps=0.0, t_vae=0.0)
+
+
+def png_text(data: str) -> str:
+    """A base64 PNG's ``parameters`` text."""
+    with Image.open(io.BytesIO(base64.b64decode(data))) as im:
+        return im.text["parameters"]
 
 
 def fake_child() -> None:
     """``models.server.child`` with the fake model of ``fakes``: it replies with its file's name (and " mmproj" with a
     vision encoder); ``fail-*`` fails to load, ``waitload-*`` takes 3 s, ``stuckload-*`` never ends (its server stops
-    only when killed), ``slow-*`` replies with 2000 more words, 5 ms each."""
+    only when killed), ``slow-*`` replies with 2000 more words, 5 ms each. An image pipeline is a ``FakePipe``."""
     from fakes import FakeAudio, FakeModel, FakeNpu
 
     from models.server import child, main
@@ -733,6 +965,7 @@ def fake_child() -> None:
         return (AudioModel if os.path.basename(path).startswith("audio") else FileModel)(path, options)
 
     main.open_model = open_model
+    main.pipeline_class = lambda path: FakePipe
     child.main()
 
 

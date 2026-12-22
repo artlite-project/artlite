@@ -1,5 +1,5 @@
 """The router's models (``router``): the GGUF files of a models directory that Artlite runs, each with the vision or
-speech encoder of its directory that it takes, and the options and models of a preset file.
+speech encoder of its directory that it takes, its image pipelines, and the options and models of a preset file.
 
 A model's id is ``<directory>:<quantization>`` - ``lmstudio-community/Llama-3.2-1B-Instruct-GGUF:Q4_0``, as
 llama-server names the files of its Hugging Face cache, which the web UI groups by repository - with the file name's
@@ -9,16 +9,23 @@ has two of one quantization, the file name alone at the directory's top. Its pat
 and its file name (when no other file has it) resolve to it too.
 
 A file is served when Artlite has its architecture (``models.ARCHITECTURES``) and a tile format for the type of each
-of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why. A
-diffusers directory (``model_index.json``: an image pipeline, which ``artlite-server -m`` and artlite-cli run) is
-skipped whole, its components (a checkpoint's ``text_encoder/`` among them) too.
+of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why.
+
+A diffusers directory (``model_index.json``) is one image model, named by its path (and by the directory's own name when
+no other model has it), if its pipeline is one of ``models.PIPELINES`` and takes the directory's configurations (the
+pipeline's class is constructed to check them; else it is skipped with a log line). The walk does not go into it, and a
+component of it (a directory ``model_index.json`` names, which may link elsewhere, one two pipelines share too) is no
+model of its own. An image model takes its server's options only (``cli_options.IMAGE``): the command line's and
+``[*]``'s others are a chat model's and are left out of its command line.
+
 Drafters (``mtp-``, ``dspark-``, ``dflash-``, ``eagle3-``: their models find them themselves) and vision or speech
 encoders (architecture ``clip``) are not separate models; split files are not read. An encoder goes with a model of
 its directory whose class takes its projector type (``Model.projectors``) and its width; of several, the one of the
 shortest name (``mmproj-model-f16.gguf``, not ``mmproj-model-f16-4x.gguf``); a checkpoint directory with a vision tower
 (``hf_model.has_vision_tower``) is its own. Reading a header takes ~0.1 s (its
 vocabulary's strings are skipped one by one): the headers are cached in ``<cache>/server/models.json`` by path, size
-and modification time, with each model's last load time (the web UI's loading bar).
+and modification time (an image model: ``model_index.json``'s), with each model's last load time (the web UI's loading
+bar).
 
 The preset file is llama-server's (``--models-preset``): an INI file whose ``[*]`` section holds options of every
 model, a section named by a model's id or alias the options of that model, and any other section a separate model,
@@ -46,9 +53,9 @@ from artlite import settings
 from artlite.formats import has_tile_format
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
 
-from .. import ARCHITECTURES, is_diffusers, model_class
+from .. import ARCHITECTURES, is_diffusers, model_class, pipeline_class
 from ..benchmark import file_type_name
-from .cli_options import FILES, MODEL, ROUTER, env_name
+from .cli_options import FILES, IMAGE, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
 
@@ -59,6 +66,10 @@ TAG = re.compile(r"[-.]([A-Za-z0-9_]+)$")
 QUANT = re.compile(r"[IPT]?Q\d|B?F(16|32|64)|MXFP\d|NVFP\d", re.IGNORECASE)  # (a quantization's name)
 PRESET_KEYS = ("model", "alias", "load-on-startup")  # a preset's keys that are no options of a model's server
 TRUE, FALSE = ("1", "true", "on", "yes", "enabled"), ("0", "false", "off", "no", "disabled")
+# of the options every model may take (the command line's, [*]'s): the ones only an image model's server has
+IMAGE_ONLY = frozenset({"text_encoder"})
+# what reading a model's header raises for one Artlite cannot run
+HEADER_ERRORS = (OSError, ValueError, AssertionError, KeyError, TypeError, AttributeError, NotImplementedError)
 
 
 @dataclass
@@ -66,7 +77,8 @@ class Entry:
     """A model the router serves: its ``id`` in the API, its file and what the router reads of it (``header``), its
     vision or speech encoder's file (None: text only) and what it takes and gives (``media``: ``image``, ``audio``,
     ``video``, ``speech``), the other names that resolve to it (``names``, ``aliases``), its server's options (dest ->
-    value) and where it comes from (``models_dir``, ``preset``)."""
+    value) and where it comes from (``models_dir``, ``preset``). An image model's ``path`` is its diffusers
+    directory, and its ``header`` holds its pipeline's class (``image_header``)."""
 
     id: str
     path: str
@@ -81,6 +93,11 @@ class Entry:
     load_s: float = 0.0  # its last load's seconds (0: none yet)
 
     @property
+    def image(self) -> bool:
+        """An image model."""
+        return "pipeline" in self.header
+
+    @property
     def name(self) -> str:
         """The file's name without .gguf (the log's)."""
         return os.path.basename(self.path).removesuffix(".gguf")
@@ -93,6 +110,34 @@ class Entry:
             return m[1].upper()
         ftype = self.header.get("ftype", "unknown")
         return "" if ftype == "unknown" else re.sub(r"_K - ([SML])[a-z]*$", r"_K_\1", ftype)
+
+
+def image_header(path: str) -> dict[str, Any]:
+    """What the router reads of a diffusers directory: its pipeline's class (``pipeline``), once the class has taken its
+    configurations (NotImplementedError, OSError, ValueError, ...: what it cannot run)."""
+    cls = pipeline_class(path)
+    cls(path)
+    with open(os.path.join(path, "model_index.json")) as f:
+        return {"pipeline": json.load(f)["_class_name"]}
+
+
+def stamped(path: str) -> str:
+    """The file whose size and modification time tell that a model changed: an image model's model_index.json, else the
+    model's path."""
+    return os.path.join(path, "model_index.json") if is_diffusers(path) else path
+
+
+def components(path: str) -> list[str]:
+    """The component directories of a diffusers directory (``model_index.json``'s), links followed."""
+    try:
+        with open(os.path.join(path, "model_index.json")) as f:
+            index = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(index, dict):
+        return []
+    dirs = (os.path.join(path, n) for n in index if not n.startswith("_"))
+    return [os.path.realpath(d) for d in dirs if os.path.isdir(d)]
 
 
 def header(path: str) -> dict[str, Any]:
@@ -123,7 +168,9 @@ def header(path: str) -> dict[str, Any]:
 
 
 def skip_reason(h: dict[str, Any]) -> str | None:
-    """Why Artlite cannot run a model file of this header, or None."""
+    """Why Artlite cannot run a model file of this header, or None (an image model: ``image_header`` has checked it)."""
+    if "pipeline" in h:
+        return None
     if h["arch"] not in ARCHITECTURES:
         return f"architecture {h['arch']!r} (Artlite runs {', '.join(ARCHITECTURES)})"
     if h["unsupported"]:
@@ -267,12 +314,14 @@ class Catalog:
             log.debug("the models cache %s: %s", self.cache_file, e)
 
     def _header(self, path: str) -> dict[str, Any]:
-        """A file's header, from the cache when its size and modification time are the cached ones."""
-        st = os.stat(path)
+        """A model's header, from the cache when its file's size and modification time are the cached ones."""
+        image = is_diffusers(path)
+        st = os.stat(stamped(path))
         key = os.path.realpath(path)
         c = self._cache.get(key)
         if c is None or c.get("size") != st.st_size or c.get("mtime_ns") != st.st_mtime_ns:
-            c = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "header": header(path)}
+            c = {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                 "header": image_header(path) if image else header(path)}
             with self._lock:
                 self._cache[key] = c
                 self._dirty = True
@@ -298,24 +347,38 @@ class Catalog:
     # ------------------------------------------------------------------
 
     def files(self) -> list[str]:
-        """The GGUF files and Hugging Face checkpoint directories (``artlite.hf_model``) under the models directory
-        (symbolic links followed, each directory once; a diffusers directory skipped whole)."""
+        """The GGUF files, Hugging Face checkpoint directories (``artlite.hf_model``) and diffusers directories under
+        the models directory (symbolic links followed, each directory once; a diffusers directory not gone into, and
+        its components left out wherever else the walk meets them)."""
         out, seen = [], set()
+        parts: dict[str, str] = {}  # a component's directory -> its pipeline's path
         for root, dirs, names in os.walk(self.models_dir, followlinks=True):
             real = os.path.realpath(root)
             if real in seen:
                 dirs[:] = []
                 continue
             seen.add(real)
-            if root != self.models_dir and is_diffusers(root):
-                self._skip(self.rel(root), "an image pipeline: serve it with -m, or run it with artlite-cli")
+            if is_diffusers(root):
+                if root == self.models_dir:
+                    self._skip(root, "the models directory is an image pipeline: serve it with -m")
+                else:
+                    out.append(root)
+                    parts |= dict.fromkeys(components(root), self.rel(root))
                 dirs[:] = []
                 continue
             dirs.sort()
             if root != self.models_dir and is_checkpoint(root):
                 out.append(root)
             out += [os.path.join(root, n) for n in sorted(names) if n.endswith(".gguf")]
-        return out
+        served = []
+        for path in out:
+            real = os.path.realpath(path)
+            owner = next((p for d, p in parts.items() if real == d or real.startswith(d + os.sep)), None)
+            if owner is None or is_diffusers(path):
+                served.append(path)
+            else:
+                self._skip(self.rel(path), f"a component of the image pipeline {owner}")
+        return served
 
     def scan(self) -> dict[str, Entry]:
         """Read the directory and the preset file (again): ``entries`` by id. ValueError: the preset file's."""
@@ -333,10 +396,10 @@ class Catalog:
                 continue
             try:
                 h = self._header(path)
-            except (OSError, ValueError, AssertionError, KeyError, NotImplementedError) as e:
+            except HEADER_ERRORS as e:
                 self._skip(rel, e)
                 continue
-            if h["arch"] == "clip":
+            if h.get("arch") == "clip":
                 encoders.setdefault(os.path.dirname(path), []).append((path, h))
             elif (reason := skip_reason(h)) is not None:
                 self._skip(rel, reason)
@@ -354,12 +417,12 @@ class Catalog:
                 path = self.path(opts["model"])
                 try:
                     h = self._header(path)
-                except (OSError, ValueError, AssertionError, KeyError) as e:
+                except HEADER_ERRORS as e:
                     log.warning("preset [%s]: %s: %s", name, path, e)
                     continue
-                if h["arch"] == "clip" or (reason := skip_reason(h)) is not None:
-                    log.warning("preset [%s]: %s: %s", name, path, "a vision encoder" if h["arch"] == "clip" else
-                                reason)
+                clip = h.get("arch") == "clip"
+                if clip or (reason := skip_reason(h)) is not None:
+                    log.warning("preset [%s]: %s: %s", name, path, "a vision encoder" if clip else reason)
                     continue
                 entries[name] = Entry(id=name, path=path, header=h, source="preset")
             elif (entry := self._lookup(entries, name)) is None:
@@ -373,16 +436,20 @@ class Catalog:
             opts.pop("model", None)
             entry.options = opts
         for entry in entries.values():
-            opts = {**common, **entry.options, **self.options}
-            if "mmproj" in opts:
-                entry.mmproj = opts.pop("mmproj")
-            elif os.path.isdir(entry.path) and has_vision_tower(entry.path) \
-                    and "qwen3vl_merger" in model_class(entry.header["arch"]).projectors:
-                entry.mmproj = entry.path  # (its own tower)
+            if entry.image:  # (its own section's options as they are: its server refuses a chat model's)
+                opts = {**{d: v for d, v in common.items() if d in IMAGE}, **entry.options,
+                        **{d: v for d, v in self.options.items() if d in IMAGE}}
             else:
-                entry.mmproj = self._encoder(entry, encoders.get(os.path.dirname(entry.path), []))
-            # (an encoder file's, else what the model's own files take, such as a built-in tower)
-            entry.media = self._media(entry.mmproj) if entry.mmproj else self._own_media(entry)
+                opts = {**{d: v for d, v in common.items() if d not in IMAGE_ONLY}, **entry.options, **self.options}
+                if "mmproj" in opts:
+                    entry.mmproj = opts.pop("mmproj")
+                elif os.path.isdir(entry.path) and has_vision_tower(entry.path) \
+                        and "qwen3vl_merger" in model_class(entry.header["arch"]).projectors:
+                    entry.mmproj = entry.path  # (its own tower)
+                else:
+                    entry.mmproj = self._encoder(entry, encoders.get(os.path.dirname(entry.path), []))
+                # (an encoder file's, else what the model's own files take, such as a built-in tower)
+                entry.media = self._media(entry.mmproj) if entry.mmproj else self._own_media(entry)
             entry.options = opts
             entry.load_s = float(self._cache.get(os.path.realpath(entry.path), {}).get("load_s", 0.0))
         if self._dirty:
@@ -409,7 +476,7 @@ class Catalog:
         return path if rel.startswith("..") else rel.replace(os.sep, "/")
 
     def _ids(self, models: list[tuple[str, dict[str, Any]]]) -> dict[str, Entry]:
-        """The entries of the directory's model files, by id (module docstring)."""
+        """The entries of the directory's models, by id (module docstring)."""
         entries = [Entry(id="", path=path, header=h) for path, h in models]
         tags: dict[tuple[str, str], int] = {}
         names: dict[str, int] = {}
@@ -421,8 +488,10 @@ class Catalog:
         for e in entries:
             rel = self.rel(e.path)
             d = os.path.dirname(rel)
-            if os.path.isdir(e.path):  # (a checkpoint directory: its repository)
+            if os.path.isdir(e.path):  # (a checkpoint or diffusers directory: its repository)
                 e.id, e.names = rel, [rel]
+                if e.image and d and names[os.path.basename(rel)] == 1:
+                    e.names.append(os.path.basename(rel))
                 out[e.id] = e
                 continue
             e.id = (f"{d}:{e.tag}" if e.tag and tags[d, e.tag] == 1 else f"{d}:{e.name}") if d else e.name
