@@ -83,6 +83,9 @@ REFUSED: dict[str, tuple[Callable[[Skeleton], None], type[Exception], str]] = {
        for key in ("eos_token_id", "bos_token_id")},
     "value-length": (_set_meta(_ARCH + "attention.value_length", 64), NotImplementedError, "values of 64"),
     "kv-heads": (_set_meta(_ARCH + "attention.head_count_kv", 4), NotImplementedError, "over 4 KV heads"),
+    **{f"{E}-experts": (_set_meta(_ARCH + "expert_count", E), NotImplementedError, f"16 of {E} experts")
+       for E in (8, 80, 256)},
+    "24-of-160-experts": (_set_meta(_ARCH + "expert_used_count", 24), NotImplementedError, "24 of 160 experts"),
     "expert-ffn": (_set_meta(_ARCH + "expert_feed_forward_length", 384), NotImplementedError, "experts of 384"),
     "no-shared-expert": (_set_meta(_ARCH + "expert_shared_count", 0), NotImplementedError, "shared expert of 0"),
 }

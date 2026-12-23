@@ -60,11 +60,16 @@ RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "IQ4_NL", "IQ4_XS", "
           "IQ2_XXS", "IQ1_M", "IQ1_S")
 MODELS |= {f"{MINICPM}:{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_shexp\.": q},
                                                       fill=r"^blk\.3\.(.*_shexp|ffn_norm)\."), (3,)) for q in RANDOM}
+FILLED = 4  # ... with that many experts of random weights in a format ("minicpm5:exps-<format>"; the others zeros)
+MODELS |= {f"{MINICPM}:exps-{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_exps\.": q},
+                                                           fill=r"^blk\.3\..*_exps\.", experts=(32, FILLED)), (3,))
+           for q in ("Q8_0", "Q5_K", *RANDOM)}
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
 ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3)]  # (the router's design is a model's)
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
            ("mtp8", 40), *(("gsq-IQ3_S", L) for L in (1, 2, 3, 4, 5)), ("gsq-Q3_K", 1), ("gsq-Q3_K", 37),
-           ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5)]  # (every expert format once)
+           ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5),  # (every expert format once)
+           *((f"{MINICPM}:exps-{q}", 3) for q in ("Q8_0", "Q5_K", *RANDOM))]
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
 _state: dict[str, object] = {}
 
@@ -299,7 +304,7 @@ def test_expert_gemms(model: str, L: int) -> None:
     dn = ExpertGemmOperator.of("down", dn_r, cap=cap, out=H)
     lib = Library(f"t_moe_eg_{model}{L}", [gu, dn]).compile().load()
     dev = lib.device
-    plan = random_plan(np.random.default_rng(L), cap=cap, E=cfg.n_experts)
+    plan = random_plan(np.random.default_rng(L), cap=cap, E=FILLED if ":" in model else cfg.n_experts)
     plan.sizes[1] = np.minimum(plan.sizes[1], M)  # (a column whose only rows 64 .. are its last chunk's)
     ns = plan.counts
     Wd = artlite.empty((img.nbytes // 2,), dtype=bfloat16, device=dev)
@@ -348,7 +353,9 @@ def test_expert_gemms(model: str, L: int) -> None:
             assert (hr[c, k, :g] != UNSET).any() and (hr[c, k, g:] == UNSET).all(), (c, k, rows)
             assert (yr[c, k, rows:] == UNSET).all() and not (yr[c, k, :rows] == UNSET).all(axis=1).any(), (c, k)
             got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)[:rows]
-            for name, x, want in (("H", got_h, hg / (1 + np.exp(-hg)) * hu),
+            with np.errstate(over="ignore"):  # (NVFP4's random scales: gates below -709)
+                act = hg / (1 + np.exp(-hg)) * hu
+            for name, x, want in (("H", got_h, act),
                                   ("down", yv[c, k, :rows].astype(np.float64), got_h @ down.T)):
                 errs[name].append((rel_max(x, want), np.sqrt(((x - want) ** 2).mean() / (want ** 2).mean())))
     worst = {name: np.max(e, 0) for name, e in errs.items()}

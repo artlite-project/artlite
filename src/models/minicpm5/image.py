@@ -49,6 +49,10 @@ def check_file(gguf: GGUFFile, cfg: MiniCPM5Config, layers: list[int]) -> None:
             f"{gguf.path}: hidden size {H}, {q} query heads over {kv} KV heads of {hd}, a dense FFN of {I}: this code "
             f"takes a hidden size of {2 * KC}, {heads} KV heads of {CHAIN * C_LEN // 2} with 8 or 16 query heads each, "
             f"and a dense FFN in multiples of {64 * COLS}")
+    E, top = cfg.n_experts, cfg.n_experts_used
+    if E % 32 or not 0 < E < 256 or not 0 < top <= min(E, 16):  # (``decode.route`` with a bias)
+        raise NotImplementedError(f"{gguf.path}: {top} of {E} experts per token: this code takes up to 16 of a multiple "
+                                  f"of 32 below 256")
     if any(name.endswith(".moe_exps_packed.weight") for name in gguf.tensor_info):
         raise NotImplementedError(f"{gguf.path}: its experts are packed into one moe_exps_packed.weight tensor per "
                                   f"layer (the expert_major_packed layout of its les.moe.* metadata), which this code "

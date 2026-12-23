@@ -83,7 +83,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import _native, txn
-from ..formats import KT, gu_tiles, slot
+from ..formats import FORMATS, KT, gu_tiles, slot
 from ..formats.common import table_copies
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
 from ..gemm.geometry import Geometry, gu_groups, planar
@@ -158,8 +158,11 @@ class ExpertGemmOperator(GemmQdOperator):
                 tp, rows = gu_tiles(R), self.GU_ROWS
             elif planar(fmt, R, kc):  # (half a group: Q8_0's 8 tiles of 8 rows)
                 tp, rows = 64 // R, 64
-            else:
-                tp, rows = self.GU_ROWS // R, self.GU_ROWS
+            else:  # (64 rows where two weight objects of 128 do not fit beside the A strips: BFP16's at a K of 2048)
+                rows, slice_bytes = self.GU_ROWS, FORMATS[fmt].slice_bytes(R)
+                if (MAC_ROWS * M * K + (MAC_ROWS - 1) * M * rows // 2) * 9 // 8 + 2 * rows // R * slice_bytes > MEMTILE_BYTES:
+                    rows = 64
+                tp = rows // R
             assert row_tiles % tp == 0, (fmt, R, row_tiles)
             ph = row_tiles // tp  # passes per half
             kw = {"fmt": fmt, "rows": R, "K": K, "N": out, "passes": eh * ph,
