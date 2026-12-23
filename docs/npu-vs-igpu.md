@@ -3,11 +3,11 @@
 In a Ryzen AI processor the CPU, the iGPU and the NPU share one memory bus and one power budget. Which work should
 run on the NPU rather than the iGPU is what this page measures.
 The measurements are on a Ryzen AI Max+ 395 (Strix Halo: 256-bit LPDDR5X-8000, 256 GB/s; Radeon 8060S iGPU), NPU
-power mode `default`.
+power mode `default`. The figure's energy is the SoC's, above idle.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/charts/npu-vs-igpu-dark.svg">
-  <img alt="For twelve workloads how many times faster the NPU or the iGPU is, and how many times less energy the NPU takes: the iGPU leads on text generation, speech to text and the shortest decision, the NPU on prompts, batches, embeddings, reranking and pictures, with 1.4 to 13 times less energy on all of them" src="images/charts/npu-vs-igpu.svg">
+  <img alt="For thirteen workloads how many times faster the NPU or the iGPU is, and how many times less energy the NPU takes: the iGPU leads on text generation, speech to text and the shortest decision, the NPU on prompts, batches, embeddings, reranking and pictures, with 1.4 to 13 times less energy on all of them" src="images/charts/npu-vs-igpu.svg">
 </picture>
 
 ## Memory bandwidth
@@ -35,16 +35,27 @@ the arbitration (the CPU keeps a quarter of its solo rate beside it).
 
 ## Decode and prefill
 
-Qwen3.5 9B and Qwen3.6 27B Q4_K_M; Artlite's decode at one token per step, against llama.cpp's Vulkan backend
-(`llama-bench -ngl 99`) on the same files:
+Qwen3.5 9B, Qwen3.6 27B and Qwen3.6 35B-A3B, all Q4_K_M; Artlite's decode at one token per step, against llama.cpp's
+Vulkan backend (`llama-bench -ngl 99`) on the same files:
 
 | | NPU (Artlite) | iGPU (llama.cpp Vulkan) |
 |---|---|---|
 | 9B decode | 11.6 tokens/s | 37.7 tokens/s |
 | 27B decode | 3.53 tokens/s | 12.6 tokens/s |
 | read rate in decode | 52.5-53.3 GB/s | 190-199 GB/s |
-| 9B prefill, 2048 tokens | ~960 tokens/s | 987 tokens/s |
-| power over idle, 9B decode | ~8 W (~0.7 J per token) | ~38 W (~1.0 J per token) |
+| 9B prefill, 2048 tokens | 1466 tokens/s | 972 tokens/s |
+| 35B-A3B prefill, 8192 tokens | 1848 tokens/s | 993 tokens/s |
+
+Energy per token, from one session in which the 9B decoded at 10.5 tokens/s on the NPU and 38.0 on the iGPU, the
+35B-A3B at 23.8 and 69.7. The SoC's is its socket power above idle, plugged in. The whole laptop's is the battery's
+discharge rate with the display on, its ~12 W of idle power included:
+
+| | SoC above idle, NPU / iGPU | whole laptop, NPU / iGPU |
+|---|---|---|
+| 9B decode | 0.96 / 1.31 J | 3.74 / 2.43 J |
+| 35B-A3B decode | 0.56 / 0.64 J | 1.64 / 1.19 J |
+| 9B prefill, 2048 tokens | 16 / 46 mJ | |
+| 35B-A3B prefill, 8192 tokens | 11 / 42 mJ | 27 / 83 mJ |
 
 - **Decode** reads every weight once per token, so each device decodes at its own read limit: the read rates differ
   3.6-3.7x, the tokens/s 3.2-3.6x (of a Q6_K LM head Artlite's NPU reads two fifths, and the host the few rows that
@@ -53,21 +64,41 @@ Qwen3.5 9B and Qwen3.6 27B Q4_K_M; Artlite's decode at one token per step, again
   per weight pass (a step of 4 tokens costs ~3-8% more than a step of one, Qwen3.8 27B's step of 8 tokens 4-7%: the draft
   tokens Artlite's generation takes from a drafter or from the context; Qwen3.8 27B with its DFlash2 drafter: 8.6 tokens/s
   after a 1K-token essay prompt and 23.5 on code instead of 3.5) and fewer bytes per token (MoE, lower-bit weights).
-- **Prefill** is compute-bound and on par with llama.cpp, at a fraction of the iGPU's power. Engines tuned for this
-  iGPU go further: [a gufo fork](https://github.com/mikealanni/gufo) publishes GPU-only rates at 8192-token prompts of
-  1.4x Artlite's on Qwen3.8 27B (629 vs 436 tokens/s) and 1.5x on Qwen3.6 35B-A3B (2862 vs 1888; UD-Q4_K_XL files).
+- **Prefill** is compute-bound: the NPU is 1.5x (9B) and 1.9x (35B-A3B) faster than llama.cpp. On battery the iGPU
+  prefills 6-17% slower, and the NPU keeps its speed. Engines tuned for this iGPU go further:
+  [a gufo fork](https://github.com/mikealanni/gufo) publishes GPU-only rates at 8192-token prompts of 1.4x Artlite's
+  on Qwen3.8 27B (629 vs 436 tokens/s) and 1.5x on Qwen3.6 35B-A3B (2862 vs 1888; UD-Q4_K_XL files).
+- **Energy.** The NPU draws 10-24 W above idle, the iGPU 42-50 W. Prefill takes 2.9-3.8x less energy on the NPU.
+  Decode takes 1.1-1.4x less while only the SoC above idle counts, but it lasts 2.9-3.6x longer on the NPU, and the
+  rest of the laptop draws power for all of that time: for the whole laptop the iGPU's decode takes 1.4-1.5x less.
 - **Agents** are decode-bound once a prompt cache keeps their conversations: in recorded sessions of Claude Code,
   Codex and opencode on Qwen3.6 35B-A3B, the turns read 5.5 new prompt tokens per generated token, and 70% of the
   generated tokens were thoughts. From both devices' measured rates (llama.cpp's Vulkan backend on the iGPU), the iGPU
-  would finish those sessions ~1.7x sooner on Strix Halo (the NPU prefills 2.3x faster, decodes 2.3x slower); at a
-  Krackan Point's rates (Gemma 4 E4B's, an estimate) the two finish about together, the NPU ~1.3x sooner without the
-  thoughts. On Strix Halo the NPU's case for agents is the free iGPU and the energy.
+  would finish those sessions ~1.7x sooner on Strix Halo (the NPU prefills the sessions' prompts 2.3x faster and
+  decodes 2.3x slower); at a Krackan Point's rates (Gemma 4 E4B's, an estimate) the two finish about together, the
+  NPU ~1.3x sooner without the thoughts. On Strix Halo the NPU's case for agents is the free iGPU. The energy is
+  about even: a generated token with its 5.5 prompt tokens takes the whole laptop 1.79 J on the NPU and 1.65 J on
+  the iGPU (an estimate from the table above).
 - **Both decoding at once** reach ~204 GB/s in total, 7% above the iGPU alone: they compete for the bus.
 - **Smaller platforms.** Strix Point and Krackan Point have a 128-bit bus (~90 GB/s with DDR5-5600, ~120 with
   LPDDR5X-7500). On a Krackan Point laptop
   (Ryzen AI 7 350, LPDDR5X-7500, Radeon 860M) llama.cpp's Vulkan decode leads Artlite's by 1.44x (Llama 3.2 1B
   Q4_K_M: 113.5 vs 78.7 tokens/s), 1.25x (Gemma 4 E4B Q4_0: 29.3 vs 23.4) and 1.36x (Qwen3.8 27B Q4_K_M: 5.77 vs
-  4.24), plugged in and on battery alike: that laptop's iGPU holds its clocks on battery.
+  4.24), plugged in and on battery alike: that laptop's iGPU holds its clocks on battery. On Qwen3.6 35B-A3B Q4_K_M
+  it leads by 1.34x (34.1 vs 25.4 tokens/s), by 1.12x with the NPU's MTP drafter (30.4). Prefill goes the other way,
+  1.6-5x faster on the NPU.
+
+Prefill on that Krackan Point laptop, prompts of 1024 / 4096 tokens, in tokens/s:
+
+| | NPU (Artlite) | iGPU (llama.cpp Vulkan) | NPU / iGPU |
+|---|---|---|---|
+| Llama 3.2 1B Q4_K_M | 4177 / 4616 | 2034 / 1860 | 2.1x / 2.5x |
+| Gemma 4 E4B Q4_0 | 2629 / 2999 | 613 / 587 | 4.3x / 5.1x |
+| Qwen3.8 27B Q4_K_M | 298 / 320 | 91 / 89 | 3.3x / 3.6x |
+| Qwen3.6 35B-A3B Q4_K_M | 695 / 1235 | 442 / 430 | 1.6x / 2.9x |
+
+The NPU ran unpaced there. With its prefill GEMMs paced, the 1B reads a 1024-token prompt at ~7900-8100 tokens/s on
+such a laptop ([PROCHOT](probe.md#prochot)).
 
 ## A small hybrid model's prompts: LFM3-1.7B
 
