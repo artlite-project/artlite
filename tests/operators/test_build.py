@@ -1,5 +1,5 @@
-"""The builds (operators/build.py): one content-only cache key per spec, artifacts published whole (no NPU, no
-toolchain run: the tools are replaced by fakes)."""
+"""The builds (operators/build.py): one content-only cache key per spec, artifacts published whole (no NPU, the tools
+replaced by fakes), a precompiled header that outlives a touch of its files (clang)."""
 
 import dataclasses
 import json
@@ -249,3 +249,22 @@ def test_killed_pch_is_built_again(tools: FakeTools, tmp_path: object) -> None:
     assert not [f for f in pchs if f.endswith(".pch") and not f.endswith(".tmp.pch")], pchs
     tools.kill = None
     assert os.path.exists(build.compile_pch(clang_cmd=["clang++"]))
+
+
+def test_pch_of_touched_headers(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headers with new modification times and the same contents (a reinstall, a checkout): clang takes their
+    precompiled header, and a kernel that includes them reads none of them again."""
+    include = tmp_path / "include"
+    include.mkdir()
+    (include / "lib.h").write_text("#pragma once\ninline int twice(int x) { return 2 * x; }\n")
+    (include / "operators.h").write_text('#pragma once\n#include "lib.h"\n')
+    monkeypatch.setattr(cache, "ROOT", str(tmp_path / "cache"))
+    monkeypatch.setattr(build, "OPERATORS_H", str(include / "operators.h"))
+    clang_cmd = [toolchain.clangpp(), "-O2", "-std=c++20", f"-I{include}", f"--target={toolchain.AIE_TARGET}"]
+    pch = build.compile_pch(clang_cmd=clang_cmd)
+    for i, header in enumerate(include.iterdir()):
+        os.utime(header, (time.time() + 100 * i + 100,) * 2)
+    assert build.compile_pch(clang_cmd=clang_cmd) == pch
+    build.compile_kernel(operators_pch_path=pch, work_dir=str(tmp_path), clang_cmd=clang_cmd, measure=False,
+                         source_code='#include "operators.h"\n#include "lib.h"\nint f(int x) { return twice(x); }\n')
+    assert (tmp_path / "kernel.o").exists()

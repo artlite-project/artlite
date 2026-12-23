@@ -119,15 +119,15 @@ def buildable(spec: BuildSpec) -> bool:
     return spec.kind is not BuildKind.RTC or spec.profile_key == profile_key(profiling.get_config())
 
 
-# a precompiled header's input files checked by their contents where their modification times differ (by the times
-# alone, clang refuses a header a reinstall of the same toolchain wheel touched)
-PCH_FLAGS = ("-Xclang", "-fvalidate-ast-input-files-content")
+# a precompiled header without its input files' modification times: with them, clang refuses it once a reinstall or a
+# checkout has touched one of the files, or (told to compare the contents) finds the file's ``#pragma once`` no more and
+# reads it a second time
+PCH_FLAGS = ("-Xclang", "-fno-pch-timestamp")
 
 
 def compile_pch(*, clang_cmd: list[str]) -> str:
-    """The precompiled header of ``operators.h`` for ``clang_cmd`` (built once per command and headers' contents). Built
-    and used with ``PCH_FLAGS``: clang then takes it where an input file's modification time changed but not its
-    contents (a reinstalled toolchain wheel's, a checked-out header's)."""
+    """The precompiled header of ``operators.h`` for ``clang_cmd``, built once per command and contents: the kernels'
+    headers' in its key, the toolchain's the cache directory's. Its input files' times do not count (``PCH_FLAGS``)."""
     pch_dir = cache.toolchain_dir("pch")
     os.makedirs(pch_dir, exist_ok=True)
 
@@ -141,7 +141,7 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
             continue
         pch_cmd.append(arg)
 
-    pch_hash = toolchain.cache_key(*clang_cmd, headers_key())
+    pch_hash = toolchain.cache_key(*clang_cmd, *PCH_FLAGS, headers_key())
     pch_path = os.path.join(pch_dir, f"{pch_hash}.pch")
     # Lock around the exists-check AND the write: a fast-path read of a
     # partially-written .pch from a parallel process crashes clang.
@@ -190,7 +190,7 @@ def compile_kernel(
     # compile cached). The key's lock serializes the builds, so a killed one's leftovers are overwritten by the next.
     stem = os.path.join(work_dir, "kernel.tmp")
     try:
-        toolchain.run([*clang_cmd, "-fstack-usage", *PCH_FLAGS, "-include-pch", operators_pch_path, "-c", src_path,
+        toolchain.run([*clang_cmd, "-fstack-usage", "-include-pch", operators_pch_path, "-c", src_path,
                        "-o", stem + ".o"])
         if os.path.exists(stem + ".su"):
             portable.flush_files(stem + ".su")
