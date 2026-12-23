@@ -4,6 +4,7 @@ build holds); packing. No NPU, no toolchain run: every cache is a temporary root
 
 import errno
 import os
+import tarfile
 import threading
 import time
 
@@ -437,6 +438,23 @@ def test_pack_after_a_crash(root: str) -> None:
     assert _contents(path) == PLAIN and os.listdir(path).count(f"{cache.TEMPS}.123.tmp") == 0
     cache.unpack(path)
     assert _contents(path) == {**COLD, **PLAIN}
+
+
+def test_pack_on_a_full_disk(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A packing whose archive does not fit leaves the plain files and no part of the archive."""
+    path = _prj_build("fused_" + "1" * 16, 2 * cache.DAY)
+    add, left = tarfile.TarFile.add, [2]
+
+    def full(t: tarfile.TarFile, *args: object, **kwargs: object) -> None:
+        left[0] -= 1
+        if left[0] < 0:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        add(t, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "add", full)
+    report = cache.clean(cache.Policy())
+    assert report.packed == [0, 0] and len(report.errors) == 1 and _contents(path) == {**COLD, **PLAIN}
+    assert not [n for n in os.listdir(path) if n.startswith(cache.TEMPS)]
 
 
 def test_pack_command(root: str, capsys: pytest.CaptureFixture) -> None:

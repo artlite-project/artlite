@@ -864,10 +864,14 @@ def pack(directory: str, errors: list[str]) -> int:
     before = sum(disk_usage(os.path.join(directory, n)) for n in names)
     if not os.path.exists(archive):
         tmp = f"{archive}.{os.getpid()}.tmp"
-        with tarfile.open(tmp, "w:xz", preset=0) as t:
-            for n in names:
-                t.add(os.path.join(directory, n), arcname=n)
-        os.replace(tmp, archive)
+        try:
+            with tarfile.open(tmp, "w:xz", preset=0) as t:
+                for n in names:
+                    t.add(os.path.join(directory, n), arcname=n)
+            os.replace(tmp, archive)
+        finally:  # (a packing that failed, on a full disk: the part it wrote would stay)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp)
         before -= disk_usage(archive)
     for n in names:
         _delete(os.path.join(directory, n), errors)
