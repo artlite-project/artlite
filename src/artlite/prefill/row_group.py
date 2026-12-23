@@ -73,18 +73,23 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         # slots as tiles of kc / G, ``run``; else GemmQd, its dequantizing core copying the panels)
         n = 64 // R  # (row tiles of a pass)
         kw.update(K=region.kc // G, kc=region.kc // G, kc_group=1, groups=1, run=G, region_rt=G * kw["region_rt"],
-                  passes=-(-nt * G // n),
+                  tiles=n, passes=-(-nt * G // n),
                   out_cols=[[pitch * c + 64 * p for p in range(-(-nt * G // n))] for c in range(COLS)])
         kw["blocks"] = ((0, kw["passes"]),)
         assert G * nt % n == 0 and 64 * kw["passes"] <= pitch, (nt, pitch)
         op = PG.gemm_op(kw, T, "down", ops)
     else:  # (packed C objects of two slots, ``geometry``'s slots; one slot where they do not fit L1: PARO Gemma's proj,
-        # 2 x 80 columns)
+        # 2 x 80 columns; tiles of an odd row count, whose slots are whole 32-bit words in pairs alone: fewer tiles)
         try:
             op = PG.gemm_qd_op({**kw, "c_pack": True}, mac_rows=mac_rows, m=m, ops=ops)
         except L1Error:
             if c_u8:  # (packed C objects only: the caller's m and tiles)
                 raise
+            if R % 2 and tiles > 1:
+                return row_group_gemm(region, T, pitch=pitch, row=row, ops=ops, mac_rows=mac_rows, m=m, tiles=tiles - 1,
+                                      slots=slots, mc_param=mc_param, mc_unit=mc_unit)
             one = {"c_pack": True, "slots": 1} if planar(b.fmt, R, region.kc) else {}
             op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)
+    assert all(op.geo.writes(region.rt0[x.name] * G * R, PG._valid(region, i)) for i, x in enumerate(region.blocks)), \
+        (b.fmt, R, G)
     return PG.Gemm(op, region.offset - op.hdr_skip)

@@ -101,7 +101,7 @@ class Iq3Slot(Slot):
 
     def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
                    D_ty: object) -> DqKernels:
-        assert op.R == 23 and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n)
+        assert 16 < op.R <= 24 and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n)  # (3 row groups)
         tab_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
         return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
                          dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [tab_ty, tab_ty]), units=True,

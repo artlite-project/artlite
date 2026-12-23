@@ -72,6 +72,7 @@ def router(region: object, T: int, *, ops: dict | None = None, whole: bool = Fal
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
     op = PG.gemm_op(kw, T, "qkv", ops)
+    assert op.geo.writes(0, pitch), (tiles, passes)
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
 
@@ -105,6 +106,7 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
             op = PG.gemm_qd_op(kw, mac_rows=2, m=64, ops=ops)
     else:
         op = PG.gemm_op(kw, T, "gu", ops)
+    assert op.geo.writes(0, per), (b.fmt, b.R, w)
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
 

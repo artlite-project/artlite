@@ -531,6 +531,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             if pl:
                 kw["tiles"] = tp
             op = gemm_op(kw, T, which, ops)
+            assert op.geo.writes(width * p0, width * (p1 - p0)), (b.fmt, b.R, width)
             gemms.append(Gemm(op, region.offset - op.hdr_skip))
         return PhasePlan(gemms, None)
     if name in OUT:
@@ -555,6 +556,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
                 assert a_width in (0, k_part * KC), (a_width, k_part * KC)
                 kw.update(kc_group=k_part, rt_stride=g)
                 op = gemm_op(kw, T, which, ops)
+                assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
                 gemms.append(Gemm(op, region.offset + ((k0 // g) * region.n_rt * g + k0 % g) * S - op.hdr_skip,
                                   part=i, a_off=k0 * KC // 8 * 36))
             return PhasePlan(gemms, None, parts)
@@ -563,6 +565,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             if mc_param:
                 kw.update(mc_param=mc_param, mc_unit=mc_unit)
             op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops)
+            assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
             return PhasePlan([Gemm(op, region.offset - op.hdr_skip)], None)
         # K parts of whole chunk groups (chunks outer: any split), at most k_part chunks each (else what a chained fill
         # holds); parts of one width are one design, their A arguments shifted by the part's columns (one ConfigureOp
@@ -578,6 +581,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             kw = _kw(region, [0], T, (k1 - k0) * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k1 - k0),
                      plan_T=TL)
             op = gemm_op(kw, T, which, ops)
+            assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
             gemms.append(Gemm(op, region.offset + k0 * region.n_rt * S - op.hdr_skip, part=i, a_off=k0 * KC // 8 * 36))
         return PhasePlan(gemms, None, parts)
     TL = layout_T or T
@@ -603,5 +607,6 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             assert len(run) == 1 and b0.fmt == "BFP16", "plane pairs: one BFP16 block"
             kw["c_pairs"] = True
         op = gemm_op(kw, T, which, ops)
+        assert all(op.geo.writes(o, _valid(region, i)) for i, o in zip(run, col0s, strict=True)), (b0.fmt, b0.R, col0s)
         gemms.append(Gemm(op, region.offset - op.hdr_skip))
     return PhasePlan(gemms, lay)

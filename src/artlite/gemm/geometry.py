@@ -279,6 +279,16 @@ class Geometry:
         them, ``lines``)."""
         return self.win - self.n_c if self.carry is not None else 0
 
+    def writes(self, at: int, n: int) -> bool:
+        """Whether the passes write every one of the outputs ``at`` .. ``at + n - 1`` of the first column (the others' are
+        the same at their offsets): a planner's check of a block's rows, as passes narrower than its steps leave outputs
+        that nothing writes. Not for passes that share their outputs' runs (a split block's parts, pass pairs)."""
+        end = at
+        for o in self.out_cols[0]:
+            if o <= end:
+                end = max(end, o + self.halves * self.n_out * self.vp)
+        return end >= at + n
+
     @property
     def hdr_direct(self) -> bool:
         """Planar tiles whose gathered rows hold tile row r's header at row r too (Q5_K's scale planes; not Q6_K's d

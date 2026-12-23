@@ -38,6 +38,7 @@ def down(region: Region, T: int, *, pitch: int, ops: dict | None = None,
     if mc_param:
         kw.update(mc_param=mc_param, mc_unit=mc_unit)
     op = PG.gemm_op(kw, T, "qkv", ops)
+    assert op.geo.writes(0, PG._valid(region, 0)), (b.fmt, b.R)
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
 

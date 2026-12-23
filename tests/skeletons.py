@@ -35,7 +35,7 @@ import shutil
 import struct
 import tempfile
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -382,28 +382,17 @@ def skeletons() -> Iterator[tuple[str, str]]:
                 yield os.path.join(d, n), os.path.normpath(rel if n == CHECKPOINT else os.path.join(rel, n[:-5]))
 
 
-@functools.cache
-def tree() -> str:
-    """The skeletons as model files (module docstring), written once per content (the skeletons' and this module's) into
-    the cache (``common/skeletons/<key>``, an ``artlite.cache`` entry: its holes take no disk space, and the pages read
-    from them are the page cache's, not memory a tmpfs keeps)."""
-    h = hashlib.sha256()
-    with open(__file__, "rb") as f:
-        h.update(f.read())
-    for file, rel in skeletons():
-        with open(file, "rb") as f:
-            h.update(rel.encode() + b"\0" + f.read())
-    root = cache.common("skeletons", h.hexdigest()[:16])
+def written_once(key: str, label: str, write: Callable[[str], None]) -> str:
+    """The cache's directory ``common/skeletons/<key>`` (an ``artlite.cache`` entry), which ``write`` (given a directory)
+    fills on the first use. (Files with holes: they take no disk space, and the pages read from them are the page cache's,
+    not memory a tmpfs keeps.)"""
+    root = cache.common("skeletons", key)
     if not os.path.isdir(root):
         os.makedirs(os.path.dirname(root), exist_ok=True)
         tmp = tempfile.mkdtemp(dir=os.path.dirname(root))  # (tmp*: a killed writer's leftover is a temp entry)
         try:
-            for file, rel in skeletons():
-                with open(file, encoding="utf-8") as f:
-                    skel = json.load(f)
-                write = write_checkpoint if os.path.basename(file) == CHECKPOINT else write_gguf
-                write(os.path.join(tmp, rel), skel)
-            cache.write_entry(tmp, "skeletons", "model skeletons")
+            write(tmp)
+            cache.write_entry(tmp, "skeletons", label)
             os.rename(tmp, root)
         except OSError:
             if not os.path.isdir(root):  # (else another process wrote it first)
@@ -412,6 +401,26 @@ def tree() -> str:
             shutil.rmtree(tmp, ignore_errors=True)
     cache.touch_entry(root)
     return root
+
+
+@functools.cache
+def tree() -> str:
+    """The skeletons as model files (module docstring), written once per content (the skeletons' and this module's) into
+    the cache (``written_once``)."""
+    h = hashlib.sha256()
+    with open(__file__, "rb") as f:
+        h.update(f.read())
+    for file, rel in skeletons():
+        with open(file, "rb") as f:
+            h.update(rel.encode() + b"\0" + f.read())
+
+    def write(directory: str) -> None:
+        for file, rel in skeletons():
+            with open(file, encoding="utf-8") as f:
+                skel = json.load(f)
+            (write_checkpoint if os.path.basename(file) == CHECKPOINT else write_gguf)(os.path.join(directory, rel), skel)
+
+    return written_once(h.hexdigest()[:16], "model skeletons", write)
 
 
 def path(model: str) -> str:

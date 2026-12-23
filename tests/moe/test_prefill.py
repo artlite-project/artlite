@@ -7,7 +7,8 @@ Q4_1_64 tiles, the top 6 by sigmoid, an ungated shared expert of 1024) and ggml-
 ISTA-DASLab's Qwen4-35B-A3B GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32
 rows; Q2_K downs of two header units), and MiniCPM5-15B-A2.5B Q4_K_M (layers 3, 5: Q4_K / Q6_K downs; 160 experts, the
 top 16 by sigmoid + a bias per expert, an ungated shared expert of 512), against fp64 models on the operators' own
-inputs. The combine's sizes with ``t_param`` (its token loop from ``CHUNK_T``, MoEPrefill's, or from MoE's
+inputs. The shared expert also in the formats that none of these files has it in, on random weights in MiniCPM5's shapes
+(``RANDOM``). The combine's sizes with ``t_param`` (its token loop from ``CHUNK_T``, MoEPrefill's, or from MoE's
 ``CHUNK_PARAM``) share one device (host only)."""
 
 
@@ -42,6 +43,7 @@ from ..common import to_numpy
 from ..model_files import require
 from ..np_ops import sigmoid
 from ..numerics import rel_max, to_panels
+from ..random_model import random_gguf
 from . import ref
 from .plans import random_plan
 
@@ -53,6 +55,11 @@ MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy":
                                                                         ("IQ2_S", (0, 1)))}}
 FLINT = "flint"  # (its block's norm: ffn_norm; sigmoid gating; no shared gate)
 MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times a scale: ``_routing``)
+# MiniCPM5's layer 3 with a shared expert of random weights in a format ("minicpm5:<format>"; its experts zeros)
+RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S", "IQ2_XS",
+          "IQ2_XXS", "IQ1_M", "IQ1_S")
+MODELS |= {f"{MINICPM}:{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_shexp\.": q},
+                                                      fill=r"^blk\.3\.(.*_shexp|ffn_norm)\."), (3,)) for q in RANDOM}
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
 ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3)]  # (the router's design is a model's)
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
@@ -60,6 +67,11 @@ EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flin
            ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5)]  # (every expert format once)
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
 _state: dict[str, object] = {}
+
+
+def _family(model: str) -> str:
+    """A ``MODELS`` name's model (``RANDOM``'s: MiniCPM5)."""
+    return model.split(":")[0]
 
 
 def _image(model: str = "35B-A3B") -> tuple[GGUFFile, object, np.ndarray]:
@@ -71,7 +83,7 @@ def _image(model: str = "35B-A3B") -> tuple[GGUFFile, object, np.ndarray]:
         if model == FLINT:
             from models.flint.image import FlintImage
             img = FlintImage(g, layers=list(layers), vocab=COLS * 64)
-        elif model == MINICPM:
+        elif _family(model) == MINICPM:
             from models.minicpm5.image import MiniCPM5Image
             img = MiniCPM5Image(g, layers=list(layers), vocab=COLS * 64)
         elif model == MTP:
@@ -96,14 +108,14 @@ def _w_arg(op: object, W: np.ndarray, w_off: int, dev: object) -> object:
 
 def _wn(model: str, g: GGUFFile, L: int) -> np.ndarray:
     """The MoE block's norm weight (fp64)."""
-    name = "ffn_norm" if model in (FLINT, MINICPM) else "post_attention_norm"
+    name = "ffn_norm" if _family(model) in (FLINT, MINICPM) else "post_attention_norm"
     return np.asarray(g.tensor(f"blk.{L}.{name}.weight").dequantize(), np.float64).reshape(-1)
 
 
 def _routing(model: str, g: GGUFFile, L: int, cfg: object) -> dict[str, object]:
     """The routing of a model's layer, ``moe.ref.moe_route``'s and ``plan.route``'s arguments (minicpm5: the layer's
     biases less their smallest, as the prefill and the decode hold them, and the weights' scale)."""
-    if model != MINICPM:
+    if _family(model) != MINICPM:
         return {"gating": "sigmoid" if model == FLINT else "softmax"}
     bias = centred_bias(np.asarray(g.tensor(f"blk.{L}.exp_probs_b.bias").dequantize(), np.float32).reshape(-1))
     return {"gating": "sigmoid", "bias": bias, "scale": cfg.expert_scale}
@@ -203,14 +215,15 @@ def _normed(model: str, L: int, T: int) -> tuple[object, object, np.ndarray, np.
 
 
 SHARED = [("35B-A3B", 3, 256), ("35B-A3B", 5, 64), ("occamy", 3, 128), ("occamy", 13, 64), ("flint", 2, 256),
-          ("mtp8", 40, 128), ("mtp8", 40, 64), ("minicpm5", 3, 256), ("minicpm5", 5, 64)]
+          ("mtp8", 40, 128), ("mtp8", 40, 64), ("minicpm5", 3, 256), ("minicpm5", 5, 64),
+          *((f"{MINICPM}:{q}", 3, 256) for q in RANDOM)]
 
 
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_gate_up(model: str, L: int, T: int) -> None:
     """The shared expert's gate / up (``moe.gemm.shared_gate_up``: Q4_K, Occamy's Q5_K planar SiLU groups, the MTP
-    block's Q8_0 half groups) on the norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on those panels' values
-    (the bfp16 weights, the bf16 C tile over 32 k-tiles, the bfp16 output panels: ~2.0e-2 in Q4_K and Q5_K, 1.5e-2 in
+    block's Q8_0 half groups; ``RANDOM``'s) on the norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on their
+    values (the bfp16 weights, the bf16 C tile over 32 k-tiles, the bfp16 output panels: ~2.0e-2 in Q4_K and Q5_K, 1.5e-2 in
     Q8_0), its largest error within 4.5e-2 of the largest value (Occamy's layer 3: 4.1e-2 at that value itself)."""
     g, img, W = _image(model)
     cfg = img.cfg
@@ -218,15 +231,18 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
     gm = MG.shared_gate_up(img.region(L, "moe_in"), T, width=F)
     op = _unpaced(gm.op).compile()
     dev, xn, _, _ = _normed(model, L, T)
-    out = artlite.empty((T * F * 9 // 16,), dtype=bfloat16, device=dev)
-    op.dispatch(xn, _w_arg(op, W, gm.w_off, dev), out)
-    out.sync_from_device()
-    got = bfp16.from_panels(out.numpy(), T, F).astype(np.float64)
     xn.sync_from_device()
-    xh = bfp16.from_panels(xn.numpy(), T, 2 * H).astype(np.float64)[:, :H]
+    pan = np.zeros(2 * op.M * H * 9 // 16, bfloat16)  # (op.M: T, or whole token chunks of three core rows)
+    pan[:xn.numpy().size] = xn.numpy()
+    out = artlite.empty((op.M * F * 9 // 16,), dtype=bfloat16, device=dev)
+    op.dispatch(artlite.from_numpy(pan, dev), _w_arg(op, W, gm.w_off, dev), out)
+    out.sync_from_device()
+    got = bfp16.from_panels(out.numpy()[:T * F * 9 // 16], T, F).astype(np.float64)
+    xh = bfp16.from_panels(pan[:2 * T * H * 9 // 16], T, 2 * H).astype(np.float64)[:, :H]
     b = f"blk.{L}."
     gate, up = xh @ _f32(g, b + "ffn_gate_shexp.weight").T, xh @ _f32(g, b + "ffn_up_shexp.weight").T
-    want = gate / (1 + np.exp(-gate)) * up
+    with np.errstate(over="ignore"):  # (NVFP4's random scales: gates below -709)
+        want = gate / (1 + np.exp(-gate)) * up
     err, rms = rel_max(got, want), np.sqrt(((got - want) ** 2).mean() / (want ** 2).mean())
     print(f"layer {L} T {T}: shared silu(gate) up err {err:.2e}, rms {rms:.2e}")
     assert err < 4.5e-2 and rms < 2.5e-2
@@ -235,8 +251,8 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_down(model: str, L: int, T: int) -> None:
     """The shared expert's down (``prefill.row_group``: row groups of 2, GemmQd; Q6_K / Q4_K in the 35B's layers 3 / 5,
-    Occamy's Q5_K of 13 rows, the MTP block's Q8_0) on random bfp16 panels of the shared width: every column's
-    outputs at its pitch within 1.7e-2 of the exact product on the panels' values (the largest error over the largest
+    Occamy's Q5_K of 13 rows, the MTP block's Q8_0; ``RANDOM``'s) on random bfp16 panels of the shared width: every
+    column's outputs at its pitch within 1.7e-2 of the exact product on the panels' values (the largest error over the largest
     value: ~0.9e-2 for Q6_K, 1.0e-2 for Q8_0, 1.4-1.5e-2 for Q4_K)."""
     g, img, W = _image(model)
     cfg = img.cfg
