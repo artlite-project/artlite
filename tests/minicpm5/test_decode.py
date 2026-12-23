@@ -5,6 +5,8 @@
   + lo blocks, and an MoE layer with single K blocks: the logits, the residual after the last layer's attention;
 - a layer whose attention scores pass 2^14 (log2 units), over all columns of the chain: the residual after the
   attention;
+- an MoE layer whose experts' gates / ups and downs have two formats, one resident and one a code page (random weights):
+  the layer's output;
 - an MoE layer's routing in steps of 1 .. 4 tokens: the router's logits, the experts and weights the cores choose,
   their control packets, the layer's output;
 - steps of several slots give each slot the logits of a step of one, bit for bit, also where a step continues from fewer
@@ -33,6 +35,7 @@ from ..decode import route_ref
 from ..model_files import require
 from ..moe import ref as moe_ref
 from ..numerics import rel
+from ..random_model import random_gguf
 from . import ref
 
 VOCAB = 1024
@@ -120,6 +123,32 @@ def test_minicpm5_large_scores(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> Non
     print(f"scores to {top:.3g}, ffn_in (and with llama.cpp's activations) at percentiles",
           {p: f"{a:.4f} ({b:.4f})" for p, (a, b) in pct.items()})
     assert top > 2 ** 16 and all(a < b for a, b in pct.values()), (top, pct)
+
+
+@pytest.mark.parametrize(("types", "resident"), [
+    ({r"_(gate|up)_(sh)?exps?\.|attn_[qo]": "Q4_1"}, "Q4_1"),
+    ({r"_down_exps\.|_shexp\.|attn_[qo]": "Q8_0", r"attn_v\.": "Q5_K"}, "Q8_0")], ids=["gate-up", "down"])
+def test_minicpm5_expert_formats(types: dict[str, str], resident: str) -> None:
+    """A layer's FFN with the experts in two formats: one's kernels stay in program memory, the other's (Q4_K, 16-row
+    tiles) are a code page, which the slot still holds at the resident format's tiles. Random weights; the attention's
+    and the router's are zeros: x is the FFN's input, and the bias picks the experts, the same for every token."""
+    path = random_gguf(minicpm5_gguf(), experts=(32, 32), fill=r"^blk\.1\.(ffn_(norm|.*_exps|.*_shexp)|exp_probs_b)\.",
+                       types={**types, r"^output\.": "Q8_0", r"^blk\..*(attn_(q|k|v|gate|output)|ffn_(gate|up|down)"
+                              r"(_exps|_shexp)?)\.": "Q4_K"})
+    g = GGUFFile(path)
+    cfg, n = MiniCPM5Config.from_gguf(g), 24
+    x = np.random.default_rng(1).standard_normal((n, cfg.hidden_size)).astype(np.float32)
+    want = ref.layer(g, 1, x, cfg=cfg, positions=np.arange(n), q8=False)["l_out"]
+    ov = MiniCPM5Overlay(g, layers=[1], vocab=VOCAB, max_positions=512)
+    ov.load()
+    assert set(ov.op.rows) - set(ov.op.paged) == {resident} and "Q4_K" in ov.op.paged
+    got = []
+    for S in STEPS:
+        ov.step(x[len(got):len(got) + S], len(got), logits=False)
+        got += [ov.hidden(slot=s).copy() for s in range(S)]
+    errs = _errors(np.array(got), want)
+    print(f"the layer's output: median {np.median(errs):.4f}, max {errs.max():.4f}")
+    assert errs.max() < TOL, errs
 
 
 def _reference(g: GGUFFile, cfg: MiniCPM5Config, layers: list[int], x: np.ndarray, *,

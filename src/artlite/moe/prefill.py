@@ -67,7 +67,7 @@ class MoEPrefill:
         self.F, self.Fs = cfg.expert_ffn, cfg.shared_ffn
         assert bias is None or gating == "sigmoid", gating
         assert bias is not None or not quads(self.E), "quads of experts in the router's rows: the biased routing's"
-        self.bias = None if bias is None else {L: centred_bias(bias[L]) for L in layers}  # (exact, or it asserts)
+        self.bias = None if bias is None else {L: centred_bias(bias[L]) for L in layers}
         assert self.bias is None or all(b.size == self.E for b in self.bias.values()), self.E
         self.scale = scale
         # (where each expert's logit is in a token's row of LG: runs of E / COLS from a column's pitch on, or quads)

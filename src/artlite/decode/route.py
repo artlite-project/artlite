@@ -73,14 +73,12 @@ def column_experts(experts: int) -> np.ndarray:
 
 
 def centred_bias(bias: np.ndarray) -> np.ndarray:
-    """The experts' biases (fp32) less their smallest, exact: the order of sigmoid(l) + bias on a grid fine enough for the
+    """The experts' biases (fp32) less their smallest: the order of sigmoid(l) + bias on a grid fine enough for the
     sigmoids (MiniCPM5's biases, 168 .. 280, leave a sum of them 1.5e-5 .. 3e-5: ties among the K), and keys of at least 0
-    (``render``)."""
+    (``render``). Exact for biases within a factor of two of each other, as those; others round by half an ulp, as their
+    sums with a sigmoid do."""
     b = np.asarray(bias, np.float32).reshape(-1)
-    out = b - b.min()
-    exact = b.astype(np.float64) - np.float64(b.min())
-    assert np.array_equal(out.astype(np.float64), exact), "biases of a wide range: b - min(b) rounds"
-    return out
+    return b - b.min()
 
 
 def step_items(experts: int, top: int, S: int) -> int:

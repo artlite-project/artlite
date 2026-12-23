@@ -422,9 +422,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
         rows makes the design wide (its gate / up windows of 32 rows and the downs' row groups of 32, ``acc32``);
         experts: (moe) the formats of the experts whose sub-phases' templates hold one block (a down's of 16 k rows) and
-        their roles (1: gate / up, 2: down, 3: both): the pages of those of 16-row tiles collect their tiles (the main core's
-        second entry, ``pgx``: code that the resident core has no room for), where the page has room for it
-        (``paging.link``'s ``optional``); downs: (moe) every format of the experts' downs: where the pages collect them
+        their roles (1: gate / up, 2: down, 3: both): where all of them are paged, the pages of those of 16-row tiles
+        collect their tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if
+        there is room for it (``paging.link``'s ``optional``); downs: (moe) every format of the experts' downs: where the pages collect them
         all, a design of 8 slots adds a down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
         hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
         given: every format)."""
@@ -527,10 +527,12 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert not tall or (moe and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
-        # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each)
+        # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each;
+        # none beside a resident expert format, at whose tiles the slot still holds another format's page)
         self.xpages = tuple(sorted((f, role) for f, role in experts
                                    if moe and slots in (4, 8) and not (self.wide or qtails or rot)
-                                   and rows[f] == 16 and (f,) in self.pages))
+                                   and rows[f] == 16 and (f,) in self.pages
+                                   and all(x in self.paged for x, _ in experts)))
         # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the main core's third entry, the
         # helper's second; every down format's page collects its tiles, so the resident cores hold no acc code)
         xdowns = {f for f, role in self.xpages if role & 2}
