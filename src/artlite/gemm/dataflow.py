@@ -26,9 +26,10 @@ from ..formats import FORMATS, KT, slot
 from ..operators.design import MAX_BD_ITER, MAX_CHAIN_BDS, stream_walk
 from .geometry import Geometry, MemtileError
 
-A_RESIDENT_MAX = 448 * 1024  # bytes of a core row's A strip kept in its memtile (one buffer: the
-# memtile resends it per pass with a BD repeat; depth x repeat BDs must stay within 24 per channel; one
-# memtile BD moves < 512 KB (17-bit length; 442 KB strips run) and a split chain cannot carry the repeat)
+# Bytes of a core row's A strip kept in its memtile: a ring of ``a_pieces`` pieces (a BD each, whose locks count the
+# passes), or one object that a BD repeat resends per pass (``a_split``, an odd number of k-tiles: depth x repeat BDs
+# within 24 per channel, the object in one BD of < 512 KB, a 17-bit length: 442 KB strips run)
+A_RESIDENT_MAX = 448 * 1024
 MEMTILE_BYTES = 512 * 1024
 
 

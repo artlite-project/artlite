@@ -212,13 +212,14 @@ class GroupAttnOperator(ArtcOperator):
     def takes(cls, s: Shape) -> bool:
         """Whether the operator computes the attention of a model's shape: single P panels, single Q or, at 128 dims a
         head with hi + lo K, hi + lo Q (no gates or sinks); a pass's token groups are whole cache groups, a slot's the
-        same in every turn (its cores' constants); with sinks its heads too; with a gate per head whole columns'
-        heads."""
+        same in every turn (its cores' constants); with sinks its heads too; with a gate per head 128 dims a head and
+        whole columns' heads."""
         t = Turns(s.per, s.per * s.qh)
         return (s.hd in (64, 128) and s.pp == 1 and s.kp in (1, 2) and s.gp in (0, 1) and s.used == 2 * BLOCK
                 and (s.qp == 1 or (s.hd, s.qp, s.kp) == (128, 2, 2) and not (s.gate or s.gp or s.sink))
                 and 8 * cls.row_blocks(s) * t.groups % s.pg == 0 and (t.copies == 1 or t.turns == 1)
-                and not (s.sink and t.turns > 1) and not (s.gate and (s.gp or t.heads < ROWS or s.qh not in (2, 4))))
+                and not (s.sink and t.turns > 1)
+                and not (s.gate and (s.hd != 128 or s.gp or t.heads < ROWS or s.qh not in (2, 4))))
 
     @classmethod
     def most(cls, s: Shape) -> int:
@@ -526,7 +527,7 @@ class GroupAttnOperator(ArtcOperator):
         qw = COLS * s.tgu // 2  # (bf16 of 8 tokens in QS)
         gc = t.groups * 8 * nb // s.pg
 
-        def rows(size: int, turn: tuple[int, int], start: int, repeats: int, *, j: int, step: int, unit: int
+        def rows(size: int, turn: tuple[int, int], start: int, *, repeats: int, j: int, step: int, unit: int
                  ) -> TensorAccessPattern:
             """The units (``unit`` elements, the heads' side by side, 8 tokens' ``step`` apart, from ``start`` on) of the
             queries of a (slot, turn)'s column j, [core][row block], in ``repeats`` blocks."""
@@ -562,7 +563,7 @@ class GroupAttnOperator(ArtcOperator):
         tg = TaskGroup()
         for c in range(COLS):
             k, j = divmod(c, 2)
-            chained_fill(oh[c], A, [rows(n_a, (k, u), 0, self.blocks, j=j, step=heads * aw, unit=aw)
+            chained_fill(oh[c], A, [rows(n_a, (k, u), 0, repeats=self.blocks, j=j, step=heads * aw, unit=aw)
                                     for u in range(t.turns)], tg, wait=True)
         inflight = []
         for b in self._blocks():
@@ -571,8 +572,8 @@ class GroupAttnOperator(ArtcOperator):
                 tp = TaskGroup()
                 for (k, x), f in lh.items():
                     h = t.turn(k, u)[0]
-                    q, *gates = [ChainPart(QS, rows(n_qs, (k, u), b * t.groups * nb * qw + z * heads * uw, 1, j=x,
-                                                    step=qw, unit=uw)) for z in range(1 + (s.gp > 0))]
+                    q, *gates = [ChainPart(QS, rows(n_qs, (k, u), b * t.groups * nb * qw + z * heads * uw, repeats=1,
+                                                    j=x, step=qw, unit=uw)) for z in range(1 + (s.gp > 0))]
                     if s.gate:
                         gates = [ChainPart(QS, gate_rows((k, u), b, x))]
                     hist = ChainPart(KV, cache(h, x, 1), length_parameter=p_fg)

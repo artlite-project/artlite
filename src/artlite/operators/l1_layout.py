@@ -197,13 +197,13 @@ def ring_pools(module: ir.Module, fifos: set[str], pieces: int) -> int:
                 aie.RouteEndpointOp(chains[-1][0], pool.tile, aie.WireBundle.DMA, ip=ip)
 
             with ir.InsertionPoint.at_block_terminator(device_op(module).regions[0].blocks[0]):
-                _drain_program(pool.tile, buf, chains, [[(*cells[r, q], sizes[r] // pieces) for q in range(pieces)]
-                                                        for _, r in chains])
+                _drain_program(pool.tile, buffer=buf, channels=chains,
+                               cells=[[(*cells[r, q], sizes[r] // pieces) for q in range(pieces)] for _, r in chains])
             rings += 1
     return rings
 
 
-def _drain_program(tile: ir.Value, buffer: aie.BufferOp, channels: list[tuple[str, int]],
+def _drain_program(tile: ir.Value, *, buffer: aie.BufferOp, channels: list[tuple[str, int]],
                    cells: list[list[tuple[int, aie.LockOp, aie.LockOp, int]]]) -> None:
     """A memtile's MM2S programs: per channel (its route endpoint's name first) its cells (offset, free lock, full lock,
     elements) in turn, forever: a BD each, one unit of ``full`` taken and one of ``free`` given back."""

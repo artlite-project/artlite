@@ -36,7 +36,7 @@ class FlintPrefill(FlashMoePrefill):
     MAX_T, NAME, KV_PAD, CHUNKS = SIZES[-1], "flint_prefill", KV_PAD, SIZES
     MOE = MoEPrefill
     # the time model's constants (``layer_seconds``): a ConfigureOp, per sub-chunk a byte of a layer's weights, a cache
-    # record a flash attention pass streams; an MoE layer's experts per byte of their weights and of their rows
+    # record a sliding-window attention pass streams; an MoE layer's experts per byte of their weights and of their rows
     CFG_S, WEIGHT_S, RECORD_S = 0.111e-3, 3.69e-11, 0.346e-6
     MOE_WEIGHT_S, MOE_ROW_S = 1 / 38e9, 1 / 38e9
 

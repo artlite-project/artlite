@@ -1,12 +1,13 @@
-"""The attention cores of the decode overlays on host-built transactions (Gemma 4: ``gemma4/decode.py``, Llama and
-Qwen3: ``llama/decode.py``, LFM3: ``lfm/decode.py``): per step S <= 4 token slots at positions p .. p + S - 1, one or two
-kinds of layer (Gemma's sliding-window head_dim 256 / full 512, Llama's one of 64 or 128, LFM3's sliding-window and full
-of one head_dim 128, told apart by their rotated pairs: the F_ATT object's kind), RoPE on the dim pairs (i, i + hd / 2)
-of i < rot (per kind), scores in log2 units: q k times a constant per layer (the F_ATT object's: Gemma q_norm k_norm
-log2(e) with q and k RMS-normed per head, ``Attn(qk_norm=True)``; Llama log2(e) / sqrt(hd), Qwen3 too, with q and k
-RMS-normed per head and times their weights per dim before RoPE, ``qk_weights``), v as it is or RMS-normed without a
-weight (``v_norm``); learned sinks (``sinks``, Flint's): per query head an extra logit with no value, its 2^(sink log2 e -
-m) added into l at the chain's end (the F_ATT object's heads' sinks after its heads and q norm weights, fp32 times log2 e).
+"""The attention cores of the decode overlays on host-built transactions (Gemma 4: ``gemma4/decode.py``, Llama, Qwen3
+and the dense MiniCPM5: ``llama/decode.py``, LFM3: ``lfm/decode.py``, Flint, MiniCPM5: their ``decode.py``): per step
+S <= 4 token slots at positions p .. p + S - 1, one or two kinds of layer (Gemma's sliding-window head_dim 256 / full 512,
+Llama's one of 64 or 128, LFM3's and Flint's sliding-window and full of one head_dim 128, told apart by their rotated
+pairs: the F_ATT object's kind), RoPE on the dim pairs (i, i + hd / 2) of i < rot (per kind), scores in log2 units: q k
+times a constant per layer (the F_ATT object's: Gemma q_norm k_norm log2(e) with q and k RMS-normed per head,
+``Attn(qk_norm=True)``; Llama log2(e) / sqrt(hd), Qwen3 too, with q and k RMS-normed per head and times their weights
+per dim before RoPE, ``qk_weights``), v as it is or RMS-normed without a weight (``v_norm``); learned sinks (``sinks``,
+Flint's): per query head an extra logit with no value, its 2^(sink log2 e - m) added into l at the chain's end (the
+F_ATT object's heads' sinks after its heads and q norm weights, fp32 times log2 e).
 
 The KV cache of a (layer, KV head) is groups of objects of ``a_bytes`` (``decode.kv``): ``kp`` K objects (records of 8
 positions: [K panels ND] per record, kp = 2: [hi panels ND | lo panels ND], kp = 1: one bfp16 block per 8 dims) and the
@@ -23,24 +24,24 @@ objects, ``tails``; after a prefill, which writes no values, the first one is th
 values are exact: ``M_ATREC``); per slot it encodes the open record up to the slot's position and adds its P V there,
 with the final running maxima.
 
-The ``chain`` columns of a KV head (Gemma 4: columns 4 h .. 4 h + 3; Llama 1: column h) attend together, with all
-query heads of the KV head (``M_ANH``: Gemma 4, its drafter 2, Llama 3 or 4, Flint 8; a set of 4 query rows holds row
-nh s + h of slot s, head h). A layer's attention runs in sub-steps (``decode.vring.substeps``): the slots of one pair of
-records (16 positions: P V adds records 2 k, 2 k + 1 of a group together), at most as many as L1 holds query rows for
-(``Attn.rows``: 16 up to head_dim 256, 8 at 512, 32 with 8 query heads per KV head); the columns' ranges of the cache's groups follow from the slots'
-group alone (``decode.kv.ranges``: even shares, a sliding-window cache from the window's guard on). So a slot's
-attention - which column reads which groups, which partials merge, which records add together in which order - is
-the same in every step it can be part of, and its numbers too: a step of S slots gives each the logits of a step of
-one. The softmax keeps a running maximum per row: masked positions add exactly nothing, and a row's numbers depend only
-on that row's scores. At the end, each column merges its west neighbour's partial (m, l, y) into its own partial
-(through shared memory, ordered by token ObjectFifos), so the chain's last column holds the complete result and emits
-o = y / l on D into the sub-step's slots of the O projection's packed input ([k block][slot SP][8] bf16, heads in a row:
-``decode.protocol.packed_slots``). The last column holds the newest group: in a layer that owns its cache, it inserts the
-sub-step's K (rotated, normed if ``qk_norm``; bfp16 blocks, kp per 8 dims) into their records as they pass and its V
-rows into the open records' rows at the tail objects, and emits the K records of the sub-step's first and last
-positions as the K objects come, then per open record its V panels and its ring slot (``decode.kv.emit_order``) on D
-before o; the next sub-step reads them from DDR. D objects: ``d_len`` bf16 (min(256, head_dim) bytes: every record,
-ring slot and o is a whole number of them).
+The ``chain`` columns of a KV head (Gemma 4 and MiniCPM5 4: columns 4 h .. 4 h + 3; Llama 1: column h) attend together,
+with all query heads of the KV head (``M_ANH``: Gemma 4, its drafter 2, Llama 3 or 4, Flint 8, MiniCPM5 16, dense 8; a
+set of 4 query rows holds row nh s + h of slot s, head h). A layer's attention runs in sub-steps
+(``decode.vring.substeps``): the slots of one pair of records (16 positions: P V adds records 2 k, 2 k + 1 of a group
+together), at most as many as L1 holds query rows for (``Attn.rows``: 16 up to head_dim 256, 8 at 512, 32 with 8 or 16
+query heads per KV head); the columns' ranges of the cache's groups follow from the slots' group alone
+(``decode.kv.ranges``: even shares, a sliding-window cache from the window's guard on). So a slot's attention - which
+column reads which groups, which partials merge, which records add together in which order - is the same in every step
+it can be part of, and its numbers too: a step of S slots gives each the logits of a step of one. The softmax keeps a
+running maximum per row: masked positions add exactly nothing, and a row's numbers depend only on that row's scores. At
+the end, each column merges its west neighbour's partial (m, l, y) into its own partial (through shared memory, ordered
+by token ObjectFifos), so the chain's last column holds the complete result and emits o = y / l on D into the sub-step's
+slots of the O projection's packed input ([k block][slot SP][8] bf16, heads in a row: ``decode.protocol.packed_slots``).
+The last column holds the newest group: in a layer that owns its cache, it inserts the sub-step's K (rotated, normed if
+``qk_norm``; bfp16 blocks, kp per 8 dims) into their records as they pass and its V rows into the open records' rows at
+the tail objects, and emits the K records of the sub-step's first and last positions as the K objects come, then per
+open record its V panels and its ring slot (``decode.kv.emit_order``) on D before o; the next sub-step reads them from
+DDR. D objects: ``d_len`` bf16 (min(256, head_dim) bytes: every record, ring slot and o is a whole number of them).
 
 MiniCPM5's gate (``Attn(ogate=)``) is per value: o = y sigmoid(g) / l with a logit per head and dim, as many as q's
 values. The chain's end takes them on X after the cache's objects, a gate object per slot ([metadata | head][hd] bf16; the
@@ -52,11 +53,11 @@ log2 e)), the softmax's exp2). Its operator cores also run the conv layers' step
 stubs of three pages, the memtile transport of ``operators.paging``).
 
 With one head dim (Llama) the softmax and P V run per octet (two sets' 8 rows): P of a group's records by kmath's
-bias-192 exp2 (masked scores -16384; P 0 below m - 63.5 and past the sub-step's rows) as [P hi | P lo] panels of the
-8 rows, and P V of a record pair as P hi and P lo two MMULs per record into one 8-row accumulator, each V panel popped
-once for both octets (a tail object's record with its partner's P 0: the same roundings). A group's softmax runs once its
-last K object's scores are there: in cores whose L1 holds one cache object while the V object arrives (``ahead``), in the
-others before P V.
+bias-192 exp2 (masked scores -16384, ``wide`` -2^21; P 0 below m - 63.5 and past the sub-step's rows) as [P hi | P lo]
+panels of the 8 rows, and P V of a record pair as P hi and P lo two MMULs per record into one 8-row accumulator, each V
+panel popped once for both octets (a tail object's record with its partner's P 0: the same roundings). A group's softmax
+runs once its last K object's scores are there: in cores whose L1 holds one cache object while the V object arrives
+(``ahead``), in the others before P V.
 
 Per step the core gets on X (broadcast with the main core's; it skips the main core's objects and the main core its):
 the token objects (``F_TOK``, t = SLOTS kind + a per layer kind and slot a: of the sub-step from a on its first

@@ -381,7 +381,7 @@ def test_refused_shapes() -> None:
             _attn(k, T, 8192)
     llama = {"hd": 128, "qh": 4, "kp": 1, "a_bytes": 9216}
     for change in ({"qp": 2}, {"qp": 2, "kp": 2, "gp": 1}, {"pp": 2}, {"sink": True}, {"qh": 2, "gate": True},
-                   {"hd": 64, "per": 2}, {"a_bytes": 13824}):
+                   {"hd": 64, "per": 2}, {"hd": 64, "per": 2, "qh": 2, "gate": True}, {"a_bytes": 13824}):
         with pytest.raises(AssertionError):
             PA.GroupAttnOperator(T=128, shape=PA.Shape(**llama | change), kv_bytes=1 << 21)
     with pytest.raises(AssertionError):

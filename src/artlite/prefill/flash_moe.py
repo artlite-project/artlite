@@ -88,8 +88,9 @@ class FlashMoePrefill(ChunkPrefill):
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     MOE: ClassVar[type]  # the MoE block's class (``moe.prefill.MoEPrefill``: ``moe`` is above ``prefill``, so the model
     # names it)
-    # the time model's constants (``layer_seconds``) beside ``CFG_S`` and ``WEIGHT_S``: a cache record a flash attention
-    # pass streams; an MoE layer's experts per byte of their weights and of their rows
+    # the time model's constants (``layer_seconds``) beside ``CFG_S`` and ``WEIGHT_S``: a cache record an ``AttnOperator``
+    # pass streams (a model whose layers all run ``GroupAttnOperator``: none); an MoE layer's experts per byte of their
+    # weights and of their rows
     RECORD_S: ClassVar[float]
     MOE_WEIGHT_S: ClassVar[float]
     MOE_ROW_S: ClassVar[float]
@@ -471,8 +472,8 @@ class FlashMoePrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def attention_seconds(self, L: int, p0: int, S: float) -> float:
-        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0 (``AttnOperator``'s: the cache
-        records its passes stream, RECORD_S each)."""
+        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0: ``GroupAttnOperator``'s, or
+        ``AttnOperator``'s cache records, those its passes stream, RECORD_S each."""
         kind = self._kind(L)
         return sum(at.seconds(p0 + j * at.T) if self.grouped[kind] else self.RECORD_S * at.records(p0 + j * at.T)
                    for j, at in enumerate(self._attns(kind, round(S * self.SUB))))

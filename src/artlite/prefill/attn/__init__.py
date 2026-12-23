@@ -55,9 +55,9 @@ its own Q units). A unit is 144 ND bytes: a hi + lo K record (two single ones), 
 chunks past every one of the core's queries are skipped (their objects consumed). At the pass's end o / l per head as
 the O GEMM's A panels. QB = 2 (64-query passes: half the cache re-reads) where L1 holds it (not 4 heads of 128 dims a
 column), else 1. Its passes are bound by the cache's bytes with a KV head per column (at p0 = 8K 5% above their time
-without the compute); LFM3's broadcast design (``Shape.per`` 2) binds on its cores: 9.6 ms for 2048 tokens at p0 = 8K with
-hi + lo P (~450 cycles per record and core: scores 124, softmax 110, P V 180, the rest calls and locks), 8.2 with single
-P, 6.2 without the compute.
+without the compute); with two columns a KV head (``Shape.per`` 2) by its cores: 9.6 ms for 2048 tokens of 128 dims a head
+at p0 = 8K over the whole history with hi + lo P (~450 cycles per record and core: scores 124, softmax 110, P V 180, the
+rest calls and locks), 8.2 with single P, 6.2 without the compute.
 
 The package: ``shape`` (``Shape``, the scratchpad parameters, the cos / sin tables), ``prep`` (``PrepOperator``),
 ``attention`` (``AttnOperator``) with its variants as one validated ``mode.AttnMode``, ``groups``

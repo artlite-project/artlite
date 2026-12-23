@@ -3,9 +3,9 @@ chat template, the thoughts and the tool calls.
 
 The chat template (the file's): ChatML turns ``<|im_start|>`` role .. ``<|im_end|>`` after the file's BOS (the template
 writes it); a reply begins ``<think>`` (thinking) or with an empty thought; every earlier reply keeps its thought, from
-``reasoning_content`` or from the start of its content (``preserve``; else dropped); tool results in ``<tool_response>``
-in a user turn; tools as JSON lines in ``<tools>``, calls as
-``<function name="F"><param name="K">V</param></function>``, a value with ``<``, ``&`` or a newline in CDATA
+``reasoning_content`` or from the start of its content (``preserve``; else dropped; the 1B's template writes only those
+after the last user message); tool results in ``<tool_response>`` in a user turn; tools as JSON lines in ``<tools>``,
+calls as ``<function name="F"><param name="K">V</param></function>``, a value with ``<``, ``&`` or a newline in CDATA
 (``server.tools``). The markers of the calls are control tokens, which a generation's text keeps (``Model.markers``). An
 argument of an earlier call that is not a string goes to the template as its JSON text (``json_arguments``): the files'
 templates write such a value as Python does (``True``, ``{'a': 1}``), the Hugging Face repository's as JSON. A
