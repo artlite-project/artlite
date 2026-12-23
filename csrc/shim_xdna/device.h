@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -134,10 +135,14 @@ struct device {
   // A host-only BO in this process's memory (bo's user_memory constructor): for large buffers.
   std::unique_ptr<bo> alloc_user_bo(size_t size);
   // Data buffers of `sizes` allocated together (the XRT shim gives them one XRT buffer): here each buffer gets a
-  // separate BO, a user BO from user_from bytes on.
-  std::vector<std::unique_ptr<bo>> alloc_bos(std::span<const size_t> sizes, size_t user_from) {
+  // separate BO, a user BO (2 MB pages) from user_from bytes on, except those whose index is in small_pages.
+  std::vector<std::unique_ptr<bo>> alloc_bos(std::span<const size_t> sizes, size_t user_from,
+                                             std::span<const size_t> small_pages) {
     std::vector<std::unique_ptr<bo>> out;
-    for (size_t n : sizes) out.push_back(n >= user_from ? alloc_user_bo(n) : alloc_bo(n, XCL_BO_FLAGS_HOST_ONLY));
+    for (size_t i = 0; i < sizes.size(); i++) {
+      const bool user = sizes[i] >= user_from && std::ranges::find(small_pages, i) == small_pages.end();
+      out.push_back(user ? alloc_user_bo(sizes[i]) : alloc_bo(sizes[i], XCL_BO_FLAGS_HOST_ONLY));
+    }
     return out;
   }
 

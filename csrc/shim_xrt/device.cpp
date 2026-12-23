@@ -101,7 +101,7 @@ std::shared_ptr<region> device::take(size_t bytes, size_t& offset) {
   return shared;
 }
 
-std::vector<std::unique_ptr<bo>> device::alloc_bos(std::span<const size_t> sizes, size_t) {
+std::vector<std::unique_ptr<bo>> device::alloc_bos(std::span<const size_t> sizes, size_t, std::span<const size_t>) {
   size_t total = 0;
   for (size_t n : sizes) total += pages(n);
   std::vector<std::unique_ptr<bo>> out;

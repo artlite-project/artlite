@@ -624,17 +624,18 @@ class TestFusedLifecycle:
         if linux:
             assert _vm_pin() - pinned <= buf.size  # (amdxdna: 0, pinned at its allocation; XRT: once)
 
-    def test_buffers_together(self):
-        """Buffers allocated together (``Device.alloc_host_buffers``) are separate zeroed memory, pinned at their
-        size: on XRT ranges of one XRT buffer (device addresses their whole pages apart), not of a shared region of 1 GB
-        that would be pinned whole."""
+    @pytest.mark.parametrize("small_pages", [(), (1,)], ids=["pages2M", "pages4K"])
+    def test_buffers_together(self, small_pages: tuple[int, ...]):
+        """Buffers allocated together (``Device.alloc_host_buffers``; ``small_pages``: those in 4 KB pages) are separate
+        zeroed memory, pinned at their size: on XRT ranges of one XRT buffer (device addresses their whole pages apart),
+        not of a shared region of 1 GB that would be pinned whole."""
         f = _add_chain("t_pin_a").compile()
         f.load()._kernel()
         ctx = f.load()._ctx
         linux = os.path.exists("/proc/self/status")
         pinned = _vm_pin() if linux else 0
         sizes = [4096, 3 << 20, 100, 5 << 20]
-        bufs = artlite.Device().alloc_host_buffers(sizes)
+        bufs = artlite.Device().alloc_host_buffers(sizes, small_pages)
         assert [b.size for b in bufs] == sizes and not any(b.map().any() for b in bufs)
         for i, b in enumerate(bufs):
             b.map()[:] = i + 1

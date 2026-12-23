@@ -222,11 +222,12 @@ void bind_device(nb::module_& m) {
           "page run at a fraction of the rate: on Strix Halo 12 instead of 57 GB/s for 128-byte rows).")
       .def(
           "alloc_host_buffers",
-          [](nb::pointer_and_handle<shim_xdna::device> self, const std::vector<size_t>& sizes) {
+          [](nb::pointer_and_handle<shim_xdna::device> self, const std::vector<size_t>& sizes,
+             const std::vector<size_t>& small_pages) {
             std::vector<std::unique_ptr<shim_xdna::bo>> bos;
             {
               nb::gil_scoped_release release;
-              bos = self.p->alloc_bos(sizes, user_bo_bytes);
+              bos = self.p->alloc_bos(sizes, user_bo_bytes, small_pages);
             }
             nb::list_builder out(bos.size());
             for (auto& b : bos) {
@@ -236,8 +237,9 @@ void bind_device(nb::module_& m) {
             }
             return nb::typed<nb::list, shim_xdna::bo>(out.commit());
           },
-          "sizes"_a,
-          "Zeroed host buffers of the sizes, each as alloc_host_buffer's, allocated together. On the XRT backend they "
+          "sizes"_a, "small_pages"_a = std::vector<size_t>(),
+          "Zeroed host buffers of the sizes, each as alloc_host_buffer's, allocated together; those whose indices "
+          "small_pages lists get 4 KB pages at any size (amdxdna backend). On the XRT backend they "
           "are ranges of one XRT buffer of exactly their size (a command lists at most 5 XRT buffers, and a buffer "
           "allocated alone lies in a shared 1 GB region that is pinned whole): what knows its buffers beforehand "
           "allocates them here.")

@@ -45,6 +45,11 @@ SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shorte
 # system), and with it the array's memories (``OverlayDevice.set_prologue``). Well under those: a prologue on an array
 # that kept its state takes 0.3 ms.
 IDLE_S = 1.0
+# The buffers the decode overlays' phases write their outputs to (DACT: a drafter's on the model's device), in 4 KB
+# pages at any size (``OverlayDevice.alloc_all``; amdxdna backend): writes into a 2 MB page can slow the NPU's other
+# streams down (a step of Llama 3.2 3B by 1 - 2.5%, of the 1B by 0.8%, of the 8B not at all). The weights and a
+# prefill's buffers need the 2 MB pages: rows that each lie on another page.
+SMALL_PAGES = frozenset({"ACT", "DACT"})
 
 
 @functools.cache
@@ -421,11 +426,13 @@ class OverlayDevice:
         """Zeroed host buffers by name (as ``alloc``), those of ``sizes`` the device lacks, allocated together. On the
         XRT backend buffers allocated together are one XRT buffer of exactly their size, and a command lists at most 5
         (``backend``): an overlay's buffers and those of its prefill cost a command one, whatever their sizes, where a
-        buffer allocated alone lies in a shared 1 GB region that is pinned whole, or in a dedicated one from 256 MB on."""
+        buffer allocated alone lies in a shared 1 GB region that is pinned whole, or in a dedicated one from 256 MB on.
+        Those ``SMALL_PAGES`` names get 4 KB pages."""
         new = {name: n for name, n in sizes.items() if name not in self.buffers}
         assert all(n % 4 == 0 for n in new.values()), new
         assert all(self.buffers[name].size >= n for name, n in sizes.items() if name not in new), sizes
-        self.buffers |= zip(new, self.device.alloc_host_buffers(list(new.values())))
+        small = [i for i, name in enumerate(new) if name in SMALL_PAGES]
+        self.buffers |= zip(new, self.device.alloc_host_buffers(list(new.values()), small))
 
     def adopt(self, name: str, buffer: object) -> np.ndarray:
         """A buffer allocated elsewhere on this device (e.g. in a thread); returns its uint8 view."""

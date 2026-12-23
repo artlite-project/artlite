@@ -107,9 +107,10 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   flushed by several threads, then pinned by the driver (a userptr BO); 16 GB in ~0.3 s, where the driver
   allocates a SHMEM BO's pages in one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a
   SHMEM BO has 4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a
-  fifth of the rate, `docs/probe.md`). The weight packers write into a BO with MOVDIR64B direct stores
-  (`memory::stream_copy`: the tiles, the slots, and a decode image's data regions through `_native.stream_copy`), so a
-  packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).
+  fifth of the rate, `docs/probe.md`). The buffer a decode step's phases write their outputs to is a SHMEM BO at any
+  size (`overlay.SMALL_PAGES`): writes into a 2 MB page slow the weights' streams by up to 2.5%. The weight packers
+  write into a BO with MOVDIR64B direct stores (`memory::stream_copy`: the tiles, the slots, and a decode image's data
+  regions through `_native.stream_copy`), so a packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).
 - **`hw_ctx` (hardware context)** - Bound to one PDI configuration.
   Created via `device::create_hw_context()`.
 
@@ -343,9 +344,9 @@ a clean failure, never while a job may be hung (a mailbox timeout destroys the c
 
 Measured and rejected:
 
-- Weights in a userptr BO over 2 MB pages: decode 0.8% slower (3B Q4_K_M 37.6 vs 37.3 ms);
-  over the weight file's page cache (no copy, loads 2 GB in 70 ms instead of 430 ms) 0.6%
-  slower. The DMA ceiling is not translation-bound.
+- Weights in 4 KB pages (a SHMEM BO): decode as fast for Llama 3B and 0.8% faster for MiniCPM5, whose prefill gets 0.6%
+  slower, and the allocation takes 1.7 s per 16 GB. Weights in place in the file's page cache (no copy, 2 GB loaded in
+  70 ms instead of 430 ms): decode 0.6% slower. The DMA ceiling is not translation-bound.
 - One hardware context for the prefill and decode ELFs: no gain. The ~1.8 ms of the first
   decode step after a prefill is the decode design's reconfiguration, not the context switch.
 - Command chains, queues, fences: every dispatch depends on host results of the previous one;

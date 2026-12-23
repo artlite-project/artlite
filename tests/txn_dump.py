@@ -44,7 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from types import ModuleType, SimpleNamespace
 from unittest import mock
 
@@ -139,7 +139,7 @@ class _Device:
 
     alloc_host_buffer = alloc_user_buffer = alloc_insts_buffer = _alloc
 
-    def alloc_host_buffers(self, sizes: list[int]) -> list[_Buffer]:
+    def alloc_host_buffers(self, sizes: list[int], small_pages: Sequence[int] = ()) -> list[_Buffer]:
         return [self._alloc(n) for n in sizes]
 
 

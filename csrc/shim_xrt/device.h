@@ -44,8 +44,10 @@ struct device {
   std::unique_ptr<bo> alloc_bo(size_t size, uint32_t flags);
   std::unique_ptr<bo> alloc_user_bo(size_t size);
   // Data buffers of `sizes` allocated together: ranges (of whole 4 KB pages) of one region of exactly their size, so
-  // one XRT buffer that a command lists once, whatever their number and sizes. (user_from: the amdxdna shim's.)
-  std::vector<std::unique_ptr<bo>> alloc_bos(std::span<const size_t> sizes, size_t user_from);
+  // one XRT buffer that a command lists once, whatever their number and sizes. (user_from, small_pages: the amdxdna
+  // shim's.)
+  std::vector<std::unique_ptr<bo>> alloc_bos(std::span<const size_t> sizes, size_t user_from,
+                                             std::span<const size_t> small_pages);
 
   // A context configured by a PDI (opened from an xclbin of it: pdi_xclbin).
   std::unique_ptr<hw_ctx> create_hw_context(std::span<const uint8_t> pdi);

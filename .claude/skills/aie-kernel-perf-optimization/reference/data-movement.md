@@ -34,7 +34,10 @@ rows 4 KB apart (95 vs. 146 M 128-byte write rows/s on Halo with 4 KB pages). A 
 chunk visits 7.5 M pages: GEMM outputs 3.1 M, weights 1.9 M, the norms' and attention preps' reads 1.1 M, GEMM inputs
 0.6 M, gate/up and the other outputs 0.7 M. The prefill's short rows (128-576 B at strides of several KB) pay this
 cost, most of its gap on Windows; longer contiguous rows would avoid it. 2 MB pages from the Windows driver are
-requested in amd/xdna-driver#1817.
+requested in amd/xdna-driver#1817. The opposite holds for a buffer that takes small outputs while other streams run: in
+2 MB pages, the NPU's writes into a decode step's `ACT` slow its weight streams (Llama 3.2 3B's steps by 1-2.5%, the
+1B's by 0.8%, the 8B's not at all), whether its physical pages are contiguous or not (splitting only the mapping's 2 MB
+entries removes it), so `OverlayDevice.alloc_all` gives it 4 KB pages (`overlay.SMALL_PAGES`).
 
 On Strix Halo, all shims' DDR traffic goes through a single port to the Infinity Fabric at 32 B per array cycle (31.7 B
 measured at 800, 1267 and 1810 MHz). The limit is not the fabric or memory clocks, not address translation (a stream
