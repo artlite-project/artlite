@@ -115,6 +115,8 @@ def test_value_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.BACKEND.get() == "", "empty: the platform's own"
     monkeypatch.setenv("ARTLITE_MODELS_DIR", "")
     assert settings.MODELS_DIR.get() == "", "set and empty stays empty"
+    monkeypatch.setenv("ARTLITE_CACHE_DIR", "")
+    assert settings.CACHE_DIR.get() == os.path.expanduser("~/.cache/artlite"), "empty: not the current directory"
 
 
 def test_without_and_take(monkeypatch: pytest.MonkeyPatch) -> None:

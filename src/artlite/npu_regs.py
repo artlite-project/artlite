@@ -286,8 +286,9 @@ def ctrl_word(first: tuple[int, int], second: tuple[int, int] = (0, 0)) -> int:
 
 def window_counter_writes(*, stall: int = EVENT_LOCK_STALL, memory_events: Sequence[int] = ()) -> list[tuple[int, int]]:
     """(register, word) writes that program a core's counters around its event0 / event1 windows: counter 0 the
-    windows' cycles, 1 the ``stall`` event's cycles, 2 all cycles, 3 the windows. ``memory_events`` (one or two): the
-    memory module's counters 0 and 1 count them (pulses) or their cycles (levels)."""
+    windows' cycles, 1 the ``stall`` event's cycles (all of them, inside the windows and out), 2 all cycles, 3 the
+    windows. ``memory_events`` (one or two): the memory module's counters 0 and 1 count them (pulses) or their cycles
+    (levels)."""
     writes = [
         (CORE.ctrl[0], ctrl_word((EVENT_INSTR_0, EVENT_INSTR_1), (stall, stall))),
         (CORE.ctrl[1], ctrl_word((EVENT_TRUE, EVENT_TRUE), (EVENT_INSTR_0, EVENT_INSTR_0))),

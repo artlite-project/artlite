@@ -105,9 +105,9 @@ def _text_or(default: str) -> Callable[[str | None], str]:
     return lambda raw: raw or default
 
 
-def _home_path(*parts: str) -> Callable[[str | None], str]:
-    """The path, a directory under the home directory (``parts``) when unset."""
-    return lambda raw: raw if raw is not None else os.path.join(os.path.expanduser("~"), *parts)
+def _home_path(*parts: str, empty: bool = False) -> Callable[[str | None], str]:
+    """The path, a directory under the home directory (``parts``) when unset or empty (``empty``: "" stays)."""
+    return lambda raw: raw or ("" if empty and raw is not None else os.path.join(os.path.expanduser("~"), *parts))
 
 
 def _lower(default: str) -> Callable[[str | None], str]:
@@ -172,7 +172,7 @@ def _family(prefix: str, doc: str, *, open: bool) -> Family:
 # Where files live
 MODELS_DIR = _declare(
     "MODELS_DIR", "path", "~/.artlite/models", "the models directory",
-    _home_path(".artlite", "models"), read="import",
+    _home_path(".artlite", "models", empty=True), read="import",
     why="``model_config.MODELS_DIR`` is a constant of the models' paths")
 LLAMA_CPP_DIR = _declare(
     "LLAMA_CPP_DIR", "path", "/src/llama.cpp", "the llama.cpp CPU build the reference tests load",
