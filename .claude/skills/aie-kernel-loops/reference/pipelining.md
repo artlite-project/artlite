@@ -47,6 +47,10 @@ or spills.
   each pop an operand is bound at 2 cycles per MMUL; reuse every popped panel for two or more MMULs (R13). Output
   streams behave the same way: the push / flush chain of one `BOut` bounds a loop that pushes two panels per
   iteration at II ~16-17 (slot bound 7), and two `BOut`s spilled their state (II 22).
+- **Pop each panel right before its first use.** The order of the statements decides how many popped panels live at a
+  time: a loop of four chains over both planes of Q and of K (12 pops, 24 MACs) spilled with its pops ahead of the MACs
+  (II 34-50) and reaches its bound of 24 with each pop ahead of the first MAC that reads it (the group attention's
+  `scores_steps`, `prefill/attn/groups.py`, derives that order from the list of MACs).
 - **Hold panels across a loop in 1-D arrays**: `BV P[2][4]` popped before a P V loop spilled a panel every iteration
   (II 13), whereas the same 8 panels held as four `BV x[2]` arrays reached II 8, the MMUL bound.
 - **Chains**: a single long dependence chain (dequant -> scale -> MAC) has an II about equal to its latency. Unroll it

@@ -350,6 +350,24 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
     (569 -> 440 cycles per chunk together with the rest).
   - **Process both K units of a chunk in one call**, with the (pair, unit) loop outer-loop-pipelined (aie-kernel-loops `loop-hints.md`):
     532 -> 494 cycles.
+- **The group attention** (`prefill/attn/groups.py`): a KV head's cache on two streams broadcast to 8 cores, each with
+  64 queries of one head (32 with hi + lo Q), instead of 4 cores with 16 queries of each of a column's heads. Where the
+  history's streams are the bound, the queries that L1 holds per streamed byte are the speed: 1024 tokens at p0 = 30K,
+  8B's shape 41.2 -> 16.8 ms, Qwen3 0.6B's 31.2 -> 16.2. A core takes a group of 64 keys in ~3650 cycles (its MMULs
+  alone: 2048), with:
+  - **2^f as a square plus a constant**: o / l cancels any constant factor of P, so 2^f for f in [-1/2, 1/2] may be
+    c ((f + h)^2 + s^2) (0.19% off at most): no polynomial, two constants in registers. With v = bf16(A) and
+    g = A - v + h stored by the scores' epilogue (idle vector slot), 1024 scores become bfp16 P panels in 101 cycles.
+  - **Pops that choose their load slot one by one** (the template's `_in`): `al::BInR` puts every pop of a stream on
+    one slot, and accumulators load on slot A only, so P V (an iteration: four accumulators of o loaded, 16 pops of P,
+    16 of V, 32 MACs) shares P's pops out over both slots and issues a MAC a cycle.
+  - **o read and written once per cache group** (P V over all its records, a pair of row blocks and one of d-blocks at a
+    time), and the row sums l once a group.
+  - **Four row blocks against both planes of a key record** (hi + lo K; also hi + lo Q): one chain per row block takes
+    all its products from the bias on, 811 cycles per 1024 scores instead of 993 with a loop per pair of row blocks.
+  - **The rare part behind a tail call**: P is computed ahead of the check that may ask for the masks or a raise (which
+    then compute it again), so the hot function saves no registers around the call; the check's flag is stored, which
+    pins the comparison ahead of the next loop (its operand took two registers through it otherwise).
 - **The vision overlay's encoder attention** (role a: 16 heads of d 80, dense joint keys; Qwen3-VL, LFM3-VL, d3,
   MiniCPM-V), bit-identical: per core, unit (image, head) and 64-key group 4123 -> 3436 cycles; an op of 4096 keys
   1166 -> 972 µs. The changes:

@@ -7,10 +7,11 @@ starts at a group (``Shape.pg`` positions: 128 at head_dim 64, 64 at 128). RoPE 
 Q / K rows in rotate-half order), scores in log2 units: q k log2(e) / sqrt(hd).
 
 Two attentions read what one prep writes: ``GroupAttnOperator`` (``groups``' docstring; the layers that read every
-position of Llama, MiniCPM5, LFM3 and Flint: 8 cores on a KV head's streams, each 64 queries of a head at a time, so a long
-history is read at most half as often) where it takes the model's shape (``takes``), and ``AttnOperator`` (4 cores, 16
-queries of each of their heads, or 8) for the others (hi + lo Q or P) and for its variants (sliding windows, packed and
-non-causal chunks), and for the short chunks of a model whose heads leave most of the 8 cores without queries (3B).
+position of Llama, Qwen3, MiniCPM5, LFM3 and Flint: 8 cores on a KV head's streams, each 64 queries of a head at a time,
+or 32 with hi + lo Q, so a long history is read at most half as often) where it takes the model's shape (``takes``), and
+``AttnOperator`` (4 cores, 16 queries of each of their heads, or 8) for the readout models (hi + lo P) and its variants
+(sliding windows, packed and non-causal chunks), and for the short chunks of a model whose heads leave most of the 8
+cores without queries (Llama 3B, Qwen3 0.6B).
 
 ``PrepOperator``: per column c, cores (c, 2) and (c, 3) the Q heads (the first half of the column's heads, the rest),
 (c, 4) K, (c, 5) V. Per 8 tokens a Q core turns each of its heads' rows into the attention's operands: q rotated (fp32)

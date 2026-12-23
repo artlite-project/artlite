@@ -1,9 +1,9 @@
 """``GroupAttnOperator`` and the ``PrepOperator`` that feeds it (artlite/prefill/attn/), K hi + lo and single, on the NPU,
 on random operands, against their fp64 models: the attention on a cache the host filled (its Q units and gates as
-operands), of the shapes of Llama 3.1 8B, 3.2 3B (a head a pass) and 1B (64 dims a head), of MiniCPM5 (two KV heads: the
-MoE model's 4 query heads a column and a gate per value, the dense ones' 2 heads, objects with padding), of LFM3 (four KV
-heads, a gate per head) and of Flint (a sink per head), also of chunks short of a pass's token groups; the prep's Q
-units, gates and K / V records. Both also in a library as the prefills build them (``t_param``, the attention
+operands), of the shapes of Llama 3.1 8B, 3.2 3B (a head a pass) and 1B (64 dims a head), of Qwen3 (hi + lo Q, two and
+four query heads a KV head), of MiniCPM5 (two KV heads: the MoE model's 4 query heads a column and a gate per value, the
+dense ones' 2 heads, objects with padding), of LFM3 (four KV heads, a gate per head) and of Flint (a sink per head), also
+of chunks short of a pass's token groups; the prep's Q units, gates and K / V records. Both also in a library as the prefills build them (``t_param``, the attention
 ``periodic``: sizes of T on one device, a second part directly after the first), bit for bit as the standalone operators;
 on the host, which queries the cores of a pass take, that sizes of T share a device and which shapes are refused."""
 
@@ -31,11 +31,13 @@ SHAPES = {f"{name}{suffix}": PA.Shape(kp=kp, **kw) for name, kw in {
     "two": {"hd": 128, "qh": 2, "a_bytes": 9280, "per": 4},
     "lfm": {"hd": 128, "qh": 2, "a_bytes": 9216, "per": 2, "gate": True},
     "flint": {"hd": 128, "qh": 4, "a_bytes": 9216, "per": 2, "sink": True}}.items() for suffix, kp in (("", 1), ("-hilo", 2))}
+SHAPES |= {f"qwen{qh}": PA.Shape(hd=128, qh=qh, kp=2, qp=2, a_bytes=9216) for qh in (2, 4)}
 # (a column's rows: its heads' q, with gates their logits, its part of a KV head's K and V)
 LAYOUTS = {"8b": Layout(768, {"q": 0, "k": 512, "v": 640}), "3b": Layout(640, {"q": 0, "k": 384, "v": 512}),
            "1b": Layout(384, {"q": 0, "k": 256, "v": 320}), "moe": Layout(1152, {"q": 0, "g": 512, "k": 1024, "v": 1088}),
            "two": Layout(384, {"q": 0, "k": 256, "v": 320}), "lfm": Layout(448, {"q": 0, "k": 256, "v": 320, "g": 384}),
-           "flint": Layout(640, {"q": 0, "k": 512, "v": 576})}
+           "flint": Layout(640, {"q": 0, "k": 512, "v": 576}), "qwen2": Layout(512, {"q": 0, "k": 256, "v": 384}),
+           "qwen4": Layout(768, {"q": 0, "k": 512, "v": 640})}
 # (kind of scores, T, p0, bound on the output's error; the exact output rounded to bfp16: ~7.1e-3)
 CASES = [("rand", 256, 0, 1.3e-2), ("rand", 256, 512, 1.3e-2), ("rand", 128, 7936, 1.35e-2),
          ("rand16", 256, 512, 8.5e-3), ("bos", 256, 512, 8.5e-3), ("neg", 256, 512, 8.5e-3),
@@ -131,12 +133,20 @@ def prep_ref(G: np.ndarray, cs: np.ndarray, k: str) -> tuple[np.ndarray, np.ndar
     return rope(q) * sh.scale, g, rope(part("k", HD // sh.per, KVH)), part("v", HD // sh.per, KVH)
 
 
+def _planes(k: str, q: np.ndarray) -> list[np.ndarray]:
+    """What a shape's Q panels hold, each rounded to bfp16 once: q, hi + lo: also what its rounding leaves."""
+    return [q] if SHAPES[k].qp == 1 else [q, q - bfp16.values(q)]
+
+
 def _qs(k: str, q: np.ndarray, g: np.ndarray, *, tokens: int = 0) -> np.ndarray:
-    """Q and the gates (T, heads, hd; a gate per head: 1) -> QS's bytes: per 8 tokens the panels of the heads' Q, then of
-    their gates (per head: per column [token][head] bf16); to ``tokens`` tokens, noise behind the T (the padding of a chunk
-    short of a pass's token groups: never read)."""
+    """Q and the gates (T, heads, hd; a gate per head: 1) -> QS's bytes: per 8 tokens the panels of the heads' Q (a head's
+    hi, then its lo), then of their gates (per head: per column [token][head] bf16); to ``tokens`` tokens, noise behind the
+    T (the padding of a chunk short of a pass's token groups: never read)."""
     T, s = len(q), SHAPES[k]
-    parts = [to_panels(x.reshape(T, -1)).view(np.uint8).reshape(T // 8, -1) for x in ((q, g) if s.gp else (q,))]
+    planes = [to_panels(x.reshape(T, -1)).view(np.uint8).reshape(T // 8, _heads(k), -1) for x in _planes(k, q)]
+    parts = [np.stack(planes, 2).reshape(T // 8, -1)]
+    if s.gp:
+        parts.append(to_panels(g.reshape(T, -1)).view(np.uint8).reshape(T // 8, -1))
     if s.gate:
         by_column = g.reshape(T // 8, 8, COLS, s.qh).transpose(0, 2, 1, 3).astype(bfloat16)
         parts.append(np.ascontiguousarray(by_column).view(np.uint8).reshape(T // 8, -1))
@@ -152,8 +162,8 @@ def _from_qs(qs: np.ndarray, T: int, k: str) -> tuple[np.ndarray, np.ndarray | N
     n = heads * s.qunit
 
     def panels(b: np.ndarray) -> np.ndarray:
-        v = bfp16.block_values(np.ascontiguousarray(b).reshape(T // 8, heads, s.nd, 8, 9))  # ([d-block][query][8 dims])
-        return v.transpose(0, 3, 1, 2, 4).reshape(T, heads, s.hd)
+        v = bfp16.block_values(np.ascontiguousarray(b).reshape(T // 8, heads, -1, s.nd, 8, 9)).sum(2)  # ([plane][d-block]
+        return v.transpose(0, 3, 1, 2, 4).reshape(T, heads, s.hd)                                     # [query][8 dims])
 
     if s.gate:
         g = np.ascontiguousarray(x[:, n:]).view(bfloat16).astype(np.float32).reshape(T // 8, COLS, 8, s.qh)
@@ -210,7 +220,7 @@ def test_attn(kind: str, T: int, p0: int, bound: float, k: str) -> None:
     sinks = _sinks(k)
     A = _attend(fused, op, p0, qs=_qs(k, q, g, tokens=op.tokens), kv=kv, sinks=sinks)
     K, V = (np.stack(x, 1) for x in zip(*(KV.kv_from_groups(kv[h, :(p0 + T) // s.pg], s.hd) for h in range(s.kvh))))
-    want = attention_ref(bfp16.values(q), bfp16.values(g) if s.gp else g if s.gate else np.ones_like(g), K, V, p0=p0,
+    want = attention_ref(sum(map(bfp16.values, _planes(k, q))), bfp16.values(g) if s.gp else g if s.gate else np.ones_like(g), K, V, p0=p0,
                          sinks=sinks)
     used = T * heads * s.hd * 9 // 8
     got = bfp16.from_panels(A[:used], T, heads * s.hd).reshape(T, heads, s.hd)
@@ -221,7 +231,7 @@ def test_attn(kind: str, T: int, p0: int, bound: float, k: str) -> None:
           f"{rel(bfp16.values(want.astype(np.float32)), want):.2e}), the worst row {rows.max():.2e}")
     if sinks is not None:  # (the rows whose scores the sink leaves nothing of are the peaky ones: the others' error)
         bound = max(bound, CASES[0][3])
-    assert err < bound and rows.max() < 0.1, (err, rows.max())
+    assert err < bound and rows.max() < 0.06, (err, rows.max())
     assert not bfp16.block_values(A[used:].reshape(-1, 9)).any(), "the padding's rows"
 
 
@@ -254,7 +264,7 @@ def test_prep(T: int, p0: int, k: str) -> None:
         K, V = KV.kv_from_groups(kv[h, :n], HD)
         errs[f"K{h}"], errs[f"V{h}"] = rel(K[p0:], k_[:, h]), rel(V[p0:], v[:, h])
     print(f"T {T} p0 {p0}: " + ", ".join(f"{a} {b:.2e}" for a, b in errs.items()))
-    bounds = {"Q": 8e-3, "gates": 6.5e-3, "K": 1e-4 if op.shape.kp == 2 else 8e-3, "V": 9e-3}
+    bounds = {"Q": 1e-4 if op.shape.qp == 2 else 8e-3, "gates": 6.5e-3, "K": 1e-4 if op.shape.kp == 2 else 8e-3, "V": 9e-3}
     assert all(e < bounds[a.rstrip("01234567")] for a, e in errs.items()), errs
     assert not kv[:, :p0 // s.pg].any() and not kv[:, n:].any(), "records outside the chunk's groups"
 
@@ -301,7 +311,7 @@ def test_library_attn(k: str) -> None:
             assert np.array_equal(out["A"][j * na:(j + 1) * na], want), (T, j)
 
 
-@pytest.mark.parametrize("k", ["8b", "1b", "moe", "two", "lfm"])
+@pytest.mark.parametrize("k", ["8b", "1b", "qwen2", "moe", "two", "lfm"])
 def test_library_prep(k: str) -> None:
     """Two blocks of 128 tokens in one program, then one of 256, on one library's design."""
     cap, p0, HD, KVH = 1024, 256, SHAPES[k].hd, SHAPES[k].kvh
@@ -347,7 +357,7 @@ def test_shared_devices(k: str) -> None:
         assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0]._ctor
 
 
-@pytest.mark.parametrize(("per", "n_h"), [(1, 4), (1, 3), (2, 4), (2, 8), (2, 12), (4, 8), (4, 16), (4, 24)])
+@pytest.mark.parametrize(("per", "n_h"), [(1, 2), (1, 3), (1, 4), (2, 4), (2, 8), (2, 12), (4, 8), (4, 16), (4, 24)])
 def test_turns(per: int, n_h: int) -> None:
     """Over a block's turns the cores take every query head's token groups once, a slot's heads those of its KV head."""
     t = Turns(per, n_h)
@@ -355,10 +365,11 @@ def test_turns(per: int, n_h: int) -> None:
     for u in range(t.turns):
         for k in range(SLOTS):
             h, first, group = t.turn(k, u)
-            for i in range(0, SLOT, ROWS):  # (a column's cores)
-                head, g, along = t.run(i, ROWS)
-                cores = [(first + head + j, group + g) if along else (first + head, group + g + j) for j in range(ROWS)]
-                assert cores == [(first + j % t.heads, group + j // t.heads) for j in range(i, i + ROWS)]
+            for c in range(SLOT // ROWS):  # (a column's cores)
+                head, g, along = t.column(c)
+                cores = [(first + head + r, group + g) if along else (first + head, group + g + r) for r in range(ROWS)]
+                own = [t.core(ROWS * c + r) for r in range(ROWS)]
+                assert cores == [(first + head, group + g) for head, g in own]
                 assert all(a // n_h == h for a, _ in cores)
                 seen += cores
     assert sorted(seen) == [(a, g) for a in range(COLS // per * n_h) for g in range(t.groups)]
@@ -369,7 +380,8 @@ def test_refused_shapes() -> None:
         with pytest.raises(AssertionError):
             _attn(k, T, 8192)
     llama = {"hd": 128, "qh": 4, "kp": 1, "a_bytes": 9216}
-    for change in ({"qp": 2}, {"pp": 2}, {"sink": True}, {"qh": 2}, {"a_bytes": 13824}):
+    for change in ({"qp": 2}, {"qp": 2, "kp": 2, "gp": 1}, {"pp": 2}, {"sink": True}, {"qh": 2, "gate": True},
+                   {"hd": 64, "per": 2}, {"a_bytes": 13824}):
         with pytest.raises(AssertionError):
             PA.GroupAttnOperator(T=128, shape=PA.Shape(**llama | change), kv_bytes=1 << 21)
     with pytest.raises(AssertionError):

@@ -196,7 +196,8 @@ class LlamaPrefill(ChunkPrefill):
     def _attn(self, T: int, readout: bool, kv: dict[str, object]) -> PA.AttnOperator | PA.GroupAttnOperator:
         """The flash attention of a chunk of size T: a KV head's cache for 8 cores (``GroupAttnOperator``) where that
         operator takes the model's shape, a KV head a column (``AttnOperator``) where its passes would leave so many of
-        those cores without queries that this is faster on a long history (3B: chunks below 512 tokens)."""
+        those cores without queries that this is faster on a long history (3B: chunks below 512 tokens, Qwen3 0.6B:
+        below 128) and for a readout model (hi + lo P)."""
         s = self.shape
         group = None
         if not readout and PA.GroupAttnOperator.takes(s):

@@ -228,14 +228,15 @@ movement, **aie-kernel-perf-optimization**.
 - Levers that worked: keeping the A strip resident through K parts (`prefill.gemm.resident_k_part`); reading each
   weight byte once (header units); more queries per attention pass where L1 allows (sliding window: 2 blocks of 32); a
   broadcast KV stream on both of each core's input channels (full attention at 30K: -41%); a KV head's streams for 8
-  cores instead of 4, each on 64 queries of one head (`prefill/attn/groups.py`: at most half the cache's bytes a token,
-  Llama 8B's 2048-token chunk at 28K 3.56 -> 2.08 s; it leaves cores without queries in a short chunk of a model with
-  few query heads per KV head, so the prefill picks the attention per chunk size by estimate); the last token from the
-  prefill's last layer; overlapping the first chunk's inputs; 1024-token sub-chunks for chunks built from them (Llama:
-  GEMM items of 1024, fewer fills and configurations); and GemmQ (4 MAC rows) on every 16-row tile format, whatever its
-  K chunk (Q4_0 / Q4_1 tiles of 1024 columns, with the header expanded per k-tile slot; their planar GemmQd padded 1024
-  tokens to 1152 on 3 rows, and switching took a 4096-token chunk from 507 to 465 ms). Levers that did not work: a C
-  ping-pong with one C object, and deeper FIFOs on DMA-bound operators.
+  cores instead of 4, each on 64 queries of one head, 32 with hi + lo Q (`prefill/attn/groups.py`: at most half the
+  cache's bytes a token, Llama 8B's 2048-token chunk at 28K 3.56 -> 2.08 s, Qwen3 0.6B's 4096-token one 3.67 -> 1.88 s;
+  it leaves cores without queries in a short chunk of a model with few query heads per KV head, so the prefill picks
+  the attention per chunk size by estimate); the last token from the prefill's last layer; overlapping the first
+  chunk's inputs; 1024-token sub-chunks for chunks built from them (Llama: GEMM items of 1024, fewer fills and
+  configurations); and GemmQ (4 MAC rows) on every 16-row tile format, whatever its K chunk (Q4_0 / Q4_1 tiles of 1024
+  columns, with the header expanded per k-tile slot; their planar GemmQd padded 1024 tokens to 1152 on 3 rows, and
+  switching took a 4096-token chunk from 507 to 465 ms). Levers that did not work: a C ping-pong with one C object, and
+  deeper FIFOs on DMA-bound operators.
 - GEMMs as one item over the chunk (qwen35's `_whole_plans`; M = the chunk's tokens rounded to 3m) instead of an item
   per sub-chunk: no per-item startup, and with few passes their weights stream once a chunk (`w_res`: passes outer,
   each pass's weights one memtile object that the token chunks repeat, A in K chunks beside it). Qwen's output
