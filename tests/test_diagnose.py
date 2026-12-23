@@ -80,16 +80,15 @@ def test_control_rates() -> None:
     assert 10 < r["NOP dispatch, blocking (us)"] < 1000 and 1000 < r["NOP dispatches, 3 queued (per s)"] < 500000
 
 
-def _data(control_scale: float = 1.0, v1_ms: float | None = None, prochot: float = 0.0) -> dict:
-    """A diagnosis' data from Strix Halo's reference numbers (the control path scaled; V1's prompt time set; the
+def _data(control_scale: float = 1.0, v1_scale: float = 1.0, prochot: float = 0.0) -> dict:
+    """A diagnosis' data from Strix Halo's reference numbers (the control path and V1's prompt time scaled; the
     platform holding PROCHOT for ``prochot`` of the prompts, of the Q4_K kinds run alone and of the pace levels below 3,
     which then run 2.3x slower; V5 at the calibrated level 3 as fast as Strix Halo's V0 over its duty)."""
     from models.diagnose import reference
 
     ref = reference.HALO
     ms = {k: 1024 / v * 1e3 for k, v in ref["pp1024"].items() if not k.startswith("V5")}  # (V5: below)
-    if v1_ms is not None:
-        ms[next(k for k in ms if k.startswith("V1"))] = v1_ms
+    ms[next(k for k in ms if k.startswith("V1"))] *= v1_scale
     runs = []
     for rnd in (1, 2):
         for name, m in ms.items():
@@ -144,7 +143,7 @@ def test_verdicts() -> None:
     assert all(not x["verdict"].startswith("yes") for x in v.values()), v
     slow = {x["cause"][:3]: x for x in verdict.evaluate(_data(control_scale=1.6))}
     assert slow["H11"]["verdict"] == "yes" and "1.60x" in slow["H11"]["evidence"], slow["H11"]
-    pages = {x["cause"][:3]: x for x in verdict.evaluate(_data(v1_ms=100.0))}
+    pages = {x["cause"][:3]: x for x in verdict.evaluate(_data(v1_scale=0.85))}
     assert pages["H1 "]["verdict"].startswith("no: 2 MB pages are slower"), pages["H1 "]
     assert pages["H2 "]["verdict"] == "possible", pages["H2 "]
     hot = {x["cause"][:3]: x for x in verdict.evaluate(_data(prochot=0.84))}
