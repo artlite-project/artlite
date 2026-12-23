@@ -54,8 +54,8 @@ objects.
   step's position, its cache records are overwritten.
 - The prompt runs on a prefill (`lfm/prefill.py`, `LfmPrefill`): chunks of up to 4096 tokens through all 24 layers, as
   GEMMs on the same weights (`prefill/gemm.py`), the conv (`lfm/conv_prefill.py`, one core per column), the attention
-  shared with Llama and Qwen3 (`prefill/attn/`: one cache stream per KV head for its two columns, the gates, the
-  sliding windows) and fp32 norms (`prefill/norm/`). It writes the KV caches and the conv histories the decode
+  shared with Llama and Qwen3 (`prefill/attn/`: in the full layers eight cores on each KV head's cache streams, the
+  gates, the sliding windows) and fp32 norms (`prefill/norm/`). It writes the KV caches and the conv histories the decode
   continues from; the prompt's last token's logits come from the LM head alone.
 - The conv histories hold the whole sequence: a position is kept only where a checkpoint was taken (`artlite-server`'s
   prompt cache: a checkpoint is 2.8 MB, copied in under a millisecond).
@@ -77,8 +77,8 @@ Speed and accuracy (Strix Halo):
 
 | | QAD-Q4_0 | Q4_K_M |
 |---|---|---|
-| time to first token, 1K / 8K / 32K / 64K tokens | 0.153 / 1.19 / 5.93 / 15.0 s | 0.174 / 1.35 / 6.58 / 16.3 s |
-| prefill, 1K / 32K tokens | 6674 / 5525 tokens/s | 5896 / 4981 tokens/s |
+| time to first token, 1K / 8K / 32K / 64K tokens | 0.142 / 1.09 / 4.91 / 11.4 s | 0.163 / 1.25 / 5.58 / 12.7 s |
+| prefill, 1K / 32K tokens | 7214 / 6678 tokens/s | 6279 / 5868 tokens/s |
 | generation after 1K / 32K tokens | 50.0 / 41.5 tokens/s | 47.6 / 39.8 tokens/s |
 | a step of 2 / 3 / 4 tokens against one | +2% / +5% / +6% (20.2 ms for one at 1K) | |
 | teacher-forced KL against the fp32 evaluation (a chat / an essay; llama.cpp's own on the same file) | 5.7e-4 / 5.5e-4 (7.0e-4 / 6.3e-4) | 1.1e-3 / 8.7e-4 (5.1e-3 / 2.5e-3) |
@@ -89,13 +89,13 @@ Speed and accuracy (Strix Halo):
 Q8_0: KL 6.2e-4 / 5.7e-4 (llama.cpp 1.0e-3 / 5.2e-4). Steps of 1-4 tokens give the same logits bit for bit, and a greedy
 text with the context's drafts is the text without them.
 
-Against FastFlowLM 1.0.13 on the same NPU (its file of the same QAD Q4_0 weights): the first token 7.8x sooner at 1K
-tokens (1.19 s there), 4.6x at 32K (27.3 s); generation 1.2x / 1.7x as fast after 1K / 32K (41.8 / 24.5 tokens/s). Its
+Against FastFlowLM 1.0.13 on the same NPU (its file of the same QAD Q4_0 weights): the first token 8.4x sooner at 1K
+tokens (1.19 s there), 5.6x at 32K (27.3 s); generation 1.2x / 1.7x as fast after 1K / 32K (41.8 / 24.5 tokens/s). Its
 documentation reports 81.3% on the first 150 GSM8K questions (with FastFlowLM's own requests) vs. 87.3% for its CPU
 engine, and attributes the difference to its NPU attention.
 
-Against llama.cpp's Vulkan backend on the iGPU (the same QAD-Q4_0 file): a prompt runs 1.16x as fast at 1K tokens and
-1.9x at 32K, with ~3.3x less energy; generation runs at ~30% of its speed (168.8 / 122.5 tokens/s after 1K / 32K):
+Against llama.cpp's Vulkan backend on the iGPU (the same QAD-Q4_0 file): a prompt runs 1.13x as fast at 1K tokens and
+2.0x at 32K, with ~3.2x less energy; generation runs at ~30% of its speed (168.8 / 122.5 tokens/s after 1K / 32K):
 [Where the NPU fits](../npu-vs-igpu.md#a-small-hybrid-models-prompts-lfm3-17b).
 
 ## LFM3-VL-2B (images)

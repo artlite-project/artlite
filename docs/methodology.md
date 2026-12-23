@@ -126,7 +126,8 @@ The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama 
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and
 the drafters' of Qwen3.6 35B-A3B, Occamy 1.0 and Gemma 4 E4B, runs of 2026-11-17 (the same toolchain). Qwen3.8 27B's decode
 (its head screened since: with its MTP layer or without a drafter, and with its DFlash2 drafter, whose head is the
-plane's rows) and its drafters', runs of 2026-11-29.
+plane's rows) and its drafters', runs of 2026-11-29. The prompt speeds (TTFT, prefill) of Qwen3 0.6B, the Llama files,
+LFM3 1.7B and Flint are runs of 2026-12-23.
 
 ## FastFlowLM and OpenFlowLM
 

@@ -24,8 +24,8 @@
 <text x="719.078" y="89" class="v" xml:space="preserve"><tspan class="v">21.6</tspan></text>
 <text x="0" y="118" class="h" xml:space="preserve">Prefill, tokens/s</text>
 <text x="0" y="138" class="b" xml:space="preserve"><tspan class="t">int4</tspan></text>
-<path d="M124.0,128.0h268.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-268.8z" class="f0"><title>Artlite int4: 1262</title></path>
-<text x="402.758" y="138" class="v" xml:space="preserve"><tspan class="v">1262</tspan></text>
-<path d="M516.0,128.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite int4: 1525</title></path>
-<text x="851.6" y="138" class="v" xml:space="preserve"><tspan class="v">1525</tspan></text>
+<path d="M124.0,128.0h220.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-220.6z" class="f0"><title>Artlite int4: 1319</title></path>
+<text x="354.557" y="138" class="v" xml:space="preserve"><tspan class="v">1319</tspan></text>
+<path d="M516.0,128.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite int4: 1936</title></path>
+<text x="851.6" y="138" class="v" xml:space="preserve"><tspan class="v">1936</tspan></text>
 </svg>

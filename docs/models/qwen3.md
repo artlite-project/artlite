@@ -59,7 +59,7 @@ chat template has Qwen3's thinking mode (`--think`); sampling follows the model 
 - An embedding, reranker or decision file holds no LM head on the NPU: it generates no text (artlite-server reads it
   out), and its weights take 176 MB less (0.6B: 0.50 instead of 0.68 GB; 4B: 155 MB less, 2.51 GB).
 
-Qwen3 0.6B Q4_1: time to first token at 1K / 8K / 32K prompt tokens 0.095 / 1.41 / 16.7 s; decode 8.6 ms per token
+Qwen3 0.6B Q4_1: time to first token at 1K / 8K / 32K prompt tokens 0.073 / 0.88 / 8.84 s; decode 8.6 ms per token
 after 1K, 69.0 ms after 32K (116.3 / 14.5 tokens/s). Quality vs the CPU model on the same weights, teacher-forced: KL
 0.0037 on a chat (through the prefill), 0.0037 after a 4800-token essay.
 

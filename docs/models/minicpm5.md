@@ -47,13 +47,13 @@ $ARTLITE_MODELS_DIR/openbmb/MiniCPM5-1B-GGUF/          openbmb/MiniCPM5-1B-GGUF
 Files of the 1B and 2B load in any format Llama's do ([Llama 3](llama3.md)), other uploaders' too: a `llama` file with
 MiniCPM5's vocabulary runs as a MiniCPM5.
 
-In the 15B, an expert's gate and up projections run as one stream of weights, so a file has to give both the same
-format in every layer; the formats may differ from layer to layer, and any other tensor's may be another. Most published
-files do. Checked: openbmb's Q4_K_M and Q8_0, AtomicChat's AD-Q4_K_M, bartowski's Q4_K_S, Q5_K_S and IQ4_XS, mudler's
-APEX-I-Compact and APEX-I-Quality, maternion's Q5_K_M-6.24bpw. Files whose quantizer mixed the two (bartowski's Q4_K_M,
-Q5_K_M and Q6_K, most of maternion's) are refused for now, with a message that names the layer. OpenBMB's `-LCO` files
-(experts packed for a fork of llama.cpp) and its DSpark drafter are not supported. The models directory:
-[Installation](../install.md#models-directory).
+In the 15B, the gate and up projections of the experts run as one stream of weights, and so do the shared expert's, so a
+file has to give both of a pair the same format in every layer; the formats may differ from layer to layer, and any
+other tensor's may be another. Most published files do. Checked: openbmb's Q4_K_M and Q8_0, AtomicChat's AD-Q4_K_M,
+bartowski's Q4_K_S, Q5_K_S and IQ4_XS, mudler's APEX-I-Compact and APEX-I-Quality, maternion's Q5_K_M-6.24bpw. Files
+whose quantizer mixed the two (bartowski's Q4_K_M, Q5_K_M and Q6_K, most of maternion's) are refused for now, with a
+message that names the layer. OpenBMB's `-LCO` files (experts packed for a fork of llama.cpp) and its DSpark drafter are
+not supported. The models directory: [Installation](../install.md#models-directory).
 
 ## Thinking and tools
 
@@ -87,8 +87,8 @@ heads of 8 query heads each, four columns per KV head, in the decode and in the 
 template and calls of all three: `chat.py`).
 
 Memory: the weights the NPU streams are re-laid-out into device buffers at load, in memory, at their quantization's
-size: 8.6 GB for the 15B, 1.3 GB for the 2B, 0.5 GB for the 1B; nothing is written to disk. A decode step of one token
-of the 15B streams 0.66 GB of dense weights and the 16 experts of each MoE layer (0.82 GB). Its KV cache takes 16.1 KB
+size: 9.0 GB for the 15B, 1.3 GB for the 2B, 0.5 GB for the 1B; nothing is written to disk. A decode step of one token
+of the 15B streams 0.62 GB of dense weights and the 16 experts of each MoE layer (0.84 GB). Its KV cache takes 16.1 KB
 per position (K as one bfp16 block per 8 dims, `--kv-k hilo`: 24.2 KB): 0.5 GB at 32K, 2.1 GB at 128K; 11.3 GB of RAM
 in all at a 32K context. The 2B's takes 24.2 KB per position, the 1B's 13.8 KB.
 
@@ -109,14 +109,18 @@ tokens per second in all with the 15B, 1.8x and 2.9x with the 2B, 1.5x and 2.5x 
 
 | | 1K | 8K | 32K | 64K | 128K |
 |---|---|---|---|---|---|
-| 15B: time to the first token (`artlite-bench`, random tokens) | 0.49 s | 3.19 s | 18.7 s | 52.6 s | 166 s |
+| 15B: time to the first token (`artlite-bench`, random tokens) | 0.48 s | 3.17 s | 18.4 s | 51.6 s | 163 s |
 | 15B: generation (greedy, an essay's summary) | 36.9 tokens/s | | 27.0 tokens/s | | |
 | 15B on FastFlowLM 1.0.16: time to the first token (an essay) | 1.28 s | 7.73 s | 58.5 s | 191 s | |
 | 15B on FastFlowLM 1.0.16: generation | 24.5 tokens/s | 19.6 tokens/s | 11.7 tokens/s | 7.6 tokens/s | |
-| 2B: time to the first token | 0.21 s | 1.84 s | 11.7 s | 39.7 s | |
+| 2B: time to the first token | 0.21 s | 1.83 s | 11.5 s | 34.2 s | |
 | 2B: generation | 41.3 tokens/s | | 25.8 tokens/s | | |
-| 1B: time to the first token | 0.096 s | 0.85 s | 5.83 s | 18.2 s | |
+| 1B: time to the first token | 0.094 s | 0.83 s | 5.65 s | 17.6 s | |
 | 1B: generation | 99.6 tokens/s | | 55.8 tokens/s | | |
+
+Against llama.cpp's Vulkan backend on the iGPU (the same 15B file): a prompt runs 1.4x as fast at 1K tokens, 2.3x at 8K
+and 2.5x at 32K, with 3.9x less energy above idle; generation runs at 35% / 39% of its speed (106 / 70 tokens/s there
+after 1K / 32K tokens), with ~1.5x less.
 
 Accuracy of the 15B against llama.cpp's CPU runs of the same file:
 

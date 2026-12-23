@@ -30,11 +30,11 @@ models directory: [Installation](../install.md#models-directory).
 ## Thinking and tools
 
 The model opens its thought (`<think>`) by itself; the chat template has no switch. The thought comes back as
-`reasoning_content` (artlite-server), and earlier turns' thoughts stay out of the prompt unless a request sets the
-template variable `preserve_reasoning`. Tool calls use GLM-4.5's syntax (`<tool_call>name<arg_key>..</arg_key>
-<arg_value>..</arg_value></tool_call>`), parsed into OpenAI's `tool_calls`; tool results go back as `role: tool`
-messages (the template's `<|observation|>` turns). A generation ends at `<|end_of_text|>`, `<|user|>` or
-`<|observation|>`.
+`reasoning_content` (artlite-server), and the earlier turns' thoughts that a client sends back stay in the prompt
+(`--reasoning-preserve`, on by default; a request's `chat_template_kwargs.preserve_reasoning`). Tool calls use GLM-4.5's
+syntax (`<tool_call>name<arg_key>..</arg_key> <arg_value>..</arg_value></tool_call>`), parsed into OpenAI's
+`tool_calls`; tool results go back as `role: tool` messages (the template's `<|observation|>` turns). A generation ends
+at `<|end_of_text|>`, `<|user|>` or `<|observation|>`.
 
 ## How the NPU path works
 
@@ -83,11 +83,11 @@ back and their rows wait for it: [artlite-server](../server.md#several-requests-
 
 | | 1K | 8K | 32K | 64K |
 |---|---|---|---|---|
-| time to the first token (`artlite-bench`, random tokens) | 0.81 s | 3.76 s | 21.5 s | 61.4 s |
+| time to the first token (`artlite-bench`, random tokens) | 0.78 s | 3.36 s | 16.9 s | 43.5 s |
 | generation (greedy, 256 tokens, essay summary) | 31.4 tokens/s | | 19.3 tokens/s | |
 | the same with the DFlash2 drafter (steps of up to 4 tokens) | 36.5 tokens/s | | 21.6 tokens/s | |
 
-A 128K prompt: 197 s to the first token (the full layers' attention is most of it past 64K).
+A 128K prompt: 126 s to the first token (the full layers' attention is most of it past 64K).
 
 Accuracy against llama.cpp's CPU runs of the same file:
 

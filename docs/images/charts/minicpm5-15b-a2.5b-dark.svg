@@ -20,13 +20,13 @@
 <text x="627.593" y="84" class="v" xml:space="preserve"><tspan class="v">11.7</tspan><tspan class="vb">  Artlite 2.3× faster</tspan></text>
 <text x="0" y="113" class="h" xml:space="preserve">Prefill, tokens/s</text>
 <text x="0" y="133" class="b" xml:space="preserve"><tspan class="t">Q4_K_M</tspan></text>
-<path d="M124.0,123.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite Q4_K_M: 2110</title></path>
-<text x="459.6" y="133" class="v" xml:space="preserve"><tspan class="v">2110</tspan></text>
-<path d="M516.0,123.0h270.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-270.5z" class="f0"><title>Artlite Q4_K_M: 1757</title></path>
-<text x="796.459" y="133" class="v" xml:space="preserve"><tspan class="v">1757</tspan></text>
+<path d="M124.0,123.0h325.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-325.6z" class="f0"><title>Artlite Q4_K_M: 2144</title></path>
+<text x="459.6" y="133" class="v" xml:space="preserve"><tspan class="v">2144</tspan></text>
+<path d="M516.0,123.0h269.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-269.9z" class="f0"><title>Artlite Q4_K_M: 1782</title></path>
+<text x="795.95" y="133" class="v" xml:space="preserve"><tspan class="v">1782</tspan></text>
 <text x="12" y="149" class="b" xml:space="preserve">FastFlowLM</text>
-<path d="M124.0,139.0h120.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-120.8z" class="f1"><title>FastFlowLM: 799</title></path>
-<text x="254.811" y="149" class="v" xml:space="preserve"><tspan class="v">799</tspan><tspan class="vb">  Artlite 2.6× faster</tspan></text>
-<path d="M516.0,139.0h83.5a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-83.5z" class="f1"><title>FastFlowLM: 560</title></path>
-<text x="609.477" y="149" class="v" xml:space="preserve"><tspan class="v">560</tspan><tspan class="vb">  Artlite 3.1× faster</tspan></text>
+<path d="M124.0,139.0h118.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-118.8z" class="f1"><title>FastFlowLM: 799</title></path>
+<text x="252.831" y="149" class="v" xml:space="preserve"><tspan class="v">799</tspan><tspan class="vb">  Artlite 2.7× faster</tspan></text>
+<path d="M516.0,139.0h82.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-82.1z" class="f1"><title>FastFlowLM: 560</title></path>
+<text x="608.09" y="149" class="v" xml:space="preserve"><tspan class="v">560</tspan><tspan class="vb">  Artlite 3.2× faster</tspan></text>
 </svg>

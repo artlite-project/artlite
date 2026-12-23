@@ -19,7 +19,7 @@
 Artlite runs language, vision and speech models and image generators on the XDNA 2 NPU of AMD Strix Point, Krackan
 Point and Strix Halo processors, and serves them to apps and coding agents.
 
-- **Fast prompts and generation.** Artlite processes prompts 1.7-11x faster than FastFlowLM, the next fastest engine,
+- **Fast prompts and generation.** Artlite processes prompts 1.7-15x faster than FastFlowLM, the next fastest engine,
   and generates text 1.1-2.8x faster ([Performance](#performance)).
 - **A local server for apps and agents.** OpenAI- and Anthropic-compatible APIs with tool calls, structured output, a
   prompt cache and several requests at a time. Claude Code, Codex and opencode work with it.

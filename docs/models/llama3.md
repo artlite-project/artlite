@@ -69,8 +69,8 @@ The tokenizer (gigatoken) is the GGUF file's own vocabulary, and the chat templa
   slots are tokens of the requests that generate, each with a separate cache (`models/lanes.py`): 4 requests at 2.9x
   (1B) and 3.0x (8B) one request's tokens per second ([artlite-server](../server.md#several-requests-at-a-time)).
 
-Time to first token at 1K / 8K / 32K prompt tokens: 1B Q4_0 0.109 / 1.07 / 8.59 s, 3B Q4_K_M 0.305 / 2.78 / 19.1 s,
-8B Q4_K_M 0.653 / 6.16 / 40.9 s; a 48-token chat prompt: 1B Q4_0 35 ms, 3B 70 ms, 8B 129 ms. Decode per token after a
+Time to first token at 1K / 8K / 32K prompt tokens: 1B Q4_0 0.093 / 0.83 / 5.35 s, 3B Q4_K_M 0.261 / 2.29 / 13.3 s,
+8B Q4_K_M 0.589 / 5.05 / 26.5 s; a 48-token prompt: 1B Q4_0 27 ms, 3B 57 ms, 8B 117 ms. Decode per token after a
 prompt of 1K / 32K tokens (Q4_K_M): 1B 13.0 / 23.8 ms, 3B 35.1 / 70.9 ms, 8B 79.8 / 121.6 ms (hi + lo K at 32K: 29.1 /
 89.7 / 142.5 ms); after 1K 1B Q4_0 12.3, Q4_1 13.3, Q3_K_L 12.1, BF16 25.3 ms, 3B Q2_K 24.3, Q3_K_M 33.0 ms. Quality vs the CPU model
 on the same weights (three chat prompts and three essay windows through the prefill, their continuations

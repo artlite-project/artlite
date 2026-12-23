@@ -79,11 +79,11 @@ idle (socket power from the SMU):
 
 | prompt tokens | NPU | iGPU | energy a request above idle, NPU / iGPU |
 |---|---|---|---|
-| 1027 | 216 ms | 250 ms | 3.9 / 13.2 J |
-| 8192 | 1.26 s | 2.13 s | 27 / 93 J |
-| 32771 | 6.35 s | 12.07 s | 142 / 462 J |
+| 1027 | 204 ms | 231 ms | 3.9 / 12.2 J |
+| 8192 | 1.14 s | 1.94 s | 27 / 89 J |
+| 32771 | 5.04 s | 10.0 s | 127 / 407 J |
 
-The NPU draws 18-22 W over idle against the iGPU's 39-53 W, and uses ~3.3x less energy per prompt. Generation goes the
+The NPU draws 19-25 W over idle against the iGPU's 41-53 W, and uses ~3.2x less energy per prompt. Generation goes the
 other way: 50.0 / 41.5 tokens/s on the NPU after 1K / 32K tokens against the iGPU's 168.8 / 122.5 (`llama-bench`).
 Prompt-heavy work on this model (agents' long system prompts and re-read files, long documents) is where the NPU fits.
 
