@@ -48,9 +48,11 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     def __init__(self, *, attn: Attn | None, tile_bytes: int, **design: object):
         assert attn is None or (attn.a_bytes == tile_bytes and attn.chain == self.CHAIN)
         self.attn = attn
-        if attn is not None and self.PAGES:
-            hdr, ctl = paging.request(stream_id=OP_REQ_ID, channel=PG_CH)
-            attn.pages = paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(hdr,), bd0=(PG_BD,), ctl=(ctl,))
+        if attn is not None:
+            attn.a_depth = self.ATTN_A_DEPTH
+            if self.PAGES:
+                hdr, ctl = paging.request(stream_id=OP_REQ_ID, channel=PG_CH)
+                attn.pages = paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(hdr,), bd0=(PG_BD,), ctl=(ctl,))
         super().__init__(tile_bytes=tile_bytes, **design)
         assert not self.moe or (attn is not None and attn.moe), "an MoE design: its attention cores pass the MoE layers"
         assert not (self.paged and self.attn_pages) or not self.pg_split, "paged formats beside the attention's: one channel"
@@ -167,14 +169,13 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
             return super().page_store()
         formats = super().page_store() or ()  # (paged formats beside them: channel 4's store)
         wd = os.path.dirname(self.program.insts_path)
-        p, conv = self.pfx, self.attn.conv is not None
-        ink = self.attn.ink
-        calls = page_calls(p, conv, ink, self.attn.ogate)
+        p = self.pfx
+        calls = page_calls(p, self.attn)
         stubs = tuple(calls)
         stores = []
         for j in range(self.attn.chain):
             cols = range(j, COLS, self.attn.chain)
-            pg = paging.link(wd, pages=page_entries(p, conv), pager=f"{p}_pg_request", calls=calls,
+            pg = paging.link(wd, pages=page_entries(p, self.attn.conv is not None), pager=f"{p}_pg_request", calls=calls,
                              roots=(f"{p}_abegin", f"{p}_anb", *stubs), stack=self.ATTN_STACK,
                              cores=[(c, self.ATTN_ROW) for c in cols], state=PG_STATE, wake=PG_WAKE,
                              stream_id=OP_PAGE_ID)
@@ -202,5 +203,5 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         if self.attn is None:
             return [], []
         return self.attn.workers(s, prefix=self.PREFIX, row=self.ATTN_ROW, stack=self.ATTN_STACK,
-                                 a_depth=self.ATTN_A_DEPTH, extra=self._core_buffers(),
+                                 extra=self._core_buffers(),
                                  aws=[self._aws_of(c) for c in range(COLS)] if self.moe else None)

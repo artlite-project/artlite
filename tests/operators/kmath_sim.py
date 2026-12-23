@@ -123,9 +123,13 @@ def _exp2_f32(x: np.ndarray, prec: str, below: str) -> np.ndarray:
 
 
 def _exp2_acc_reduce(a: np.ndarray, below: str, above: str) -> tuple[np.ndarray, np.ndarray]:
-    """The bias-192 exp2's first step (``reduce``): A -> P = 2^(round(y) + 64) (exact), f the fraction (bf16)."""
+    """The bias-192 exp2's first step (``reduce``): A -> P = 2^(round(y) + 64) (exact; below "masked": 2^round(y)), f the
+    fraction (bf16)."""
     a = _f32(a)
     v = bf16(a)
+    if below == "masked":  # (P = 2^round(y) from v's bits)
+        bits = ((v.view(np.uint32) >> 16) * 128 + 0x9F80) & 0xFFFF
+        return (bits << 16).astype(np.uint32).view(np.float32), bf16(mac(a, v, -1.0))
     if below == "clamp" and above == "none":  # (f from the clamped v)
         v = np.maximum(v, np.float32(129))
         f = np.maximum(bf16(mac(a, v, -1.0)), np.float32(-0.5))
@@ -139,20 +143,21 @@ def _exp2_acc_reduce(a: np.ndarray, below: str, above: str) -> tuple[np.ndarray,
     return _f32(np.exp2(v.astype(np.float64) - 128)), f  # (a non-negative integer power: vexp2 exact)
 
 
-def _exp2_acc_poly(p: np.ndarray, f: np.ndarray, prec: str) -> np.ndarray:
+def _exp2_acc_poly(p: np.ndarray, f: np.ndarray, prec: str, below: str) -> np.ndarray:
     """Its second step (``poly``): P, f -> 2^y, an fp32 accumulator's value."""
-    k1, k2, k3 = (np.float64(bf16(np.float32(c * 2.0 ** -64))) for c in (*kmath.ACC_Q, 0.0)) if prec == "quad" \
-        else (np.float64(bf16(np.float32(c * 2.0 ** -64))) for c in kmath.ACC_C)
+    scale = 1.0 if below == "masked" else 2.0 ** -64
+    k1, k2, k3 = (np.float64(bf16(np.float32(c * scale))) for c in (*kmath.ACC_Q, 0.0)) if prec == "quad" \
+        else (np.float64(bf16(np.float32(c * scale))) for c in kmath.ACC_C)
     pf = bf16(mul(p, f))
     pf2 = bf16(mul(pf, f))
     if prec == "quad":
-        return mac(mac(mul(p, 2.0 ** -64), pf, k1), pf2, k2)
+        return mac(mac(mul(p, scale), pf, k1), pf2, k2)
     hi = bf16(mac(mul(f, k3), k2, 1.0))
-    return mac(mac(mul(p, 2.0 ** -64), pf, k1), pf2, hi)
+    return mac(mac(mul(p, scale), pf, k1), pf2, hi)
 
 
 def _exp2_acc(a: np.ndarray, below: str, above: str, prec: str = "bf16") -> np.ndarray:
-    return _exp2_acc_poly(*_exp2_acc_reduce(a, below, above), prec)
+    return _exp2_acc_poly(*_exp2_acc_reduce(a, below, above), prec, below)
 
 
 def softmax_passes(e192: kmath.Fn, a: np.ndarray, *, lsum: bool = False, lo: bool = False) -> dict[str, np.ndarray]:
@@ -162,7 +167,7 @@ def softmax_passes(e192: kmath.Fn, a: np.ndarray, *, lsum: bool = False, lo: boo
     hi is exact), ``l`` (``lsum``) the sums of each record's P over the steps [2, 32] (the accumulators' adder, in step
     order), ``below209``: every bf16(A) < 209 (pass 1's ``track``)."""
     p = e192.params
-    r = _exp2_acc_poly(*_exp2_acc_reduce(a, p["below"], p["above"]), p["prec"])
+    r = _exp2_acc(a, p["below"], p["above"], p["prec"])
     t = r.shape[0]
     x = r.reshape(t, 8, 8)
     hi = bfp16.block_bytes(x)

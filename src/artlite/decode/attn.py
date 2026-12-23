@@ -54,8 +54,9 @@ stubs of three pages, the memtile transport of ``operators.paging``).
 With one head dim (Llama) the softmax and P V run per octet (two sets' 8 rows): P of a group's records by kmath's
 bias-192 exp2 (masked scores -16384; P 0 below m - 63.5 and past the sub-step's rows) as [P hi | P lo] panels of the
 8 rows, and P V of a record pair as P hi and P lo two MMULs per record into one 8-row accumulator, each V panel popped
-once for both octets (a tail object's record with its partner's P 0: the same roundings). Llama 3.2 1B at 16K
-positions: steps of 1 / 2 / 3 / 4 tokens 20.2 / 21.6 / 25.2 / 26.4 ms; 3.1 8B 104.2 / 106.4 / 111.7 / 115.4.
+once for both octets (a tail object's record with its partner's P 0: the same roundings). A group's softmax runs once its
+last K object's scores are there: in cores whose L1 holds one cache object while the V object arrives (``ahead``), in the
+others before P V.
 
 Per step the core gets on X (broadcast with the main core's; it skips the main core's objects and the main core its):
 the token objects (``F_TOK``, t = SLOTS kind + a per layer kind and slot a: of the sub-step from a on its first
@@ -121,6 +122,7 @@ A_LPER = STATE.common.word("A_LPER")  # log2 of the strips of a main core phase'
 A_NATT = STATE.common.word("A_NATT")  # the attended cache objects (the others after them are skipped)
 A_YNZ = STATE.common.word("A_YNZ")  # y holds P V terms (else zero: a rise of the running maxima needs no rescale)
 A_TREC = STATE.common.word("A_TREC")  # (M_ATREC)
+A_NSF = STATE.common.word("A_NSF")  # (``Attn.ahead``) the softmax's runs before the next cache object (0, 1)
 A_TOK = STATE.common.block("A_TOK", 4 * 2 * SLOTS, at=A_TOK_AT)
 # (``ink``: Inkling's attention, ``Attn(ink=True)``) state words past A_WORDS: the raw ring's loop (1), the raw K / V objects
 # under it, the ring's D objects to emit, the E objects before the next cache object (0, 1), the current group's first
@@ -281,6 +283,7 @@ class Attn:
         self.qk_norm, self.v_norm, self.eps, self.a_bytes = qk_norm, v_norm, eps, a_bytes
         self.qk_weights, self.gate, self.conv, self.sinks, self.moe = qk_weights, gate, conv, sinks, moe
         self.pages: paging.PageSpec | None = None  # (set by an operator whose attention cores page: ``PAGES``)
+        self.a_depth = 1  # (set by the operator: its attention cores' A objects in L1, ``ATTN_A_DEPTH``)
         self.acc = acc
         self.kv_heads = COLS // chain
         self.d_len = min(256, min(hds)) // 2  # (bf16 of a D object: every record, ring slot and o in whole objects)
@@ -367,12 +370,29 @@ class Attn:
         return max([A_WORDS] + [s + n for k in self.state_kinds for s, n in k.spans().values()])
 
     @property
+    def room(self) -> bool:
+        """(one head dim) The cores' program holds the longer forms of its loops (``split``, ``unroll``): with K as hi + lo
+        panels (~540 B more code) that takes pages, and not Inkling's main page nor one beside a conv job's."""
+        return self.kp == 1 or (self.pages is not None and self.conv is None and not self.ink)
+
+    @property
     def split(self) -> bool:
-        """(one head dim) The softmax in two pipelined loops, not one that spills (``psoft``: 432 cycles for 842 per
-        octet of a group of 8 records, the same bits; ~370 B more code): the cores whose program holds it. With K as hi
-        + lo panels (~540 B more code) that takes pages, and not Inkling's main page nor one beside a conv job's."""
-        room = self.kp == 1 or (self.pages is not None and self.conv is None and not self.ink)
-        return room and len(self.hds) == 1 and max(self.rg.values()) >= 8  # (``tobj``'s two closed records' place)
+        """(one head dim) The softmax in two pipelined loops, not one that spills (``psoft``: ~370 cycles for ~770 per
+        octet of a group of 8 records, the same bits; ~530 B more code): the cores whose program holds it."""
+        return self.room and len(self.hds) == 1 and max(self.rg.values()) >= 8  # (``tobj``: four records' place beside)
+
+    @property
+    def unroll(self) -> bool:
+        """(one head dim) The scores' loop runs over the records with all of a record's products unrolled (``scores``);
+        with more than 16 of them (K hi + lo of head dim 128: 231 cycles an object and set for 297, ~340 B more code)
+        only where the cores' program holds it."""
+        return self.kp * self.hds[0] <= 128 or self.room
+
+    @property
+    def ahead(self) -> bool:
+        """(one head dim) A group's softmax runs between its last K object and its V object (``asoft``), which arrives
+        meanwhile: the cores whose L1 holds one cache object (with two of them it comes while the core works on K)."""
+        return self.a_depth == 1 and len(self.hds) == 1 and self.conv is None and self.room
 
     @property
     def ppo(self) -> int:
@@ -401,8 +421,6 @@ class Attn:
                 return str(vals[hds[0]])
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
 
-        # (MASKED of ``wide`` lies below the arguments kmath's "bounded" exp2 is specified for, -2^15 on: what it gives there is
-        # finite, and ``psoft`` keeps no lane 63.5 below the maximum)
         return _SRC.render(p=p, a=Attr(ws), ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"),
                            SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4),
                            eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
@@ -420,7 +438,8 @@ class Attn:
                            PAGER=paging.source(p, wake=pg.wake, request=True) if pg is not None else "",
                            CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src() if conv else "",
                            NH_POW2=self.heads in (1, 2, 4, 8, 16), OGATE=self.ogate, PAIRS=self.pairs, SPLIT=self.split,
-                           WIDE=self.wide, FLOOR="-1048576.0f" if self.wide else "-8192.0f",
+                           UNROLL=self.unroll, AHEAD=self.ahead, WIDE=self.wide,
+                           FLOOR="-1048576.0f" if self.wide else "-8192.0f",
                            MASKED="-2097152.0f" if self.wide else "-16384.0f",
                            lnh=lambda nh: {8: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)", 16: f"31 - __builtin_clz({nh})"}.get(
                                self.heads, f"{nh} == 4 ? 2 : 1"),
@@ -430,12 +449,11 @@ class Attn:
                            INK_ED0=INK_ED0, INK_EG=INK_EG, STATES=self.states, BLOCK=self.block,
                            META=META, COLS=COLS, **consts(self.ink, self.states))
 
-    def workers(self, s: object, *, prefix: str, row: int, stack: int, a_depth: int, extra: dict[int, list] | None,
+    def workers(self, s: object, *, prefix: str, row: int, stack: int, extra: dict[int, list] | None,
                 aws: list[Buffer] | None) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         """The attention cores' workers on row ``row`` and their D streams (column, ObjectFifo) on the decode design's
-        shared streams ``s`` (``decode.design._Streams``; kernel prefix s.p, object names from ``prefix``); ``a_depth``:
-        their A objects in L1 (2: the next cache object arrives while the core works on one); ``extra``: per column
-        buffers of the core that its kernels reach through their addresses (the pager's state words); ``aws``: the
+        shared streams ``s`` (``decode.design._Streams``; kernel prefix s.p, object names from ``prefix``); ``extra``: per
+        column buffers of the core that its kernels reach through their addresses (the pager's state words); ``aws``: the
         columns' workspaces (None: separate buffers; an MoE design's main cores hold acc in them)."""
         p, P, chain = s.p, prefix, self.chain
         bf, i32 = np.dtype[bfloat16], np.dtype[np.int32]
@@ -459,6 +477,7 @@ class Attn:
                  Kernel(f"{p}_aebias", "kernel.o", [x_ty, aws_ty])] if self.ink else []
         k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, d_ty])
         k_agate = [Kernel(f"{p}_agate", "kernel.o", [x_ty, aws_ty])] if self.ogate else []
+        k_asoft = [Kernel(f"{p}_asoft", "kernel.o", [aws_ty])] if self.ahead else []
         conv = self.conv
         k_conv = [Kernel(f"{p}_cobj", "kernel.o", [x_ty, aws_ty]), Kernel(f"{p}_cemit", "kernel.o", [aws_ty, d_ty])] \
             if conv is not None else []
@@ -478,6 +497,7 @@ class Attn:
             cobj, cemit = (rest.pop(10), rest.pop(10)) if conv is not None else (None, None)
             akvr, aring, aebias = (rest.pop(10), rest.pop(10), rest.pop(10)) if self.ink else (None, None, None)
             agate = rest.pop(10) if self.ogate else None
+            asoft = rest.pop(10) if self.ahead else None
             abegin, anb, aq, aq0, aqpan, akv, aobj, arec, aend, aemit, ws, pw = rest
             for _ in forever_():
                 x = x_f.acquire(1)
@@ -544,6 +564,9 @@ class Attn:
                             arec(a, ws, d)
                             d_f.release(1)
                         a_f.release(1)
+                        if asoft is not None:
+                            for _ in range_(ws[i_a + A_NSF]):  # (a group's softmax: its V object arrives meanwhile)
+                                asoft(ws)
                     if tl is not None:
                         tl.acquire(1)
                     aend(ws, pw)
@@ -580,9 +603,9 @@ class Attn:
             d_fifos.append((c, d))
             j = c % chain
             links = ([toks[c - 1].cons()] if j > 0 else []) + ([toks[c].prod()] if j < chain - 1 else [])
-            workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=a_depth), s.x_l1[c].cons(depth=1), d.prod(), *links,
+            workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=self.a_depth), s.x_l1[c].cons(depth=1), d.prod(), *links,
                                             k_abegin, k_anb, k_aq, k_aq0, k_aqpan, k_akv, k_aobj, k_arec, k_aend, k_aemit,
-                                            *k_conv, *k_ink, *k_agate, aws[c], aws[c - 1] if j > 0 else aws[c],
+                                            *k_conv, *k_ink, *k_agate, *k_asoft, aws[c], aws[c - 1] if j > 0 else aws[c],
                                             *(extra or {}).get(c, []), c],
                                   tile=Tile(c, row), stack_size=stack, dynamic_objfifo_lowering=True, while_true=False))
         return workers, d_fifos
@@ -594,15 +617,16 @@ def page_entries(p: str, conv: bool) -> dict[str, tuple[str, ...]]:
     return {"prep": (f"{p}_pgprep",), "main": (f"{p}_pgmain",), **({"conv": (f"{p}_pgconv",)} if conv else {})}
 
 
-def page_calls(p: str, conv: bool, ink: bool = False, ogate: bool = False) -> dict[str, tuple[str, ...]]:
+def page_calls(p: str, at: Attn) -> dict[str, tuple[str, ...]]:
     """The resident stubs' calls of the pages' entries (``paging.link``'s ``calls``): the chain's end (aend, aemit) in the
-    page the core needs next, the main page's with a conv job, else the next layer's preparation's; ``ink``: the raw
-    ring's kernels in the preparation's, the E objects' in the main page; ``ogate``: the gate objects' in the
-    preparation's (they come after the chain's end)."""
+    page the core needs next, the main page's with a conv job, else the next layer's preparation's; Inkling's raw ring's
+    kernels in the preparation's, its E objects' in the main page; the gate objects' in the preparation's (they come after
+    the chain's end)."""
+    conv, ink = at.conv is not None, at.ink
     out = {f"{p}_{k}": (f"{p}_pgprep",) for k in ("aq0", "aq", "aqpan", "akv", *(() if conv else ("aend", "aemit")),
-                                                   *(("akvr", "aring") if ink else ()), *(("agate",) if ogate else ()))}
+                                                   *(("akvr", "aring") if ink else ()), *(("agate",) if at.ogate else ()))}
     out |= {f"{p}_{k}": (f"{p}_pgmain",) for k in ("aobj", "arec", *(("aend", "aemit") if conv else ()),
-                                                    *(("aebias",) if ink else ()))}
+                                                    *(("aebias",) if ink else ()), *(("asoft",) if at.ahead else ()))}
     return out | ({f"{p}_{k}": (f"{p}_pgconv",) for k in ("cobj", "cemit")} if conv else {})
 
 

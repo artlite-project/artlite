@@ -24,6 +24,8 @@ CASES = {  # id: the function and its arguments
     "exp2-b192-sat": ("exp2", {"lanes": 32, "bias": 192, "above": "clamp"}),
     "exp2-b192-bounded": ("exp2", {"lanes": 32, "bias": 192, "below": "bounded"}),
     "exp2-b192-quad": ("exp2", {"lanes": 32, "bias": 192, "below": "bounded", "prec": "quad"}),
+    "exp2-b192-masked": ("exp2", {"lanes": 64, "bias": 192, "below": "masked"}),
+    "exp2-b192-masked-quad": ("exp2", {"lanes": 32, "bias": 192, "below": "masked", "prec": "quad"}),
     "exp2-chord": ("exp2", {"lanes": 32, "bias": 0, "prec": "chord"}),
     "exp2-chord2": ("exp2", {"lanes": 32, "bias": 0, "prec": "chord2"}),
     "recip-n2": ("recip", {"lanes": 32, "unroll": True}),
@@ -96,7 +98,7 @@ def _contracts() -> list[kmath.Fn]:
                 kmath.silu(lanes, exp_fn=kmath.exp2(lanes, below="zero"), inline=inline),
                 kmath.expm1(lanes, exp_fn=kmath.exp2(lanes, inline=True), inline=inline)]
         fns += [kmath.exp2(lanes, bias=192, below=b, above=a, inline=inline)
-                for b, a in itertools.product(("clamp", "bounded"), ("none", "clamp"))]
+                for b, a in (*itertools.product(("clamp", "bounded"), ("none", "clamp")), ("masked", "none"))]
     for t in kmath.TABLES.values():
         fns += [kmath.act(t), kmath.act(t, f32=True)] + [kmath.table_pass(t, table_arg=a, walk=w)
                                                           for a, w in itertools.product((False, True), ((1, 32), (1, 64), (2, 128)))]
@@ -120,7 +122,7 @@ def test_kmath_sources() -> None:
             assert names.setdefault(f.name, f.src) == f.src, f"{f.name}: two definitions"
     for bad in ({"lanes": 8}, {"lanes": 32, "prec": "fp32", "below": "zero"}, {"lanes": 32, "bias": 128},
                 {"lanes": 32, "bias": 192, "below": "none"}, {"lanes": 32, "bias": 192, "prec": "fp32"},
-                {"lanes": 32, "above": "clamp"},
+                {"lanes": 32, "bias": 192, "below": "masked", "above": "clamp"}, {"lanes": 32, "above": "clamp"},
                 {"lanes": 32, "bias": 0}, {"lanes": 32, "bias": 0, "prec": "chord", "below": "zero"}):
         with pytest.raises(ValueError):
             kmath.exp2(**bad)

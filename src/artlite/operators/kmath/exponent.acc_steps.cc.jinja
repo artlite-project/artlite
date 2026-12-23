@@ -1,5 +1,11 @@
 {% macro reduce(N, out_P, out_f) %}
     const aie::vector<bfloat16, {{ N }}> one = aie::broadcast<bfloat16, {{ N }}>(1.0f);
+{% if below == "masked" %}
+    const aie::vector<bfloat16, {{ N }}> v = A.template to_vector<bfloat16>();
+    {{ out_f }} = aie::msc(A, v, one).template to_vector<bfloat16>();
+    // (v = 128 + j: the bits 0x4300 + j; 2^(v - 192): (j + 63) 2^7, in 16 bits)
+    {{ out_P }} = aie::add(aie::upshift(v.template cast_to<int16>(), 7), aie::broadcast<int16, {{ N }}>((int16)0x9F80)).template cast_to<bfloat16>();
+{% else %}
 {% if below == "clamp" and above == "none" %}
     const aie::vector<bfloat16, {{ N }}> v = aie::max(A.template to_vector<bfloat16>(), aie::broadcast<bfloat16, {{ N }}>(129.0f));
     {{ out_f }} = aie::max(aie::msc(A, v, one).template to_vector<bfloat16>(), aie::broadcast<bfloat16, {{ N }}>(-0.5f));
@@ -15,8 +21,23 @@
     const aie::vector<bfloat16, {{ N }}> v = {{ "aie::min(" ~ v ~ ", aie::broadcast<bfloat16, " ~ N ~ ">(255.0f))" if above == "clamp" else v }};
 {% endif %}
     {{ out_P }} = al::exp2_acc<{{ N }}>(aie::mac(aie::mul(v, one), aie::broadcast<bfloat16, {{ N }}>(-128.0f), one));
+{% endif %}
 {% endmacro %}
 {% macro poly(N, P, f) %}
+{% if below == "masked" %}
+    const aie::vector<bfloat16, {{ N }}> pf = aie::mul({{ P }}, {{ f }}).template to_vector<bfloat16>();
+    aie::accum<accfloat, {{ N }}> r({{ P }});
+    const aie::vector<bfloat16, {{ N }}> pf2 = aie::mul(pf, {{ f }}).template to_vector<bfloat16>();
+{% if quad %}
+    const aie::vector<bfloat16, {{ N }}> hi = aie::broadcast<bfloat16, {{ N }}>({{ c[1] }}f);
+{% else %}
+    const aie::vector<bfloat16, {{ N }}> hi = aie::mac(aie::mul({{ f }}, aie::broadcast<bfloat16, {{ N }}>({{ c[2] }}f)),
+                                               aie::broadcast<bfloat16, {{ N }}>({{ c[1] }}f), one)
+                                          .template to_vector<bfloat16>();
+{% endif %}
+    r = aie::mac(r, pf, aie::broadcast<bfloat16, {{ N }}>({{ c[0] }}f));
+    return aie::mac(r, pf2, hi);
+{% else %}
 {% set s = " * 0x1p-64f" %}
 {% if quad %}
     const aie::vector<bfloat16, {{ N }}> pf = aie::mul({{ P }}, {{ f }}).template to_vector<bfloat16>();
@@ -33,5 +54,6 @@
     aie::accum<accfloat, {{ N }}> r = aie::mul({{ P }}, aie::broadcast<bfloat16, {{ N }}>(0x1p-64f));
     r = aie::mac(r, pf, aie::broadcast<bfloat16, {{ N }}>({{ c[0] }}f{{ s }}));
     return aie::mac(r, pf2, hi);
+{% endif %}
 {% endif %}
 {% endmacro %}

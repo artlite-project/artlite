@@ -36,6 +36,7 @@ _BELOW_ACC = {
     ("clamp", "clamp"): "x below -64.5 (masked lanes too, finite): v = 128, f in [-1/2, 1/2] (~2^-64).",
     ("bounded", "none"): "x below -64.5 down to A = -2^15 (masked lanes as -16384): v = 128, f the residual (|2^x| < "
                          "2^-49, its sign not kept).",
+    ("masked", "none"): "x below -64.5: anything, a NaN too (lanes the caller drops).",
 }
 
 
@@ -75,16 +76,16 @@ def exp2_f32(lanes: int, *, prec: str, below: str, above: str, inline: bool) -> 
 def exp2_acc(lanes: int, *, prec: str, below: str, above: str, inline: bool) -> Fn:
     """The bias-192 form: A = x + 192 an fp32 accumulator (``exp2``'s arguments); ``parts``: ``reduce``, ``poly``."""
     check("prec", prec, ("bf16", "quad"))
-    check("below", below, ("clamp", "bounded"))
-    check("above", above, ("none", "clamp"))
+    check("below", below, ("clamp", "bounded", "masked"))
+    check("above", above, ("none",) if below == "masked" else ("none", "clamp"))
     quad = prec == "quad"
-    local = f"exp2_a{lanes}" + {"clamp": "", "bounded": "_bounded"}[below]
+    local = f"exp2_a{lanes}" + {"clamp": "", "bounded": "_bounded", "masked": "_masked"}[below]
     local += ("_sat" if above == "clamp" else "") + ("_q" if quad else "")
     variables = {"N": lanes, "below": below, "above": above, "c": ACC_Q if quad else ACC_C, "quad": quad}
     below_doc = _BELOW_ACC.get((below, above)) or _BELOW_ACC[below, "none"].replace("-inf included", "finite")
     # (arguments the result is defined for: the residual forms make a NaN of an infinite one)
-    lo = {"clamp": -np.inf if above == "none" else -2.0 ** 100, "bounded": -2.0 ** 15}[below]
-    poly = f"exp2_a{lanes}_poly" + ("_q" if quad else "")
+    lo = {"clamp": -np.inf if above == "none" else -2.0 ** 100, "bounded": -2.0 ** 15, "masked": 127.5}[below]
+    poly = f"exp2_a{lanes}_poly" + ("_masked" if below == "masked" else "") + ("_q" if quad else "")
     parts = {  # (the same for the inlined whole)
         "reduce": make(local + "_reduce", "exponent.acc_reduce.cc.jinja", variables={**variables, "whole": local},
                        inline=True, lanes=lanes, arg="accum", ret=""),
@@ -116,7 +117,9 @@ def exp2(lanes: int, *, bias: int | None = None, prec: str = "bf16", below: str 
     2^round(x): no fp32 vector arithmetic, pipelines); ``prec`` "bf16" (a cubic of the fraction: 0.26 bf16 ULP) or
     "quad" (a quadratic: 0.53 ULP, two vector products and a rounding fewer: a softmax's P, rounded to bfp16 after);
     ``below``: "clamp" (x below -63.5, masked lanes too: ~2^-63) or
-    "bounded" (A >= -2^15, masked lanes as -16384: |2^x| < 2^-49 below, its sign not kept; one bf16 max less);
+    "bounded" (A >= -2^15, masked lanes as -16384: |2^x| < 2^-49 below, its sign not kept; one bf16 max less) or
+    "masked" (anything below, a NaN too: the caller drops the lanes with bf16(A) < 129; 2^round(x) from the bits of
+    bf16(A), so no clamp, no vexp2 and no 2^-64 in the constants: the fewest registers and mv-slot ops);
     ``above``: "none" (the caller keeps A < 255.5) or "clamp" (saturates at ~2^63). Its ``parts``:
     ``reduce`` (A -> P, f) and ``poly`` (P, f -> 2^x), for a caller that stores P and f between two loops."""
     check("lanes", lanes, LANES)
