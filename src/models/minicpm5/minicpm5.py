@@ -54,7 +54,7 @@ class NpuMiniCPM5(OverlayModel):
     buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the device holds, each with KV caches of
     ``capacity`` positions (``lanes``: the model of each; their generations share decode steps)."""
 
-    STEP_COST = (1.0, 1.36, 1.72, 2.01)  # (steps of 1 .. 4 slots at 1K: 27.5 ms for one; each slot's own experts)
+    STEP_COST = (1.0, 1.33, 1.72, 2.01)  # (steps of 1 .. 4 slots at 1K: 27.3 ms for one; each slot's own experts)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single", prefill: bool = True,

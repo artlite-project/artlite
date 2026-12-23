@@ -33,8 +33,8 @@ class MiniCPM5Prefill(FlashMoePrefill):
     # the time model's constants (``layer_seconds``): a ConfigureOp, per sub-chunk a byte of a layer's weights, a cache
     # record a flash attention pass streams and the rest of a pass; an MoE layer's experts per byte of their weights and
     # of their rows
-    CFG_S, WEIGHT_S, RECORD_S, PASS_S = 0.111e-3, 3.69e-11, 0.2e-6, 45e-6
-    MOE_WEIGHT_S, MOE_ROW_S = 1 / 38e9, 1 / 38e9
+    CFG_S, WEIGHT_S, RECORD_S, PASS_S = 0.111e-3, 4.7e-11, 0.131e-6, 20e-6
+    MOE_WEIGHT_S, MOE_ROW_S = 1.61e-11, 1.12e-11
 
     def _shape(self, overlay: MiniCPM5Overlay) -> PA.Shape:
         ov = overlay
