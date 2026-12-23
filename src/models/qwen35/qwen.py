@@ -754,9 +754,8 @@ class Qwen(Model):
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*), else the model card's."""
-        s = (MINICPMV_SAMPLING if self.minicpmv else THINK_SAMPLING if think else PLAIN_SAMPLING) | self.cfg.sampling
-        return Sampling(temp=s["temp"], top_k=int(s["top_k"]), top_p=s["top_p"],
-                        repeat_penalty=s.get("penalty_repeat", 1.0), repeat_last_n=int(s.get("penalty_last_n", 64)))
+        card = MINICPMV_SAMPLING if self.minicpmv else THINK_SAMPLING if think else PLAIN_SAMPLING
+        return Sampling.of_file(self.cfg.sampling, **card)
 
     def _own(self) -> bool:
         """Whether the file's own MTP block drafts for a model of several sequences (where a drafter is asked for: a

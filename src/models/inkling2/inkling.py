@@ -42,7 +42,7 @@ from ..lanes import alone
 from ..model import Blocks, Model, check_tower
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
-from ..sampling import TOP_K_ALL, Penalties, Sampling
+from ..sampling import Penalties, Sampling
 from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning, switches
@@ -388,9 +388,7 @@ class Inkling(Model):
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-k 0 (all), top-p 1, min-p 0)."""
-        s = {"temp": 1.0, "top_k": 0, "top_p": 1.0, "min_p": 0.0} | self.cfg.sampling
-        k = int(s["top_k"])
-        return Sampling(temp=s["temp"], top_k=k if k > 0 else TOP_K_ALL, top_p=s["top_p"], min_p=s["min_p"])
+        return Sampling.of_file(self.cfg.sampling, temp=1.0)
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuInkling:
         """(``sequences``: ``NpuInkling``'s)"""

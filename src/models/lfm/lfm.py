@@ -362,10 +362,7 @@ class Lfm(Model):
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*), else the model card's."""
-        s = SAMPLING | self.cfg.sampling
-        return Sampling(temp=s["temp"], top_k=int(s["top_k"]), top_p=s.get("top_p", 1.0),
-                        repeat_penalty=s.get("penalty_repeat", 1.0), repeat_last_n=int(s.get("penalty_last_n", 64)),
-                        banned=self.banned)
+        return dataclasses.replace(Sampling.of_file(self.cfg.sampling, **SAMPLING), banned=self.banned)
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuLfm:
         """(``sequences``: ``NpuLfm``'s)"""

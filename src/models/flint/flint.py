@@ -53,7 +53,7 @@ from ..lanes import alone
 from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
-from ..sampling import TOP_K_ALL, Penalties, Sampling
+from ..sampling import Penalties, Sampling
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -319,10 +319,7 @@ class Flint(Model):
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-p 0.95, top-k 20)."""
-        s = {"temp": 1.0, "top_k": 20, "top_p": 0.95} | self.cfg.sampling
-        k = int(s["top_k"])
-        return Sampling(temp=s["temp"], top_k=k if k > 0 else TOP_K_ALL, top_p=s.get("top_p", 1.0),
-                        repeat_penalty=s.get("penalty_repeat", 1.0), repeat_last_n=int(s.get("penalty_last_n", 64)))
+        return Sampling.of_file(self.cfg.sampling, temp=1.0, top_k=20, top_p=0.95)
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuFlint:
         """(``sequences``: ``NpuFlint``'s)"""

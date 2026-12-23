@@ -30,6 +30,13 @@ LLAMA_CPP_DIR = settings.LLAMA_CPP_DIR.get()
 # <repo name>.<quant>.gguf)
 LLAMA_ORGS = ("lmstudio-community", "bartowski", "MaziyarPanahi")
 LLAMA_ORG = LLAMA_ORGS[0]
+# the ``general.sampling.*`` keys the models take
+SAMPLING_KEYS = ("top_k", "top_p", "min_p", "temp", "penalty_repeat", "penalty_last_n")
+
+
+def _sampling(gguf: Any) -> dict[str, float]:
+    """The sampling a file asks for: its ``general.sampling.*`` values by the keys' last parts (``SAMPLING_KEYS``)."""
+    return {k: float(gguf.meta[key]) for k in SAMPLING_KEYS if (key := f"general.sampling.{k}") in gguf.meta}
 
 
 def model_path(path: str) -> str:
@@ -728,9 +735,7 @@ class LfmConfig:
             rope_freq_factors=None if freqs is None else tuple(float(x) for x in freqs),
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
-                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
             causal=bool(m("attention.causal", True)),
         )
 
@@ -824,9 +829,7 @@ class SparkConfig:
             tied="output.weight" not in gguf,
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=(int(gguf.meta["tokenizer.ggml.eos_token_id"]),),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
-                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
         )
 
     def layers(self, kind: str) -> list[int]:
@@ -931,9 +934,7 @@ class FlintConfig:
             rope_base=float(m("rope.freq_base")),
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
-                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
             n_dense=int(m("leading_dense_block_count")),
             n_experts=int(m("expert_count")),
             n_experts_used=int(m("expert_used_count")),
@@ -1057,9 +1058,7 @@ class MiniCPM5Config:
             rope_base=float(need("rope.freq_base")),
             max_position_embeddings=int(need("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
-                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
             n_dense=int(need("leading_dense_block_count")),
             n_experts=int(need("expert_count")),
             n_experts_used=int(need("expert_used_count")),
@@ -1217,8 +1216,7 @@ class InklingConfig:
             rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")),
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"]) for k in ("top_k", "top_p", "min_p", "temp")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
             n_experts=int(m("expert_count")),
             n_experts_used=int(m("expert_used_count")),
             expert_ffn=int(m("expert_feed_forward_length")),
@@ -1442,9 +1440,7 @@ class QwenConfig:
             nextn_layers=nextn,
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
-                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
-                      if f"general.sampling.{k}" in gguf.meta},
+            sampling=_sampling(gguf),
             n_experts=int(m("expert_count")) if moe else 0,
             n_experts_used=int(m("expert_used_count")) if moe else 0,
             expert_ffn=int(m("expert_feed_forward_length")) if moe else 0,

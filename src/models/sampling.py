@@ -7,8 +7,9 @@ import collections
 import copy
 import math
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Self
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -56,6 +57,16 @@ class Sampling:
             raise ValueError(f"repeat_penalty {self.repeat_penalty}: greater than 0 (1: none)")
         if self.repeat_last_n < 0:
             raise ValueError(f"repeat_last_n {self.repeat_last_n}: at least 0 (0: no penalties)")
+
+    @classmethod
+    def of_file(cls, file: Mapping[str, float], **defaults: float) -> Self:
+        """The sampling a file gives (a configuration's ``sampling``: its ``general.sampling.*`` keys) over its model's
+        ``defaults`` under the same names (``top_k`` 0 or less: ``TOP_K_ALL``)."""
+        s = {"temp": 1.0, "top_k": 0, "top_p": 1.0, "min_p": 0.0, "penalty_repeat": 1.0, "penalty_last_n": 64,
+             **defaults, **file}
+        k = int(s["top_k"])
+        return cls(temp=s["temp"], top_k=k if k > 0 else TOP_K_ALL, top_p=s["top_p"], min_p=s["min_p"],
+                   repeat_penalty=s["penalty_repeat"], repeat_last_n=int(s["penalty_last_n"]))
 
     @property
     def k(self) -> int:
