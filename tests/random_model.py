@@ -49,7 +49,9 @@ def random_gguf(model: str, *, types: dict[str, str], fill: str, experts: tuple[
         with open(path, "r+b") as f:
             for i, (name, qtype, dims, off, *_) in enumerate(skel["tensors"]):
                 if re.search(fill, name):
-                    rows = math.prod(dims[1:-1]) * experts[1] if experts and EXPERTS.search(name) else math.prod(dims[1:])
+                    # (a tensor of one dimension, a bias per expert: whole)
+                    rows = math.prod(dims[1:-1]) * experts[1] if experts and len(dims) > 1 and EXPERTS.search(name) \
+                        else math.prod(dims[1:])
                     f.seek(base + off)
                     f.write(tensors.random_tensor(qtype, rows, dims[0], i).raw.tobytes())
 

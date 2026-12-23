@@ -352,8 +352,8 @@ class CombineOperator(_Gathered):
         return passes * vp * tiles * run
 
     def row_tap(self, layout: tuple[int, int, int, int, int] | None = None) -> TensorAccessPattern:
-        """A row of Y from its address (``ExpertGemmOperator.y_offset``): passes x vp runs of tiles x run values, a
-        chunk's tokens (rows of ``row`` values) apart (``layout``: default the first Y's)."""
+        """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a chunk's tokens (rows of
+        ``row`` values) apart (``layout``, an ``ExpertGemmOperator.y_layout``: default the first Y's)."""
         passes, vp, tiles, run, row = layout or self.y_layout
         return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, tiles * run], [0, 0, CHUNK * row, 1])
 

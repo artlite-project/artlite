@@ -287,6 +287,8 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
       at[b + 1] = n;
     }
     if (nan) return false;
+    // (ids for the last gather's lanes past the candidates)
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(ci + at[nb]), _mm256_setzero_si256());
     for (int i = 0; i < at[nb]; i += 8) {
       const __m512d s = sigmoid(_mm512_cvtps_pd(_mm256_load_ps(cl + i)));
       const __m256 x = _mm256_i32gather_ps(bias, _mm256_load_si256(reinterpret_cast<const __m256i*>(ci + i)), 4);

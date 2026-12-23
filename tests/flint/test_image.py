@@ -2,7 +2,7 @@
 file (every row of every matrix in exactly one column's block, a KV head's q heads and K / V halves on its two columns,
 the dense layers' FFN and the MoE layers' router planes, ungated shared expert and expert slabs, the padded vocabulary,
 column-major with the slabs after), and the packed image: Q4_1_64 tiles decoded back to the file's weights exactly
-(the tile's inverse), sampled tiles of every block at their places, the router's planes."""
+(the tile's inverse), sampled tiles of every block at their places, the router's planes; too few experts refused."""
 
 import numpy as np
 import pytest
@@ -17,6 +17,7 @@ from models.flint.image import KC, FlintImage
 from ..decode.image_checks import pack_rows
 from ..formats.pack_ref import word_order
 from ..model_files import require
+from ..random_model import random_gguf
 
 S = 9216
 
@@ -77,6 +78,13 @@ def test_layout(flint: tuple[GGUFFile, FlintConfig]) -> None:
     per_token = img.streamed_bytes() + sum(r.nbytes for r in img.slabs) * cfg.n_experts_used / E
     assert 1.45e9 < per_token < 1.48e9, per_token  # (the plan's 1457 MB, with the norm objects)
     assert Fs == 1024
+
+
+def test_few_experts() -> None:
+    """Fewer than 256 experts need a routing with a bias per expert: a file without one is refused."""
+    g = GGUFFile(random_gguf(flint_gguf(), types={}, fill="(?!)", experts=(128, 0)))
+    with pytest.raises(NotImplementedError, match="128 experts without a selection bias"):
+        FlintImage(g, layers=[2])
 
 
 def _q4_1_64_weights(tile: np.ndarray, R: int, nsb: int) -> np.ndarray:

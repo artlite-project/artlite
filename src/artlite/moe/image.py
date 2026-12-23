@@ -29,7 +29,7 @@ from ml_dtypes import bfloat16
 
 from ..decode import phases as mp
 from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
-from ..decode.route import column_experts
+from ..decode.route import column_experts, quads
 from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
 
@@ -54,6 +54,8 @@ class MoeImage:
             raise NotImplementedError(f"{self.gguf.path}: {E} experts of {F} and a shared expert of {Fs}: this code takes "
                                       f"experts in multiples of 32 up to 256, their FFN in multiples of 128 with half of "
                                       f"it dividing {KC}, and a shared FFN in multiples of {64 * COLS} that divides {KC}")
+        if quads(E) and b + "exp_probs_b.bias" not in self.gguf:
+            raise NotImplementedError(f"{self.gguf.path}: {E} experts without a selection bias: this code takes 256 of them")
         planes = (b + "ffn_gate_inp.weight", *((b + "ffn_gate_inp_shexp.weight",) if gated else ()))  # (rows 0 .. E)
         self.__dict__.setdefault("_planes", set()).update(planes)
         R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]
