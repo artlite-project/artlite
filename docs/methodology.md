@@ -34,7 +34,7 @@ One NPU job at a time, with no other heavy CPU load.
 
 | number | how |
 |---|---|
-| TTFT | `artlite-bench -p 1024,8192,32768,65536 -n 0 -r 3` (MiniCPM-V 4.7 1B and MiniCPM5 also 131072): `avg_ns` of each `pp<n>` (the prompt's chunks and the last token's logits) |
+| TTFT | `artlite-bench -p 1024,8192,32768,65536 -n 0 -r 3` (MiniCPM-V 4.7 1B and MiniCPM5 15B also 131072): `avg_ns` of each `pp<n>` (the prompt's chunks and the last token's logits) |
 | prefill | the same run: `avg_ts` of `pp1024`, `pp32768` |
 | decode | `artlite-cli -n 256 --greedy --no-lookup` on a prompt of 1023 / 32767 tokens: its generation speed (no draft tokens from the context: the other runtimes run none by default) |
 | decode with a drafter | the same at the best tokens per step for each length (1 to 8) |
