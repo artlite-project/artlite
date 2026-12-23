@@ -188,10 +188,8 @@ def test_keeps_reasoning(model: MiniCPM5Chat) -> None:
     assert keeps_reasoning(str(model.gguf.meta["tokenizer.chat_template"]))
     every = ("{% for m in messages %}{% if m.reasoning_content %}{{ m.reasoning_content }}{% endif %}"
              "{{ m.content }}{% endfor %}")
-    assert not keeps_reasoning(every)  # (not of MiniCPM5's calls: Qwen's switch alone says so)
-    assert keeps_reasoning(every + '{# <param name=" #}') and keeps_reasoning("{# preserve_thinking #}")
-    assert not keeps_reasoning('{% for m in messages %}{{ m.content }}{% endfor %}{# <param name=" #}')
-    assert not keeps_reasoning("")
+    assert keeps_reasoning(every) and keeps_reasoning("{# preserve_thinking #}")
+    assert not keeps_reasoning("{% for m in messages %}{{ m.content }}{% endfor %}") and not keeps_reasoning("")
     # (the 1B's template keeps the thoughts after the last question alone)
     assert [keeps_reasoning(str(_open(z).gguf.meta["tokenizer.chat_template"])) for z in SIZES] == [True, False, True]
     assert thought_end(str(model.gguf.meta["tokenizer.chat_template"]), "</think>") == "\n</think>\n\n"

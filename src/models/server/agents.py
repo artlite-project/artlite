@@ -250,10 +250,13 @@ def anthropic_chat(body: dict[str, Any], note: Note) -> dict[str, Any]:
     for k in ("temperature", "top_p", "top_k", "stream"):
         if body.get(k) is not None:
             out[k] = body[k]
-    kwargs = dict(body.get("chat_template_kwargs") or {})
+    kwargs = body.get("chat_template_kwargs") or {}
+    if not isinstance(kwargs, dict):
+        raise ValueError("chat_template_kwargs: not an object")  # noqa: TRY004 (the server answers 400)
     thinking = body.get("thinking")
     if isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive", "disabled"):
-        kwargs.setdefault("enable_thinking", thinking["type"] != "disabled")
+        if kwargs.get("enable_thinking") is None:
+            kwargs = {**kwargs, "enable_thinking": thinking["type"] != "disabled"}
         if thinking["type"] == "enabled":
             out["thinking_budget_tokens"] = thinking.get("budget_tokens", 10000)
     if kwargs:

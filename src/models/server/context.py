@@ -51,12 +51,10 @@ EFFORT_BUDGETS = {"minimal": 0, "low": 1024, "medium": 4096}
 
 def keeps_reasoning(template: str) -> bool:
     """Whether a chat template can keep the earlier answers' thoughts (``preserve_reasoning``): it has Qwen's switch
-    ``preserve_thinking``, or it is one of MiniCPM5's calls (``<param name=``) that writes an earlier reply's
-    ``reasoning_content`` wherever a message has it (its model drops it when the thoughts are not kept)."""
+    ``preserve_thinking``, or it writes an earlier reply's ``reasoning_content`` wherever a message has it (Spark-X's,
+    Flint's, Inkling 2's, MiniCPM5's: their models drop it when the thoughts are not kept)."""
     if "preserve_thinking" in template:
         return True
-    if '<param name="' not in template:
-        return False
     thought = "\ue002"  # (a private-use character, which no template changes)
     turns = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning_content": thought},
              {"role": "user", "content": "Q"}]

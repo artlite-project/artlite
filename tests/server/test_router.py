@@ -389,6 +389,7 @@ cache-prompt = false
                         ("[*]\nkv-k = big\n", "one of single, hilo"), ("[*]\nc = many\n", "invalid literal"),
                         ("[*]\nspec-type = mtp\n", "one of auto, none"), ("[*]\nspec-draft-n-max = -1\n", "0 or more"),
                         ("x = 1\n[*]\n", "keys before the first section"), ("[*]\nwarmup = maybe\n", "true or false"),
+                        ('[*]\nchat-template-kwargs = {"enable_thinking": "no"}\n', "enable_thinking takes true or false"),
                         ("[a]\nlora = x.safetensors:nan\n", r"\[a\] lora: LoRA 'x.safetensors:nan'")]:
         preset.write_text(text)
         with pytest.raises(ValueError, match=error):

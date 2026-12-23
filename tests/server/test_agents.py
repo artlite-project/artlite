@@ -205,6 +205,9 @@ def test_messages_thinking() -> None:
     out = anthropic_chat({**body, "thinking": {"type": "enabled"}, "output_config": {"effort": "high"}}, print)
     assert out["thinking_budget_tokens"] == 10000 and out["reasoning_effort"] == "high"
     assert "thinking_budget_tokens" not in anthropic_chat({**body, "thinking": {"type": "adaptive"}}, print)
+    for given, want in [({"enable_thinking": False}, False), ({"enable_thinking": None}, True)]:  # (null: not given)
+        out = anthropic_chat({**body, "thinking": {"type": "enabled"}, "chat_template_kwargs": given}, print)
+        assert out["chat_template_kwargs"] == {"enable_thinking": want}
 
 
 def test_messages_tool_choice(agent: tuple) -> None:
@@ -246,6 +249,8 @@ def test_messages_errors(agent: tuple) -> None:
     assert r.json()["error"]["type"] == "invalid_request_error" and "document" in r.json()["error"]["message"]
     r = client.post("/v1/messages", json={"model": "m", "messages": "nope"})
     assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+    r = messages(client, "Q", chat_template_kwargs=[1])
+    assert r.status_code == 400 and r.json()["error"]["message"] == "chat_template_kwargs: not an object"
     r = messages(client, "word " * 600)
     assert r.status_code == 400
     m = re.search(r"prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)", r.json()["error"]["message"],

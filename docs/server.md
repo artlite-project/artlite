@@ -548,28 +548,26 @@ stopped; a second Ctrl+C ends it at once.
 
 A chat's next turn continues from the KV cache: the server keeps the prefix a prompt shares with the cached tokens,
 rounded down to where a prefill chunk can start, and runs the rest. Other conversations stay in host RAM, as in
-llama-server (`--cache-ram`: 8 GiB by default, or half of the RAM left once the model is loaded where that is less;
-in router mode each model's part of that: over `--models-max`): when a request continues one of them (an agent's
-subagent, a title request, another chat in the web UI), its cache is copied back to the NPU (~15 GB/s: 30-45 ms for
-32K positions of the 35B-A3B) instead of running its prompt again. The
-Qwen models' Gated DeltaNet states, LFM3's conv histories, Inkling 2's conv states, Spark-X's sliding-window rings and
-Flint's (a context past 16384 positions) cannot go back, so for them the server saves the states (checkpoints,
-`--ctx-checkpoints`;
-Qwen3.6-35B-A3B: 80 MB, a few milliseconds each; LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows
-past 2048 positions of `-c` ~160 MB) at the end of each
-prompt and where its first
-user message begins: a prompt continues from the latest one it shares (the client's own rendering of the last answer,
-another answer to the same prompt), and a new conversation with the same system prompt and tools from the second. The
-earlier answers keep their thoughts in the prompt, as llama-server does (`--reasoning-preserve`, on by default, where
-the template can: Qwen3.6 / 3.8, Qwen4, Occamy, Gemma 4, LFM3, MiniCPM5), so a turn extends the last one when the client
-sends the thoughts back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5's and MiniCPM-V's
-templates, `--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send back (Roo Code,
-Cline) or that was empty (the next prompt then renders Qwen's `<think>` closed at once, in other tokens), the next
-prompt renders the last answer differently from its start: the server also saves the state where each prompt's last
-message begins (the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from there. When
-`--cache-ram` runs short, a saved conversation first loses the checkpoints between its first and last ones, the oldest
-first, then is cut back to where its first user message begins, then dropped. A request's `cache_prompt: false` starts
-from an empty cache.
+llama-server (`--cache-ram`: 8 GiB by default, or half of the RAM left once the model is loaded where that is less; in
+router mode each model's part of that: over `--models-max`): when a request continues one of them (an agent's subagent,
+a title request, another chat in the web UI), its cache is copied back to the NPU (~15 GB/s: 30-45 ms for 32K positions
+of the 35B-A3B) instead of running its prompt again. The Qwen models' Gated DeltaNet states, LFM3's conv histories,
+Inkling 2's conv states, Spark-X's sliding-window rings and Flint's (a context past 16384 positions) cannot go back, so
+for them the server saves the states (checkpoints, `--ctx-checkpoints`; Qwen3.6-35B-A3B: 80 MB, a few milliseconds each;
+LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 2048 positions of `-c` ~160 MB) at the end
+of each prompt and where its first user message begins: a prompt continues from the latest one it shares (the client's
+own rendering of the last answer, another answer to the same prompt), and a new conversation with the same system prompt
+and tools from the second. The earlier answers keep their thoughts in the prompt, as llama-server does
+(`--reasoning-preserve`, on by default, where the template can: Qwen3.6 / 3.8, Qwen4, Occamy, LFM3, Spark-X, Flint,
+Inkling 2, MiniCPM5 15B / 2B, and Gemma 4's answers with tool calls), so a turn extends the last one when the client
+sends the thoughts back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5's, MiniCPM-V's and
+MiniCPM5 1B's templates, `--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send
+back (Roo Code, Cline) or that was empty (the next prompt then renders Qwen's `<think>` closed at once, in other
+tokens), the next prompt renders the last answer differently from its start: the server also saves the state where each
+prompt's last message begins (the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from
+there. When `--cache-ram` runs short, a saved conversation first loses the checkpoints between its first and last ones,
+the oldest first, then is cut back to where its first user message begins, then dropped. A request's `cache_prompt:
+false` starts from an empty cache.
 
 ### Several requests at a time
 
@@ -784,7 +782,7 @@ Qwen3-Embedding-0.6B):
 
 A longer side request (a 430-token passage, a batch of texts) also runs in pieces, with the chat's dispatches between
 them. One side request per chat turn (a decision or a retrieval query per user message) leaves the chat's decode speed
-and its 32K TTFT (18.2 s) unchanged from running alone; back-to-back side requests halve its decode speed while they
+and its 32K TTFT unchanged from running alone; back-to-back side requests halve its decode speed while they
 last (and take about twice as long as alone). Each process holds separate weights, caches and prompt cache (Llama 3.2
 3B Q3_K_M at 32768 positions takes ~7 GB with its prompt cache in use, the 0.6B ~2.5 GB, d3-lite ~2 GB, and the process
 kept started ahead 0.4 GB). In router mode, each process's default prompt cache gets its share of the RAM (the

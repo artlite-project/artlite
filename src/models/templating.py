@@ -2,6 +2,7 @@
 (``chat_template``, ``render_template``; ``render_chat``: a conversation with the file's own), and the options that give
 another (``template_option``)."""
 
+import argparse
 import functools
 import json
 from datetime import datetime
@@ -90,18 +91,40 @@ def chat_template(template: str, messages: list[dict[str, object]], *, tools: li
 TEMPLATE_RESERVED = frozenset({"messages", "tools", "add_generation_prompt", "continue_final_message", "template",
                                "gguf", "self"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")  # (reasoning_effort levels clients send, lowest first)
+# (the variables that name a switch a model takes as an argument; the last is llama-server's name)
+SWITCHES = ("enable_thinking", "preserve_thinking", "preserve_reasoning")
+
+
+def switch(variables: dict[str, object], name: str, default: bool) -> bool:
+    """The switch ``name`` of ``SWITCHES`` as the variables give it, ``default`` without it (or null). ValueError: a
+    string, as llama-server refuses it (``"false"`` would turn the switch on)."""
+    value = variables.get(name)
+    if isinstance(value, str):
+        raise ValueError(  # noqa: TRY004 (the server answers 400)
+            f'chat_template_kwargs: {name} takes true or false, not the string "{value}"')
+    return default if value is None else bool(value)
+
+
+def template_kwargs(text: str) -> dict[str, object]:
+    """``--chat-template-kwargs``'s JSON object (an argparse type)."""
+    try:
+        kwargs = json.loads(text)
+        if not isinstance(kwargs, dict):
+            raise ValueError("not a JSON object")  # noqa: TRY004 (caught below)
+        switches(kwargs, think=True, preserve=True)  # (refuses a string)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"{text!r}: {e}") from None
+    return kwargs
 
 
 def switches(variables: dict[str, object] | None, *, think: bool, preserve: bool
              ) -> tuple[bool, bool, dict[str, object]]:
-    """``think`` and ``preserve`` of a conversation and its other template variables: a variable that names a switch a
-    model takes as an argument (``enable_thinking``; ``preserve_thinking``, or llama-server's ``preserve_reasoning``)
-    wins over the argument and is not passed on beside it."""
-    rest = dict(variables or {})
-    think = bool(rest.pop("enable_thinking", think))
-    preserve = bool(rest.pop("preserve_reasoning", preserve))
-    preserve = bool(rest.pop("preserve_thinking", preserve))
-    return think, preserve, rest
+    """``think`` and ``preserve`` of a conversation and its other template variables: a variable that names a switch
+    (``SWITCHES``) wins over the argument and is not passed on beside it."""
+    given = variables or {}
+    think = switch(given, "enable_thinking", think)
+    preserve = switch(given, "preserve_thinking", switch(given, "preserve_reasoning", preserve))
+    return think, preserve, {k: v for k, v in given.items() if k not in SWITCHES}
 
 
 def drop_reasoning(messages: list[dict[str, object]]) -> list[dict[str, object]]:

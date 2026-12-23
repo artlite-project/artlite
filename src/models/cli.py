@@ -23,7 +23,6 @@ is an error, and a request it refuses fails before the load (``check_request``);
 
 import argparse
 import dataclasses
-import json
 import os
 import re
 import sys
@@ -50,7 +49,7 @@ from .sampling import seed
 from .sd15.sampling import SAMPLERS
 from .sequence import token_ids
 from .spec_options import add_spec_options, model_options
-from .templating import template_option, template_variables
+from .templating import template_kwargs, template_option, template_variables
 
 SEED = 1608560892  # (text's default seed)
 # (an image option's name in the pipelines' ``txt2img`` -> its option here)
@@ -96,7 +95,7 @@ def arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--reasoning-effort", metavar="LEVEL", default="default",
                    help="the chat template's reasoning_effort, with --think (Qwen3.8's: xhigh, medium, low; Spark-X's: "
                         "high, low; Inkling 2's: minimal .. max; default: default, the template's own)")
-    p.add_argument("--chat-template-kwargs", type=json.loads, default={},
+    p.add_argument("--chat-template-kwargs", type=template_kwargs, default={},
                    help="chat template variables as a JSON object (reasoning_effort, tools_in_user_message, ...)")
     p.add_argument("--chat-template", metavar="JINJA_TEMPLATE",
                    help="a Jinja chat template in place of the model file's (tokenizer.chat_template)")

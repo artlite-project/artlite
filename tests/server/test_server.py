@@ -510,6 +510,13 @@ def test_template_variables() -> None:
         assert "reasoning_effort" not in model.variables and model.thought is True
         r = chat(client, "Hi", chat_template_kwargs={"reasoning_effort": "high"})
         assert r.status_code == 400 and "Unexpected reasoning effort high" in r.json()["error"]["message"]
+        for name in ("enable_thinking", "preserve_thinking"):  # (a string is no switch: "false" would turn it on)
+            r = chat(client, "Hi", chat_template_kwargs={name: "false"})
+            assert r.status_code == 400 and f"{name} takes true or false" in r.json()["error"]["message"]
+        nulls = dict.fromkeys(("enable_thinking", "preserve_thinking", "preserve_reasoning"))  # (null: not given)
+        for given, want in [({}, False), ({"reasoning_effort": "low"}, True)]:
+            assert chat(client, "Hi", chat_template_kwargs=nulls, **given).status_code == 200
+            assert (model.thought, model.preserved) == (want, True)
         client.post("/apply-template", json={"messages": hi, "reasoning_effort": "medium"})
         assert model.variables["reasoning_effort"] == "medium"
         assert client.post("/v1/responses", json={"input": "Hi", "reasoning": {"effort": "low"}}).status_code == 200
@@ -520,6 +527,10 @@ def test_template_variables() -> None:
         assert chat(client, "Hi", reasoning_effort="high").status_code == 200
         assert model.variables == {"reasoning_effort": "medium"} and model.thought is True
         assert chat(client, "Hi", reasoning_effort="none").status_code == 200 and model.variables == {}
+    with TestClient(app_of(engine, reasoning="on", chat_template_kwargs={"enable_thinking": False,
+                                                                         "preserve_reasoning": False})) as client:
+        assert chat(client, "Hi", chat_template_kwargs=nulls).status_code == 200
+        assert (model.thought, model.preserved) == (False, False)  # (the server's)
 
 
 def test_chat_template_option() -> None:

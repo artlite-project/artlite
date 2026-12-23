@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from ..model import MEDIA_MARKER
 from ..sequence import data_bytes, token_ids
 from ..structured import ends_inside, prompt_thinks
-from ..templating import CONTINUE, TEMPLATE_RESERVED, chat_template
+from ..templating import CONTINUE, SWITCHES, TEMPLATE_RESERVED, chat_template, switches
 from .errors import bad_request
 from .listing import Modalities
 from .schemas import ROLES, ChatRequest, Message, TemplateRequest
@@ -167,7 +167,8 @@ class PromptBuilder:
         (``preserve_reasoning``, llama-server's, or the templates' own ``preserve_thinking``) and the template's other
         variables (``reasoning_effort``, ...), of a request's ``chat_template_kwargs`` over its ``reasoning_effort``
         (``effort``: ``none``, no thought; another level: a thought and the template's ``reasoning_effort``, as the
-        model maps it, ``Model.efforts``) over the server's (``--reasoning-effort`` over ``--chat-template-kwargs``)."""
+        model maps it, ``Model.efforts``) over the server's (``--reasoning-effort`` over ``--chat-template-kwargs``). A
+        switch given as a string fails the request."""
         ctx = self.ctx
         options = ctx.options
         server = {**options.chat_template_kwargs,
@@ -181,12 +182,13 @@ class PromptBuilder:
         for k in kw.keys() & TEMPLATE_RESERVED:
             ctx.warn_once(("chat_template_kwargs", k), "chat_template_kwargs.%s is the request's, not a variable: "
                           "ignored", k)
-        think = bool(kw["enable_thinking"]) if "enable_thinking" in kw else ctx.default_think()
-        given = next((d[k] for d in (kwargs or {}, options.chat_template_kwargs)
-                      for k in ("preserve_thinking", "preserve_reasoning") if k in d), None)
-        preserve = options.preserve_reasoning if given is None else bool(given)
-        variables = {k: v for k, v in kw.items()
-                     if k not in TEMPLATE_RESERVED | {"enable_thinking", "preserve_reasoning", "preserve_thinking"}}
+        think, preserve = ctx.default_think(), options.preserve_reasoning
+        try:
+            for given in (server, asked, kwargs or {}):  # (each over those before it: a null switch leaves theirs)
+                think, preserve, _ = switches(given, think=think, preserve=preserve)
+        except ValueError as e:
+            raise bad_request(str(e)) from None
+        variables = {k: v for k, v in kw.items() if k not in TEMPLATE_RESERVED.union(SWITCHES)}
         return think and ctx.engine.model.thinks, preserve, variables
 
     def continuation(self, req: ChatRequest | TemplateRequest) -> str | None:

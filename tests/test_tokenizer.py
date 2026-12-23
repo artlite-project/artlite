@@ -1,12 +1,15 @@
 """The GGUF files' BPE tokenizer (models.tokenizer) against llama.cpp's llama-tokenize, on a file of each pre-tokenizer
-(qwen35: Qwen3.5-9B, qwen4: Qwen4-35B-A3B (a llama.cpp build with its architecture), qwen2: Qwen3 0.6B, lfm2: LFM3-1.7B; split natively: spark2_5: Spark-X2.6-1.7B, flint: Flint,
-inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in ``TEXTS``' last lines; minicpm5: MiniCPM5-15B-A2.5B, its
-digits split first in ``TEXTS``' last line, and the whole essay corpus and source files too): essays, code,
-Unicode (CJK runs between digits and Latin, full-width digits), special tokens, the chat template's
-prompts; a template in place of the file's and the template's variables; LFM3's template (its ``generation`` block,
-thinking, tool calls) as llama-server renders it; the variables that name a model's own switches (no NPU)."""
+(qwen35: Qwen3.5-9B, qwen4: Qwen4-35B-A3B (a llama.cpp build with its architecture), qwen2: Qwen3 0.6B, lfm2: LFM3-1.7B;
+split natively: spark2_5: Spark-X2.6-1.7B, flint: Flint, inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in
+``TEXTS``' last lines; minicpm5: MiniCPM5-15B-A2.5B, its digits split first in ``TEXTS``' last line, and the whole essay
+corpus and source files too): essays, code, Unicode (CJK runs between digits and Latin, full-width digits), special
+tokens, the chat template's prompts; a template in place of the file's and the template's variables; LFM3's template
+(its ``generation`` block, thinking, tool calls) as llama-server renders it; the variables that name a model's own
+switches (no NPU)."""
 
+import argparse
 import importlib
+import json
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -27,7 +30,15 @@ from artlite.model_config import (
 )
 from models.detokenizer import DATA
 from models.model import QWEN_MARKERS
-from models.templating import chat_template, effort_levels, template_option, template_variables, thought_end
+from models.templating import (
+    chat_template,
+    effort_levels,
+    switches,
+    template_kwargs,
+    template_option,
+    template_variables,
+    thought_end,
+)
 from models.tokenizer import BpeTokenizer, as_data, chat_prompt
 
 from .common import ESSAYS_DIR, essay, essays
@@ -320,6 +331,21 @@ def test_switch_variables(module: str, name: str, drops: bool) -> None:
     assert said(preserve_thinking=True) == "False True 1  " == said(preserve_reasoning=True)
     assert said(preserve=True, preserve_thinking=False) == f"False False {kept}  "
     assert said(preserve_reasoning=False, preserve_thinking=True) == "False True 1  "
+
+
+def test_switches_are_booleans() -> None:
+    """A switch given as a string ("false" would turn it on) is refused, as llama-server does; so is a command line's
+    value that is no JSON object."""
+    for name in ("enable_thinking", "preserve_thinking", "preserve_reasoning"):
+        with pytest.raises(ValueError, match=f"{name} takes true or false"):
+            switches({name: "false"}, think=False, preserve=False)
+        with pytest.raises(argparse.ArgumentTypeError, match=f"{name} takes true or false"):
+            template_kwargs(json.dumps({name: "false"}))
+    for text in ("[1]", "enable_thinking", ""):
+        with pytest.raises(argparse.ArgumentTypeError):
+            template_kwargs(text)
+    assert template_kwargs('{"enable_thinking": false, "effort": "x"}') == {"enable_thinking": False, "effort": "x"}
+    assert switches({"enable_thinking": None}, think=True, preserve=False) == (True, False, {})  # (null: not given)
 
 
 def test_switch_variables_effort() -> None:

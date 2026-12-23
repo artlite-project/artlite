@@ -242,7 +242,7 @@ def read_preset(path: str, parser: argparse.ArgumentParser) -> dict[str, dict[st
                     value = action.type(text) if action.type is not None else text
                     if action.choices is not None and value not in action.choices:
                         raise ValueError(f"{text!r} (one of {', '.join(action.choices)})")
-            except (ValueError, TypeError) as e:
+            except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
                 raise ValueError(f"{where}: {e}") from None
             opts[action.dest] = value
         out[section] = opts

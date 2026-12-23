@@ -6,7 +6,6 @@ Shared by ``main`` (one model's server), ``router`` (router mode) and ``catalog`
 arguments)."""
 
 import argparse
-import json
 import logging
 from collections.abc import Callable
 
@@ -20,6 +19,7 @@ from ..benchmark import environment
 from ..image_options import add_load_options
 from ..readouts import POOLING
 from ..spec_options import add_spec_options
+from ..templating import template_kwargs
 from . import ui
 
 log = logging.getLogger("artlite.server")
@@ -123,8 +123,8 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="thoughts in reasoning_content (auto, deepseek) or in content (none) (default: auto)")
     gen.add_argument("--reasoning-preserve", action=argparse.BooleanOptionalAction, default=True,
                      help="earlier answers keep their thoughts in the prompt where the model can (Qwen3.6 / 3.8, "
-                          "Qwen4, LFM3, Spark-X, Flint, Inkling 2, MiniCPM5, Gemma 4's answers with tool calls): "
-                          "every turn extends the cached tokens (default: on); a request's "
+                          "Qwen4, Occamy, LFM3, Spark-X, Flint, Inkling 2, MiniCPM5 15B / 2B, Gemma 4's answers with "
+                          "tool calls): every turn extends the cached tokens (default: on); a request's "
                           "chat_template_kwargs.preserve_reasoning overrides it")
     gen.add_argument("--reasoning-effort", metavar="LEVEL", default="default",
                      help="the chat template's reasoning_effort (Qwen3.8's: xhigh, medium, low; default: default, the "
@@ -136,7 +136,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="text written before the thought's forced end (default: none)")
     gen.add_argument("--prefill-assistant", action=argparse.BooleanOptionalAction, default=True,
                      help="a conversation that ends with an assistant message continues it (default: on)")
-    gen.add_argument("--chat-template-kwargs", type=json.loads, default={},
+    gen.add_argument("--chat-template-kwargs", type=template_kwargs, default={},
                      help="chat template variables as a JSON object, under each request's (enable_thinking, "
                           "reasoning_effort, ...)")
     gen.add_argument("--chat-template", metavar="JINJA_TEMPLATE",
