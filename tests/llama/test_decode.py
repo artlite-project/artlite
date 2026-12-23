@@ -16,7 +16,8 @@ and Q6_K tiles; down in 7 K groups), 1B BF16 (8-row BFP16 tiles of 9216 B), 1B Q
 Q4_1 of 14); Qwen3 0.6B Q4_1 (16 rows, 10240 B; 2 query heads per KV head, q / k norms with weights per dim:
 layer 0's k_norm up to 96.5), Qwen3-Embedding-0.6B Q8_0 (8-row Q8_0 tiles of 9216 B) and Qwen3-Embedding-4B Q4_K_M
 (hidden 2560: half regions, ``llama.image``; ffn 9728 in K chunks padded with zero super-blocks; 4 query heads per KV
-head at head_dim 128), whose half regions also against its padded image (``test_llama_decode_tails``).
+head at head_dim 128), whose half regions also against its padded image (``test_llama_decode_tails``); MiniCPM5 1B and
+2B Q4_K_M (2 KV heads of 8 query heads on four columns each; the 1B's hidden 1536 in half regions).
 """
 
 
@@ -54,7 +55,8 @@ CASES = {"1B_Q4_K_M": ("Q4_K_M", "1B", [0, 2]), "1B_Q5_K_M": ("Q5_K_M", "1B", [0
          "1B_Q3_K_L": ("Q3_K_L", "1B", [0, 2]), "qwen3_0.6B_Q4_1": ("Q4_1", "qwen3:0.6B", [0, 1]),
          "qwen3_emb_Q8_0": ("Q8_0", "qwen3:embedding-0.6B", [0, 1]),
          "qwen3_emb4b_Q4_K_M": ("Q4_K_M", "qwen3:embedding-4B", [0, 2]), "qwen3_0.6B_PARO": ("PARO", "qwen3-0.6B-paro", [0, 1]),
-         "8B_PARO": ("PARO", "llama-8B-paro", [0, 4])}
+         "8B_PARO": ("PARO", "llama-8B-paro", [0, 4]),
+         "minicpm5_1B": ("Q4_K_M", "minicpm5:1B", [0, 7]), "minicpm5_2B": ("Q4_K_M", "minicpm5:2B", [0, 3])}
 STEPS = (1, 4, 3, 2, 4, 4, 1, 3, 3, 2, 1, 4)  # (step sizes, repeated: every alignment to the records and their pairs)
 # relative rms error: the reference leaves out the GEMV's panels (14 bits) and its 32-k sums rounded to bf16, which move
 # a projection's rows by ~1% (the NPU's o projection is bit-exact to ``mmv.ref_rows``); up to 4.2% here
@@ -80,7 +82,7 @@ def _tokens(n: int) -> list[int]:
 # (the formats' slices run in single K; the hilo ones are the Q4_K_M files', where the head layouts differ, and Qwen3's)
 STEP_CASES = [(c, k) for c in CASES for k in KV_K
               if (k == "single" and not c.startswith("qwen3"))
-              or (k == "hilo" and (c in ("1B_Q4_K_M", "3B_Q4_K_M") or c.startswith("qwen3")))]
+              or (k == "hilo" and (c in ("1B_Q4_K_M", "3B_Q4_K_M", "minicpm5_1B") or c.startswith("qwen3")))]
 
 
 @pytest.mark.parametrize(("case", "kv_k"), STEP_CASES, ids=[f"{c}-{k}" for c, k in STEP_CASES])
@@ -123,7 +125,8 @@ def test_llama_decode_steps(case: str, kv_k: str) -> None:
         k, v = ov.read_kv(L, range(len(ids)))
         keep(f"K.{L}", k, cache.K)
         keep(f"V.{L}", v, cache.V)
-        rows = [ring_rows(ov.dev.view("KV")[ov.ring(L, c) + (r0 // 8 & 1) * ov.T:][:ov.T], ov.hd) for c in range(COLS)]
+        rows = [ring_rows(ov.dev.view("KV")[ov.ring(L, h) + (r0 // 8 & 1) * ov.T:][:ov.T], ov.hd)
+                for h in range(ov.kv_heads)]
         keep(f"ring.{L}", torch.from_numpy(np.stack(rows)[:, :len(ids) - r0]), cache.rows[:, r0:])
     print({k: round(v, 4) for k, v in worst.items()})
     assert all(v < TOL for v in worst.values()), worst
@@ -170,7 +173,8 @@ def test_llama_decode_tails(pairs: bool) -> None:
     assert not bad, f"{len(bad)} of {len(ids)} positions differ: {bad[:8]}"
 
 
-@pytest.mark.parametrize(("case", "kv_k"), [("1B_Q4_K_M", "single"), ("3B_Q4_K_M", "hilo"), ("qwen3_0.6B_Q4_1", "hilo")],
+@pytest.mark.parametrize(("case", "kv_k"), [("1B_Q4_K_M", "single"), ("3B_Q4_K_M", "hilo"), ("qwen3_0.6B_Q4_1", "hilo"),
+                                            ("minicpm5_1B", "single")],
                          ids=lambda v: v)
 def test_llama_decode_sequences(case: str, kv_k: str) -> None:
     """Three sequences on one device (``LlamaOverlay(sequences=3)``: separate texts at separate positions)
@@ -307,7 +311,8 @@ def test_llama_decode_after_suspend() -> None:
     assert np.array_equal(np.array(ov.step(x, 0)), before)
 
 
-@pytest.mark.parametrize(("case", "kv_k"), [("1B_Q4_K_M", "single"), ("3B_Q4_K_M", "hilo"), ("8B_Q4_K_S", "single")],
+@pytest.mark.parametrize(("case", "kv_k"), [("1B_Q4_K_M", "single"), ("3B_Q4_K_M", "hilo"), ("8B_Q4_K_S", "single"),
+                                            ("minicpm5_1B", "single")],
                          ids=lambda v: v)
 def test_llama_decode_deep(case: str, kv_k: str) -> None:
     """Steps at 960 .. 1039 (one token each, and steps of 4 from 1008) after a cache of 960 random positions."""

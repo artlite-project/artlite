@@ -29,7 +29,7 @@ arithmetic) and its panels. The parameters (w_post, w1, s: ``residual_params``, 
 w1, row 2 the hi / lo bits of s) are d's first object.
 
 ``PrefillNormOperator`` (Qwen, Llama): for a (T, E) bf16 prompt activation x (T a multiple of 64, E the hidden size: a
-multiple of 1024, or above 2048 of 256 columns, Qwen3-Embedding-4B's 2560)
+multiple of 512, or above 2048 of 256 columns, Qwen3-Embedding-4B's 2560)
   add:    x += delta (bf16, written back), xn = rmsnorm(x) * w
   no add: xn = rmsnorm(x) * w
 with xn as panels.

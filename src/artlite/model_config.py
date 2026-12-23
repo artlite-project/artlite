@@ -14,6 +14,7 @@ it, so nothing else spells the location.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -400,9 +401,9 @@ def flint_gguf(quant: str = "int4") -> str:
     return os.path.join(MODELS_DIR, FLINT_FILES[quant])
 
 
-def minicpm5_gguf(quant: str = "Q4_K_M") -> str:
-    """The MiniCPM5-15B-A2.5B file of a quantization in openbmb's repository."""
-    name = "MiniCPM5-15B-A2.5B"
+def minicpm5_gguf(quant: str = "Q4_K_M", size: str = "15B-A2.5B") -> str:
+    """A MiniCPM5 file in openbmb's repositories: size "15B-A2.5B" (the MoE model), "1B" or "2B" (dense)."""
+    name = f"MiniCPM5-{size}"
     return os.path.join(MODELS_DIR, "openbmb", f"{name}-GGUF", f"{name}-{quant}.gguf")
 
 
@@ -493,8 +494,8 @@ def moss_image_dir(variant: str = "SFT") -> str:
 
 @dataclass(frozen=True)
 class LlamaConfig:
-    """Architecture of a Llama 3.x or Qwen3 model, from the metadata of its GGUF file (llama.cpp's
-    ``src/models/llama.cpp``, ``qwen3.cpp``; ``vllm-decision2``: Qwen3 with a decision head).
+    """Architecture of a Llama 3.x, a dense MiniCPM5 (architecture ``llama``) or a Qwen3 model, from the metadata of its
+    GGUF file (llama.cpp's ``src/models/llama.cpp``, ``qwen3.cpp``; ``vllm-decision2``: Qwen3 with a decision head).
 
     ``num_attention_heads`` query heads over ``num_key_value_heads`` KV heads of ``head_dim``; RoPE on every dim, pair
     i turning by p base^(-2 i / head_dim) / ``rope_freq_factors[i]``: llama.cpp's ``rope_freqs`` tensor, the llama3
@@ -519,10 +520,12 @@ class LlamaConfig:
     eos_token_ids: tuple[int, ...]
     neox: bool
     qk_norm: bool
+    sampling: dict[str, float]
 
     ARCHS: ClassVar[tuple[str, ...]] = ("llama", "qwen3", "vllm-decision2", "moss")
-    # (llama.cpp's end-of-generation tokens: Llama 3's, Qwen3's)
-    EOG: ClassVar[tuple[str, ...]] = ("<|end_of_text|>", "<|eom_id|>", "<|eot_id|>", "<|im_end|>", "<|endoftext|>")
+    # (llama.cpp's end-of-generation tokens: Llama 3's, Qwen3's, MiniCPM5's)
+    EOG: ClassVar[tuple[str, ...]] = ("<|end_of_text|>", "<|eom_id|>", "<|eot_id|>", "<|im_end|>", "<|endoftext|>",
+                                      "</s>")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> LlamaConfig:
@@ -535,9 +538,10 @@ class LlamaConfig:
         hd = int(m("attention.key_length", hidden // heads))
         assert int(m("rope.dimension_count", hd)) == hd and int(m("attention.value_length", hd)) == hd
         vocab = gguf.string_count("tokenizer.ggml.tokens")
-        tail = max(0, vocab - 512)  # (the special tokens: Qwen3's before 256 padding tokens)
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
-        eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail) if t in cls.EOG]
+        # (where the special tokens are: the last ones, Qwen3's before 256 padding tokens, and the first, MiniCPM5's)
+        ends = np.r_[0:min(64, vocab), max(64, vocab - 512):vocab]
+        ids = json.loads(gguf.strings_json("tokenizer.ggml.tokens", ends))
+        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"]), *sorted(ids[t] for t in cls.EOG if t in ids)]
         freqs = gguf.tensor("rope_freqs.weight").raw.reshape(-1) if "rope_freqs.weight" in gguf else None
         return cls(
             vocab_size=vocab,
@@ -554,6 +558,7 @@ class LlamaConfig:
             eos_token_ids=tuple(dict.fromkeys(eos)),
             neox=gguf.arch != "llama" or gguf.unpermuted,
             qk_norm="blk.0.attn_q_norm.weight" in gguf,
+            sampling=_sampling(gguf),
         )
 
     @property

@@ -15,7 +15,6 @@ and helper cores' memory) page on memtile channel 4 instead (``pg_channels``: th
 attention's)."""
 
 import os
-from typing import ClassVar
 
 import numpy as np
 from aie.ir import Module
@@ -39,11 +38,11 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     options. A model's operator sets ``PREFIX`` and ``CHAIN`` and passes its design options to ``super().__init__``."""
 
     META_KINDS = (ATT, TOKEN_ATT)  # (the attention cores')
-    CHAIN: ClassVar[int]
+    CHAIN: int  # (columns per KV head; this and the next: a model's class, or its instance by ``attn``)
     ATTN_STACK = 3072
     ATTN_ROW = 5
     ATTN_A_DEPTH = 1  # (the attention cores' cache objects in L1: 2: one arrives while the core works on the other)
-    PAGES: ClassVar[bool] = False  # (the attention cores' program as code pages: module docstring)
+    PAGES: bool = False  # (the attention cores' program as code pages: module docstring)
 
     def __init__(self, *, attn: Attn | None, tile_bytes: int, **design: object):
         assert attn is None or (attn.a_bytes == tile_bytes and attn.chain == self.CHAIN)

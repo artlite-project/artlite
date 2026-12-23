@@ -109,6 +109,13 @@ class Shape:
         """(QB, CR): the most row blocks per head that fit L1 (2 or 1), chunks of 4 records."""
         return next((qb, 4) for qb in (2, 1) if core_bytes(self, qb, 4) <= L1_LIMIT)
 
+    @cached_property
+    def queries(self) -> int:
+        """The queries of a pass: ``AttnOperator``'s (4 core rows of ``blocks`` row blocks a head), or with four columns
+        per KV head ``GroupAttnOperator``'s (a core row's 4 row blocks: a token group of the column's 4 heads, two of
+        its 2)."""
+        return 128 // self.qh if self.per == 4 else 32 * self.blocks[0]
+
 
 def cs_rows(inv_freq: np.ndarray, positions: np.ndarray) -> np.ndarray:
     """(n, hd) fp32: per position [cos hd / 2 | sin hd / 2] of the pairs' angles position inv_freq[i] (the decode's

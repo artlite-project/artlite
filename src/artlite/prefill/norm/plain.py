@@ -107,6 +107,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     p_h = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(pf)]
 
     ps = 1 if E // 64 * U <= 2046 else 2  # (a group's row in pieces: a shim BD's inner dimension <= 1023 words)
+    wr = min(1024, E & -E)  # (the weights' fill in rows: E whole ones)
 
     def seq(*a):
         if add:
@@ -117,7 +118,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
         for c in range(op.cols):
             # (a shim BD's inner dimension is <= 1023 words: rows of <= 512 words below)
             nw = (2 if pre else 1) * E
-            xh[c].fill(w, TensorAccessPattern((nw,), 0, [1, 1, nw // 1024, 1024], [0, 0, 1024, 1]), group=tg)
+            xh[c].fill(w, TensorAccessPattern((nw,), 0, [1, 1, nw // wr, wr], [0, 0, wr, 1]), group=tg)
             xh[c].fill(x, grp(c), group=tg)
             if add:
                 dh[c].fill(d, dgrp(c), group=tg)

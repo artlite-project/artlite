@@ -24,7 +24,8 @@ CASES = [(64, True, 2048, 0, 8), (512, False, 3072, 0, 8),
          (512, True, 3072, 396, 8),  # delta of a Q6_K down projection (11-row tiles)
          (64, True, 3072, 396, 2), (64, False, 3072, 0, 1),  # fewer cores
          (512, True, 4096, 528, 8), (64, True, 4096, 528, 2), (512, False, 4096, 0, 8),  # 8B
-         (2048, True, 3072, 396, 8)]  # (Llama's norm blocks)
+         (2048, True, 3072, 396, 8),  # (Llama's norm blocks)
+         (256, True, 1536, 224, 4), (64, False, 1536, 0, 4), (512, True, 1536, 224, 8)]  # MiniCPM5-1B
 
 
 @pytest.mark.parametrize(("T", "add", "E", "d_pitch", "cols"), CASES,

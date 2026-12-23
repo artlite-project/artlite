@@ -95,7 +95,7 @@ REFUSED: dict[str, tuple[Callable[[Skeleton], None], type[Exception], str]] = {
 def test_refused(tmp_path: Path, name: str) -> None:
     change, error, reason = REFUSED[name]
     path = _file(tmp_path, change)
-    with mock.patch("models.minicpm5.minicpm5.WeightBuffer") as weights, pytest.raises(error, match=reason) as e:
+    with mock.patch("models.minicpm5.chat.WeightBuffer") as weights, pytest.raises(error, match=reason) as e:
         open_model(path)
     assert path in str(e.value) and not weights.called
 

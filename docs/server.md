@@ -588,6 +588,8 @@ queue:
 | Gemma 4 E4B Q4_0, `--spec-type none` | 18.0 | 32.5 | 57.8 |
 | Flint | 37.4 | 43.3 | 52.7 |
 | MiniCPM5-15B-A2.5B Q4_K_M | 36.3 | 47.0 | 58.8 |
+| MiniCPM5-2B Q4_K_M | 43 | 78 | 127 |
+| MiniCPM5-1B Q4_K_M | 106 | 160 | 261 |
 | LFM3 1.7B QAD-Q4_0 | 57.0 | 94.4 | 156 |
 | Spark-X 1.7B Q4_K_M (`-np 8`) | 48.5 | 72 | 120 |
 | Spark-X 4B Q4_K_M (`-np 8`) | 29.3 | 33 | 57 |
@@ -600,7 +602,7 @@ queue:
 tokens of all requests while all of them generate.) Each request gets the same answer it would get alone: a token does
 not depend on what shares its step, and a request's `seed` draws only for that request. A model with a drafter gains
 less over one request, because its drafts already fill a single request's spare slots (Gemma 4: two tokens per step
-alone). Flint and MiniCPM5 gain least, because each slot of a step routes to different experts (a step of 4 requests
+alone). Flint and MiniCPM5-15B gain least, because each slot of a step routes to different experts (a step of 4 requests
 takes 2.2x and 2.0x as long as a step of one). Flint's DFlash2 drafter drafts only for a request that generates alone
 (37.4 tokens per second; 38.2 with `-np 1`) and stands back when requests share the steps: its records hold one request
 at a time, and moving them between two requests every step costs more than the drafts gain. Spark-X's steps have 8

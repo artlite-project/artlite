@@ -377,6 +377,8 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_XL-np8": (inkling_gguf(), lambda path: _inkling(path, sequences=8)),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
     "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
+    "minicpm5-1B-Q4_K_M": _llama(minicpm5_gguf(size="1B"), "single"),
+    "minicpm5-2B-Q4_K_M": _llama(minicpm5_gguf(size="2B"), "single"),
     "sd15": ("", _sd15),
     "moss-image": ("", _moss_image),
 }

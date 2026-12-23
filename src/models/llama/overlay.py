@@ -3,10 +3,10 @@ token slots, the step (Qwen3: its q / k norms' weights in the attention's q and 
 
 Per step (one dispatch; the weights stream once for all slots) the columns read the token objects (per sub-step its
 positions and the cache's range, the RoPE tables) and the slots' residual slices (F_LOADR: the embeddings, fp32), then
-per layer L (column c = KV head c):
+per layer L (a column per KV head; with 2 KV heads, MiniCPM5 1B's and 2B's, a chain of four columns each, ``CHAIN``):
 
-- qkv: the input norm, the rows of the column's query heads and of K_c, V_c -> the KV head's attention region [q
-  objects SLOTS | raw K / V objects SLOTS] (per slot [head nh][hd] and [K hd | V hd] bf16);
+- qkv: the input norm, the rows of the column's query heads and of its part of K and V -> its KV head's attention region
+  [q objects SLOTS | raw K / V objects SLOTS] (per slot [head nh][hd] and [K hd | V hd] bf16);
 - att: the attention cores (``decode.attn``) on the layer's cache, per sub-step (``subs``: its q and K / V objects,
   the first q object its F_ATT object) -> o into o's packed input, the new positions' records into the cache;
 - o: into the residual (F_RESID), its bf16 copy out (F_EMITR) as gate_up's input; gate_up: ffn_norm, silu(gate) up ->
@@ -113,8 +113,8 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     ``vocab``: LM rows (default: the padded vocabulary), ``max_positions``: the caches' capacity, ``kv_k``: the caches'
     K precision ("single": one bfp16 block per 8 dims, "hilo": hi + lo blocks), ``weights``: the image's buffer
     allocated ahead, ``image``: an image laid out already (``ModelOverlay``'s; default ``LlamaImage``'s layout),
-    ``sequences``: the sequences whose caches the device holds (``ModelOverlay.select``). One cache kind, one column
-    per KV head, one ring state for every layer (key 0 of ``vring``: every step runs every layer)."""
+    ``sequences``: the sequences whose caches the device holds (``ModelOverlay.select``). One cache kind, one ring state
+    for every layer (key 0 of ``vring``: every step runs every layer)."""
 
     CONFIG, IMAGE = LlamaConfig, LlamaImage
     AHEAD = True
@@ -129,8 +129,10 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
         fmts = check_formats(img)
         self.hd, self.nh = cfg.head_dim, cfg.q_per_kv
         self.q_heads = self.nh
-        self.at = at = Attn(hds=(self.hd,), rot=(self.hd // 2,), chain=1, heads=self.nh, kp=self.kp,
-                            qk_norm=cfg.qk_norm, qk_weights=cfg.qk_norm, eps=cfg.rms_norm_eps, a_bytes=self.T)
+        self.CHAIN = chain = COLS // cfg.num_key_value_heads
+        self.at = at = Attn(hds=(self.hd,), rot=(self.hd // 2,), chain=chain, heads=self.nh, kp=self.kp,
+                            qk_norm=cfg.qk_norm, qk_weights=cfg.qk_norm, eps=cfg.rms_norm_eps, a_bytes=self.T,
+                            pairs=chain > 1, wide=chain > 1)
         gu = {R for L in self.layers for b in img.region(L, "gate_up").blocks for R in (b.R, b.R2) if R} \
             if not img.paro else {16}
         self.paro = img.paro
@@ -271,14 +273,10 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
         if self.paro:
             return self._paro_outputs(seq, st, phase)
         L, name = phase
-        S, dev, h8, ffn = st.S, self.dev, self.H // COLS, self.cfg.intermediate_size // COLS
-        nq = self.nh * self.hd
+        S, h8, ffn = st.S, self.H // COLS, self.cfg.intermediate_size // COLS
         for c in range(COLS):
-            if name == "qkv":  # [q nh hd | K hd | V hd] per slot -> its q object, its raw K / V object
-                reg = self.att_reg[(L, c)]
-                seq.drain("C", c, dev.address("ACT", reg + 4 * META), S * 2 * nq, (C_LEN // 2, S, XB // 4, C_LEN // 2))
-                seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 4 * META), S * 4 * self.hd,
-                          (C_LEN // 2, S, XB // 4, C_LEN // 2))
+            if name == "qkv":
+                self._qkv_out(seq, c, L, S)
             elif name == "o":
                 self.values_to(seq, c, (L, "gate_up"), e0=h8 * c, n=h8, S=S)
             elif name == "gate_up":

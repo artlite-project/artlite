@@ -859,6 +859,9 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
     "minicpm5-Q4_K_M-hilo": (minicpm5_gguf(), lambda p: _minicpm5(p, kv_k="hilo")),
     "minicpm5-Q4_K_M-sequences": (minicpm5_gguf(), lambda p: _minicpm5(p, sequences=3)),
+    "minicpm5-1B-Q4_K_M": (minicpm5_gguf(size="1B"), lambda p: _llama(p, "single")),
+    "minicpm5-1B-Q4_K_M-hilo": (minicpm5_gguf(size="1B"), lambda p: _llama(p, "hilo")),
+    "minicpm5-2B-Q4_K_M": (minicpm5_gguf(size="2B"), lambda p: _llama(p, "single")),
 }
 
 

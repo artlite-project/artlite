@@ -283,7 +283,8 @@ def test_attn_packed(hd: int, qh: int, kp: int, norm: bool, T: int, p0: int, win
 CACHES = [("Q4_K_M", "1B", "single", 300, 0), ("Q4_K_M", "1B", "hilo", 300, 128), ("Q4_K_M", "3B", "single", 600, 64),
           ("Q4_K_S", "8B", "hilo", 300, 0), ("Q4_1", "qwen3:0.6B", "hilo", 300, 64),
           ("Q4_K_M", "qwen3:embedding-4B", "hilo", 300, 64), ("PARO", "qwen3-0.6B-paro", "hilo", 300, 64),
-          ("PARO", "llama-8B-paro", "single", 300, 64)]
+          ("PARO", "llama-8B-paro", "single", 300, 64), ("Q4_K_M", "minicpm5:1B", "single", 600, 64),
+          ("Q4_K_M", "minicpm5:2B", "hilo", 300, 0)]
 
 
 @pytest.mark.slow

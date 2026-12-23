@@ -158,7 +158,7 @@ class AttentionOverlay(ModelOverlay):
     A model's ``__init__`` sets, after ``super().__init__``: ``at`` (the attention cores' shapes), ``op``, ``kinds`` and
     ``uses``, ``q_heads`` (query heads per KV head), ``max_positions``, ``period``, then calls its ``_plan``."""
 
-    CHAIN: ClassVar[int] = 1  # columns per KV head
+    CHAIN: int = 1  # columns per KV head (a model's class, or its instance by the file)
     OPS: ClassVar[tuple[str, ...]] = ("att",)  # the phases of the operator cores (the others are GEMV phases)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, kv_k: str,
@@ -367,6 +367,24 @@ class AttentionOverlay(ModelOverlay):
         h8, tgt = self.H // COLS, self.inp[self.v_to[phase]][0].off
         self._post_to(seq, c, tgt, h8 * c, h8, st.S, 0)
         seq.drain("C", c, self.dev.address("ACT", tgt + XB + 2 * C_LEN * c), 2 * C_LEN)
+
+    def _qkv_out(self, seq: Sequence, c: int, L: int, S: int) -> None:
+        """Column c's drains of a qkv phase, per slot into its KV head's objects (``att_reg``): with j its place in the
+        chain, its rows of q at heads j x (heads / ``CHAIN``) .. (with ``Attn.ogate`` the gate's too), then its parts of
+        K and V, dims j x (head_dim / ``CHAIN``) .. (C objects of each, or of half an object's rows each: both in one)."""
+        dev, chain, hd = self.dev, self.CHAIN, self.hd
+        h, j = divmod(c, chain)
+        reg = self.att_reg[(L, h)] + 4 * META
+        qh, part = self.q_heads // chain, hd // chain
+        for i in (0, 2) if self.at.ogate else (0,):
+            seq.drain("C", c, dev.address("ACT", reg + i * SLOTS * XB + 2 * hd * qh * j), S * 2 * qh * hd,
+                      (C_LEN // 2, S, XB // 4, C_LEN // 2))
+        assert chain == 1 or part == C_LEN or 2 * part == C_LEN, (hd, chain)
+        if part < C_LEN:
+            dims = (part // 2, 2, hd // 2, XB // 4)
+        else:  # (a column with the whole KV head: V right after K)
+            dims = (C_LEN // 2, S, XB // 4, (C_LEN if chain == 1 else hd) // 2)
+        seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 2 * part * j), S * 2 * 2 * part, dims)
 
     def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
         """The C drains of a GEMV phase (after its last group)."""

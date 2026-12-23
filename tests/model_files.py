@@ -12,6 +12,7 @@ import pytest
 from artlite.model_config import (
     decision_gguf,
     llama_gguf,
+    minicpm5_gguf,
     occamy_gguf,
     qwen3_gguf,
     qwen_gguf,
@@ -52,9 +53,11 @@ def require(*paths: str | None) -> None:
 
 
 def llama_path(quant: str, size: str) -> str:
-    """The file of a Llama test case (``size`` "qwen3:<size>": a Qwen3 file, any other the Llama ``quant`` of it), or skip
-    the test without it."""
-    path = qwen3_gguf(size.removeprefix("qwen3:")) if size.startswith("qwen3:") else llama_gguf(quant, size)
+    """The file of a Llama test case (``size`` "qwen3:<size>": a Qwen3 file, "minicpm5:<size>": MiniCPM5's ``quant`` of
+    it, any other Llama's), or skip the test without it."""
+    family, _, name = size.rpartition(":")
+    path = {"qwen3": lambda: qwen3_gguf(name), "minicpm5": lambda: minicpm5_gguf(quant, name),
+            "": lambda: llama_gguf(quant, name)}[family]()
     require(path)
     return path
 

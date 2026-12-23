@@ -232,15 +232,10 @@ class LfmOverlay(AttentionOverlay):
             if flags & F_POST:
                 self._header_to_r(seq, st, phase, c)
             if name == "qkv":  # (per slot: q of heads 2 j, 2 j + 1, K and V halves, the gate logits)
+                self._qkv_out(seq, c, L, S)
                 h, j = divmod(c, CHAIN)
-                reg = self.att_reg[(L, h)] + 4 * META
-                qh = self.nh // CHAIN
-                pat = (C_LEN // 2, S, XB // 4, C_LEN // 2)
-                seq.drain("C", c, dev.address("ACT", reg + 2 * self.hd * qh * j), S * 2 * qh * self.hd, pat)
-                half = self.hd // CHAIN
-                seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 2 * half * j), S * 2 * 2 * C_LEN,
-                          (C_LEN // 2, S, XB // 4, self.hd // 2))
-                seq.drain("C", c, dev.address("ACT", reg + 2 * (self.at.goff + 64 * j)), S * 2 * C_LEN, pat)
+                seq.drain("C", c, dev.address("ACT", self.att_reg[(L, h)] + 4 * META + 2 * (self.at.goff + 64 * j)),
+                          S * 2 * C_LEN, (C_LEN // 2, S, XB // 4, C_LEN // 2))
             elif name == "in":  # (B, C, x of the column's channels into its rows objects)
                 o = self.rows_reg[(L, c)]
                 for off, nbytes, dims in CV.rows_drains(S):

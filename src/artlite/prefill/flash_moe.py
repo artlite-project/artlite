@@ -97,8 +97,7 @@ class FlashMoePrefill(ChunkPrefill):
     def __init__(self, overlay: Any):
         ov = overlay
         s = self._shape(ov)
-        pq = 32 * s.blocks[0]  # (the flash attention's queries per pass: 64 passes a chunk at most)
-        assert pq * 64 >= self.ATTN_T
+        assert s.queries * 64 >= self.ATTN_T  # (64 passes an attention item at most)
         super().__init__(overlay, tuple(t for t in self.CHUNKS
                                         if t % ov.pg == 0 and (t <= self.ATTN_T or t % self.ATTN_T == 0)))
         cfg, img = self.cfg, self.img

@@ -13,7 +13,7 @@ struct {{ p }}_tile {
     bfloat16 v[64], g[64];  // (lane 8 q + k: v = bf16(A), an integer from A = 128 on; g = A - v + h)
 };
 struct {{ p }}_st {  // (what the rare part of a K object needs besides: ``init``)
-    int32_t qr;  // (the core's queries' record in the pass's last group)
+    int32_t qr;  // (the core's queries' record in the pass's last group{{ ": a pair's first row block's" if QH == 2 }})
     const al::panel *q;
     float *o;
     {{ p }}_tile *ta, *tb;
@@ -203,11 +203,19 @@ __attribute__((noinline)) void {{ p }}_pvg(const al::panel *__restrict pp, const
 __attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t, int32_t kk, int32_t qr)
 {
     for (int r = 0; r < {{ R }}; r++) {
+{% if QH == 4 %}
         const int32_t d = {{ R }} * kk + r - qr;
         if (d < 0)
             continue;
         const aie::mask<64> m = d ? aie::mask<64>::from_uint64(~0ull) : aie::mask<64>::from_uint64(0x{{ tri }}ull);
         for (int b = 0; b < 4; b++) {
+{% else %}
+        for (int b = 0; b < 4; b++) {
+            const int32_t d = {{ R }} * kk + r - qr - (b & 1);
+            if (d < 0)
+                continue;
+            const aie::mask<64> m = d ? aie::mask<64>::from_uint64(~0ull) : aie::mask<64>::from_uint64(0x{{ tri }}ull);
+{% endif %}
             bfloat16 *__restrict v = t[8 * (b >> 1) + 2 * r + (b & 1)].v;
             aie::store_v(v, aie::select(aie::load_v<64>(v), aie::broadcast<bfloat16, 64>(-65536.0f), m));
         }
@@ -334,9 +342,15 @@ __attribute__((noinline)) void {{ p }}_quot(const float *__restrict x, const bfl
 extern "C" {
 
 // Object i = 0 .. 7 of the pass's Q units, or of its gates, of both streams (a, b): per column two of its half heads'
+{% if QH == 4 %}
 // (pair 0, 1), of token groups 0, 1 and 2, 3, each [d-block pair {{ ND // 2 }}][token group 2][head 2][d-block 2]. The
 // core's own (of stream s, column and token groups me = 4 column + group / 2, group ``odd`` of the two) -> its pair of
 // dst [pair 2] [d-block pair {{ ND // 2 }}][row block 2][d-block 2]
+{% else %}
+// (pair 0, 1: a head each), of token groups 0 .. 3 and 4 .. 7, each [d-block pair {{ ND // 2 }}][token group 4]
+// [d-block 2]. The core's own (of stream s, column and token groups me = 4 column + group / 4, the pair ``odd`` of the
+// four) -> its pair of dst [pair 2] [d-block pair {{ ND // 2 }}][row block 2][d-block 2]
+{% endif %}
 __attribute__((minsize)) void {{ p }}_qsel(const al::panel *__restrict a, const al::panel *__restrict b,
                                            al::panel *__restrict dst, int32_t i, int32_t me, int32_t odd, int32_t s)
 {
@@ -361,7 +375,7 @@ __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__r
     for (int i = 0; i < 4; i++)
         aie::store_v(ws->bias + 64 * i, aie::broadcast<float, 64>({{ TOP }}.0f));
     {{ p }}_st *st = ws->st;
-    st->qr = 4 * (b & 1) + r;
+    st->qr = {{ "4 * (b & 1) + r" if QH == 4 else "2 * r" }};
     st->q = q;
     st->o = o;
     st->ta = ta;

@@ -32,7 +32,7 @@ from ..decode import phases as mp
 from ..decode import route as MR
 from ..decode.attn_overlay import AttentionOverlay
 from ..decode.model import InputRegion
-from ..decode.protocol import C_LEN, F_EMITR, F_GU, F_NORM, F_RESID, M_XC0, META, SLOTS, XB, XPAY
+from ..decode.protocol import F_EMITR, F_GU, F_NORM, F_RESID, M_XC0, SLOTS, XB, XPAY
 from ..decode.step import StepPlan
 from ..operators import cdo
 from ..operators.design import COLS
@@ -144,21 +144,6 @@ class AttentionMoeOverlay(AttentionOverlay):
             self.moe_steps.build(seq, L, st.S, self._next(L), weights or None)
         else:
             super()._operator(seq, st, L, name, weights)
-
-    def _qkv_out(self, seq: Sequence, c: int, L: int, S: int) -> None:
-        """Column c's drains of a qkv phase (module docstring), per slot into its objects: q's heads, with ``Attn.ogate`` the
-        gate's, then the parts of K and V (C objects of each, or of half an object's rows each: both in one)."""
-        dev, chain, hd = self.dev, self.CHAIN, self.hd
-        h, j = divmod(c, chain)
-        reg = self.att_reg[(L, h)] + 4 * META
-        qh, part = self.q_heads // chain, hd // chain
-        for i in (0, 2) if self.at.ogate else (0,):
-            seq.drain("C", c, dev.address("ACT", reg + i * SLOTS * XB + 2 * hd * qh * j), S * 2 * qh * hd,
-                      (C_LEN // 2, S, XB // 4, C_LEN // 2))
-        assert part % C_LEN == 0 or 2 * part == C_LEN, (hd, chain)
-        dims = (C_LEN // 2, S, XB // 4, hd // 2) if part == C_LEN else (part // 2, 2, hd // 2, XB // 4)
-        assert part <= C_LEN, part
-        seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 2 * part * j), S * 2 * 2 * part, dims)
 
     def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
         """The C drains of a GEMV phase (after its last group)."""

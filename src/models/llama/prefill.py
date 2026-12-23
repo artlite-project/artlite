@@ -58,7 +58,7 @@ from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import ChunkPrefill, heads_ref, norm_blocks, positions_bound
+from artlite.prefill.chunks import CHUNK_T, ChunkPrefill, heads_ref, norm_blocks, positions_bound
 from artlite.prefill.norm import PrefillNormOperator
 from artlite.prefill.rotate import OBJ as ROT_OBJ
 from artlite.prefill.rotate import PrefillRotOperator, row_floats
@@ -73,6 +73,7 @@ CFG_S, WEIGHT_S, RECORD_S = 0.111e-3, 3.69e-11, 0.346e-6
 # the ring attention's (``AttnOperator(ring=)``: bound by its cores; Qwen3-Reranker-0.6B's on a rerank request's
 # operands, 2.6 ms a layer at 4096 tokens): per pass, per layer
 RING_PASS_S, RING_FIXED_S = 39e-6, 0.12e-3
+GROUP_PASS_S, GROUP_RECORD_S = 20e-6, 0.131e-6  # two KV heads' (``GroupAttnOperator``): a pass, a record it streams
 BIG = 1024  # the sub-chunk of the chunks made of them (the GEMMs but qkv once per 1024 tokens: fewer items and fills;
 # qkv's items stay SUB: a 1024-token GemmQd is slower, a GemmQ no faster)
 PREP_SIZES = (1024, 512)  # tokens per attention prep item where a chunk is made of them
@@ -150,10 +151,12 @@ class LlamaPrefill(ChunkPrefill):
         if self.paro:  # (``prefill.rotate``: items of 32 tokens, a column's 4 cores on one group)
             assert ov.cfg.intermediate_size == PG.input_k(ov.image, ("down",)), "down's rotation: K of whole chunks"
             sizes = tuple(t for t in sizes if t >= 128)
-        s = PA.Shape(ov.hd, ov.nh, ov.kp, ov.T, 2 if ov.cfg.qk_norm else 1,  # (Qwen3: Q hi + lo, ``prefill.attn``)
-                     2 if readout else 1)
-        pq = 32 * s.blocks[0]  # (the flash attention's queries per pass: at most 64 passes a chunk, 8B's 2048 tokens)
-        super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0 and t // pq <= 64))
+        per = ov.CHAIN  # (columns per KV head)
+        assert per == 1 or not readout, "readout models: a column per KV head"
+        s = PA.Shape(ov.hd, ov.nh // per, ov.kp, ov.T, 2 if ov.cfg.qk_norm else 1,  # (Qwen3: Q hi + lo)
+                     2 if readout else 1, per=per)
+        # (the flash attention: at most 64 passes a chunk, 8B's 2048 tokens)
+        super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0 and t // s.queries <= 64))
         self.layers = ov.layers
         self.kv_layers = [0]  # (the overlay's rings: one state for every layer, key 0)
         # (a KV head's cache of a layer, the same for every layer: the operators' at the library's bound, the overlay's
@@ -174,18 +177,18 @@ class LlamaPrefill(ChunkPrefill):
         gemms: dict[str, object] = {}  # (one object per distinct GEMM)
         self.ops = {t: self._ops(t, gemms) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.ops[SUB].plans if SUB in self.ops else self.ops[max(self.ops)].plans
-        self.attn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T))
-                     for T in self.sizes}
+        kv = {"shape": s, "kv_bytes": self.kv_bytes, "kv_pad": self.pad}
+        # (two KV heads: a design for every size)
+        self.attn = {T: PA.AttnOperator(T=T, **kv, sub=self._pt(T)) if per == 1 else
+                     PA.GroupAttnOperator(T=T, t_param=CHUNK_T, periodic=True, **kv) for T in self.sizes}
         self.pack_sizes = tuple(T for T in PACK_SIZES if T in self.sizes) if readout else ()
         win = PACK_SPAN // s.pg + 1
-        self.pattn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T),
-                                         window=win) for T in self.pack_sizes}
+        self.pattn = {T: PA.AttnOperator(T=T, **kv, sub=self._pt(T), window=win) for T in self.pack_sizes}
         # (after a history of up to RING_HOLD groups: the window and the history in the memory tiles, each group read
         # once; hi + lo K and a pass a cache group)
-        hold = (min(RING_HOLD, PA.ring_groups(s, win, s.blocks[0]))
-                if s.kp == 2 and s.pg == 32 * s.blocks[0] else 0)
-        self.rattn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T),
-                                         window=win, ring=hold) for T in self.pack_sizes if T >= RING_MIN} if hold else {}
+        hold = min(RING_HOLD, PA.ring_groups(s, win, s.blocks[0])) if readout and s.kp == 2 and s.pg == s.queries else 0
+        self.rattn = {T: PA.AttnOperator(T=T, **kv, sub=self._pt(T), window=win, ring=hold)
+                      for T in self.pack_sizes if T >= RING_MIN} if hold else {}
         self.ring_sizes = tuple(self.rattn)
         self.span = PACK_SPAN if readout else 0
         self.lead = s.pg if readout else 0  # (a cache group: ``run_packed``'s lead)
@@ -475,7 +478,7 @@ class LlamaPrefill(ChunkPrefill):
     def params(self, T: int, p0: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk of size T at position p0."""
         prep = next(p for (_, pt), p in self.ops[self._t(T)].preps.items() if pt == self._pt(T))
-        return prep.params(p0) | self.attn[T].params(p0)
+        return prep.params(p0) | self.attn[T].params(p0) | self.chunk_params(T)
 
     def run(self, x: np.ndarray, p0: int, T: int = 0) -> None:
         """A chunk of size T (default: the smallest that holds x): x (n, hidden) the embeddings of positions p0 .. p0 +
@@ -526,8 +529,8 @@ class LlamaPrefill(ChunkPrefill):
 
     def attention_seconds(self, p0: int, S: float, packed: bool = False) -> float:
         """Estimated time of a layer's flash attention over a chunk of S sub-chunks at p0: per pass the cache records
-        it streams (from position 0 to its queries' group; ``packed``: the history and its window), RECORD_S each; the
-        ring attention's by its passes."""
+        it streams (from position 0 to its queries' group; ``packed``: the history and its window), RECORD_S each (two
+        KV heads: GROUP_RECORD_S, and GROUP_PASS_S a pass); the ring attention's by its passes."""
         T = round(S * SUB)
         if packed and self._ring(T, p0):
             return RING_FIXED_S + RING_PASS_S * self.rattn[T].n_pass
@@ -537,7 +540,7 @@ class LlamaPrefill(ChunkPrefill):
         else:
             q, r = divmod(at.n_pass, at.m)  # (sum over the passes b of b // m)
             recs = (at.n_pass * (p0 // s.pg + 1) + at.m * q * (q - 1) // 2 + q * r) * s.rg
-        return RECORD_S * recs
+        return RECORD_S * recs if s.per == 1 else GROUP_PASS_S * at.n_pass + GROUP_RECORD_S * recs
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
         """(per sub-chunk, or the fraction T / SUB of one, the GEMMs by the bytes of their weights, WEIGHT_S each (the

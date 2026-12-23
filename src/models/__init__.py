@@ -4,8 +4,9 @@ template, the inputs the host computes) or diffusers pipeline, what they share (
 ``bench``: ``artlite-bench``; ``server``: ``artlite-server``, an OpenAI-compatible server with a web chat, or an
 image pipeline's server).
 
-``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a Hugging Face checkpoint
-directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it with the ``Model`` of its package;
+``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a dense MiniCPM5's, whose
+is ``llama``: ``minicpm5``, by its vocabulary; a Hugging Face checkpoint directory: the GGUF architecture it opens as,
+``artlite.hf_model``) and opens it with the ``Model`` of its package;
 ``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which ``open_pipeline``
 opens. A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
 ``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
@@ -54,6 +55,7 @@ ARCHITECTURES = {
     "inkling2": ("models.inkling2.inkling", "Inkling"),
     "moss": ("models.moss.moss", "Moss"),
     "minicpm5_moe": ("models.minicpm5.minicpm5", "MiniCPM5"),
+    "minicpm5": ("models.minicpm5.dense", "MiniCPM5Dense"),  # (its files': ``llama``)
 }
 # diffusers pipeline class (``_class_name`` of model_index.json) -> (module, class), imported on use
 PIPELINES = {
@@ -63,8 +65,9 @@ PIPELINES = {
 
 
 def architecture(path: str) -> str:
-    """The architecture of a GGUF file (``general.architecture``: ``llama``, ``gemma4``, ...) or of a Hugging Face
-    checkpoint directory (the GGUF architecture it opens as: ``artlite.hf_model``)."""
+    """The architecture of a GGUF file (``general.architecture``: ``llama``, ``gemma4``, ...; ``minicpm5`` for a
+    ``llama`` file with MiniCPM5's vocabulary: ``minicpm5.dense``) or of a Hugging Face checkpoint directory (the GGUF
+    architecture it opens as: ``artlite.hf_model``)."""
     if is_diffusers(path):
         raise ValueError(f"{path}: a diffusers pipeline, not a GGUF file")
     if is_checkpoint(path):
@@ -76,7 +79,13 @@ def architecture(path: str) -> str:
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF":
             raise ValueError(f"{path}: not a GGUF file")
-    return str(GGUFFile(path).arch)
+    gguf = GGUFFile(path)
+    if gguf.arch == "llama":
+        from .minicpm5.dense import is_minicpm5
+
+        if is_minicpm5(gguf):
+            return "minicpm5"
+    return str(gguf.arch)
 
 
 def model_class(arch: str) -> type[Model]:

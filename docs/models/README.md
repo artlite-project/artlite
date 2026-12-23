@@ -3,8 +3,9 @@
 How each model runs on the NPU, its files and its measurements: [Llama 3](llama3.md), [Qwen3](qwen3.md),
 [Gemma 4](gemma4.md), [Qwen3.5 / 3.6 / 3.8 (and Qwen3.6 35B-A3B), MiniCPM-V 4.7](qwen35.md), [Qwen4 35B-A3B](qwen4.md),
 [LFM3 (and LFM3-VL-2B, LFM3-Audio-2B, LFM3-Omni-2B, d1-2B, d1-Omni-2B)](lfm3.md),
-[Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [MiniCPM5 15B-A2.5B](minicpm5.md), [Inkling 2 Mini](inkling2.md),
-[MOSS-Transcribe-Diarize](moss.md), [MOSS-Image](moss-image.md), [Stable Diffusion 1.5](sd15.md).
+[Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [MiniCPM5 15B-A2.5B, 2B, 1B](minicpm5.md),
+[Inkling 2 Mini](inkling2.md), [MOSS-Transcribe-Diarize](moss.md), [MOSS-Image](moss-image.md),
+[Stable Diffusion 1.5](sd15.md).
 
 Model files are found by path, or relative to the models directory (`ARTLITE_MODELS_DIR`, default
 `~/.artlite/models`) as `<account>/<repository>/<file>`: [Installation](../install.md#models-directory). A GGUF file's
@@ -59,6 +60,7 @@ Files are named by Hugging Face account and quant.
 | llama | Llama 3.2 1B Instruct | unsloth Q4_0, Q4_1, Q4_K_M, BF16; lmstudio-community Q3_K_L, its checkpoint directory (BF16); bartowski Q6_K; MaziyarPanahi Q5_K_M |
 | | Llama 3.2 3B Instruct | unsloth Q4_K_M, BF16; bartowski Q4_0, Q5_K_M; MaziyarPanahi Q2_K, Q3_K_M |
 | | Llama 3.1 8B Instruct | lmstudio-community Q4_K_M; bartowski Q4_K_S; z-lab's PARO checkpoint (int4) |
+| | MiniCPM5-1B, MiniCPM5-2B ([MiniCPM5](minicpm5.md)) | openbmb Q4_K_M |
 | gemma4 | Gemma 4 E4B it | ggml-org Q4_0, with its MTP drafter; z-lab's PARO checkpoint (int4) |
 | qwen35 | Qwen3.5 9B | lmstudio-community Q4_K_M; unsloth's MTP Q4_K_M, with its MTP layer as the drafter |
 | | Qwen3.5 0.8B | Qwen's checkpoint directory (BF16, with its MTP block); z-lab's PARO checkpoint (int4) |

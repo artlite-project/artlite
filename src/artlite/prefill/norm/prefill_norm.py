@@ -66,7 +66,7 @@ class PrefillNormOperator(ArtcOperator):
         assert self.d_stride >= T * COLS * self.d_pitch and (self.deltas >= 2 or not d_stride)
         self.ch = min(CH, E // 8)  # (columns per chunk)
         assert self.replay or self.hold or 8 * self.ch == E, "the norm weight: one chunk object"
-        assert E % 1024 == 0 or self.replay, "the plain design: E of whole 1024 columns"
+        assert E % 512 == 0 or self.replay, "the plain design: E of whole 512 columns"
         assert not lo or not (self.hold or (self.replay and (add or pre))), "lo panels: the plain design, or the replay's alone"
         self.pre, self.raw, self.bf16 = pre, raw, bf16
         assert not (bf16 and lo), "bf16 blocks: no lo panels"

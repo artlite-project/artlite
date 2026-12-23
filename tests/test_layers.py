@@ -22,6 +22,7 @@ MODEL_IMPORTS = {
     ("inkling2", "inkling2v"): "runs its vision encoder",
     ("lfm", "lfm3a"): "runs its audio encoder and speech",
     ("lfm", "lfm3vl"): "runs its vision encoder",
+    ("minicpm5", "llama"): "runs its dense models",
     ("moss", "llama"): "runs its language model",
     ("qwen35", "minicpmv"): "runs MiniCPM-V, whose language model it is",
     ("qwen35", "qwen3vl"): "runs its vision encoder",

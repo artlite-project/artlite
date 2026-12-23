@@ -8,6 +8,10 @@ between them rounds differently where a fp32 difference of 1e-7 flips a Q8_K cod
 
 The routed experts are compared as sets where the margin between the 16th and the 17th p + bias is above ``MARGIN``: the
 order of equal values is the sort's choice, and so is the expert that a tie at the 16th place takes.
+
+The dense 1B's and 2B's reference (``llama.cpu``, whose KL gates the NPU in llama/test_npu.py) against llama.cpp's
+next-token distributions: its blocks agree with llama.cpp's to ~1e-6 on the same rounded activations, so the KL is that
+rounding's.
 """
 
 import numpy as np
@@ -18,15 +22,17 @@ from artlite.model_config import MiniCPM5Config, minicpm5_gguf
 
 from ..common import essays
 from ..goldens.text import Golden, golden
+from ..llama.cpu import LlamaCpu
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
 from ..moe import ref as moe_ref
 from ..np_ops import f32, rms_norm, silu
-from ..numerics import rel_max
+from ..numerics import kl_report, rel_max
 from . import ref
 
 MODEL = minicpm5_gguf()
 TOKENS = 64
+DENSE_TOKENS = 256  # (the dense models' runs)
 DENSE = 0
 MOE = (1, 3)
 LAYERS = (DENSE, *MOE)
@@ -216,3 +222,13 @@ def test_head(run: Run) -> None:
     assert rel_max(logits, want) < 3e-6
     rows = np.argsort(-want[-1], kind="stable")[:8]
     assert rel_max(ref.head_logits(r.g, h, cfg=r.cfg, rows=rows)[1], logits[:, rows]) < 1e-6
+
+
+@pytest.mark.parametrize("size", ["1B", "2B"])
+def test_dense_model(size: str) -> None:
+    path = minicpm5_gguf(size=size)
+    require(path)
+    tokens = llama_tokenize(path, essays()[:8 * DENSE_TOKENS])[:DENSE_TOKENS]
+    kl, agree = kl_report(size, f32(golden(path, tokens, logits="f32").logits),
+                          LlamaCpu(GGUFFile(path)).logits(tokens, slice(None)))
+    assert kl < 0.01 and agree > 0.9

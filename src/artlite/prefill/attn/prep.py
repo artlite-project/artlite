@@ -29,7 +29,6 @@ from ..gemm import Layout
 from .shape import P_CS, P_KV, P_KVR, Shape
 
 _PREP = templating.load("artlite/prefill/attn/prep.cc.jinja")
-GROUPS4 = 4  # (four columns per KV head) the token groups of an attention pass: a QS object's
 
 
 def _cores(T: int, pg: int, og: int = 1) -> tuple:
@@ -97,7 +96,7 @@ def _cores(T: int, pg: int, og: int = 1) -> tuple:
 class PrepOperator(ArtcOperator):
     """The attention prep of T tokens (module docstring). Runtime sequence: G (the qkv GEMM's output, ``layout``), CS
     (``cs_table`` of every position, as bf16 pairs), QS (per token group and column the heads' Q units, and their gates;
-    four columns per KV head: per pass of ``GROUPS4`` token groups and column its Q units, then its gates, each [half of
+    four columns per KV head: per pass of ``Shape.queries`` tokens and column its Q units, then its gates, each [half of
     the heads 2][token group][head][d-block], ``groups.GroupAttnOperator``'s; a sub-chunk's part of a chunk's), KV (the
     layer's cache: COLS KV heads of ``kv_bytes`` each, ``kv_pad`` bytes past them); with ``norm`` (Qwen3: q and k
     RMS-normed per head with weights per dim before RoPE, ``eps``) NW, the layer's [q_norm | k_norm] fp32 (``nw_bytes``:
@@ -120,7 +119,7 @@ class PrepOperator(ArtcOperator):
         assert s.gp == 0 or (s.qh, s.nd, s.gp) == (4, 16, 1), "a gate per value: 32 panels a half of the heads"
         self.T, self.shape, self.layout, self.kv_bytes, self.cs_positions = T, s, layout, kv_bytes, cs_positions
         self.kv_pad, self.norm, self.eps, self.kv0, self.wrap, self.t_param = kv_pad, norm, eps, kv0, wrap, t_param
-        self.og = GROUPS4 if s.per == 4 else 1  # (the token groups of a QS object)
+        self.og = s.queries // 8 if s.per == 4 else 1  # (the token groups of a QS object)
         self.nq = [-(-s.qh // 2), s.qh // 2]  # (the Q cores' heads)
         super().__init__()
 
