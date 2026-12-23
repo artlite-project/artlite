@@ -111,10 +111,8 @@ class Shape:
 
     @cached_property
     def queries(self) -> int:
-        """The queries of a pass: ``AttnOperator``'s (4 core rows of ``blocks`` row blocks a head), or with four columns
-        per KV head ``GroupAttnOperator``'s (a core row's 4 row blocks: a token group of the column's 4 heads, two of
-        its 2)."""
-        return 128 // self.qh if self.per == 4 else 32 * self.blocks[0]
+        """The queries of a pass of ``AttnOperator``: 4 core rows of ``blocks`` row blocks a head."""
+        return 32 * self.blocks[0]
 
 
 def cs_rows(inv_freq: np.ndarray, positions: np.ndarray) -> np.ndarray:

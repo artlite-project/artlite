@@ -147,6 +147,17 @@ class AttnOperator(ArtcOperator):
         k = self.part * self.T // 8 if name == P_P8 else self.part * (self.T // s.pg) * s.rg // self.cr
         return plus_i32(value, k)
 
+    def records(self, p0: int) -> int:
+        """The cache records of a KV head that the passes of a chunk at p0 stream: from position 0 to the pass's group
+        (a sliding window's, and a packed chunk's own, up to the window; non-causal: the chunk's)."""
+        s = self.shape
+        if self.nc:
+            return self.n_pass * self.T // s.pg * s.rg
+        first, own = p0 // s.pg, [b // self.m for b in range(self.n_pass)]  # (the chunk's groups before a pass's)
+        if self.swa:
+            return sum(min(first + g, self.wg) + 1 for g in own) * s.rg
+        return sum(first + (min(g, self.win) if self.win else g) + 1 for g in own) * s.rg
+
     @property
     def win(self) -> int:
         return self.mode.window

@@ -8,8 +8,8 @@ A chunk of T tokens (``CHUNKS``: ``SMALL``, then multiples of ``SUB``) runs laye
 tokens (a ``SMALL`` chunk is a single sub-chunk of that size): each operator of a layer runs over the sub-chunks back to
 back on buffer slices a sub-chunk apart (a ConfigureOp per layer and operator), the attention preps in blocks of
 ``PREP_SIZES``, the flash attention once over a chunk of up to ``ATTN_T`` tokens, a larger chunk's in parts of
-``ATTN_T`` (``AttnOperator(part=)``: each part runs at its position and reads its history from the cache, which the
-preps first filled with the whole chunk's records). A chunk streams the experts' weights once: from 2048 tokens on the
+``ATTN_T`` (the attentions' ``part``: each runs at its position and reads its history from the cache, which the preps
+first filled with the whole chunk's records). A chunk streams the experts' weights once: from 2048 tokens on the
 expert GEMMs are weight-bound, so a larger chunk takes them for more tokens. The residual stream x is bf16 (PX,
 ``prefill.norm.PrefillNormOperator``; the MoE block gathers its rows). Per layer L (the decode's order):
 
@@ -85,9 +85,8 @@ class FlashMoePrefill(ChunkPrefill):
     MOE: ClassVar[type]  # the MoE block's class (``moe.prefill.MoEPrefill``: ``moe`` is above ``prefill``, so the model
     # names it)
     # the time model's constants (``layer_seconds``) beside ``CFG_S`` and ``WEIGHT_S``: a cache record a flash attention
-    # pass streams, the rest of a pass; an MoE layer's experts per byte of their weights and of their rows
+    # pass streams; an MoE layer's experts per byte of their weights and of their rows
     RECORD_S: ClassVar[float]
-    PASS_S: ClassVar[float] = 0.0
     MOE_WEIGHT_S: ClassVar[float]
     MOE_ROW_S: ClassVar[float]
     # a drafter's records (``DrafterPrefill.seconds``): a GEMM item, a norm per hidden unit, the prep per q head
@@ -97,7 +96,6 @@ class FlashMoePrefill(ChunkPrefill):
     def __init__(self, overlay: Any):
         ov = overlay
         s = self._shape(ov)
-        assert s.queries * 64 >= self.ATTN_T  # (64 passes an attention item at most)
         super().__init__(overlay, tuple(t for t in self.CHUNKS
                                         if t % ov.pg == 0 and (t <= self.ATTN_T or t % self.ATTN_T == 0)))
         cfg, img = self.cfg, self.img
@@ -462,21 +460,10 @@ class FlashMoePrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def attention_seconds(self, L: int, p0: int, S: float) -> float:
-        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0: per pass PASS_S and the cache
-        records it streams, RECORD_S each. A full layer streams from position 0 to its queries' group; a sliding-window
-        layer streams its window's groups and its queries' group."""
-        T = round(S * self.SUB)
-        kind, s, recs, passes = self._kind(L), self.shape, 0, 0
-        window = self.kinds[kind].window
-        for j, at in enumerate(self._attns(kind, T)):
-            p, passes = p0 + j * at.T, passes + at.n_pass
-            if window:
-                g = PA.mode.swa_groups(window, s.pg)
-                recs += sum(min(g, (p + b * at.pq) // s.pg) + 1 for b in range(at.n_pass)) * s.rg
-            else:
-                q, r = divmod(at.n_pass, at.m)  # (sum over the passes b of b // m)
-                recs += (at.n_pass * (p // s.pg + 1) + at.m * q * (q - 1) // 2 + q * r) * s.rg
-        return self.RECORD_S * recs + self.PASS_S * passes
+        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0: the cache records its passes
+        stream, RECORD_S each."""
+        items = self._attns(self._kind(L), round(S * self.SUB))
+        return self.RECORD_S * sum(at.records(p0 + j * at.T) for j, at in enumerate(items))
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
         """(per sub-chunk, or the fraction T / SUB of one, the GEMMs by the bytes of their weights, WEIGHT_S each (the

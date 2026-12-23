@@ -46,11 +46,6 @@ __attribute__((noinline)) void {{ p }}_hilo(const float *__restrict st, al::pane
 
 // 8 tokens of head h of the core's nq (rows of nq HD bf16), cs (8 x [cos | sin] fp32) -> unit h of out: the Q panels
 // ({{ "hi then lo" if QP == 2 else "single bfp16" }}) of q rotated, times the score constant
-{% set head = "h" %}
-{% if OG > 1 %}
-{% set head = "(h & (nq - 1))" %}
-// (h: the head, plus nq per token group of the object before this one)
-{% endif %}
 __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}_ws *__restrict ws,
                                           al::panel *__restrict out, int32_t h, int32_t nq)
 {
@@ -58,7 +53,7 @@ __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const fl
     float *__restrict row = ws->row;
     float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
-        {{ p }}_rope(q + {{ HD }} * (nq * r + {{ head }}), {% if NORM %}ws->nrm, {% endif %}cs + {{ HD }} * r, row);
+        {{ p }}_rope(q + {{ HD }} * (nq * r + h), {% if NORM %}ws->nrm, {% endif %}cs + {{ HD }} * r, row);
 {% if HD <= 128 %}
         AIE_LOOP_UNROLL_FULL
 {% endif %}
@@ -128,10 +123,9 @@ void {{ p }}_g(const bfloat16 *__restrict g, bfloat16 *__restrict out)
 {% endif %}
 {% if GP %}
 // 8 tokens' gate logits (panel order: [head {{ QH }}][d-block {{ ND }}][token 8][dim 8] bf16; overwritten) -> their
-// sigmoids as panels, token group t of out: [half of the heads 2][token group {{ OG }}][head {{ QH // 2 }}]
-// [d-block {{ ND }}]. The logits clamped to the table's range, the table pass (kmath.SIGMOID: within 0.54 bf16 ULP),
-// both in place, then the panels
-void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out, int32_t t)
+// sigmoids as panels, [head {{ QH }}][d-block {{ ND }}]. The logits clamped to the table's range, the table pass
+// (kmath.SIGMOID: within 0.54 bf16 ULP), both in place, then the panels
+void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {
@@ -147,15 +141,11 @@ void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out, int32_t t)
         }
     }
     {{ sigmoid }}<{{ 8 * QH * HD }}>(g, g, g, g);
-    out += {{ QH // 2 * ND }} * t;
-    for (int h = 0; h < 2; h++) {
-        al::BOut<> po(out);
-        AIE_PREPARE_FOR_POSTPIPELINING
-        for (int i = 0; i < {{ QH // 2 * ND }}; i++) {
-            po.push(aie::accum<accfloat, 64>(aie::load_v<64>(g)).template to_vector<bfp16ebs8>());
-            g += 64;
-        }
-        out += {{ QH // 2 * ND * OG }};
+    al::BOut<> po(out);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int i = 0; i < {{ QH * ND }}; i++) {
+        po.push(aie::accum<accfloat, 64>(aie::load_v<64>(g)).template to_vector<bfp16ebs8>());
+        g += 64;
     }
 }
 

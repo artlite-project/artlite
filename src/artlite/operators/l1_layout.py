@@ -13,8 +13,8 @@ worker ``Buffer`` gets an ``address`` attribute. aiecc places everything else
 ``design.mlir.prj/checked_bank_placement.mlir`` of the RTC cache directory (kept with ``ARTLITE_PROFILE``, which
 makes aiecc keep its intermediates).
 
-The same pass gives the memtiles' pools other forms: one buffer for a deep pool (``walk_pools``), an object kept for many
-passes as a ring of pieces (``ring_pools``).
+The same pass gives the memtiles' pools other forms: one buffer for a deep pool (``walk_pools``), an object whose parts
+leave in a walk each (``walk_parts``), an object kept for many passes as a ring of pieces (``ring_pools``).
 """
 
 import contextlib
@@ -103,6 +103,39 @@ def walk_pools(module: ir.Module, fifos: set[str]) -> int:
                 op.attributes["contiguous"] = ir.UnitAttr.get()
                 walked += 1
     return walked
+
+
+def walk_parts(module: ir.Module, fifos: set[str], parts: list[tuple[int, list[tuple[int, int]]]]) -> int:
+    """Give the memtile pools of the FIFOs ``fifos`` (their names) of ``module``, each with one consumer, a walk per part
+    of their objects: ``parts``, in order (its elements, the (size, stride) pairs it leaves in, outermost first; an IRON
+    ``to_stream`` is one walk over the whole object). A part is a segment with locks of its own: it leaves while the next
+    one arrives. Returns the number of pools."""
+    changed = 0
+    with module.context, ir.Location.unknown():
+        PassManager.parse("builtin.module(aie-place-tiles,aie.device(aie-objectfifo-split))").run(module.operation)
+        ops = list(device_op(module).regions[0].blocks[0].operations)
+        for pool in ops:
+            if not (isinstance(pool, aie.ObjectFifoPoolOp) and "fifoName" in pool.attributes
+                    and pool.tile.owner.opview.is_mem_tile() and _str(pool, "fifoName") in fifos):
+                continue
+            name, block = _str(pool, "sym_name"), pool.regions[0].blocks[0]
+            old = list(block.operations)
+            assert sum(ir.IntegerAttr(s.attributes["size"]).value for s in old) == sum(n for n, _ in parts), name
+            for s in old:
+                s.erase()
+            at = 0
+            for i, (n, _) in enumerate(parts):
+                aie.ObjectFifoSegmentOp(f"part{i}", at, n, ip=ir.InsertionPoint(block))
+                at += n
+            fill, drain = sorted((op for op in ops if isinstance(op, aie.ObjectFifoDmaEndpointOp)
+                                  and ir.FlatSymbolRefAttr(op.attributes["pool"]).value == name),
+                                 key=lambda op: ir.IntegerAttr(op.attributes["role"]).value == ObjectFifoRole.Drain)
+            for end in (fill, drain):
+                end.attributes["segments"] = ir.ArrayAttr.get([ir.FlatSymbolRefAttr.get(f"part{i}")
+                                                               for i in range(len(parts))])
+            drain.attributes["dimensions"] = _walks_attr([w for _, w in parts])
+            changed += 1
+    return changed
 
 
 def ring_pools(module: ir.Module, fifos: set[str], pieces: int) -> int:

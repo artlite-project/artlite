@@ -22,7 +22,7 @@ from ml_dtypes import bfloat16
 from ...operators import kmath, templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, MAX_BD_ITER, plus_i32, range32, steps, stream_walk, times_i32
+from ...operators.design import COLS, MAX_BD_ITER, steps, stream_walk
 from ...operators.kernel_source import kernel_prefix
 from ...operators.util import Attr, bf16_hilo, regions
 from ..gemm import Layout
@@ -31,10 +31,10 @@ from .shape import P_CS, P_KV, P_KVR, Shape
 _PREP = templating.load("artlite/prefill/attn/prep.cc.jinja")
 
 
-def _cores(T: int, pg: int, og: int = 1) -> tuple:
+def _cores(T: int, pg: int) -> tuple:
     """The Q / K / V core bodies the designs share over T tokens (``t_p``: the parameter that holds them, ``steps``):
-    with a norm its weights first (``k_prm``: from the B stream's first object), a Q core's objects of ``og`` token
-    groups, the K and V objects of a cache group (``pg`` positions)."""
+    with a norm its weights first (``k_prm``: from the B stream's first object), a Q core's objects of 8 tokens, the K
+    and V objects of a cache group (``pg`` positions)."""
     rg = pg // 8
 
     def prm(b_h, fn, ws):
@@ -46,26 +46,15 @@ def _cores(T: int, pg: int, og: int = 1) -> tuple:
     def core_q(a_h, b_h, o_h, fn, ws, n, k_prm, t_p):
         for _ in forever_():
             prm(b_h, k_prm, ws)
-            for _ in steps(T // (8 * og), t_p, 8 * og):
-                if og == 1:
-                    x = a_h.acquire(1)
-                    cs = b_h.acquire(1)
-                    out = o_h.acquire(1)
-                    for h in range(n):
-                        fn(x, cs, ws, out, h, n)
-                    o_h.release(1)
-                    b_h.release(1)
-                    a_h.release(1)
-                    continue
+            for _ in steps(T // 8, t_p, 8):
+                x = a_h.acquire(1)
+                cs = b_h.acquire(1)
                 out = o_h.acquire(1)
-                for g in range32(og):
-                    x = a_h.acquire(1)
-                    cs = b_h.acquire(1)
-                    for h in range(n):
-                        fn(x, cs, ws, out, plus_i32(times_i32(g, n), h), n)
-                    b_h.release(1)
-                    a_h.release(1)
+                for h in range(n):
+                    fn(x, cs, ws, out, h, n)
                 o_h.release(1)
+                b_h.release(1)
+                a_h.release(1)
 
     def core_k(a_h, b_h, o_h, fn, ws, k_prm, t_p):
         for _ in forever_():
@@ -95,18 +84,19 @@ def _cores(T: int, pg: int, og: int = 1) -> tuple:
 
 class PrepOperator(ArtcOperator):
     """The attention prep of T tokens (module docstring). Runtime sequence: G (the qkv GEMM's output, ``layout``), CS
-    (``cs_table`` of every position, as bf16 pairs), QS (per token group and column the heads' Q units, and their gates;
-    four columns per KV head: per pass of ``Shape.queries`` tokens and column its Q units, then its gates, each [half of
-    the heads 2][token group][head][d-block], ``groups.GroupAttnOperator``'s; a sub-chunk's part of a chunk's), KV (the
-    layer's cache: COLS KV heads of ``kv_bytes`` each, ``kv_pad`` bytes past them); with ``norm`` (Qwen3: q and k
-    RMS-normed per head with weights per dim before RoPE, ``eps``) NW, the layer's [q_norm | k_norm] fp32 (``nw_bytes``:
-    the B stream's first object, before the cos / sin rows). Parameters ``params``."""
+    (``cs_table`` of every position, as bf16 pairs), QS (per column and token group of 8 its heads' Q units, then their
+    gates; with ``plain`` per token group every column's Q units, then every column's gates:
+    ``groups.GroupAttnOperator``'s), KV (the layer's cache: COLS KV heads of ``kv_bytes`` each, ``kv_pad`` bytes past
+    them); with ``norm`` (Qwen3: q and k RMS-normed per head with weights per dim before RoPE, ``eps``) NW, the layer's
+    [q_norm | k_norm] fp32 (``nw_bytes``: the B stream's first object, before the cos / sin rows). Parameters
+    ``params``."""
 
     STACK = 1024
     pfx = kernel_prefix("pap")
 
     def __init__(self, *, T: int, shape: Shape, layout: Layout, kv_bytes: int, cs_positions: int, kv_pad: int = 0,
-                 norm: bool = False, eps: float = 1e-6, kv0: int = 0, wrap: int = 0, t_param: str = ""):
+                 norm: bool = False, eps: float = 1e-6, kv0: int = 0, wrap: int = 0, t_param: str = "",
+                 plain: bool = False):
         """``kv0``: the bytes of a KV head's cache before its group 0 (a sliding-window cache's guard); ``wrap``: the cache
         a ring of that many groups (``decode.attn_overlay.CacheKind.wrap``: group g at slot g % wrap, a chunk within one
         turn of it), its offset ``P_KVR`` (the other caches' ``P_KV`` in the same programs); ``t_param``: the scratchpad
@@ -116,10 +106,10 @@ class PrepOperator(ArtcOperator):
         assert s.qh in (2, 3, 4) and s.used % 1152 == 0 and s.per in (1, 2, 4)
         assert s.per == 1 or (s.qh in (2, 4) and s.hd % (s.per * 32) == 0), "columns sharing a KV head: 2 or 4 heads each"
         assert not (s.gate or s.gp) or (s.per > 1 and "g" in layout.off), "the gates: the cores such columns leave free"
-        assert s.gp == 0 or (s.qh, s.nd, s.gp) == (4, 16, 1), "a gate per value: 32 panels a half of the heads"
+        assert s.gp in (0, 1) and (plain or s.per < 4), "four columns a KV head: the groups' attention"
         self.T, self.shape, self.layout, self.kv_bytes, self.cs_positions = T, s, layout, kv_bytes, cs_positions
         self.kv_pad, self.norm, self.eps, self.kv0, self.wrap, self.t_param = kv_pad, norm, eps, kv0, wrap, t_param
-        self.og = s.queries // 8 if s.per == 4 else 1  # (the token groups of a QS object)
+        self.plain = plain
         self.nq = [-(-s.qh // 2), s.qh // 2]  # (the Q cores' heads)
         super().__init__()
 
@@ -140,7 +130,7 @@ class PrepOperator(ArtcOperator):
         s = self.shape
         return _PREP.render(p=p, HD=s.hd, ND=s.nd, KP=s.kp, QP=s.qp, KREC=s.rec.k_bytes, QUNIT=s.qunit,
                             qc=bf16_hilo(s.scale), w=Attr(self.workspace()), NORM=self.norm, eps=repr(self.eps),
-                            GATE=s.gate, QH=s.qh, GP=s.gp, OG=self.og, tmax=repr(kmath.SIGMOID.t_max))
+                            GATE=s.gate, QH=s.qh, GP=s.gp, tmax=repr(kmath.SIGMOID.t_max))
 
     @property
     def n_cs(self) -> int:
@@ -148,8 +138,7 @@ class PrepOperator(ArtcOperator):
 
     @property
     def n_qs(self) -> int:
-        """bf16 of the QS argument: [column][token group][head][Q unit] (with gates: each token group's then), or the
-        four columns' order (class docstring)."""
+        """bf16 of the QS argument (class docstring)."""
         return self.T // 8 * COLS * self.shape.tgu // 2
 
     @property
@@ -250,8 +239,8 @@ class PrepOperator(ArtcOperator):
                                              ChainPart(CS, cs, offset_parameter=p_cs)], tg)
                 else:
                     bh[c].fill(CS, cs, offset_parameter=p_cs, group=tg)
-                oh[c].drain(QS, TensorAccessPattern((n_qs,), c * n_tg * qw, [1, n_tg, s.qh, uw], [0, qw, uw, 1]),
-                            group=tg, wait=True)
+                at, step = (c * qw, COLS * qw) if self.plain else (c * n_tg * qw, qw)
+                oh[c].drain(QS, TensorAccessPattern((n_qs,), at, [1, n_tg, s.qh, uw], [0, step, uw, 1]), group=tg, wait=True)
                 # per group its objects' records (rows of 576 elements: a shim BD's inner dimension <= 1023 words)
                 gh[c].drain(KV, TensorAccessPattern((n_kv,), c * hb + k0b, [n_grp, s.objects, ow // 576, 576],
                                                     [g2, o2, 576, 1]), offset_parameter=p_kv, group=tg, wait=True)
@@ -272,7 +261,7 @@ class PrepOperator(ArtcOperator):
         core that K and V leave free ((per h, 5), the other columns' (c, 4)): a value per head (``Shape.gate``), or one
         per value of a head (``Shape.gp``), whose logits the memtile sends in the panels' order."""
         p, T, lay, s = self.pfx, self.T, self.layout, self.shape
-        hd, N, pitch, qh, nq, per, og = s.hd, lay.N, lay.pitch, s.qh, self.nq, s.per, self.og
+        hd, N, pitch, qh, nq, per = s.hd, lay.N, lay.pitch, s.qh, self.nq, s.per
         bf = np.dtype[bfloat16]
         gate = s.gate or s.gp > 0
         gn = qh * hd if s.gp else qh  # (gate logits a token and column)
@@ -280,16 +269,15 @@ class PrepOperator(ArtcOperator):
         row_ty = np.ndarray[(8 * hd,), bf]  # 8 rows of K or V (every column's part)
         gi_ty = np.ndarray[(8 * gn,), bf]  # 8 rows of the column's gate logits
         cs_ty = np.ndarray[(8 * 2 * hd,), bf]
-        qo_ty = [np.ndarray[(og * n * s.qunit // 2,), bf] for n in nq]
-        go_ty = np.ndarray[(og * s.gw // 2,), bf]
+        qo_ty = [np.ndarray[(n * s.qunit // 2,), bf] for n in nq]
+        go_ty = np.ndarray[(s.gw // 2,), bf]
         kg_ty = np.ndarray[(s.kp * s.used // 2,), bf]
         vg_ty = np.ndarray[(s.used // 2,), bf]
         ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
         k_q = [Kernel(f"{p}_q{i}", "kernel.o", [q_ty[i], cs_ty, ws_ty, qo_ty[i], np.int32, np.int32]) for i in range(2)]
         k_k = Kernel(f"{p}_k", "kernel.o", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
         k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, vg_ty, np.int32])
-        k_g = Kernel(f"{p}_gp", "kernel.o", [gi_ty, go_ty, np.int32]) if s.gp else \
-            Kernel(f"{p}_g", "kernel.o", [gi_ty, go_ty]) if s.gate else None
+        k_g = Kernel(f"{p}_{'gp' if s.gp else 'g'}", "kernel.o", [gi_ty, go_ty]) if gate else None
         k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty]) if self.norm else None
         p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(P_KVR if self.wrap else P_KV, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
@@ -311,8 +299,8 @@ class PrepOperator(ArtcOperator):
             a1[c] = (a3, a3.cons().split(offs, tile=Tile(c, 1), depths=[2] * len(pc), obj_types=[t for t, _ in pc],
                                          names=[f"lp_a{c}_{i}" for i in range(len(pc))],
                                          to_stream=[gwalk if t is gi_ty else None for t, _ in pc]))
-            o3 = ObjectFifo(np.ndarray[(og * s.tgu // 2,), bf], name=f"lp_o{c}", depth=2)
-            jo = [0, og * nq[0] * s.qunit // 2] + ([og * qh * s.qunit // 2] if gate else [])
+            o3 = ObjectFifo(np.ndarray[(s.tgu // 2,), bf], name=f"lp_o{c}", depth=2)
+            jo = [0, nq[0] * s.qunit // 2] + ([qh * s.qunit // 2] if gate else [])
             o1[c] = (o3, o3.prod().join(jo, tile=Tile(c, 1), depths=[2] * len(jo),
                                         obj_types=qo_ty + ([go_ty] if gate else []),
                                         names=[f"lp_o{c}_{i}" for i in range(len(jo))]))
@@ -320,24 +308,16 @@ class PrepOperator(ArtcOperator):
                 kvo[c] = ObjectFifo(kg_ty if j == 0 else vg_ty, name=f"lp_g{c}", depth=2)
         b = [ObjectFifo(cs_ty, name=f"lp_b{c}", depth=2) for c in range(COLS)]
 
-        core_q, core_k, core_v = _cores(T, s.pg, og)
+        core_q, core_k, core_v = _cores(T, s.pg)
 
         def core_g(a_h, o_h, fn, t_p):
             for _ in forever_():
-                for _ in steps(n_tg // og, t_p, 8 * og):
-                    if og == 1:
-                        x = a_h.acquire(1)
-                        out = o_h.acquire(1)
-                        fn(x, out)
-                        o_h.release(1)
-                        a_h.release(1)
-                        continue
+                for _ in steps(n_tg, t_p, 8):
+                    x = a_h.acquire(1)
                     out = o_h.acquire(1)
-                    for g in range32(og):
-                        x = a_h.acquire(1)
-                        fn(x, out, g)
-                        a_h.release(1)
+                    fn(x, out)
                     o_h.release(1)
+                    a_h.release(1)
 
         workers = []
         for c in range(COLS):
@@ -360,7 +340,7 @@ class PrepOperator(ArtcOperator):
                                       tile=Tile(c, 5 if j == 0 else 4), stack_size=2 * self.STACK,  # (the sigmoid's frame)
                                       dynamic_objfifo_lowering=True, while_true=False))
         n_cs, n_kv, n_qs, n_nw = self.n_cs, self.n_kv, self.n_qs, self.nw_bytes(hd) // 2
-        tw = s.tgu // 2  # (bf16 of a column's token group in QS)
+        tw, uw = s.tgu // 2, s.qunit // 2  # (bf16 of a column's token group in QS, of a Q unit)
         hb, g2, o2, ow, k0b = self.kv_bytes // 2, s.group // 2, s.a_bytes // 2, s.used // 2, self.kv0 // 2
 
         def seq(G, CS, QS, KV, *rest):
@@ -385,12 +365,20 @@ class PrepOperator(ArtcOperator):
                                              ChainPart(CS, cs, offset_parameter=p_cs)], tg)
                 else:
                     bh[c].fill(CS, cs, offset_parameter=p_cs, group=tg)
-                if og == 1:
-                    qs = TensorAccessPattern((n_qs,), c * n_tg * tw, [1, 1, n_tg, tw], [0, 0, tw, 1])
-                else:  # (pass-major: the column's object of each)
-                    qs = TensorAccessPattern((n_qs,), c * og * tw, [n_tg // og, 1, og * tw // 1152, 1152],
-                                             [COLS * og * tw, 0, 1152, 1])
-                oh[c].drain(QS, qs, group=tg, wait=True)
+                if not self.plain:
+                    oh[c].drain(QS, TensorAccessPattern((n_qs,), c * n_tg * tw, [1, 1, n_tg, tw], [0, 0, tw, 1]), group=tg,
+                                wait=True)
+                elif not gate:
+                    oh[c].drain(QS, TensorAccessPattern((n_qs,), c * tw, [1, n_tg, qh, uw], [0, COLS * tw, uw, 1]), group=tg,
+                                wait=True)
+                else:  # (per token group the column's Q units, then its gates behind every column's)
+                    gn2 = s.gw // 2 // qh  # (bf16 of a head's)
+                    for t0 in range(0, n_tg, MAX_BD_ITER):
+                        nt, at = min(MAX_BD_ITER, n_tg - t0), COLS * tw * t0
+                        chained_fill(oh[c], QS, [
+                            TensorAccessPattern((n_qs,), at + c * qh * uw, [nt, 1, qh, uw], [COLS * tw, 0, uw, 1]),
+                            TensorAccessPattern((n_qs,), at + (COLS * uw + c * gn2) * qh, [nt, 1, qh, gn2],
+                                                [COLS * tw, 0, gn2, 1])], tg, wait=True)
                 if j >= 2:
                     continue
                 if j == 0:  # (the KV head's K objects of each group; its V object: the second column's)

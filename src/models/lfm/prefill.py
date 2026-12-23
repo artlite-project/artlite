@@ -396,15 +396,10 @@ class LfmPrefill(ChunkPrefill):
 
     def attention_seconds(self, L: int, p0: int, S: float) -> float:
         """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0 beyond its layer's weights'
-        term: a full layer's passes by the cache records they stream (from position 0 to their queries' group)."""
+        term: a full layer's passes by the cache records they stream."""
         if self.ov.kind(L) != "full":
             return 0.0
-        at, s = self.attn[("full", round(S * SUB))], self.shape
-        if at.nc:  # (every pass the chunk's groups: a prompt that fills it)
-            return RECORD_S * at.n_pass * at.T // s.pg * s.rg
-        q, r = divmod(at.n_pass, at.m)
-        recs = (at.n_pass * (p0 // s.pg + 1) + at.m * q * (q - 1) // 2 + q * r) * s.rg
-        return RECORD_S * recs
+        return RECORD_S * self.attn[("full", round(S * SUB))].records(p0)
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
         return self._layer_static(L, S) + self.attention_seconds(L, p0, S)
