@@ -13,7 +13,15 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from artlite.model_config import gemma_gguf, inkling_gguf, lfm3_gguf, llama_gguf, minicpmv_gguf, spark_gguf
+from artlite.model_config import (
+    gemma_gguf,
+    inkling_gguf,
+    lfm3_gguf,
+    llama_gguf,
+    minicpm5_gguf,
+    minicpmv_gguf,
+    spark_gguf,
+)
 from models import open_model
 from models.server.api import create_app
 from models.server.settings import ModelInfo, Options
@@ -25,9 +33,10 @@ from .fakes import engine_of, wait_ready
 pytestmark = pytest.mark.slow  # GGUF models on the NPU: run with --run-slow
 
 # (qwen35 with a screened head: Qwen's XML calls; LFM3: the same syntax, its tags user-defined tokens; Gemma 4; Llama
-# 3's JSON calls; Spark-X: GLM-4.5's calls; Inkling 2: a turn of blocks, its calls blocks of it)
+# 3's JSON calls; Spark-X: GLM-4.5's calls; Inkling 2: a turn of blocks, its calls blocks of it; MiniCPM5: calls with
+# their names as XML attributes)
 CASES = [minicpmv_gguf(), lfm3_gguf("QAD-Q4_0"), gemma_gguf("Q4_0"), llama_gguf("Q4_K_M", "1B"),
-         spark_gguf("1.7B"), inkling_gguf()]
+         spark_gguf("1.7B"), inkling_gguf(), minicpm5_gguf()]
 PERSON = {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"},
                                            "city": {"type": "string"}}, "required": ["name", "age", "city"]}
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "The weather forecast for a city",

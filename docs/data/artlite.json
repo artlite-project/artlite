@@ -304,6 +304,14 @@
       "mtp": {"drafter": "DFlash2", "decode_tps": {"1024": 36.5, "32768": 21.6}, "tokens_per_step": {"1024": 4, "32768": 4}}
     },
     {
+      "model": "MiniCPM5 15B-A2.5B",
+      "quant": "Q4_K_M",
+      "ttft_s": {"1024": 0.485, "8192": 3.19, "32768": 18.7, "65536": 52.6, "131072": 166},
+      "prefill_tps": {"1024": 2110, "32768": 1757},
+      "decode_tps": {"1024": 36.9, "32768": 27.0},
+      "notes": {"decode_tps": {"32768": "stopped at an end-of-sequence token after 153 of the 256 tokens"}}
+    },
+    {
       "model": "Inkling 2 Mini",
       "quant": "UD-Q4_K_XL",
       "ttft_s": {"1024": 2.17, "8192": 12.8, "32768": 56.7, "65536": 132},

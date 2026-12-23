@@ -84,6 +84,7 @@ All pages: [docs/](docs/README.md).
 | [LFM3 1.7B, LFM3-VL, LFM3-Audio, LFM3-Omni](docs/models/lfm3.md) | text, images, video, speech in and out, decisions |
 | [Spark-X2.6 4B, 1.7B](docs/models/spark.md) | text |
 | [Flint](docs/models/flint.md) | text |
+| [MiniCPM5 15B-A2.5B](docs/models/minicpm5.md) | text |
 | [Inkling 2 Mini](docs/models/inkling2.md) | text, images |
 | [MOSS-Transcribe-Diarize](docs/models/moss.md) | transcripts with timestamps and speakers |
 | [MOSS-Image](docs/models/moss-image.md) | image generation, text in images |

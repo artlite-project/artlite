@@ -175,8 +175,8 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
     npu = p.add_argument_group("NPU")
     npu.add_argument("--no-prefill", action="store_true", help="run prompts as decode steps")
     npu.add_argument("--kv-k", choices=("single", "hilo"),
-                     help="K precision of the KV cache (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MOSS), as "
-                          "artlite-cli's --kv-k")
+                     help="K precision of the KV cache (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MiniCPM5, "
+                          "MOSS), as artlite-cli's --kv-k")
     npu.add_argument("--warmup", action=argparse.BooleanOptionalAction, default=True,
                      help="run one token after loading (default: on)")
     out = p.add_argument_group("logging")

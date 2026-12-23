@@ -34,7 +34,7 @@ One NPU job at a time, with no other heavy CPU load.
 
 | number | how |
 |---|---|
-| TTFT | `artlite-bench -p 1024,8192,32768,65536 -n 0 -r 3` (MiniCPM-V 4.7 1B also 131072): `avg_ns` of each `pp<n>` (the prompt's chunks and the last token's logits) |
+| TTFT | `artlite-bench -p 1024,8192,32768,65536 -n 0 -r 3` (MiniCPM-V 4.7 1B and MiniCPM5 also 131072): `avg_ns` of each `pp<n>` (the prompt's chunks and the last token's logits) |
 | prefill | the same run: `avg_ts` of `pp1024`, `pp32768` |
 | decode | `artlite-cli -n 256 --greedy --no-lookup` on a prompt of 1023 / 32767 tokens: its generation speed (no draft tokens from the context: the other runtimes run none by default) |
 | decode with a drafter | the same at the best tokens per step for each length (1 to 8) |
@@ -94,6 +94,7 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | | bartowski Q4_K_M | [bartowski/Spark-X2.6-4B-GGUF](https://huggingface.co/bartowski/Spark-X2.6-4B-GGUF/blob/main/Spark-X2.6-4B-Q4_K_M.gguf) `Spark-X2.6-4B-Q4_K_M.gguf`, the same drafter | `30b77e2ede85`, `2ee073c18870` | 2026-11-17 |
 | Spark-X2.6 1.7B | Q4_K_M | [XHToken/Spark-X2.6-1.7B-GGUF](https://huggingface.co/XHToken/Spark-X2.6-1.7B-GGUF/blob/main/Spark-X2.6-1.7B-Q4_K_M.gguf) `Spark-X2.6-1.7B-Q4_K_M.gguf`, its drafter [XHToken/Spark-X2.6-1.7B-DSpark-GGUF](https://huggingface.co/XHToken/Spark-X2.6-1.7B-DSpark-GGUF/blob/main/Spark-X2.6-1.7B-DSpark.gguf) `Spark-X2.6-1.7B-DSpark.gguf` | `7abd9859c109`, `e1dcc9e7b83d` | 2026-11-17 |
 | Flint | int4 | [RecursiveSI/flint-int4-gguf](https://huggingface.co/RecursiveSI/flint-int4-gguf/blob/main/flint-int4-q4_1.gguf) `flint-int4-q4_1.gguf`, its drafter [incoai/Flint-DFlash2-GGUF](https://huggingface.co/incoai/Flint-DFlash2-GGUF/blob/main/Flint-DFlash2-Q4_K_M.gguf) `Flint-DFlash2-Q4_K_M.gguf` | `43c07baccdba`, `c14e92d3f666` | 2026-11-18 |
+| MiniCPM5 15B-A2.5B | Q4_K_M | [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf) `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` | `658e7b698a9a` | 2026-12-23 |
 | Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`) | `e64276656f07` | 2026-11-25 |
 | Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-21 |
 
@@ -117,6 +118,7 @@ repository's commit). Recorded: the date of the runs, with the toolchain pinned 
 | 2026-11-25 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
 | 2026-11-29 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
 | 2026-12-21 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
+| 2026-12-23 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
 
 The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama files but the BF16 ones and 3B Q3_K_M,
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and
@@ -132,8 +134,8 @@ chunks of 4096 tokens and each model at its native context (FastFlowLM's Qwen3.8
 answers wrongly on its Llama, Qwen3.5, Qwen3.6 and Qwen3.8 models (a regression of its GGUF-direct merge), so those
 rows run the newest build that answers correctly: 9b1409d's engine with the kernel sets of the commit before the
 merge, 96b915d4, for Llama, and 96b915d4 itself for the Qwen models (each row's `version` in `data/openflowlm.json`).
-Qwen4 35B-A3B's rows are FastFlowLM 1.0.16 (its portable build, the newest release), at 131072 positions (its
-catalog's context), its images at their own size (`-r 0`; by default it resizes an image to a height of 720).
+Qwen4 35B-A3B's and MiniCPM5's rows are FastFlowLM 1.0.16 (its portable build, the newest release), at 131072 positions
+(its catalog's context), Qwen4's images at their own size (`-r 0`; by default it resizes an image to a height of 720).
 
 - TTFT: a streaming `/v1/chat/completions` request with the same essay prompt of n tokens, greedy, 128 tokens: the
   client's time to the first token, median of up to 3;
@@ -154,6 +156,7 @@ catalog's context), its images at their own size (`-r 0`; by default it resizes 
 | | MiniCPM-V 4.7 1B | `minicpm-v-4.7:1b` | FastFlowLM's own Q4_K quantization (560 MB per token, the lm_head Q8_0), not openbmb's GGUF files; text prompts | Q4_K_M |
 | | LFM3 1.7B | `lfm3:1.7b` | a dedicated file (1.61 GB) of LiquidAI's quantization-aware-distilled Q4_0 weights | QAD-Q4_0 |
 | | Qwen4 35B-A3B | `qwen4:35b-a3b`; with its DFlash2 drafter (7 drafts per step) `qwen4-dflash2:35b-a3b` | routed experts Q4_K (4.5 bpw, a merged imatrix), the other matrices Q8_0, the token embedding Q5_K, the n-gram table Q8_0 (unsloth's, read from disk); its vision tower BF16; no MTP head | UD-IQ4_XS |
+| | MiniCPM5 15B-A2.5B | `minicpm5:15b-a2.5b` | Q4_K, the lm_head Q8_0, bartowski's importance matrix | Q4_K_M |
 | OpenFlowLM | Qwen3 0.6B | `qwen3:0.6b` | FastFlowLM's container | Q4_1 |
 | | Llama 3.2 1B Instruct | `llama3.2:1b` | FastFlowLM's container of the same Q4_1 | Q4_1 |
 | | Llama 3.2 3B Instruct | `llama3.2:3b` | imatrix Q4_1 GGUF (FastFlowLM's container) | Q4_K_M |

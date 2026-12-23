@@ -54,8 +54,8 @@ GitHub runs `ruff check` on each push to `main` and each pull request, and impor
 tests need no compile plumbing: pytest plans the selected tests' designs in a subprocess and builds them in the
 background while the tests run. Whole-model tests (`slow`) need the model files; the long-prompt tests need the essay
 corpus (`python tests/datasets/fetch_datasets.py`); the reference tests need a llama.cpp CPU build
-(`ARTLITE_LLAMA_CPP_DIR`; Inkling 2's: one with `inkling2_loop`, master of 2026-11-22 on; Qwen4's: master of
-2026-12-03 on) and skip without one. Their
+(`ARTLITE_LLAMA_CPP_DIR`; Inkling 2's: one with `inkling2_loop`, master of 2026-11-22 on; MiniCPM5's: one with
+`minicpm5_moe`, master of 2026-11-30 on; Qwen4's: master of 2026-12-03 on) and skip without one. Their
 references (llama.cpp's runs, the CPU models' logits) are cached in `tests/refs/` (gitignored), keyed by their inputs;
 a new llama.cpp build or reference source replaces an entry's older version. A llama.cpp run's entry records the build
 that computed it and the versions it replaced (`computed.json`), and a failing test's report lists the runs it read

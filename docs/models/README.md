@@ -3,7 +3,7 @@
 How each model runs on the NPU, its files and its measurements: [Llama 3](llama3.md), [Qwen3](qwen3.md),
 [Gemma 4](gemma4.md), [Qwen3.5 / 3.6 / 3.8 (and Qwen3.6 35B-A3B), MiniCPM-V 4.7](qwen35.md), [Qwen4 35B-A3B](qwen4.md),
 [LFM3 (and LFM3-VL-2B, LFM3-Audio-2B, LFM3-Omni-2B, d1-2B, d1-Omni-2B)](lfm3.md),
-[Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [Inkling 2 Mini](inkling2.md),
+[Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [MiniCPM5 15B-A2.5B](minicpm5.md), [Inkling 2 Mini](inkling2.md),
 [MOSS-Transcribe-Diarize](moss.md), [MOSS-Image](moss-image.md), [Stable Diffusion 1.5](sd15.md).
 
 Model files are found by path, or relative to the models directory (`ARTLITE_MODELS_DIR`, default
@@ -90,6 +90,7 @@ Files are named by Hugging Face account and quant.
 | spark2_5 | Spark-X2.6 4B | XHToken Q4_K_M, Q8_0, with its DSpark drafter; bartowski Q4_K_M, Q4_0 |
 | | Spark-X2.6 1.7B | XHToken Q4_K_M, Q8_0, with its DSpark drafter |
 | flint | Flint (40B MoE, ~2.5B active) | RecursiveSI int4 (Q4_1 pairs, packed as Q4_1_64), with incoai's DFlash2 drafter (Q4_K_M) |
+| minicpm5_moe | MiniCPM5-15B-A2.5B (15B MoE, 16 of 160 experts: [which files load](minicpm5.md#model-files)) | openbmb Q4_K_M |
 | inkling2_loop, inkling2 | Inkling 2 Mini (26B MoE, 8 of 128 experts, a looped core) | unsloth UD-Q4_K_XL (NVFP4 / Q8_0 experts), UD-Q4_K_M (its last 4 layers' expert gate / up Q5_K), with its DSpark drafter, its mmproj F16 ([images](inkling2.md#images)) |
 | text to image | MOSS-Image-SFT, MOSS-Image-Base, their LoRAs ([text to image, text in images, layouts](moss-image.md)) | OpenMOSS-Team diffusers BF16 (safetensors); its text encoder also from lmstudio-community's Qwen3.5-9B Q4_K_M |
 | | Stable Diffusion 1.5 | stable-diffusion-v1-5 diffusers F32 (safetensors) |

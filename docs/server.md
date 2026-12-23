@@ -573,8 +573,9 @@ from an empty cache.
 
 ### Several requests at a time
 
-With `-np N`, Llama 3.x, Qwen3, Gemma 4, Flint, Inkling 2, LFM3, Spark-X, Qwen3.5-9B, Qwen3.6-27B, Qwen3.8-27B (their PARO checkpoints too), MiniCPM-V 4.7 and MiniCPM5 serve up to N requests at a time. The NPU holds N
-sequences, each with KV caches of `-c` positions (N times one sequence's cache memory: llama-server divides `-c` among its slots), and the
+With `-np N`, Llama 3.x, Qwen3, Gemma 4, Flint, MiniCPM5, Inkling 2, LFM3, Spark-X, Qwen3.5-9B, Qwen3.6-27B, Qwen3.8-27B
+(their PARO checkpoints too) and MiniCPM-V 4.7 serve up to N requests at a time. The NPU holds N sequences, each with KV
+caches of `-c` positions (N times one sequence's cache memory: llama-server divides `-c` among its slots), and the
 requests that generate share their decode steps. A step streams the weights once for 4 tokens: with one request those
 are its token and drafts of the next ones, with several a token of each, so requests that meet finish sooner than in a
 queue:
@@ -586,6 +587,7 @@ queue:
 | Gemma 4 E4B Q4_0, with its drafter | 31.8 | 44.9 | 57.4 |
 | Gemma 4 E4B Q4_0, `--spec-type none` | 18.0 | 32.5 | 57.8 |
 | Flint | 37.4 | 43.3 | 52.7 |
+| MiniCPM5-15B-A2.5B Q4_K_M | 36.3 | 47.0 | 58.8 |
 | LFM3 1.7B QAD-Q4_0 | 57.0 | 94.4 | 156 |
 | Spark-X 1.7B Q4_K_M (`-np 8`) | 48.5 | 72 | 120 |
 | Spark-X 4B Q4_K_M (`-np 8`) | 29.3 | 33 | 57 |
@@ -598,24 +600,24 @@ queue:
 tokens of all requests while all of them generate.) Each request gets the same answer it would get alone: a token does
 not depend on what shares its step, and a request's `seed` draws only for that request. A model with a drafter gains
 less over one request, because its drafts already fill a single request's spare slots (Gemma 4: two tokens per step
-alone). Flint gains least, because each slot of a step routes to different experts (a step of 4 requests takes 2.2x as
-long as a step of one). Its DFlash2 drafter drafts only for a request that generates alone (37.4 tokens per second;
-38.2 with `-np 1`) and stands back when requests share the steps: its records hold one request at a time, and moving
-them between two requests every step costs more than the drafts gain. Spark-X's steps have 8 slots: with `-np 8` (its
-maximum), 8 concurrent requests get 189 (1.7B) and 93 (4B) tokens per second in total. Its DSpark drafter drafts for a
-request only while its block pays off: a block costs one dispatch, about half a model step, however many of its
-guesses find a slot, so the drafter runs for a request alone and stands back when requests share the steps (a block
-for each of four requests cost 30% of their tokens per second). The 9B and 27B Qwen models' steps also have 8 slots
-(`-np` up to 8: 8 concurrent requests get 54 tokens per second in total on Qwen3.5-9B and 19 on Qwen3.6-27B), and each
-sequence keeps separate Gated DeltaNet states (0.1 and 0.3 GB) beside its KV cache. With `-np` above 1, Qwen3.5-9B,
-Qwen3.6-27B and MiniCPM-V's language model run a different design than with `-np 1` (8 tokens per dispatch instead of
-4, with every format's kernels on code pages): one request alone gets 12.3 tokens per second instead of 12.6 on the 9B,
-and 119 instead of 122 on MiniCPM-V, whose short steps make the host's work between them the larger part (8 concurrent
-requests: 166 tokens per second in total). In that mode, Qwen3.8-27B drafts with its MTP layer for each request ahead
-of the shared step (like Gemma 4's drafter; `--spec-type none`: 3.3 / 6.4 / 11.7 tokens per second). Its DFlash2
-drafter, whose records follow one sequence, does not load with `-np` above 1 (one request alone: 8.9 tokens per second
-instead of 10.7). Deep in a context the gain is smaller, because every sequence reads a separate KV cache in each step:
-four sequences at 16K positions give 1.9x the tokens per second of one on Llama 3.2 3B.
+alone). Flint and MiniCPM5 gain least, because each slot of a step routes to different experts (a step of 4 requests
+takes 2.2x and 2.0x as long as a step of one). Flint's DFlash2 drafter drafts only for a request that generates alone
+(37.4 tokens per second; 38.2 with `-np 1`) and stands back when requests share the steps: its records hold one request
+at a time, and moving them between two requests every step costs more than the drafts gain. Spark-X's steps have 8
+slots: with `-np 8` (its maximum), 8 concurrent requests get 189 (1.7B) and 93 (4B) tokens per second in total. Its
+DSpark drafter drafts for a request only while its block pays off: a block costs one dispatch, about half a model step,
+however many of its guesses find a slot, so the drafter runs for a request alone and stands back when requests share the
+steps (a block for each of four requests cost 30% of their tokens per second). The 9B and 27B Qwen models' steps also
+have 8 slots (`-np` up to 8: 8 concurrent requests get 54 tokens per second in total on Qwen3.5-9B and 19 on
+Qwen3.6-27B), and each sequence keeps separate Gated DeltaNet states (0.1 and 0.3 GB) beside its KV cache. With `-np`
+above 1, Qwen3.5-9B, Qwen3.6-27B and MiniCPM-V's language model run a different design than with `-np 1` (8 tokens per
+dispatch instead of 4, with every format's kernels on code pages): one request alone gets 12.3 tokens per second instead
+of 12.6 on the 9B, and 119 instead of 122 on MiniCPM-V, whose short steps make the host's work between them the larger
+part (8 concurrent requests: 166 tokens per second in total). In that mode, Qwen3.8-27B drafts with its MTP layer for
+each request ahead of the shared step (like Gemma 4's drafter; `--spec-type none`: 3.3 / 6.4 / 11.7 tokens per second).
+Its DFlash2 drafter, whose records follow one sequence, does not load with `-np` above 1 (one request alone: 8.9 tokens
+per second instead of 10.7). Deep in a context the gain is smaller, because every sequence reads a separate KV cache in
+each step: four sequences at 16K positions give 1.9x the tokens per second of one on Llama 3.2 3B.
 
 - A request takes the sequence it names (`id_slot`, as llama-server's), else an idle one whose prompt cache holds at
   least half of its prompt (a conversation's next turn continues where it is), else the least recently used; more
