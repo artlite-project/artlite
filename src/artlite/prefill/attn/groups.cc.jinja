@@ -11,7 +11,7 @@
 // [pair 4][record {{ BR }}][row block 2] and P's panels in the same order, pp [batch 4] of them, in the records' order;
 // o [row block of the pair 2][d-block pair {{ NJ }}][pair 4][d-block 2][8 x 8] fp32 (its halves in two regions);
 // l [2: row blocks 0 .. 3, 4 .. 7][query 8][row block 4][2] (P's row sums, twice); ws: bias [row block 8][64]
-// (A = s + bias: a row's reference is the score at A = {{ TOP }}), st.
+// (A = s + bias: a row's reference is the score at A = {{ TOP }}), st{{ ", gate [row block 8][query 8] (the head's)" if HGATE }}.
 struct {{ p }}_tile {
     bfloat16 v[64], g[64];  // (lane 8 q + k: v = bf16(A), an integer from A = 128 on; g = A - v + h)
 };
@@ -23,8 +23,11 @@ struct {{ p }}_st {  // (a pass's state: ``init``)
     float *o, *l;
     {{ p }}_tile *t;
     al::panel *pp;
+{% if SINK %}
+    float sink;  // (the head's: with a row's bias its term's exponent in P's units, ``sinks``; a chunk's)
+{% endif %}
 };
-{{ region_struct(p ~ "_ws", w, bias={"b": "float", "inv": "bfloat16"}, st=p ~ "_st") }}
+{{ region_struct(p ~ "_ws", w, bias={"b": "float", "inv": "bfloat16"}, st=p ~ "_st", gate="bfloat16") }}
 
 namespace {
 
@@ -396,6 +399,11 @@ __attribute__((noinline)) void {{ p }}_quot(const float *__restrict x, const bfl
     }
 }
 
+{% if SINK %}
+{% set exp2s = km.exp2(16, prec="fp32") %}
+{{ exp2s.src }}
+
+{% endif %}
 }  // namespace
 
 extern "C" {
@@ -429,6 +437,41 @@ __attribute__((minsize)) void {{ p }}_pick(const al::panel *__restrict u, al::pa
     }
 }
 
+{% if HGATE %}
+// Object i of a pass's gates on the core's stream, {{ "two periods' [K | K] halves" if KP == 2 else "a period" }}: 8 rows of 1152 bytes, one per token group of 8, each ending
+// with the gates of the slot's {{ HEADS }} heads ([column][token 8][head {{ QH }}] bf16, in the last piece of 144 bytes a walk moves).
+// Those of the core's head (the slot's j-th) -> ws's gate
+__attribute__((minsize)) void {{ p }}_gate(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, int32_t i, int32_t j)
+{
+{% if KP == 1 %}
+    if (i == 2)  // (a V half's first d-block pairs)
+        return;
+    const int32_t piece = i == 3 ? 12 : 14, rows = i == 3 ? 4 : 2, row = i == 3 ? 4 : 2 * i;
+{% else %}
+    if (i >= 4)  // (the padding)
+        return;
+    const int32_t piece = 14, rows = 2, row = 2 * i;
+{% endif %}
+    u += 72 * piece + {{ 72 - 8 * HEADS }} + {{ 8 * QH }} * (j >> {{ QH // 2 }}) + (j & {{ QH - 1 }});
+    bfloat16 *__restrict g = ws->gate + 8 * row;
+    for (int r = 0; r < rows; r++) {
+        for (int t = 0; t < 8; t++)
+            g[t] = u[{{ QH }} * t];
+        u += 72;
+        g += 8;
+    }
+}
+
+{% endif %}
+{% if SINK %}
+// Object i of a chunk's SK period: the sink of the core's query head h (the first piece of 144 bytes: the heads', fp32)
+void {{ p }}_sink(const float *__restrict u, {{ p }}_ws *__restrict ws, int32_t i, int32_t h)
+{
+    if (i == 0)
+        ws->st->sink = u[h];
+}
+
+{% endif %}
 // A pass's start: the core's queries in cache group ``own`` of the pass's n (none where it has fewer: a chunk's end),
 // their first row block's record in it ``first``; o = 0, l = 0, the rows' bias {{ TOP }} (their references: ``refer``)
 __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__restrict o, const al::panel *q,
@@ -501,19 +544,39 @@ void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, float 
 {% endif %}
 }
 
-// The pass's end: o / l{{ " times the gates (g: q's order)" if GATE }} -> [row block 8][d-block {{ ND }}] panels (P, l and the tiles may lie in out)
+// The pass's end: o / l{{ " times the gates (g: q's order)" if GATE }}{{ ", the rows times the head's gates," if HGATE }} -> [row block 8][d-block {{ ND }}] panels (P, l and the tiles may lie in out)
 void {{ p }}_fin({{ p }}_ws *__restrict ws, const float *__restrict o, const al::panel *__restrict g,
                  al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int32_t *__restrict l = reinterpret_cast<const int32_t *>(ws->st->l);
     alignas(64) int32_t x[64];  // (l: [row block 8][query 8])
+{% if SINK %}
+    const int32_t *__restrict bias = reinterpret_cast<const int32_t *>(ws->bias.b);
+    alignas(64) int32_t y[64];  // (the rows' biases)
+{% endif %}
     for (int b = 0; b < 8; b++)
-        for (int q = 0; q < 8; q++)
+        for (int q = 0; q < 8; q++) {
             x[8 * b + q] = l[64 * (b >> 2) + 8 * q + 2 * (b & 3)];
+{% if SINK %}
+            y[8 * b + q] = bias[64 * b + 8 * q];
+{% endif %}
+        }
     const float *__restrict xf = reinterpret_cast<const float *>(x);
+{% if SINK %}
+    const float *__restrict yf = reinterpret_cast<const float *>(y);
+    const aie::vector<float, 16> sink = aie::broadcast<float, 16>(ws->st->sink);
+{% endif %}
     for (int b = 0; b < 4; b++) {
-        const aie::vector<float, 16> inv = aie::inv(aie::load_v<16>(xf + 16 * b));
+        aie::vector<float, 16> lb = aie::load_v<16>(xf + 16 * b);
+{% if SINK %}
+        // (the head's sink, a score with no value: at most 2^124, beside which o is 0)
+        lb = aie::add(lb, {{ exp2s }}(al::fmin(aie::add(aie::load_v<16>(yf + 16 * b), sink), 124.0f)));
+{% endif %}
+        aie::vector<float, 16> inv = aie::inv(lb);
+{% if HGATE %}
+        inv = al::mulc<16>(inv, aie::load_v<16>(ws->gate + 16 * b)).template to_vector<float>();  // (times the rows' gates)
+{% endif %}
 {% for i in (0, 1) %}
         {
             {{ p }}_vec hi, lo;

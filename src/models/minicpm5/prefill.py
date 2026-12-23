@@ -5,22 +5,17 @@ MiniCPM5's:
 - one kind of attention layer: NeoX RoPE on all 64 pairs, 16 query heads a KV head and an output gate per value, whose
   sigmoids the prep writes behind the Q units (``prefill.attn.GroupAttnOperator``);
 - the dense layer 0, then MoE layers: an ungated shared expert, the 16 of 160 experts with the largest sigmoid + a bias
-  per expert, weighted by their sigmoids over the sum, times the file's scale (``moe.plan.route``).
-
-The prep's and the attention's designs hold for every chunk size: their cores read their item's tokens from ``PREP_T``
-and ``FLASH_T``, so a chunk size adds only runtime sequences to the library."""
+  per expert, weighted by their sigmoids over the sum, times the file's scale (``moe.plan.route``)."""
 
 from typing import Any
 
 from artlite.moe.prefill import MoEPrefill
 from artlite.prefill import attn as PA
-from artlite.prefill import gemm as PG
 from artlite.prefill.flash_moe import FlashMoePrefill
 
 from .overlay import KV_PAD, MiniCPM5Overlay
 
 SIZES = FlashMoePrefill.SMALL + tuple(range(FlashMoePrefill.SUB, 2049, FlashMoePrefill.SUB)) + (4096,)  # chunk sizes
-PREP_T, FLASH_T = "pp_t", "pa_t"  # the scratchpad parameters of a prep's and a flash attention's tokens
 
 
 class MiniCPM5Prefill(FlashMoePrefill):
@@ -37,16 +32,6 @@ class MiniCPM5Prefill(FlashMoePrefill):
     def _shape(self, overlay: MiniCPM5Overlay) -> PA.Shape:
         ov = overlay
         return PA.Shape(ov.hd, ov.q_heads // ov.CHAIN, ov.kp, ov.T, 1, 1, per=ov.CHAIN, gp=1)
-
-    def _prep(self, kind: str, layout: PG.Layout, T: int) -> PA.PrepOperator:
-        return super()._prep(kind, layout, T, t_param=PREP_T, plain=True)
-
-    def _attn(self, kind: str, T: int, part: int = 0) -> PA.GroupAttnOperator:
-        return PA.GroupAttnOperator(T=T, shape=self.shape, kv_bytes=self.kv_bytes[kind], kv_pad=self.pad, part=part,
-                                    t_param=FLASH_T, periodic=True)
-
-    def attention_seconds(self, L: int, p0: int, S: float) -> float:
-        return sum(at.seconds(p0 + j * at.T) for j, at in enumerate(self._attns(self._kind(L), round(S * self.SUB))))
 
     def _moe_options(self) -> dict[str, Any]:
         layers = [L for L in self.layers if self.cfg.moe_layer(L)]

@@ -1,5 +1,4 @@
 {"section": "6e340b9cffb3", "label": "", "detail": ""}
-{"section": "794e9c5e3a2e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=113246208, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "29f013b626df", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=28311552, kv_pad=1769472, sub=1024"}
 {"section": "e62f772c7727", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=28508160, kv_pad=1781760, sub=1024"}
 {"section": "f145bf7448a3", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=28508160, kv_pad=1781760, sub=1024, window=9"}
@@ -8,10 +7,8 @@
 {"section": "9536cfee7e94", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=38085120, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
 {"section": "9135651ef949", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=452984832, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "14f7bbf309b0", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=453427200, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "0605928ef06a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=7299072, kv_pad=3538944, sub=1024, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "298f2120f926", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=76021760, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=True"}
+{"section": "f6dcc1913259", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=7299072, kv_pad=3538944, part=0, sub=1024, swa=513, kv0=221184, wrap=256"}
 {"section": "0edad359fd37", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=76096000, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
-{"section": "134017b21bf4", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=113246208, kv_pad=3538944, sub=128, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "57e3bc49ed3a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=28311552, kv_pad=1769472, sub=128"}
 {"section": "72be2973e251", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=28508160, kv_pad=1781760, sub=128"}
 {"section": "aa80896cb156", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=28508160, kv_pad=1781760, sub=128, window=9"}
@@ -21,19 +18,15 @@
 {"section": "66bd1125210e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=38085120, kv_pad=1187840, sub=128, swa=256, kv0=74240, causal=True"}
 {"section": "19c89c59df04", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=452984832, kv_pad=3981312, sub=128, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "d53418ab168b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=453427200, kv_pad=3538944, sub=128, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "1fd050762958", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=7299072, kv_pad=3538944, sub=128, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "a5d754eef90c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=76021760, kv_pad=1187840, sub=128, swa=0, kv0=0, causal=True"}
+{"section": "90d5bfd2054a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=7299072, kv_pad=3538944, part=0, sub=128, swa=513, kv0=221184, wrap=256"}
 {"section": "20ec94843d88", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=76096000, kv_pad=1187840, sub=128, swa=256, kv0=74240, causal=True"}
-{"section": "746a97556476", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=113246208, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "0484f1fd6090", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=28311552, kv_pad=1769472, sub=256"}
 {"section": "a0f6db3de8b8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=28508160, kv_pad=1781760, sub=256"}
 {"section": "45f1c10ea453", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=31457280, kv_pad=1966080, sub=256"}
 {"section": "36ae2ea7aa4d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=38010880, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=False"}
 {"section": "067bb52a6a52", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=38085120, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
-{"section": "3c99f12977ba", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=7299072, kv_pad=3538944, sub=256, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "6068c70ca59d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=76021760, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=True"}
+{"section": "a664fd382897", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=7299072, kv_pad=3538944, part=0, sub=256, swa=513, kv0=221184, wrap=256"}
 {"section": "d8ab3a50a333", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1280, kv_bytes=76096000, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
-{"section": "4e5a9cb103fd", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=113246208, kv_pad=3538944, sub=512, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "8a5febf1e6cc", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=28311552, kv_pad=1769472, sub=512"}
 {"section": "c64df140b511", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=28508160, kv_pad=1781760, sub=512"}
 {"section": "8cfae344a923", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=31457280, kv_pad=1966080, sub=512"}
@@ -41,22 +34,15 @@
 {"section": "32f53fa315a7", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=38085120, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
 {"section": "6e2322861a18", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=452984832, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "f2f8a580a234", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=453427200, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "4c6bb01ea5ab", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=7299072, kv_pad=3538944, sub=512, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "6e23a3cb44c4", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=76021760, kv_pad=1187840, sub=512, swa=0, kv0=0, causal=True"}
+{"section": "bba337504ab5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=7299072, kv_pad=3538944, part=0, sub=512, swa=513, kv0=221184, wrap=256"}
 {"section": "fb7906fb5e5f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=76096000, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
-{"section": "446703ca0118", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=113246208, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "fa574d744f81", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=28311552, kv_pad=1769472, sub=256"}
 {"section": "f35ffdf30e8b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=28508160, kv_pad=1781760, sub=256"}
 {"section": "2786cc0e3713", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=31457280, kv_pad=1966080, sub=256"}
 {"section": "a79ed839e593", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=38010880, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=False"}
 {"section": "5b4871728090", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=38085120, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
-{"section": "ea042b411b26", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=7299072, kv_pad=3538944, sub=256, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "fcb2dd4be6fc", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=76021760, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=True"}
+{"section": "61e4778c7400", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=7299072, kv_pad=3538944, part=0, sub=256, swa=513, kv0=221184, wrap=256"}
 {"section": "d9b4766b2a99", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1792, kv_bytes=76096000, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
-{"section": "b74b3f2d476c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=0, wrap=0"}
-{"section": "13390728ecbb", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=1, wrap=0"}
-{"section": "e27c42f1cfaf", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=2, wrap=0"}
-{"section": "a134b3431348", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=3, wrap=0"}
 {"section": "84d6addc7fa7", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=28311552, kv_pad=1769472, sub=1024"}
 {"section": "4c763bc0cffa", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=28508160, kv_pad=1781760, sub=1024"}
 {"section": "d3a5d8b2c682", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=28508160, kv_pad=1781760, sub=1024, window=9"}
@@ -67,13 +53,11 @@
 {"section": "5b2b6648a381", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=452984832, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=1, wrap=0"}
 {"section": "2d2c93e528b9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=453427200, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "8f5b7414361e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=453427200, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=1, wrap=0"}
-{"section": "c2369f534d21", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, sub=1024, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "684fb6ec6a44", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, sub=1024, swa=513, kv0=221184, part=1, wrap=256"}
-{"section": "d6e14627baa0", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, sub=1024, swa=513, kv0=221184, part=2, wrap=256"}
-{"section": "f5558c9ef6ce", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, sub=1024, swa=513, kv0=221184, part=3, wrap=256"}
-{"section": "38a3f360fb66", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=76021760, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=True"}
+{"section": "e2d43d79ae29", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, part=0, sub=1024, swa=513, kv0=221184, wrap=256"}
+{"section": "f3887692fdd7", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, part=1, sub=1024, swa=513, kv0=221184, wrap=256"}
+{"section": "bec8a6e18b46", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, part=2, sub=1024, swa=513, kv0=221184, wrap=256"}
+{"section": "6fca9eeb4d43", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=7299072, kv_pad=3538944, part=3, sub=1024, swa=513, kv0=221184, wrap=256"}
 {"section": "dc59a7b8fc2e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=76096000, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
-{"section": "92d0d8500407", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=113246208, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "be8ccef58cf8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=28311552, kv_pad=1769472, sub=256"}
 {"section": "76d44ac70998", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=28508160, kv_pad=1781760, sub=256"}
 {"section": "665608b5e2de", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=28508160, kv_pad=1781760, sub=256, window=9"}
@@ -83,22 +67,18 @@
 {"section": "ca1d866d0cc5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=38085120, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "eecd1b42a893", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=452984832, kv_pad=3981312, sub=256, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "67b0ebde04b8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=453427200, kv_pad=3538944, sub=256, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "0cf64027fa27", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=7299072, kv_pad=3538944, sub=256, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "d9613bcdb77f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=76021760, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=True"}
+{"section": "3df0a049303e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=7299072, kv_pad=3538944, part=0, sub=256, swa=513, kv0=221184, wrap=256"}
 {"section": "eed617fca24b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=76096000, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "e170811dfc3b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=28311552, kv_pad=1769472, sub=1024"}
 {"section": "586e7207f3e2", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=31457280, kv_pad=1966080, sub=1024"}
 {"section": "c946370c9273", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=38010880, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=False"}
 {"section": "26ce6ee14695", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=38085120, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
-{"section": "f19762816ead", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=76021760, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=True"}
 {"section": "d47b3f3ce356", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=3072, kv_bytes=76096000, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
 {"section": "b0584b24d830", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=28311552, kv_pad=1769472, sub=1024"}
 {"section": "a6ff1fb28977", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=31457280, kv_pad=1966080, sub=1024"}
 {"section": "a90c251e8b0d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=38010880, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=False"}
 {"section": "4a810301c849", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=38085120, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
-{"section": "3768d5fd63e9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=76021760, kv_pad=1187840, sub=1024, swa=0, kv0=0, causal=True"}
 {"section": "4452cc2c19fa", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=4096, kv_bytes=76096000, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
-{"section": "a2e70197c971", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=113246208, kv_pad=3538944, sub=512, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "3a9d985d2e39", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=28311552, kv_pad=1769472, sub=512"}
 {"section": "ee4f15019592", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=28508160, kv_pad=1781760, sub=512"}
 {"section": "f31c2a24fb3c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=28508160, kv_pad=1781760, sub=512, window=9"}
@@ -107,10 +87,8 @@
 {"section": "e3095a4cf14c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=38085120, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
 {"section": "0c92bf12c014", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=452984832, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "0ab99fc43015", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=453427200, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "238dcb50c6bd", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=7299072, kv_pad=3538944, sub=512, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "b22a771a31f0", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=76021760, kv_pad=1187840, sub=512, swa=0, kv0=0, causal=True"}
+{"section": "cd2c2b245d21", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=7299072, kv_pad=3538944, part=0, sub=512, swa=513, kv0=221184, wrap=256"}
 {"section": "599f91a5d200", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=76096000, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
-{"section": "741a845ce154", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=113246208, kv_pad=3538944, sub=64, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "18bc6ba5dc17", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=28508160, kv_pad=1781760, sub=64"}
 {"section": "fec73233d167", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=28508160, kv_pad=1781760, sub=64, window=9"}
 {"section": "9e82520b76e3", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=31457280, kv_pad=1966080, sub=64"}
@@ -119,10 +97,8 @@
 {"section": "a4c50bd8275b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=38085120, kv_pad=1187840, sub=64, swa=256, kv0=74240, causal=True"}
 {"section": "7cdbee9481a4", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=452984832, kv_pad=3981312, sub=64, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "edd081d73714", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=453427200, kv_pad=3538944, sub=64, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "00ec393f4e0f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=7299072, kv_pad=3538944, sub=64, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "4ff288ccb3e2", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=76021760, kv_pad=1187840, sub=64, swa=0, kv0=0, causal=True"}
+{"section": "406d139a198a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=7299072, kv_pad=3538944, part=0, sub=64, swa=513, kv0=221184, wrap=256"}
 {"section": "9d9210895f2c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=76096000, kv_pad=1187840, sub=64, swa=256, kv0=74240, causal=True"}
-{"section": "f6d083d8e1c8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=113246208, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "d401aaf61c97", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=28311552, kv_pad=1769472, sub=256"}
 {"section": "d700777c361d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=28508160, kv_pad=1781760, sub=256"}
 {"section": "a30a3ef43c98", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=31457280, kv_pad=1966080, sub=256"}
@@ -130,8 +106,7 @@
 {"section": "63a12095eed6", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=38085120, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "8ba032847114", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=452984832, kv_pad=3981312, sub=384, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "32fb452a4cdc", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=453427200, kv_pad=3538944, sub=384, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "90f13c44df72", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=7299072, kv_pad=3538944, sub=256, swa=513, kv0=221184, part=0, wrap=256"}
-{"section": "3399c35d14f8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=76021760, kv_pad=1187840, sub=256, swa=0, kv0=0, causal=True"}
+{"section": "0329617a71ee", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=7299072, kv_pad=3538944, part=0, sub=256, swa=513, kv0=221184, wrap=256"}
 {"section": "c602996900a6", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=76096000, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "6fb8102f344d", "label": "AttnPrepOperator (artlite/prefill/attn256.py)", "detail": "T=128, cs_positions=1050624, kind='full', head_bytes=608174080, hist=0, kv_pad=148480"}
 {"section": "c7f74191dc0a", "label": "AttnPrepOperator (artlite/prefill/attn256.py)", "detail": "T=128, cs_positions=1050624, kind='swa', head_bytes=1187840, q=False, staged=True"}
@@ -2033,13 +2008,19 @@
 {"section": "b68d04adddf8", "label": "GemmaPrepOperator (models/gemma4/attn_prefill.py)", "detail": "T=512, hd=512, kv_bytes=226492416, cs_positions=133120, kp=2"}
 {"section": "ca150a47949e", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=128, t_param='chunk_t', kv_bytes=19005440, kv_pad=593920"}
 {"section": "34d0ce74f09c", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=128, t_param='chunk_t', kv_bytes=28508160, kv_pad=890880"}
+{"section": "fafd16cf0ad2", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, part=1, t_param='pa_t'"}
+{"section": "5daf50b9245f", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, part=2, t_param='pa_t'"}
+{"section": "cf38ae20bd9b", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=2048, kv_bytes=113246208, kv_pad=3538944, part=3, t_param='pa_t'"}
 {"section": "5fa237b07f9f", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=2048, t_param='chunk_t', kv_bytes=38010880, kv_pad=1187840"}
 {"section": "b2b24b3dec2f", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=4096, kv_bytes=150994944, kv_pad=2359296, part=0, t_param='pa_t'"}
+{"section": "c778eebc03c9", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=4096, kv_bytes=76021760, kv_pad=1187840, t_param='chunk_t'"}
 {"section": "abb174ea0521", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=4096, t_param='chunk_t', kv_bytes=19005440, kv_pad=593920"}
 {"section": "cba9d83d2e0b", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=4096, t_param='chunk_t', kv_bytes=28508160, kv_pad=890880"}
 {"section": "5fc49c796af1", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=4096, t_param='chunk_t', kv_bytes=38010880, kv_pad=1187840"}
 {"section": "d87b375a174c", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=512, t_param='chunk_t', kv_bytes=38010880, kv_pad=1187840"}
+{"section": "233b2a9d4e90", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=64, kv_bytes=113246208, kv_pad=3538944, part=0, t_param='pa_t'"}
 {"section": "5484cac51d84", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=64, kv_bytes=150994944, kv_pad=2359296, part=0, t_param='pa_t'"}
+{"section": "ca7af6992a98", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=64, kv_bytes=76021760, kv_pad=1187840, t_param='chunk_t'"}
 {"section": "dfec4f46a5ba", "label": "GroupAttnOperator (artlite/prefill/attn/groups.py)", "detail": "T=64, t_param='chunk_t', kv_bytes=38010880, kv_pad=1187840"}
 {"section": "f3f70e2839d1", "label": "HcLoOperator (artlite/prefill/hc/lo.py)", "detail": "T=128, pitch=320, rank=256, hc=4, inject=False, t_param='sub_t'"}
 {"section": "4dce7be83396", "label": "HcLoOperator (artlite/prefill/hc/lo.py)", "detail": "T=128, pitch=320, rank=256, hc=4, t_param='sub_t'"}
@@ -2469,7 +2450,6 @@
 {"section": "d708726c954a", "label": "PrefillRotOperator (artlite/prefill/rotate.py)", "detail": "T=256, K=5120, copies=2, bf16=True"}
 {"section": "555be30292a5", "label": "PrefillRotOperator (artlite/prefill/rotate.py)", "detail": "T=256, K=5120, copies=3, bf16=True"}
 {"section": "ff363e7e1405", "label": "PrefillRotOperator (artlite/prefill/rotate.py)", "detail": "T=256, K=6144"}
-{"section": "9a6ca1d3282f", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
 {"section": "7661f278199e", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=150994944, cs_positions=528384, kv_pad=73728, t_param='pp_t', plain=True, kv0=0, wrap=0"}
 {"section": "33f4b6ad8230", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=19005440, cs_positions=135168, kv_pad=593920, norm=False, eps=1e-05, plain=True"}
 {"section": "2651e7e81bdd", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=28311552, cs_positions=69632, kv_pad=1769472, norm=True, eps=1e-06, plain=False"}
@@ -2478,12 +2458,11 @@
 {"section": "be87a8e1269a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=31457280, cs_positions=69632, kv_pad=1966080, norm=True, eps=1e-06, plain=False"}
 {"section": "c3439a9681da", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=True"}
 {"section": "9d7a711f1042", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-06, plain=True"}
-{"section": "ae10f625b52b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
-{"section": "98faadbb2caf", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38085120, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=74240"}
+{"section": "2d1b061cb396", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=False"}
+{"section": "f99c20f08864", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=38085120, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=74240, plain=False"}
 {"section": "5567d19b842a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=7299072, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
-{"section": "ca6ddc368847", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
-{"section": "727eb9452338", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=76096000, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=74240"}
-{"section": "c7a6653d660d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
+{"section": "dd16ccd4365d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=True"}
+{"section": "2df4322b6e4b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=1024, kv_bytes=76096000, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=74240, plain=False"}
 {"section": "1c17a7f45b0b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=19005440, cs_positions=135168, kv_pad=593920, norm=False, eps=1e-05, plain=True"}
 {"section": "613d04c7ce20", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=28311552, cs_positions=69632, kv_pad=1769472, norm=True, eps=1e-06, plain=False"}
 {"section": "6a3c09f11739", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=28508160, cs_positions=135168, kv_pad=890880, norm=False, eps=1e-05, plain=True"}
@@ -2492,11 +2471,10 @@
 {"section": "100095473cd4", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=False"}
 {"section": "33ea812c7d82", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=True"}
 {"section": "cb9ef2d04e38", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-06, plain=True"}
-{"section": "e1609491b5d9", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
+{"section": "c8b2e8ca39ba", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=False"}
 {"section": "98bdae02e46d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=453427200, cs_positions=128, kv_pad=27648, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "e791fddd7513", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=7299072, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
-{"section": "5cdc4d3bc20b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
-{"section": "6e441024d8f0", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
+{"section": "b4759ba62df1", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=True"}
 {"section": "2f52ea47c47d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=19005440, cs_positions=135168, kv_pad=593920, norm=False, eps=1e-05, plain=True"}
 {"section": "010127cb8d8b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=28311552, cs_positions=69632, kv_pad=1769472, norm=True, eps=1e-06, plain=False"}
 {"section": "461abb976478", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=28508160, cs_positions=135168, kv_pad=890880, norm=False, eps=1e-05, plain=True"}
@@ -2505,12 +2483,11 @@
 {"section": "f418f9e2c3dd", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=False"}
 {"section": "7a94d584bb9a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=True"}
 {"section": "ced6299fbf05", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-06, plain=True"}
-{"section": "b3629ea5ff9a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
+{"section": "efefc12ca244", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=False"}
 {"section": "298fbf44407a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=452984832, cs_positions=256, kv_pad=82944, norm=True, eps=1e-06, kv0=0, wrap=0"}
 {"section": "3f4adfd3fd65", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=453427200, cs_positions=256, kv_pad=82944, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "66fbd61c7a3d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=7299072, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
-{"section": "57d7117b1cd0", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
-{"section": "11e699610d23", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
+{"section": "58458a7af665", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=True"}
 {"section": "a8a501d8b381", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=19005440, cs_positions=135168, kv_pad=593920, norm=False, eps=1e-05, plain=True"}
 {"section": "c5c1f3029d56", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=28311552, cs_positions=69632, kv_pad=1769472, norm=True, eps=1e-06, plain=False"}
 {"section": "7708cb976443", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=28508160, cs_positions=135168, kv_pad=890880, norm=False, eps=1e-05, plain=True"}
@@ -2518,20 +2495,20 @@
 {"section": "6d3ba3d0cfd4", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=31457280, cs_positions=69632, kv_pad=1966080, norm=True, eps=1e-06, plain=False"}
 {"section": "97fc99b77795", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=True"}
 {"section": "b908444493dc", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-06, plain=True"}
-{"section": "b0bfc1bebb21", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
+{"section": "b1cae452f7b2", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=False"}
 {"section": "71c16133b47e", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=7299072, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
-{"section": "5983a2e4a817", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
-{"section": "3a00088ca283", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
+{"section": "37e97acade1d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=512, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=True"}
+{"section": "414d1821c7f6", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=113246208, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, t_param='pp_t', plain=True, kv0=0, wrap=0"}
 {"section": "8db9bbf77d51", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=150994944, cs_positions=528384, kv_pad=73728, t_param='pp_t', plain=True, kv0=0, wrap=0"}
 {"section": "4311aca9db5a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=28508160, cs_positions=69632, kv_pad=1781760, norm=True, eps=1e-06, plain=False"}
 {"section": "84f90e387482", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=31457280, cs_positions=69632, kv_pad=1966080, norm=True, eps=1e-06, plain=False"}
 {"section": "ebcbaf962ab5", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=False"}
 {"section": "34843aec55d9", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-05, plain=True"}
 {"section": "498e4f30ed07", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=38010880, cs_positions=135168, kv_pad=1187840, norm=False, eps=1e-06, plain=True"}
-{"section": "8223f8d749cf", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
+{"section": "02fc421cdcf7", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=38010880, cs_positions=135168, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=False"}
 {"section": "c18a8a63935a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=453427200, cs_positions=64, kv_pad=0, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "acf0f11636c6", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=7299072, cs_positions=270336, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
-{"section": "22ce761054d1", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
+{"section": "e8655d25ac4c", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=76021760, cs_positions=266240, kv_pad=74240, norm=True, eps=1e-05, kv0=0, plain=True"}
 {"section": "ee13b18e5989", "label": "QsaPoolOperator (artlite/prefill/qsa.py)", "detail": "T=128, pitch=1216, ik_off=1152, cs_positions=1048704, records=32832, dim=128, eps=1e-06, pad=128, t_param=''"}
 {"section": "1b78861b0740", "label": "QsaPoolOperator (artlite/prefill/qsa.py)", "detail": "T=128, pitch=1344, ik_off=1152, cs_positions=1048704, records=32832, dim=128, eps=1e-06, pad=128, t_param=''"}
 {"section": "06d7ec2fb342", "label": "QsaPoolOperator (artlite/prefill/qsa.py)", "detail": "T=256, pitch=1216, ik_off=1152, cs_positions=1048832, records=32832, dim=128, eps=1e-06, pad=128, t_param='chunk_t'"}
@@ -2624,20 +2601,6 @@
 {"section": "b5c444ab2383", "label": "SplitAttnOperator (artlite/prefill/attn256_split.py)", "detail": "T=2304, head_bytes=152043520, kv_pad=2375680"}
 {"section": "384421ae6f3e", "label": "VisionDesign (artlite/vision/design.py)", "detail": ""}
 {"fn": "aie::vector_elem_ref<bfloat16, 64u>::operator=", "in": "6e340b9cffb3", "apps": ["d1-2B-Q4_0", "lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 20, "upper": false, "min": 20, "bytes": 80, "stack": 0, "calls": [], "loops": []}
-{"fn": "km_exp2_v16_fp32", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_fin", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 838, "upper": false, "min": 838, "bytes": 864, "stack": 192, "calls": [["a134b3431348", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
-{"fn": "paa_grp", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 15, "upper": false, "min": 15, "bytes": 64, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_init", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 300, "upper": false, "min": 300, "bytes": 320, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
-{"fn": "paa_lsum", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 43, "upper": false, "min": 43, "bytes": 272, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_mask", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 217, "upper": false, "min": 217, "bytes": 512, "stack": 0, "calls": [], "loops": [{"at": "paa_mask+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 290}]}
-{"fn": "paa_ppan", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 351, "upper": false, "min": 351, "bytes": 576, "stack": 0, "calls": [], "loops": [{"at": "paa_ppan+8", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 14, "iters": 14, "spills": 0, "bytes": 144}]}
-{"fn": "paa_pv", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 7789, "upper": true, "min": 35, "bytes": 592, "stack": 64, "calls": [["a134b3431348", "paa_lsum", 1], ["a134b3431348", "paa_mask", 1], ["a134b3431348", "paa_ppan", 1], ["a134b3431348", "paa_pvh", 1], ["a134b3431348", "paa_raise", 1]], "loops": []}
-{"fn": "paa_pvh", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 194, "upper": false, "min": 194, "bytes": 848, "stack": 0, "calls": [], "loops": [{"at": "paa_pvh+16", "parent": -1, "sched": "post-RA", "ii": 20, "ns": 3, "bound": 18, "iters": 6, "spills": 0, "bytes": 240}]}
-{"fn": "paa_qk", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 281, "upper": true, "min": 30, "bytes": 880, "stack": 64, "calls": [], "loops": [{"at": "paa_qk+19", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 404}, {"at": "paa_qk+28", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
-{"fn": "paa_qsel", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 251, "upper": true, "min": 47, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 112}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
-{"fn": "paa_raise", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
-{"fn": "paa_soft", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 7502, "upper": true, "min": 27, "bytes": 368, "stack": 64, "calls": [["a134b3431348", "paa_mask", 1], ["a134b3431348", "paa_ppan", 1], ["a134b3431348", "paa_raise", 1]], "loops": []}
-{"fn": "paa_ssel", "in": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 15, "upper": false, "min": 15, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_fin", "in": "4c763bc0cffa", "apps": ["qwen3-embedding-4B-Q4_K_M", "qwen3-embedding-4B-Q4_K_M-readout"], "cycles": 660, "upper": false, "min": 660, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
 {"fn": "paa_grp", "in": "4c763bc0cffa", "apps": ["qwen3-embedding-4B-Q4_K_M", "qwen3-embedding-4B-Q4_K_M-readout"], "cycles": 15, "upper": false, "min": 15, "bytes": 64, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "4c763bc0cffa", "apps": ["qwen3-embedding-4B-Q4_K_M", "qwen3-embedding-4B-Q4_K_M-readout"], "cycles": 300, "upper": false, "min": 300, "bytes": 320, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
@@ -2691,12 +2654,20 @@
 {"fn": "paa_raise", "in": "8f5b7414361e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "8f5b7414361e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 7731, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["8f5b7414361e", "paa_mask", 1], ["8f5b7414361e", "paa_maskw", 1], ["8f5b7414361e", "paa_ppan", 1], ["8f5b7414361e", "paa_raise", 1]], "loops": []}
 {"fn": "paa_tmul", "in": "8f5b7414361e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 43, "upper": false, "min": 43, "bytes": 160, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_grp", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 19, "upper": false, "min": 19, "bytes": 96, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_init", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 301, "upper": false, "min": 301, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
-{"fn": "paa_maskw", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 213, "upper": false, "min": 213, "bytes": 496, "stack": 0, "calls": [], "loops": [{"at": "paa_maskw+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 290}]}
-{"fn": "paa_pv", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 8025, "upper": true, "min": 37, "bytes": 720, "stack": 64, "calls": [["a134b3431348", "paa_lsum", 1], ["a134b3431348", "paa_mask", 1], ["a134b3431348", "paa_ppan", 1], ["a134b3431348", "paa_pvh", 1], ["a134b3431348", "paa_raise", 1], ["f5558c9ef6ce", "paa_maskw", 1]], "loops": []}
-{"fn": "paa_qk", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 282, "upper": true, "min": 33, "bytes": 896, "stack": 64, "calls": [], "loops": [{"at": "paa_qk+19", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 404}, {"at": "paa_qk+28", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
-{"fn": "paa_soft", "in": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 7736, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["a134b3431348", "paa_mask", 1], ["a134b3431348", "paa_ppan", 1], ["a134b3431348", "paa_raise", 1], ["f5558c9ef6ce", "paa_maskw", 1]], "loops": []}
+{"fn": "paa_fin", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 838, "upper": false, "min": 838, "bytes": 864, "stack": 192, "calls": [["cf38ae20bd9b", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
+{"fn": "paa_grp", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 19, "upper": false, "min": 19, "bytes": 96, "stack": 0, "calls": [], "loops": []}
+{"fn": "paa_init", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 301, "upper": false, "min": 301, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
+{"fn": "paa_lsum", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 43, "upper": false, "min": 43, "bytes": 272, "stack": 0, "calls": [], "loops": []}
+{"fn": "paa_mask", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 217, "upper": false, "min": 217, "bytes": 512, "stack": 0, "calls": [], "loops": [{"at": "paa_mask+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 290}]}
+{"fn": "paa_maskw", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 213, "upper": false, "min": 213, "bytes": 496, "stack": 0, "calls": [], "loops": [{"at": "paa_maskw+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 290}]}
+{"fn": "paa_ppan", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 351, "upper": false, "min": 351, "bytes": 576, "stack": 0, "calls": [], "loops": [{"at": "paa_ppan+8", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 14, "iters": 14, "spills": 0, "bytes": 144}]}
+{"fn": "paa_pv", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 8025, "upper": true, "min": 37, "bytes": 720, "stack": 64, "calls": [["6fca9eeb4d43", "paa_lsum", 1], ["6fca9eeb4d43", "paa_mask", 1], ["6fca9eeb4d43", "paa_maskw", 1], ["6fca9eeb4d43", "paa_ppan", 1], ["6fca9eeb4d43", "paa_pvh", 1], ["6fca9eeb4d43", "paa_raise", 1]], "loops": []}
+{"fn": "paa_pvh", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 194, "upper": false, "min": 194, "bytes": 848, "stack": 0, "calls": [], "loops": [{"at": "paa_pvh+16", "parent": -1, "sched": "post-RA", "ii": 20, "ns": 3, "bound": 18, "iters": 6, "spills": 0, "bytes": 240}]}
+{"fn": "paa_qk", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 282, "upper": true, "min": 33, "bytes": 896, "stack": 64, "calls": [], "loops": [{"at": "paa_qk+19", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 404}, {"at": "paa_qk+28", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
+{"fn": "paa_qsel", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 251, "upper": true, "min": 47, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 112}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
+{"fn": "paa_raise", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
+{"fn": "paa_soft", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 7736, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["6fca9eeb4d43", "paa_mask", 1], ["6fca9eeb4d43", "paa_maskw", 1], ["6fca9eeb4d43", "paa_ppan", 1], ["6fca9eeb4d43", "paa_raise", 1]], "loops": []}
+{"fn": "paa_ssel", "in": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 15, "upper": false, "min": 15, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_fin", "in": "d190a9703c22", "apps": ["llama-3B-Q4_K_M"], "cycles": 1373, "upper": false, "min": 1373, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "d190a9703c22", "apps": ["llama-3B-Q4_K_M"], "cycles": 15, "upper": false, "min": 15, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "d190a9703c22", "apps": ["llama-3B-Q4_K_M"], "cycles": 449, "upper": false, "min": 449, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 96, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 6, "spills": 0, "bytes": 64}]}
@@ -2758,25 +2729,20 @@
 {"fn": "paa_qk", "in": "4a810301c849", "apps": ["d1-2B-Q4_0"], "cycles": 515, "upper": true, "min": 30, "bytes": 928, "stack": 192, "calls": [], "loops": [{"at": "paa_qk+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 484}, {"at": "paa_qk+25", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
 {"fn": "paa_raise", "in": "4a810301c849", "apps": ["d1-2B-Q4_0"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "4a810301c849", "apps": ["d1-2B-Q4_0"], "cycles": 7862, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["4a810301c849", "paa_mask", 1], ["4a810301c849", "paa_maskw", 1], ["4a810301c849", "paa_ppan", 1], ["4a810301c849", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 1418, "upper": false, "min": 1418, "bytes": 672, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 396}, {"at": "paa_fin+13", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 148}]}
-{"fn": "paa_grp", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 15, "upper": false, "min": 15, "bytes": 80, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_gsel", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 810, "upper": false, "min": 810, "bytes": 240, "stack": 0, "calls": [], "loops": [{"at": "paa_gsel+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 56}, {"at": "paa_gsel+8", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 104}]}
-{"fn": "paa_init", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 300, "upper": false, "min": 300, "bytes": 320, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
-{"fn": "paa_lsum", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 64, "upper": false, "min": 64, "bytes": 416, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_mask", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 249, "upper": false, "min": 249, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "paa_mask+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 370}]}
-{"fn": "paa_ppan", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 399, "upper": false, "min": 399, "bytes": 656, "stack": 0, "calls": [], "loops": [{"at": "paa_ppan+8", "parent": -1, "sched": "post-RA", "ii": 22, "ns": 3, "bound": 15, "iters": 14, "spills": 0, "bytes": 176}]}
-{"fn": "paa_pv", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 7994, "upper": true, "min": 35, "bytes": 592, "stack": 64, "calls": [["3768d5fd63e9", "paa_lsum", 1], ["3768d5fd63e9", "paa_mask", 1], ["3768d5fd63e9", "paa_ppan", 1], ["3768d5fd63e9", "paa_pvh", 1], ["3768d5fd63e9", "paa_raise", 1]], "loops": []}
-{"fn": "paa_pvh", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 298, "upper": false, "min": 298, "bytes": 1152, "stack": 0, "calls": [], "loops": [{"at": "paa_pvh+16", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 3, "bound": 32, "iters": 6, "spills": 0, "bytes": 352}]}
-{"fn": "paa_qk", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 509, "upper": true, "min": 25, "bytes": 896, "stack": 192, "calls": [], "loops": [{"at": "paa_qk+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 484}, {"at": "paa_qk+25", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
-{"fn": "paa_qsel", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 251, "upper": true, "min": 47, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 112}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
-{"fn": "paa_raise", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
-{"fn": "paa_soft", "in": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 7582, "upper": true, "min": 27, "bytes": 368, "stack": 64, "calls": [["3768d5fd63e9", "paa_mask", 1], ["3768d5fd63e9", "paa_ppan", 1], ["3768d5fd63e9", "paa_raise", 1]], "loops": []}
+{"fn": "paa_fin", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 1418, "upper": false, "min": 1418, "bytes": 672, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 396}, {"at": "paa_fin+13", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 148}]}
 {"fn": "paa_grp", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 19, "upper": false, "min": 19, "bytes": 96, "stack": 0, "calls": [], "loops": []}
+{"fn": "paa_gsel", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 810, "upper": false, "min": 810, "bytes": 240, "stack": 0, "calls": [], "loops": [{"at": "paa_gsel+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 56}, {"at": "paa_gsel+8", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 104}]}
 {"fn": "paa_init", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 301, "upper": false, "min": 301, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
+{"fn": "paa_lsum", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 43, "upper": false, "min": 43, "bytes": 272, "stack": 0, "calls": [], "loops": []}
+{"fn": "paa_mask", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 249, "upper": false, "min": 249, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "paa_mask+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 370}]}
 {"fn": "paa_maskw", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 259, "upper": false, "min": 259, "bytes": 496, "stack": 64, "calls": [], "loops": [{"at": "paa_maskw+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 362}]}
-{"fn": "paa_pv", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 8276, "upper": true, "min": 37, "bytes": 720, "stack": 64, "calls": [["3768d5fd63e9", "paa_lsum", 1], ["3768d5fd63e9", "paa_mask", 1], ["3768d5fd63e9", "paa_ppan", 1], ["3768d5fd63e9", "paa_pvh", 1], ["3768d5fd63e9", "paa_raise", 1], ["4452cc2c19fa", "paa_maskw", 1]], "loops": []}
+{"fn": "paa_ppan", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 351, "upper": false, "min": 351, "bytes": 576, "stack": 0, "calls": [], "loops": [{"at": "paa_ppan+8", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 14, "iters": 14, "spills": 0, "bytes": 144}]}
+{"fn": "paa_pv", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 8103, "upper": true, "min": 37, "bytes": 720, "stack": 64, "calls": [["4452cc2c19fa", "paa_lsum", 1], ["4452cc2c19fa", "paa_mask", 1], ["4452cc2c19fa", "paa_maskw", 1], ["4452cc2c19fa", "paa_ppan", 1], ["4452cc2c19fa", "paa_pvh", 1], ["4452cc2c19fa", "paa_raise", 1]], "loops": []}
+{"fn": "paa_pvh", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 194, "upper": false, "min": 194, "bytes": 848, "stack": 0, "calls": [], "loops": [{"at": "paa_pvh+16", "parent": -1, "sched": "post-RA", "ii": 20, "ns": 3, "bound": 18, "iters": 6, "spills": 0, "bytes": 240}]}
 {"fn": "paa_qk", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 515, "upper": true, "min": 30, "bytes": 928, "stack": 192, "calls": [], "loops": [{"at": "paa_qk+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 484}, {"at": "paa_qk+25", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
-{"fn": "paa_soft", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 7862, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["3768d5fd63e9", "paa_mask", 1], ["3768d5fd63e9", "paa_ppan", 1], ["3768d5fd63e9", "paa_raise", 1], ["4452cc2c19fa", "paa_maskw", 1]], "loops": []}
+{"fn": "paa_qsel", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 251, "upper": true, "min": 47, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 112}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
+{"fn": "paa_raise", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 6861, "upper": true, "min": 421, "bytes": 1088, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 450}, {"at": "paa_raise+23", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+30", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
+{"fn": "paa_soft", "in": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 7814, "upper": true, "min": 27, "bytes": 432, "stack": 64, "calls": [["4452cc2c19fa", "paa_mask", 1], ["4452cc2c19fa", "paa_maskw", 1], ["4452cc2c19fa", "paa_ppan", 1], ["4452cc2c19fa", "paa_raise", 1]], "loops": []}
 {"fn": "qap_k", "in": "03a3ea37c57d", "apps": ["spark-4B-Q4_K_M"], "cycles": 1736, "upper": true, "min": 1518, "bytes": 1280, "stack": 64, "calls": [["03a3ea37c57d", "qap_rot<false>", 8], ["72a7cf3475a8", "qap_scatter", 8]], "loops": [{"at": "qap_k+15", "parent": -1, "sched": "pre-RA", "ii": 15, "ns": 2, "bound": 5, "iters": 31, "spills": 0, "bytes": 96}, {"at": "qap_k+21", "parent": -1, "sched": "pre-RA", "ii": 8, "ns": 3, "bound": 6, "iters": 30, "spills": 0, "bytes": 96}]}
 {"fn": "qap_q", "in": "03a3ea37c57d", "apps": ["spark-4B-Q4_K_M"], "cycles": 2435, "upper": false, "min": 2435, "bytes": 1472, "stack": 512, "calls": [["03a3ea37c57d", "qap_rot<true>", 8], ["72a7cf3475a8", "km_sigmoid_tab<32>", 1], ["72a7cf3475a8", "qap_scatter", 8]], "loops": [{"at": "qap_q+17", "parent": -1, "sched": "pre-RA", "ii": 8, "ns": 3, "bound": 5, "iters": 30, "spills": 0, "bytes": 80}, {"at": "qap_q+24", "parent": -1, "sched": "post-RA", "ii": 3, "ns": 4, "bound": 3, "iters": 5, "spills": 0, "bytes": 32}]}
 {"fn": "qap_rot<false>", "in": "03a3ea37c57d", "apps": ["spark-4B-Q4_K_M"], "cycles": 98, "upper": false, "min": 98, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "qap_rot+6", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 2, "bound": 4, "iters": 3, "spills": 0, "bytes": 112}]}
@@ -5799,7 +5765,18 @@
 {"fn": "g4ap_scatter", "in": "b68d04adddf8", "apps": ["gemma-E4B-PARO"], "cycles": 75, "upper": false, "min": 75, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:699", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 57, "spills": 0, "bytes": 16}]}
 {"fn": "g4ap_v", "in": "b68d04adddf8", "apps": ["gemma-E4B-PARO"], "cycles": 3839, "upper": false, "min": 3839, "bytes": 752, "stack": 64, "calls": [["b68d04adddf8", "km_rms_512_l32_e1em06", 8]], "loops": [{"at": "g4ap_v+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 176}, {"at": "g4ap_v+10", "parent": 0, "sched": "pre-RA", "ii": 9, "ns": 2, "bound": 3, "iters": 15, "spills": 0, "bytes": 112}, {"at": "g4ap_v+15", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 62, "spills": 0, "bytes": 96}]}
 {"fn": "km_rms_512_l32_e1em06", "in": "b68d04adddf8", "apps": ["gemma-E4B-PARO"], "cycles": 225, "upper": false, "min": 225, "bytes": 640, "stack": 0, "calls": [], "loops": [{"at": "km_rms_512_l32_e1em06+16", "parent": -1, "sched": "post-RA", "ii": 7, "ns": 3, "bound": 3, "iters": 14, "spills": 0, "bytes": 96}]}
-{"fn": "pag_fin", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 1422, "upper": false, "min": 1422, "bytes": 1648, "stack": 320, "calls": [["5fa237b07f9f", "pag_quot", 8]], "loops": [{"at": "pag_fin+12", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
+{"fn": "km_exp2_v16_fp32", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
+{"fn": "pag_fin", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 2075, "upper": false, "min": 2075, "bytes": 1856, "stack": 832, "calls": [["cf38ae20bd9b", "km_exp2_v16_fp32", 4], ["cf38ae20bd9b", "pag_quot", 8]], "loops": [{"at": "pag_fin+18", "parent": -1, "sched": "none", "ii": 89, "ns": 1, "bound": 57, "iters": 4, "spills": 6, "bytes": 428}]}
+{"fn": "pag_init", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 654, "upper": false, "min": 654, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 128, "spills": 0, "bytes": 48}]}
+{"fn": "pag_mask", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 284, "upper": true, "min": 148, "bytes": 224, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 146}]}
+{"fn": "pag_pick", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 288, "upper": true, "min": 15, "bytes": 608, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 54}, {"at": "pag_pick+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
+{"fn": "pag_pv", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 693, "upper": true, "min": 21, "bytes": 1856, "stack": 0, "calls": [], "loops": [{"at": "pag_lsum+10", "parent": -1, "sched": "post-RA", "ii": 18, "ns": 2, "bound": 16, "iters": 3, "spills": 0, "bytes": 160}, {"at": "pag_pvg+17", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 3, "bound": 32, "iters": 14, "spills": 0, "bytes": 368}]}
+{"fn": "pag_qk", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 553, "upper": true, "min": null, "bytes": 1552, "stack": 448, "calls": [["cf38ae20bd9b", "pag_rare", 1]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 328}, {"at": "pag_scores+23", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
+{"fn": "pag_quot", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 129, "upper": false, "min": 129, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+9", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 4, "bound": 12, "iters": 5, "spills": 0, "bytes": 112}]}
+{"fn": "pag_rare", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": null, "upper": null, "min": null, "bytes": 1808, "stack": 832, "calls": [["cf38ae20bd9b", "pag_mask", 4], ["cf38ae20bd9b", "pag_refer", 4]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 15, "bytes": 314}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 326}, {"at": "pag_scores+23", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
+{"fn": "pag_refer", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": null, "upper": null, "min": null, "bytes": 1424, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 1, "bytes": 548}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 80}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 172}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 120}, {"at": "pag_refer+66", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 120}]}
+{"fn": "pag_sink", "in": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 18, "upper": true, "min": 12, "bytes": 80, "stack": 0, "calls": [], "loops": []}
+{"fn": "pag_fin", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 1422, "upper": false, "min": 1422, "bytes": 1648, "stack": 320, "calls": [["5fa237b07f9f", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
 {"fn": "pag_init", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 654, "upper": false, "min": 654, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 128, "spills": 0, "bytes": 48}]}
 {"fn": "pag_mask", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 637, "upper": true, "min": 397, "bytes": 272, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 116}]}
 {"fn": "pag_pick", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 282, "upper": true, "min": 15, "bytes": 592, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 54}, {"at": "pag_pick+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
@@ -5808,7 +5785,7 @@
 {"fn": "pag_quot", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": 129, "upper": false, "min": 129, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+9", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 4, "bound": 12, "iters": 5, "spills": 0, "bytes": 112}]}
 {"fn": "pag_rare", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": null, "upper": null, "min": null, "bytes": 1792, "stack": 576, "calls": [["5fa237b07f9f", "pag_mask", 4], ["5fa237b07f9f", "pag_refer", 4]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 10, "bytes": 298}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 374}, {"at": "pag_scores+22", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
 {"fn": "pag_refer", "in": "5fa237b07f9f", "apps": ["llama-8B-Q4_K_S"], "cycles": null, "upper": null, "min": null, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 7, "bytes": 550}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 80}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 170}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 120}, {"at": "pag_refer+66", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 136}]}
-{"fn": "pag_fin", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 2169, "upper": false, "min": 2169, "bytes": 1696, "stack": 320, "calls": [["b2b24b3dec2f", "pag_quot", 8]], "loops": [{"at": "pag_fin+12", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
+{"fn": "pag_fin", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 2169, "upper": false, "min": 2169, "bytes": 1696, "stack": 320, "calls": [["b2b24b3dec2f", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
 {"fn": "pag_init", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 654, "upper": false, "min": 654, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 128, "spills": 0, "bytes": 48}]}
 {"fn": "pag_mask", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 637, "upper": true, "min": 397, "bytes": 272, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 116}]}
 {"fn": "pag_pick", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 282, "upper": true, "min": 15, "bytes": 592, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 54}, {"at": "pag_pick+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
@@ -5817,7 +5794,17 @@
 {"fn": "pag_quot", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": 222, "upper": false, "min": 222, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+12", "parent": -1, "sched": "post-RA", "ii": 25, "ns": 2, "bound": 20, "iters": 7, "spills": 0, "bytes": 176}]}
 {"fn": "pag_rare", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": null, "upper": null, "min": null, "bytes": 1792, "stack": 576, "calls": [["b2b24b3dec2f", "pag_mask", 4], ["b2b24b3dec2f", "pag_refer", 4]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 10, "bytes": 298}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 374}, {"at": "pag_scores+22", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
 {"fn": "pag_refer", "in": "b2b24b3dec2f", "apps": ["minicpm5-Q4_K_M"], "cycles": null, "upper": null, "min": null, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 7, "bytes": 550}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 80}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 170}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 120}, {"at": "pag_refer+66", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 136}]}
-{"fn": "pag_fin", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 1038, "upper": false, "min": 1038, "bytes": 1648, "stack": 320, "calls": [["abb174ea0521", "pag_quot", 8]], "loops": [{"at": "pag_fin+12", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
+{"fn": "pag_fin", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 1510, "upper": false, "min": 1510, "bytes": 1376, "stack": 320, "calls": [["c778eebc03c9", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "none", "ii": 76, "ns": 1, "bound": 45, "iters": 4, "spills": 0, "bytes": 368}]}
+{"fn": "pag_gate", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": null, "upper": null, "min": null, "bytes": 288, "stack": 0, "calls": [], "loops": [{"at": "pag_gate+11", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 56}, {"at": "pag_gate+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 72}]}
+{"fn": "pag_init", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 654, "upper": false, "min": 654, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 128, "spills": 0, "bytes": 48}]}
+{"fn": "pag_mask", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 637, "upper": true, "min": 397, "bytes": 272, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 116}]}
+{"fn": "pag_pick", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 282, "upper": true, "min": 15, "bytes": 592, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 54}, {"at": "pag_pick+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
+{"fn": "pag_pv", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 693, "upper": true, "min": 21, "bytes": 1856, "stack": 0, "calls": [], "loops": [{"at": "pag_lsum+10", "parent": -1, "sched": "post-RA", "ii": 18, "ns": 2, "bound": 16, "iters": 3, "spills": 0, "bytes": 160}, {"at": "pag_pvg+17", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 3, "bound": 32, "iters": 14, "spills": 0, "bytes": 368}]}
+{"fn": "pag_qk", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 549, "upper": false, "min": null, "bytes": 1584, "stack": 448, "calls": [["c778eebc03c9", "pag_rare", 1]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 406}, {"at": "pag_scores+22", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
+{"fn": "pag_quot", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 129, "upper": false, "min": 129, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+9", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 4, "bound": 12, "iters": 5, "spills": 0, "bytes": 112}]}
+{"fn": "pag_rare", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": null, "upper": null, "min": null, "bytes": 1792, "stack": 576, "calls": [["c778eebc03c9", "pag_mask", 4], ["c778eebc03c9", "pag_refer", 4]], "loops": [{"at": "pag_scores+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 10, "bytes": 298}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 374}, {"at": "pag_scores+22", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 2, "spills": 0, "bytes": 208}]}
+{"fn": "pag_refer", "in": "c778eebc03c9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": null, "upper": null, "min": null, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 7, "bytes": 550}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 80}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 170}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 120}, {"at": "pag_refer+66", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 136}]}
+{"fn": "pag_fin", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 1038, "upper": false, "min": 1038, "bytes": 1648, "stack": 320, "calls": [["abb174ea0521", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
 {"fn": "pag_init", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 397, "upper": false, "min": 397, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
 {"fn": "pag_mask", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 1133, "upper": true, "min": 653, "bytes": 272, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 116}]}
 {"fn": "pag_pick", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 255, "upper": true, "min": 15, "bytes": 576, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 54}, {"at": "pag_pick+16", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
@@ -5826,7 +5813,7 @@
 {"fn": "pag_quot", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 81, "upper": false, "min": 81, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+9", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 4, "bound": 12, "iters": 1, "spills": 0, "bytes": 112}]}
 {"fn": "pag_rare", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": null, "upper": null, "min": null, "bytes": 1904, "stack": 640, "calls": [["abb174ea0521", "pag_mask", 8], ["abb174ea0521", "pag_refer", 8]], "loops": [{"at": "pag_scores+20", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 17, "bytes": 360}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 392}, {"at": "pag_scores+24", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 2, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 6, "spills": 0, "bytes": 208}]}
 {"fn": "pag_refer", "in": "abb174ea0521", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": null, "upper": null, "min": null, "bytes": 1536, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 7, "bytes": 548}, {"at": "pag_refer+19", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 62}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 84}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 170}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 128}, {"at": "pag_refer+66", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 88}, {"at": "pag_refer+68", "parent": 5, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 72}]}
-{"fn": "pag_fin", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 1038, "upper": false, "min": 1038, "bytes": 1648, "stack": 320, "calls": [["cba9d83d2e0b", "pag_quot", 8]], "loops": [{"at": "pag_fin+12", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
+{"fn": "pag_fin", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 1038, "upper": false, "min": 1038, "bytes": 1648, "stack": 320, "calls": [["cba9d83d2e0b", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
 {"fn": "pag_init", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 397, "upper": false, "min": 397, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}]}
 {"fn": "pag_mask", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 637, "upper": true, "min": 397, "bytes": 288, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 116}]}
 {"fn": "pag_pick", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 261, "upper": true, "min": 15, "bytes": 608, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 54}, {"at": "pag_pick+16", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
@@ -5835,7 +5822,7 @@
 {"fn": "pag_quot", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 81, "upper": false, "min": 81, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "pag_quot+9", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 4, "bound": 12, "iters": 1, "spills": 0, "bytes": 112}]}
 {"fn": "pag_rare", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": null, "upper": null, "min": null, "bytes": 1936, "stack": 896, "calls": [["cba9d83d2e0b", "pag_mask", 8], ["cba9d83d2e0b", "pag_refer", 8]], "loops": [{"at": "pag_scores+20", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 25, "bytes": 392}, {"at": "pag_rare+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 4, "bytes": 360}, {"at": "pag_scores+25", "parent": 1, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 2, "spills": 0, "bytes": 112}, {"at": "pag_ppan+8", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 6, "spills": 0, "bytes": 208}]}
 {"fn": "pag_refer", "in": "cba9d83d2e0b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": null, "upper": null, "min": null, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "pag_refer+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 1, "bytes": 544}, {"at": "pag_refer+40", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 84}, {"at": "pag_refer+51", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 172}, {"at": "pag_refer+60", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 128}, {"at": "pag_refer+66", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 72}, {"at": "pag_refer+68", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 72}]}
-{"fn": "pag_fin", "in": "5fc49c796af1", "apps": ["llama-3B-Q4_K_M", "minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 1422, "upper": false, "min": 1422, "bytes": 1648, "stack": 320, "calls": [["5fc49c796af1", "pag_quot", 8]], "loops": [{"at": "pag_fin+12", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
+{"fn": "pag_fin", "in": "5fc49c796af1", "apps": ["llama-3B-Q4_K_M", "minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 1422, "upper": false, "min": 1422, "bytes": 1648, "stack": 320, "calls": [["5fc49c796af1", "pag_quot", 8]], "loops": [{"at": "pag_fin+13", "parent": -1, "sched": "post-RA", "ii": 51, "ns": 2, "bound": 50, "iters": 3, "spills": 0, "bytes": 320}]}
 {"fn": "pag_init", "in": "5fc49c796af1", "apps": ["llama-3B-Q4_K_M", "minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 654, "upper": false, "min": 654, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "pag_init+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 82}, {"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 128, "spills": 0, "bytes": 48}]}
 {"fn": "pag_mask", "in": "5fc49c796af1", "apps": ["llama-3B-Q4_K_M", "minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 637, "upper": true, "min": 397, "bytes": 272, "stack": 0, "calls": [], "loops": [{"at": "pag_mask+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 76}, {"at": "pag_mask+6", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 116}]}
 {"fn": "pag_pick", "in": "5fc49c796af1", "apps": ["llama-3B-Q4_K_M", "minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 282, "upper": true, "min": 15, "bytes": 592, "stack": 0, "calls": [], "loops": [{"at": "pag_pick+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 54}, {"at": "pag_pick+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 202}, {"at": "kernel_lib.h:57", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 65, "spills": 0, "bytes": 16}]}
@@ -7786,17 +7773,17 @@
 {"fn": "pap_rope", "in": "9d7a711f1042", "apps": ["minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 114, "upper": false, "min": 114, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
 {"fn": "pap_scatter", "in": "9d7a711f1042", "apps": ["minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
 {"fn": "pap_v", "in": "9d7a711f1042", "apps": ["minicpm5-1B-Q4_K_M", "minicpm5-2B-Q4_K_M"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
-{"fn": "km_exp2_v16_fp32", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
-{"fn": "km_sigmoid_16", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 203, "upper": false, "min": 203, "bytes": 448, "stack": 256, "calls": [["98faadbb2caf", "km_exp2_v16_fp32", 1]], "loops": []}
-{"fn": "pap_g", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 225, "upper": false, "min": 225, "bytes": 96, "stack": 128, "calls": [["98faadbb2caf", "km_sigmoid_16", 1]], "loops": []}
-{"fn": "pap_k", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 2174, "upper": false, "min": 2174, "bytes": 960, "stack": 64, "calls": [["98faadbb2caf", "pap_rope", 8], ["98faadbb2caf", "pap_scatter", 8]], "loops": [{"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
-{"fn": "pap_prm", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
-{"fn": "pap_q0", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["98faadbb2caf", "pap_qh", 1]], "loops": []}
-{"fn": "pap_q1", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["98faadbb2caf", "pap_qh", 1]], "loops": []}
-{"fn": "pap_qh", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 2559, "upper": false, "min": 2559, "bytes": 736, "stack": 320, "calls": [["98faadbb2caf", "pap_rope", 8], ["98faadbb2caf", "pap_scatter", 8]], "loops": [{"at": "pap_qh+9", "parent": -1, "sched": "none", "ii": 58, "ns": 1, "bound": 19, "iters": 8, "spills": 5, "bytes": 306}, {"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
-{"fn": "pap_rope", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 223, "upper": false, "min": 223, "bytes": 800, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
-{"fn": "pap_scatter", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
-{"fn": "pap_v", "in": "98faadbb2caf", "apps": ["d1-2B-Q4_0"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
+{"fn": "km_exp2_v16_fp32", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
+{"fn": "km_sigmoid_16", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 203, "upper": false, "min": 203, "bytes": 448, "stack": 256, "calls": [["f99c20f08864", "km_exp2_v16_fp32", 1]], "loops": []}
+{"fn": "pap_g", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 225, "upper": false, "min": 225, "bytes": 96, "stack": 128, "calls": [["f99c20f08864", "km_sigmoid_16", 1]], "loops": []}
+{"fn": "pap_k", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 2174, "upper": false, "min": 2174, "bytes": 960, "stack": 64, "calls": [["f99c20f08864", "pap_rope", 8], ["f99c20f08864", "pap_scatter", 8]], "loops": [{"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
+{"fn": "pap_prm", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
+{"fn": "pap_q0", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["f99c20f08864", "pap_qh", 1]], "loops": []}
+{"fn": "pap_q1", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["f99c20f08864", "pap_qh", 1]], "loops": []}
+{"fn": "pap_qh", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 2559, "upper": false, "min": 2559, "bytes": 736, "stack": 320, "calls": [["f99c20f08864", "pap_rope", 8], ["f99c20f08864", "pap_scatter", 8]], "loops": [{"at": "pap_qh+9", "parent": -1, "sched": "none", "ii": 58, "ns": 1, "bound": 19, "iters": 8, "spills": 5, "bytes": 306}, {"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
+{"fn": "pap_rope", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 223, "upper": false, "min": 223, "bytes": 800, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
+{"fn": "pap_scatter", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
+{"fn": "pap_v", "in": "f99c20f08864", "apps": ["d1-2B-Q4_0"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
 {"fn": "pap_hilo", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 225, "upper": false, "min": 225, "bytes": 400, "stack": 256, "calls": [], "loops": [{"at": "kernel_lib.h:723", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 10, "iters": 14, "spills": 8, "bytes": 112}]}
 {"fn": "pap_k", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 2318, "upper": false, "min": 2318, "bytes": 784, "stack": 64, "calls": [["5567d19b842a", "pap_hilo", 1], ["5567d19b842a", "pap_rope", 8], ["5567d19b842a", "pap_scatter", 8]], "loops": []}
 {"fn": "pap_prm", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
@@ -7806,17 +7793,17 @@
 {"fn": "pap_rope", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 223, "upper": false, "min": 223, "bytes": 800, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
 {"fn": "pap_scatter", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
 {"fn": "pap_v", "in": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
-{"fn": "km_exp2_v16_fp32", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
-{"fn": "km_sigmoid_16", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 203, "upper": false, "min": 203, "bytes": 448, "stack": 256, "calls": [["727eb9452338", "km_exp2_v16_fp32", 1]], "loops": []}
-{"fn": "pap_g", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 225, "upper": false, "min": 225, "bytes": 96, "stack": 128, "calls": [["727eb9452338", "km_sigmoid_16", 1]], "loops": []}
-{"fn": "pap_k", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2174, "upper": false, "min": 2174, "bytes": 960, "stack": 64, "calls": [["727eb9452338", "pap_rope", 8], ["727eb9452338", "pap_scatter", 8]], "loops": [{"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
-{"fn": "pap_prm", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
-{"fn": "pap_q0", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["727eb9452338", "pap_qh", 1]], "loops": []}
-{"fn": "pap_q1", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["727eb9452338", "pap_qh", 1]], "loops": []}
-{"fn": "pap_qh", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2559, "upper": false, "min": 2559, "bytes": 736, "stack": 320, "calls": [["727eb9452338", "pap_rope", 8], ["727eb9452338", "pap_scatter", 8]], "loops": [{"at": "pap_qh+9", "parent": -1, "sched": "none", "ii": 58, "ns": 1, "bound": 19, "iters": 8, "spills": 5, "bytes": 306}, {"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
-{"fn": "pap_rope", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 223, "upper": false, "min": 223, "bytes": 800, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
-{"fn": "pap_scatter", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
-{"fn": "pap_v", "in": "727eb9452338", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
+{"fn": "km_exp2_v16_fp32", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 112, "upper": false, "min": 112, "bytes": 464, "stack": 0, "calls": [], "loops": []}
+{"fn": "km_sigmoid_16", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 203, "upper": false, "min": 203, "bytes": 448, "stack": 256, "calls": [["2df4322b6e4b", "km_exp2_v16_fp32", 1]], "loops": []}
+{"fn": "pap_g", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 225, "upper": false, "min": 225, "bytes": 96, "stack": 128, "calls": [["2df4322b6e4b", "km_sigmoid_16", 1]], "loops": []}
+{"fn": "pap_k", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2174, "upper": false, "min": 2174, "bytes": 960, "stack": 64, "calls": [["2df4322b6e4b", "pap_rope", 8], ["2df4322b6e4b", "pap_scatter", 8]], "loops": [{"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
+{"fn": "pap_prm", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
+{"fn": "pap_q0", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["2df4322b6e4b", "pap_qh", 1]], "loops": []}
+{"fn": "pap_q1", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2565, "upper": false, "min": 2565, "bytes": 16, "stack": 0, "calls": [["2df4322b6e4b", "pap_qh", 1]], "loops": []}
+{"fn": "pap_qh", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 2559, "upper": false, "min": 2559, "bytes": 736, "stack": 320, "calls": [["2df4322b6e4b", "pap_rope", 8], ["2df4322b6e4b", "pap_scatter", 8]], "loops": [{"at": "pap_qh+9", "parent": -1, "sched": "none", "ii": 58, "ns": 1, "bound": 19, "iters": 8, "spills": 5, "bytes": 306}, {"at": "kernel_lib.h:740", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
+{"fn": "pap_rope", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 223, "upper": false, "min": 223, "bytes": 800, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}]}
+{"fn": "pap_scatter", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 24, "upper": false, "min": 24, "bytes": 128, "stack": 0, "calls": [], "loops": []}
+{"fn": "pap_v", "in": "2df4322b6e4b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 206, "upper": false, "min": 206, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
 {"fn": "pap_hilo", "in": "298fbf44407a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 225, "upper": false, "min": 225, "bytes": 400, "stack": 256, "calls": [], "loops": [{"at": "kernel_lib.h:723", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 10, "iters": 14, "spills": 8, "bytes": 112}]}
 {"fn": "pap_k", "in": "298fbf44407a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 2318, "upper": false, "min": 2318, "bytes": 784, "stack": 64, "calls": [["298fbf44407a", "pap_hilo", 1], ["298fbf44407a", "pap_rope", 8], ["298fbf44407a", "pap_scatter", 8]], "loops": []}
 {"fn": "pap_prm", "in": "298fbf44407a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 26, "upper": false, "min": 26, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
@@ -11115,110 +11102,58 @@
 {"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
 {"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
 {"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
-{"core": 2, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "134017b21bf4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "134017b21bf4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "134017b21bf4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "134017b21bf4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
-{"core": 3, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
-{"core": 4, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
-{"core": 5, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
-{"core": 2, "design": "flint_prefill", "entry": "746a97556476", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "746a97556476", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "746a97556476", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "746a97556476", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "4e5a9cb103fd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "4e5a9cb103fd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "4e5a9cb103fd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "4e5a9cb103fd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "446703ca0118", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "446703ca0118", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "446703ca0118", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "446703ca0118", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "b74b3f2d476c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "b74b3f2d476c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "b74b3f2d476c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "b74b3f2d476c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "13390728ecbb", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 3, "design": "flint_prefill", "entry": "13390728ecbb", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 4, "design": "flint_prefill", "entry": "13390728ecbb", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 5, "design": "flint_prefill", "entry": "13390728ecbb", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 2, "design": "flint_prefill", "entry": "e27c42f1cfaf", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 3, "design": "flint_prefill", "entry": "e27c42f1cfaf", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 4, "design": "flint_prefill", "entry": "e27c42f1cfaf", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 5, "design": "flint_prefill", "entry": "e27c42f1cfaf", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 2, "design": "flint_prefill", "entry": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 3, "design": "flint_prefill", "entry": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 4, "design": "flint_prefill", "entry": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 5, "design": "flint_prefill", "entry": "a134b3431348", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9952}
-{"core": 2, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 3, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 4, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 5, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 2, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 3, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 4, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 5, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 2, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 3, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 4, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 5, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
-{"core": 2, "design": "flint_prefill", "entry": "92d0d8500407", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "92d0d8500407", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "92d0d8500407", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "92d0d8500407", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "a2e70197c971", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "a2e70197c971", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "a2e70197c971", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "a2e70197c971", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 2, "design": "flint_prefill", "entry": "741a845ce154", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9968}
-{"core": 3, "design": "flint_prefill", "entry": "741a845ce154", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9968}
-{"core": 4, "design": "flint_prefill", "entry": "741a845ce154", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9968}
-{"core": 5, "design": "flint_prefill", "entry": "741a845ce154", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9968}
-{"core": 2, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
-{"core": 3, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
-{"core": 4, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
-{"core": 5, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
-{"core": 2, "design": "flint_prefill", "entry": "f6d083d8e1c8", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 3, "design": "flint_prefill", "entry": "f6d083d8e1c8", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 4, "design": "flint_prefill", "entry": "f6d083d8e1c8", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 5, "design": "flint_prefill", "entry": "f6d083d8e1c8", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
-{"core": 2, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 3, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 4, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
-{"core": 5, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "f6dcc1913259", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "f6dcc1913259", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "f6dcc1913259", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "f6dcc1913259", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "90d5bfd2054a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
+{"core": 3, "design": "flint_prefill", "entry": "90d5bfd2054a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
+{"core": 4, "design": "flint_prefill", "entry": "90d5bfd2054a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
+{"core": 5, "design": "flint_prefill", "entry": "90d5bfd2054a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11120}
+{"core": 2, "design": "flint_prefill", "entry": "a664fd382897", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "a664fd382897", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "a664fd382897", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "a664fd382897", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "bba337504ab5", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "bba337504ab5", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "bba337504ab5", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "bba337504ab5", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "61e4778c7400", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "61e4778c7400", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "61e4778c7400", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "61e4778c7400", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "e2d43d79ae29", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "e2d43d79ae29", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "e2d43d79ae29", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "e2d43d79ae29", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "f3887692fdd7", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 3, "design": "flint_prefill", "entry": "f3887692fdd7", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 4, "design": "flint_prefill", "entry": "f3887692fdd7", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 5, "design": "flint_prefill", "entry": "f3887692fdd7", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 2, "design": "flint_prefill", "entry": "bec8a6e18b46", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 3, "design": "flint_prefill", "entry": "bec8a6e18b46", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 4, "design": "flint_prefill", "entry": "bec8a6e18b46", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 5, "design": "flint_prefill", "entry": "bec8a6e18b46", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 2, "design": "flint_prefill", "entry": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 3, "design": "flint_prefill", "entry": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 4, "design": "flint_prefill", "entry": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 5, "design": "flint_prefill", "entry": "6fca9eeb4d43", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11136}
+{"core": 2, "design": "flint_prefill", "entry": "3df0a049303e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "3df0a049303e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "3df0a049303e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "3df0a049303e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "cd2c2b245d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "cd2c2b245d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "cd2c2b245d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "cd2c2b245d21", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 2, "design": "flint_prefill", "entry": "406d139a198a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
+{"core": 3, "design": "flint_prefill", "entry": "406d139a198a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
+{"core": 4, "design": "flint_prefill", "entry": "406d139a198a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
+{"core": 5, "design": "flint_prefill", "entry": "406d139a198a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11088}
+{"core": 2, "design": "flint_prefill", "entry": "0329617a71ee", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 3, "design": "flint_prefill", "entry": "0329617a71ee", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 4, "design": "flint_prefill", "entry": "0329617a71ee", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
+{"core": 5, "design": "flint_prefill", "entry": "0329617a71ee", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 11104}
 {"core": 2, "design": "flint_prefill", "entry": "8578002ce302", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1616}
 {"core": 2, "design": "flint_prefill", "entry": "ec307b181db7", "apps": ["flint-int4-dflash"], "bytes": 2352}
 {"core": 3, "design": "flint_prefill", "entry": "ec307b181db7", "apps": ["flint-int4-dflash"], "bytes": 1184}
@@ -11342,6 +11277,22 @@
 {"core": 3, "design": "flint_prefill", "entry": "c910e6132b27", "apps": ["flint-int4-dflash"], "bytes": 4896}
 {"core": 4, "design": "flint_prefill", "entry": "c910e6132b27", "apps": ["flint-int4-dflash"], "bytes": 4048}
 {"core": 5, "design": "flint_prefill", "entry": "c910e6132b27", "apps": ["flint-int4-dflash"], "bytes": 4048}
+{"core": 2, "design": "flint_prefill", "entry": "fafd16cf0ad2", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 3, "design": "flint_prefill", "entry": "fafd16cf0ad2", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 4, "design": "flint_prefill", "entry": "fafd16cf0ad2", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 5, "design": "flint_prefill", "entry": "fafd16cf0ad2", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 2, "design": "flint_prefill", "entry": "5daf50b9245f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 3, "design": "flint_prefill", "entry": "5daf50b9245f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 4, "design": "flint_prefill", "entry": "5daf50b9245f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 5, "design": "flint_prefill", "entry": "5daf50b9245f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 2, "design": "flint_prefill", "entry": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 3, "design": "flint_prefill", "entry": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 4, "design": "flint_prefill", "entry": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 5, "design": "flint_prefill", "entry": "cf38ae20bd9b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 2, "design": "flint_prefill", "entry": "233b2a9d4e90", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 3, "design": "flint_prefill", "entry": "233b2a9d4e90", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 4, "design": "flint_prefill", "entry": "233b2a9d4e90", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
+{"core": 5, "design": "flint_prefill", "entry": "233b2a9d4e90", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13088}
 {"core": 2, "design": "flint_prefill", "entry": "df20c078b66f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2944}
 {"core": 2, "design": "flint_prefill", "entry": "f281ea95a9d7", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 2, "design": "flint_prefill", "entry": "5004d2aa7587", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4400}
@@ -11352,42 +11303,26 @@
 {"core": 2, "design": "flint_prefill", "entry": "02649fac9d07", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3024}
 {"core": 2, "design": "flint_prefill", "entry": "7ceba451ba2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3440}
 {"core": 2, "design": "flint_prefill", "entry": "a3dcb584500a", "apps": ["flint-int4-dflash"], "bytes": 2448}
-{"core": 2, "design": "flint_prefill", "entry": "9a6ca1d3282f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 3, "design": "flint_prefill", "entry": "9a6ca1d3282f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 4, "design": "flint_prefill", "entry": "9a6ca1d3282f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3120}
-{"core": 5, "design": "flint_prefill", "entry": "9a6ca1d3282f", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
 {"core": 2, "design": "flint_prefill", "entry": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 3, "design": "flint_prefill", "entry": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 4, "design": "flint_prefill", "entry": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3120}
 {"core": 5, "design": "flint_prefill", "entry": "5567d19b842a", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
-{"core": 2, "design": "flint_prefill", "entry": "c7a6653d660d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4384}
-{"core": 3, "design": "flint_prefill", "entry": "c7a6653d660d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4384}
-{"core": 4, "design": "flint_prefill", "entry": "c7a6653d660d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3600}
-{"core": 5, "design": "flint_prefill", "entry": "c7a6653d660d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
 {"core": 2, "design": "flint_prefill", "entry": "e791fddd7513", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4384}
 {"core": 3, "design": "flint_prefill", "entry": "e791fddd7513", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4384}
 {"core": 4, "design": "flint_prefill", "entry": "e791fddd7513", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3600}
 {"core": 5, "design": "flint_prefill", "entry": "e791fddd7513", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
-{"core": 2, "design": "flint_prefill", "entry": "6e441024d8f0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 3, "design": "flint_prefill", "entry": "6e441024d8f0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 4, "design": "flint_prefill", "entry": "6e441024d8f0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4688}
-{"core": 5, "design": "flint_prefill", "entry": "6e441024d8f0", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
 {"core": 2, "design": "flint_prefill", "entry": "66fbd61c7a3d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 3, "design": "flint_prefill", "entry": "66fbd61c7a3d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 4, "design": "flint_prefill", "entry": "66fbd61c7a3d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4688}
 {"core": 5, "design": "flint_prefill", "entry": "66fbd61c7a3d", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
-{"core": 2, "design": "flint_prefill", "entry": "11e699610d23", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 3, "design": "flint_prefill", "entry": "11e699610d23", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
-{"core": 4, "design": "flint_prefill", "entry": "11e699610d23", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3120}
-{"core": 5, "design": "flint_prefill", "entry": "11e699610d23", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
 {"core": 2, "design": "flint_prefill", "entry": "71c16133b47e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 3, "design": "flint_prefill", "entry": "71c16133b47e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 4, "design": "flint_prefill", "entry": "71c16133b47e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3120}
 {"core": 5, "design": "flint_prefill", "entry": "71c16133b47e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1008}
-{"core": 2, "design": "flint_prefill", "entry": "3a00088ca283", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3232}
-{"core": 3, "design": "flint_prefill", "entry": "3a00088ca283", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3232}
-{"core": 4, "design": "flint_prefill", "entry": "3a00088ca283", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3072}
-{"core": 5, "design": "flint_prefill", "entry": "3a00088ca283", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 976}
+{"core": 2, "design": "flint_prefill", "entry": "414d1821c7f6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2384}
+{"core": 3, "design": "flint_prefill", "entry": "414d1821c7f6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2384}
+{"core": 4, "design": "flint_prefill", "entry": "414d1821c7f6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3184}
+{"core": 5, "design": "flint_prefill", "entry": "414d1821c7f6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 1088}
 {"core": 2, "design": "flint_prefill", "entry": "acf0f11636c6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3232}
 {"core": 3, "design": "flint_prefill", "entry": "acf0f11636c6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3232}
 {"core": 4, "design": "flint_prefill", "entry": "acf0f11636c6", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3072}
@@ -12090,14 +12025,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "9536cfee7e94", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "9536cfee7e94", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "9536cfee7e94", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "298f2120f926", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "298f2120f926", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "298f2120f926", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "298f2120f926", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "0edad359fd37", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "1b781fffc689", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "1b781fffc689", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "1b781fffc689", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12106,14 +12037,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "66bd1125210e", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "66bd1125210e", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "66bd1125210e", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "a5d754eef90c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "a5d754eef90c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "a5d754eef90c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "a5d754eef90c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "20ec94843d88", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "36ae2ea7aa4d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "36ae2ea7aa4d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "36ae2ea7aa4d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12122,14 +12049,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "067bb52a6a52", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "067bb52a6a52", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "067bb52a6a52", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "6068c70ca59d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "6068c70ca59d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "6068c70ca59d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "6068c70ca59d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "d8ab3a50a333", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "9393b9afa95c", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "9393b9afa95c", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "9393b9afa95c", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12138,14 +12061,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "32f53fa315a7", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "32f53fa315a7", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "32f53fa315a7", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "6e23a3cb44c4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "6e23a3cb44c4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "6e23a3cb44c4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "6e23a3cb44c4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "fb7906fb5e5f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "a79ed839e593", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "a79ed839e593", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "a79ed839e593", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12154,14 +12073,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "5b4871728090", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "5b4871728090", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "5b4871728090", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "fcb2dd4be6fc", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "fcb2dd4be6fc", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "fcb2dd4be6fc", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "fcb2dd4be6fc", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "d9b4766b2a99", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "55a927e3ce57", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "55a927e3ce57", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "55a927e3ce57", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12170,14 +12085,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "2499d14a1179", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "2499d14a1179", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "2499d14a1179", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "38a3f360fb66", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "38a3f360fb66", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "38a3f360fb66", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "38a3f360fb66", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "dc59a7b8fc2e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "208456eac958", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "208456eac958", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "208456eac958", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12186,14 +12097,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "ca1d866d0cc5", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "ca1d866d0cc5", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "ca1d866d0cc5", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "d9613bcdb77f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "d9613bcdb77f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "d9613bcdb77f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "d9613bcdb77f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "eed617fca24b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "c946370c9273", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "c946370c9273", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "c946370c9273", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12202,14 +12109,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "26ce6ee14695", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "26ce6ee14695", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "26ce6ee14695", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "f19762816ead", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "f19762816ead", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "f19762816ead", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "f19762816ead", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "d47b3f3ce356", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "a90c251e8b0d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "a90c251e8b0d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "a90c251e8b0d", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12218,14 +12121,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "4a810301c849", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "4a810301c849", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "4a810301c849", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "3768d5fd63e9", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "4452cc2c19fa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "30ea0da7a6b5", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "30ea0da7a6b5", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "30ea0da7a6b5", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12234,14 +12133,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "e3095a4cf14c", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "e3095a4cf14c", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "e3095a4cf14c", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "b22a771a31f0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "b22a771a31f0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "b22a771a31f0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "b22a771a31f0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "599f91a5d200", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "fc77cc44f74e", "apps": ["d1-2B-Q4_0"], "bytes": 8752}
 {"core": 3, "design": "lfm_prefill", "entry": "fc77cc44f74e", "apps": ["d1-2B-Q4_0"], "bytes": 8752}
 {"core": 4, "design": "lfm_prefill", "entry": "fc77cc44f74e", "apps": ["d1-2B-Q4_0"], "bytes": 8752}
@@ -12250,14 +12145,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "a4c50bd8275b", "apps": ["d1-2B-Q4_0"], "bytes": 9584}
 {"core": 4, "design": "lfm_prefill", "entry": "a4c50bd8275b", "apps": ["d1-2B-Q4_0"], "bytes": 9584}
 {"core": 5, "design": "lfm_prefill", "entry": "a4c50bd8275b", "apps": ["d1-2B-Q4_0"], "bytes": 9584}
-{"core": 2, "design": "lfm_prefill", "entry": "4ff288ccb3e2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7712}
-{"core": 3, "design": "lfm_prefill", "entry": "4ff288ccb3e2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7712}
-{"core": 4, "design": "lfm_prefill", "entry": "4ff288ccb3e2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7712}
-{"core": 5, "design": "lfm_prefill", "entry": "4ff288ccb3e2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7712}
-{"core": 2, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9584}
-{"core": 3, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9584}
-{"core": 4, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9584}
-{"core": 5, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9584}
+{"core": 2, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9056}
+{"core": 3, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9056}
+{"core": 4, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9056}
+{"core": 5, "design": "lfm_prefill", "entry": "9d9210895f2c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9056}
 {"core": 2, "design": "lfm_prefill", "entry": "db6063672e8e", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 3, "design": "lfm_prefill", "entry": "db6063672e8e", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
 {"core": 4, "design": "lfm_prefill", "entry": "db6063672e8e", "apps": ["d1-2B-Q4_0"], "bytes": 9440}
@@ -12266,14 +12157,10 @@
 {"core": 3, "design": "lfm_prefill", "entry": "63a12095eed6", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 4, "design": "lfm_prefill", "entry": "63a12095eed6", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
 {"core": 5, "design": "lfm_prefill", "entry": "63a12095eed6", "apps": ["d1-2B-Q4_0"], "bytes": 10272}
-{"core": 2, "design": "lfm_prefill", "entry": "3399c35d14f8", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 3, "design": "lfm_prefill", "entry": "3399c35d14f8", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 4, "design": "lfm_prefill", "entry": "3399c35d14f8", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 5, "design": "lfm_prefill", "entry": "3399c35d14f8", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8416}
-{"core": 2, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 3, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 4, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
-{"core": 5, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10272}
+{"core": 2, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 3, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 4, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
+{"core": 5, "design": "lfm_prefill", "entry": "c602996900a6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9744}
 {"core": 2, "design": "lfm_prefill", "entry": "318d483a28a4", "apps": ["d1-2B-Q4_0", "lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2288}
 {"core": 2, "design": "lfm_prefill", "entry": "c10e01ff69bb", "apps": ["d1-2B-Q4_0", "lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3216}
 {"core": 2, "design": "lfm_prefill", "entry": "5ee07cfaf456", "apps": ["d1-2B-Q4_0", "lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2288}
@@ -12514,46 +12401,50 @@
 {"core": 3, "design": "lfm_prefill", "entry": "3fadfa15a1fc", "apps": ["lfm3-Q4_K_M"], "bytes": 3200}
 {"core": 4, "design": "lfm_prefill", "entry": "3fadfa15a1fc", "apps": ["lfm3-Q4_K_M"], "bytes": 2320}
 {"core": 5, "design": "lfm_prefill", "entry": "3fadfa15a1fc", "apps": ["lfm3-Q4_K_M"], "bytes": 2320}
-{"core": 2, "design": "lfm_prefill", "entry": "ae10f625b52b", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "ae10f625b52b", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "ae10f625b52b", "apps": ["d1-2B-Q4_0"], "bytes": 2896}
-{"core": 5, "design": "lfm_prefill", "entry": "ae10f625b52b", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "ca6ddc368847", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "ca6ddc368847", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "ca6ddc368847", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2896}
-{"core": 5, "design": "lfm_prefill", "entry": "ca6ddc368847", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "e1609491b5d9", "apps": ["d1-2B-Q4_0"], "bytes": 3616}
-{"core": 3, "design": "lfm_prefill", "entry": "e1609491b5d9", "apps": ["d1-2B-Q4_0"], "bytes": 3616}
-{"core": 4, "design": "lfm_prefill", "entry": "e1609491b5d9", "apps": ["d1-2B-Q4_0"], "bytes": 3376}
-{"core": 5, "design": "lfm_prefill", "entry": "e1609491b5d9", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "5cdc4d3bc20b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3616}
-{"core": 3, "design": "lfm_prefill", "entry": "5cdc4d3bc20b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3616}
-{"core": 4, "design": "lfm_prefill", "entry": "5cdc4d3bc20b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3376}
-{"core": 5, "design": "lfm_prefill", "entry": "5cdc4d3bc20b", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "b3629ea5ff9a", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "b3629ea5ff9a", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "b3629ea5ff9a", "apps": ["d1-2B-Q4_0"], "bytes": 4464}
-{"core": 5, "design": "lfm_prefill", "entry": "b3629ea5ff9a", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "57d7117b1cd0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "57d7117b1cd0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "57d7117b1cd0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 4464}
-{"core": 5, "design": "lfm_prefill", "entry": "57d7117b1cd0", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "b0bfc1bebb21", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "b0bfc1bebb21", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "b0bfc1bebb21", "apps": ["d1-2B-Q4_0"], "bytes": 2896}
-{"core": 5, "design": "lfm_prefill", "entry": "b0bfc1bebb21", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "5983a2e4a817", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 3, "design": "lfm_prefill", "entry": "5983a2e4a817", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
-{"core": 4, "design": "lfm_prefill", "entry": "5983a2e4a817", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2896}
-{"core": 5, "design": "lfm_prefill", "entry": "5983a2e4a817", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "8223f8d749cf", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
-{"core": 3, "design": "lfm_prefill", "entry": "8223f8d749cf", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
-{"core": 4, "design": "lfm_prefill", "entry": "8223f8d749cf", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
-{"core": 5, "design": "lfm_prefill", "entry": "8223f8d749cf", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
-{"core": 2, "design": "lfm_prefill", "entry": "22ce761054d1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
-{"core": 3, "design": "lfm_prefill", "entry": "22ce761054d1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
-{"core": 4, "design": "lfm_prefill", "entry": "22ce761054d1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
-{"core": 5, "design": "lfm_prefill", "entry": "22ce761054d1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "ca7af6992a98", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 12256}
+{"core": 3, "design": "lfm_prefill", "entry": "ca7af6992a98", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 12256}
+{"core": 4, "design": "lfm_prefill", "entry": "ca7af6992a98", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 12256}
+{"core": 5, "design": "lfm_prefill", "entry": "ca7af6992a98", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 12256}
+{"core": 2, "design": "lfm_prefill", "entry": "2d1b061cb396", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "2d1b061cb396", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "2d1b061cb396", "apps": ["d1-2B-Q4_0"], "bytes": 2896}
+{"core": 5, "design": "lfm_prefill", "entry": "2d1b061cb396", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "dd16ccd4365d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "dd16ccd4365d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "dd16ccd4365d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2896}
+{"core": 5, "design": "lfm_prefill", "entry": "dd16ccd4365d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "c8b2e8ca39ba", "apps": ["d1-2B-Q4_0"], "bytes": 3616}
+{"core": 3, "design": "lfm_prefill", "entry": "c8b2e8ca39ba", "apps": ["d1-2B-Q4_0"], "bytes": 3616}
+{"core": 4, "design": "lfm_prefill", "entry": "c8b2e8ca39ba", "apps": ["d1-2B-Q4_0"], "bytes": 3376}
+{"core": 5, "design": "lfm_prefill", "entry": "c8b2e8ca39ba", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "b4759ba62df1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3616}
+{"core": 3, "design": "lfm_prefill", "entry": "b4759ba62df1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3616}
+{"core": 4, "design": "lfm_prefill", "entry": "b4759ba62df1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3376}
+{"core": 5, "design": "lfm_prefill", "entry": "b4759ba62df1", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "efefc12ca244", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "efefc12ca244", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "efefc12ca244", "apps": ["d1-2B-Q4_0"], "bytes": 4464}
+{"core": 5, "design": "lfm_prefill", "entry": "efefc12ca244", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "58458a7af665", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "58458a7af665", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "58458a7af665", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 4464}
+{"core": 5, "design": "lfm_prefill", "entry": "58458a7af665", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "b1cae452f7b2", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "b1cae452f7b2", "apps": ["d1-2B-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "b1cae452f7b2", "apps": ["d1-2B-Q4_0"], "bytes": 2896}
+{"core": 5, "design": "lfm_prefill", "entry": "b1cae452f7b2", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "37e97acade1d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 3, "design": "lfm_prefill", "entry": "37e97acade1d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2496}
+{"core": 4, "design": "lfm_prefill", "entry": "37e97acade1d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2896}
+{"core": 5, "design": "lfm_prefill", "entry": "37e97acade1d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "02fc421cdcf7", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
+{"core": 3, "design": "lfm_prefill", "entry": "02fc421cdcf7", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
+{"core": 4, "design": "lfm_prefill", "entry": "02fc421cdcf7", "apps": ["d1-2B-Q4_0"], "bytes": 2848}
+{"core": 5, "design": "lfm_prefill", "entry": "02fc421cdcf7", "apps": ["d1-2B-Q4_0"], "bytes": 1312}
+{"core": 2, "design": "lfm_prefill", "entry": "e8655d25ac4c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
+{"core": 3, "design": "lfm_prefill", "entry": "e8655d25ac4c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
+{"core": 4, "design": "lfm_prefill", "entry": "e8655d25ac4c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2848}
+{"core": 5, "design": "lfm_prefill", "entry": "e8655d25ac4c", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 1312}
 {"core": 2, "design": "lfm_prefill", "entry": "9069b6c8f61f", "apps": ["d1-2B-Q4_0", "lfm3-QAD-Q4_0"], "bytes": 3856}
 {"core": 2, "design": "lfm_prefill", "entry": "252ed1100b84", "apps": ["d1-2B-Q4_0", "lfm3-QAD-Q4_0"], "bytes": 7920}
 {"core": 2, "design": "lfm_prefill", "entry": "fd7577a3ec5a", "apps": ["d1-2B-Q4_0", "lfm3-QAD-Q4_0"], "bytes": 8224}

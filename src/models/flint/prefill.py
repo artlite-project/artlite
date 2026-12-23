@@ -1,11 +1,11 @@
 """The prefill of a Flint model (``prefill.flash_moe``: the loop) on its decode overlay (``overlay.FlintOverlay``), in
 chunks of ``SIZES``: ``SMALL``, multiples of 256 up to 2048, then multiples of 2048 up to 8192 (the attention in parts
-of 2048, its 64 passes of 32 queries). What is Flint's:
+of 2048: a sliding-window layer's 64 passes of 32 queries). What is Flint's:
 
 - two kinds of attention layer, each with its cos / sin table: a sliding-window layer's NeoX RoPE on all 64 pairs (its
-  window of 513 positions, its cache a ring after its guard) and a full layer's none (cos 1, sin 0);
-- q / k RMS-normed with their weights per dim; two columns per KV head on one broadcast cache stream, 4 query heads
-  each, with the layer's learned sinks;
+  window of 513 positions, its cache a ring after its guard; ``prefill.attn.AttnOperator``) and a full layer's none (cos
+  1, sin 0; ``GroupAttnOperator``);
+- q / k RMS-normed with their weights per dim; 8 query heads a KV head, with the layer's learned sinks;
 - the dense layers 0 and 1, then MoE layers: an ungated shared expert, the top 6 experts by sigmoid, renormalized.
 """
 

@@ -335,8 +335,8 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
   lanes' key offsets. The softmax went from 1,804 to 885 cycles per chunk and the layer from 3.73 to 3.13 ms
   (Qwen3-Reranker-0.6B, 4096 tokens).
 
-- **LFM3's broadcast design** (two columns per KV head and one cache stream, so it is core-bound where Llama's and
-  Qwen3's per-column streams are cache-bound), 2048 tokens at p0 = 8K with hi + lo P: per chunk of 4 records and core
+- **`AttnOperator`'s broadcast design** (two columns per KV head and one cache stream, so it is core-bound where a
+  column per KV head is cache-bound), LFM3's shape, 2048 tokens at p0 = 8K with hi + lo P: per chunk of 4 records and core
   2150 -> 1790 cycles, the layer 11.4 -> 9.6 ms (single P: 10.6 -> 8.2; at p0 = 32K: 41.3 -> 34.5 ms):
   - **Keep `o` in two copies in different regions** (P V reads one and writes the other). In place, its loads and
     stores met in one region's banks: 1.16 M conflict cycles per core and layer, ~60 cycles per P V call. The P panels

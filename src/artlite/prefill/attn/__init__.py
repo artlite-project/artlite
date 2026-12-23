@@ -6,11 +6,11 @@ objects of records of 8 positions, kp = 2: hi + lo panels, 1: single; the V obje
 starts at a group (``Shape.pg`` positions: 128 at head_dim 64, 64 at 128). RoPE on the pairs (i, i + hd / 2) (the image's
 Q / K rows in rotate-half order), scores in log2 units: q k log2(e) / sqrt(hd).
 
-Two attentions read what one prep writes: ``GroupAttnOperator`` (``groups``' docstring; Llama, MiniCPM5: 8 cores on a KV
-head's streams, each 64 queries of a head at a time, so a long history is read at most half as often) where it takes the
-model's shape (``takes``), and ``AttnOperator`` (4 cores, 16 queries of each of their heads, or 8) for the others and for
-its variants (hi + lo Q or P, a gate per head, sinks, windows, packed chunks), and for the short chunks of a model whose
-heads leave most of the 8 cores without queries (3B).
+Two attentions read what one prep writes: ``GroupAttnOperator`` (``groups``' docstring; the layers that read every
+position of Llama, MiniCPM5, LFM3 and Flint: 8 cores on a KV head's streams, each 64 queries of a head at a time, so a long
+history is read at most half as often) where it takes the model's shape (``takes``), and ``AttnOperator`` (4 cores, 16
+queries of each of their heads, or 8) for the others (hi + lo Q or P) and for its variants (sliding windows, packed and
+non-causal chunks), and for the short chunks of a model whose heads leave most of the 8 cores without queries (3B).
 
 ``PrepOperator``: per column c, cores (c, 2) and (c, 3) the Q heads (the first half of the column's heads, the rest),
 (c, 4) K, (c, 5) V. Per 8 tokens a Q core turns each of its heads' rows into the attention's operands: q rotated (fp32)
@@ -44,7 +44,7 @@ its own Q units). A unit is 144 ND bytes: a hi + lo K record (two single ones), 
   on a diagonal chunk; P = 2^(s - m) times 2^64 (o / l cancels it) as 2^(v - 128) 2^f (km.exp2's steps), clamped at
   2^-63 of that (masked lanes v 129, f -1/2), as single bfp16 panels (half the P V MMULs of hi + lo), or hi + lo
   (``Shape.pp`` 2: the output's error then equals its own bfp16 rounding, vs. 1.13-1.39x of it with single P, whose keys
-  below 2^-8 of the largest of their 8 round to 0; used by LFM3 and the readout models);
+  below 2^-8 of the largest of their 8 round to 0; used by the readout and decision models);
 - o += P V per pair of row blocks (each V panel popped once for both: two MMUL chains; both panel streams on load slot B,
   o's accumulator loads on A: MMUL-bound), and the row sums l += P J on the MMUL (J a ones panel: no accumulator in the
   exp loop). Where L1 holds them o is in two copies a region apart, P V reading one and writing the other (in place,

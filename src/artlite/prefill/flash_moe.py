@@ -9,9 +9,12 @@ tokens (a ``SMALL`` chunk is a single sub-chunk of that size): each operator of 
 back on buffer slices a sub-chunk apart (a ConfigureOp per layer and operator), the attention preps in blocks of
 ``PREP_SIZES``, the flash attention once over a chunk of up to ``ATTN_T`` tokens, a larger chunk's in parts of
 ``ATTN_T`` (the attentions' ``part``: each runs at its position and reads its history from the cache, which the preps
-first filled with the whole chunk's records). A chunk streams the experts' weights once: from 2048 tokens on the
-expert GEMMs are weight-bound, so a larger chunk takes them for more tokens. The residual stream x is bf16 (PX,
-``prefill.norm.PrefillNormOperator``; the MoE block gathers its rows). Per layer L (the decode's order):
+first filled with the whole chunk's records). The layers that read every position run ``prefill.attn.GroupAttnOperator``
+where it takes the model's shape; its design and its preps' hold for every chunk size (their cores read their item's
+tokens from ``FLASH_T`` and ``PREP_T``: a size adds only runtime sequences to the library). A chunk streams the experts'
+weights once: from 2048 tokens on the expert GEMMs are weight-bound, so a larger chunk takes them for more tokens. The
+residual stream x is bf16 (PX, ``prefill.norm.PrefillNormOperator``; the MoE block gathers its rows). Per layer L (the
+decode's order):
 
 - qkv GEMM (``prefill.gemm``) of xn -> G; the attention prep of the layer's kind (``prefill.attn``: q / k RMS-normed
   with their weights per dim where the model has them, rotated by the kind's cos / sin table; Q units into QS, with them
@@ -55,6 +58,7 @@ from .norm import PrefillNormOperator
 
 PHASES = {"dense": ("qkv", "o", "gate_up", "down"), "moe": ("qkv", "o")}  # (the GEMM phases: an MoE layer's FFN is
 # ``moe``'s)
+PREP_T, FLASH_T = "pp_t", "pa_t"  # the scratchpad parameters of the tokens of a grouped kind's prep and attention items
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -121,6 +125,7 @@ class FlashMoePrefill(ChunkPrefill):
         self._starts: dict[int, list[int]] = {}
         self._gemms: dict[tuple, object] = {}  # (one object per distinct GEMM)
         self._k_parts: dict[tuple, int] = {}  # (per region shape and size: output projections in resident K parts)
+        self.grouped = {k: not kind.window and PA.GroupAttnOperator.takes(s) for k, kind in self.kinds.items()}
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.sz[self.SUB].plans if self.SUB in self.sz else self.sz[max(self.sz)].plans
         self.drafters: list[DrafterPrefill] = self._drafters()
@@ -156,17 +161,21 @@ class FlashMoePrefill(ChunkPrefill):
         """The drafters whose rows of the prompt a chunk writes (the operators of the sub-chunks exist)."""
         return []
 
-    def _attn(self, kind: str, T: int, part: int = 0, **options: Any) -> PA.AttnOperator | PA.GroupAttnOperator:
-        """The flash attention of a kind over T tokens (``part``: a larger chunk's); ``options``: the model's
-        arguments."""
+    def _attn(self, kind: str, T: int, part: int = 0) -> PA.AttnOperator | PA.GroupAttnOperator:
+        """The flash attention of a kind over T tokens (``part``: a larger chunk's)."""
         k = self.kinds[kind]
-        return PA.AttnOperator(T=T, shape=self.shape, kv_bytes=self.kv_bytes[kind], kv_pad=self.pad, sub=self._pt(T),
-                               swa=k.window, kv0=k.guard, part=part, wrap=k.wrap, **options)
+        kv = {"shape": self.shape, "kv_bytes": self.kv_bytes[kind], "kv_pad": self.pad, "part": part}
+        if self.grouped[kind]:
+            assert not (k.guard or k.wrap), k
+            return PA.GroupAttnOperator(T=T, **kv, t_param=FLASH_T, periodic=True)
+        return PA.AttnOperator(T=T, **kv, sub=self._pt(T), swa=k.window, kv0=k.guard, wrap=k.wrap)
 
     def _prep(self, kind: str, layout: PG.Layout, T: int, **options: Any) -> PA.PrepOperator:
         """The attention prep of a kind over a block of T tokens of qkv rows ``layout``; ``options``: the model's
         arguments."""
         k = self.kinds[kind]
+        if self.grouped[kind]:  # (QS in the groups' order)
+            options |= {"t_param": PREP_T, "plain": True}
         return PA.PrepOperator(T=T, shape=self.shape, layout=layout, kv_bytes=self.kv_bytes[kind],
                                cs_positions=self.cs_bound, kv_pad=self.prep_pad, **options, kv0=k.guard, wrap=k.wrap)
 
@@ -253,7 +262,10 @@ class FlashMoePrefill(ChunkPrefill):
                 self.np_off[(L, n)] = k * 2 * H
                 k += 1
         self.nw = PA.PrepOperator.nw_bytes(s.hd)  # (bytes of a layer's NW argument)
-        self.sk = 2 * next(iter((self.attn | self.parts).values())).n_sk if s.sink else 0  # (of its SK argument)
+        self.sk: dict[int, tuple[int, int]] = {}  # (a layer's SK argument: where it starts, its end)
+        for L in self.layers if s.sink else ():
+            at = next(reversed(self.sk.values()), (0, 0))[1]
+            self.sk[L] = (at, at + 2 * self._attns(self._kind(L), self.sizes[0])[0].n_sk)
 
     def _np(self, key: object) -> str:
         o = self.np_off[key]
@@ -300,7 +312,7 @@ class FlashMoePrefill(ChunkPrefill):
             rl += [(prep, tok("G", 0, prep, i=0, row=rg, extra=b * pt * rg), sl(cs, b * pt * 4 * s.hd, prep, i=1),
                     tok("QS", 0, prep, i=2, extra=b * pt * self.rb["QS"]), kv[b], *nw)
                    for b in range(T // pt)]
-            sk = (f"SK[{i * self.sk}:{(i + 1) * self.sk}]",) if s.sink else ()
+            sk = (f"SK[{self.sk[L][0]}:{self.sk[L][1]}]",) if s.sink else ()
             rl += [(at, sl("QS", j * at.T * self.rb["QS"], at, i=0),
                     heads_ref("KV", kv0, heads=s.kvh, pitch=pitch, pad=self.pad),
                     sl("A", j * at.T * self.rb["A"], at, i=2), *sk)
@@ -389,9 +401,8 @@ class FlashMoePrefill(ChunkPrefill):
             dev.flush("NW")
         if "SK" in self.own:
             sk = dev.view("SK")
-            at = next(iter((self.attn | self.parts).values()))
-            for i, L in enumerate(self.layers):
-                sk[i * self.sk:(i + 1) * self.sk] = at.sinks(vec(f"blk.{L}.attn_sinks.weight"))
+            for L, (a, b) in self.sk.items():
+                sk[a:b] = self._attns(self._kind(L), self.sizes[0])[0].sinks(vec(f"blk.{L}.attn_sinks.weight"))
             dev.flush("SK")
         for k in self.kinds.values():
             if k.cs not in self.own:
@@ -460,10 +471,11 @@ class FlashMoePrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def attention_seconds(self, L: int, p0: int, S: float) -> float:
-        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0: the cache records its passes
-        stream, RECORD_S each."""
-        items = self._attns(self._kind(L), round(S * self.SUB))
-        return self.RECORD_S * sum(at.records(p0 + j * at.T) for j, at in enumerate(items))
+        """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0 (``AttnOperator``'s: the cache
+        records its passes stream, RECORD_S each)."""
+        kind = self._kind(L)
+        return sum(at.seconds(p0 + j * at.T) if self.grouped[kind] else self.RECORD_S * at.records(p0 + j * at.T)
+                   for j, at in enumerate(self._attns(kind, round(S * self.SUB))))
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
         """(per sub-chunk, or the fraction T / SUB of one, the GEMMs by the bytes of their weights, WEIGHT_S each (the

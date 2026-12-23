@@ -15,9 +15,9 @@ on chats). Per layer L (the decode's order):
   over the chunk's tokens, from the layer's conv regions' history, back into them) -> A (out's panels); out GEMM -> Y;
 - attention layers: qkv GEMM of xn -> G; the attention prep of the layer's kind and qkv layout (``prefill.attn``: Q
   units and gates into QS, the chunk's K / V records into the layer's cache; sliding-window caches after their guard;
-  Q4_K_M's layers with a planar Q6_K v place their gate logits elsewhere), the flash
-  attention over the chunk (two columns per KV head on one broadcast cache stream; a sliding-window pass streams its
-  window) -> A; o GEMM -> Y;
+  Q4_K_M's layers with a planar Q6_K v place their gate logits elsewhere), the flash attention over the chunk (a KV
+  head's cache streams for 8 cores: a full layer's ``prefill.attn.GroupAttnOperator``, a sliding-window layer's
+  ``AttnOperator``, whose passes stream their windows) -> A; o GEMM -> Y;
 - norm ``post``: x += norm(Y) post_attention_norm, xn = norm(x) ffn_norm; gate_up GEMMs with the SiLU epilogue -> HP;
   down GEMMs in two K parts -> F; norm ``post``: x += norm(F) post_ffw_norm, xn = norm(x) of the next layer's attn_norm
   (the last layer: x, ``hidden``).
@@ -46,7 +46,7 @@ from artlite.operators.design import COLS, MAX_BD_STEP_WORDS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import ChunkPrefill, heads_ref, norm_blocks, positions_bound
+from artlite.prefill.chunks import CHUNK_T, ChunkPrefill, heads_ref, norm_blocks, positions_bound
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 
 from . import conv as CV
@@ -71,7 +71,7 @@ DOWN_CHUNKS = 4  # K chunks per down part (2 parts of 4 of the ffn's 8: each par
 INPUTS = ("in", "qkv")  # (the input projections: SUB-token items)
 # the time model's constants (``layer_seconds``; fitted to QAD-Q4_0's chunk times, T = 64 .. 4096 at p0 = 0 .. 28672:
 # rms 5%, within 13%; a sliding-window pass and the conv fit to nothing beside the weights): a ConfigureOp, per
-# sub-chunk a byte of a layer's weights, a cache record a full attention pass streams
+# sub-chunk a byte of a layer's weights, a cache record a full layer's ``AttnOperator`` streams
 CFG_S, WEIGHT_S, RECORD_S = 0.097e-3, 3.75e-11, 0.288e-6
 
 
@@ -108,10 +108,12 @@ class LfmPrefill(ChunkPrefill):
     CHUNKS = SIZES
 
     def __init__(self, overlay: LfmOverlay):
-        """(the attention's P as hi + lo panels, ``prefill.attn.Shape.pp``: the P rounding's error gone, N0's largest
-        prefill rounding on chats)"""
+        """(the attention's P are single panels: hi + lo ones, ``prefill.attn.Shape.pp``, change N0's KL against the
+        reference by nothing, over chats and essays; a non-causal model's short prompts afford them)"""
         ov = overlay
-        s = PA.Shape(ov.hd, ov.nh // 2, ov.kp, ov.T, 1, 2, per=2, gate=True)
+        self.nc = not ov.cfg.causal  # (the full layers' attention non-causal: d1)
+        s = PA.Shape(ov.hd, ov.nh // 2, ov.kp, ov.T, 1, 2 if self.nc else 1, per=2, gate=True)
+        self.grouped = not self.nc and PA.GroupAttnOperator.takes(s)  # (the full layers run the cache groups' operator)
         super().__init__(overlay, tuple(t for t in self.CHUNKS if t % ov.pg == 0))
         self.layers = ov.layers
         self.kv_layers = [L for L in self.layers if ov.kind(L) != "conv"]
@@ -135,13 +137,18 @@ class LfmPrefill(ChunkPrefill):
         gemms: dict[str, object] = {}  # (one object per distinct GEMM)
         self.ops = {t: self._ops(t, gemms) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.ops[SUB].plans if SUB in self.ops else self.ops[max(self.ops)].plans
-        self.nc = not self.cfg.causal  # (the full layers' attention non-causal: d1)
-        self.attn = {(k, T): PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes[k], kv_pad=self.pad, sub=self._pt(T),
-                                             swa=self.win[k], kv0=self.kv0[k], causal=k != "full" or not self.nc)
-                     for k in kinds for T in self.sizes}
+        self.attn = {(k, T): self._attn(k, T) for k in kinds for T in self.sizes}
         self.conv = {T: ConvPrefillOperator(T=T, pitch=self.ops[self._t(T)].pitch["in"]) for T in self.sizes}
         self._rows()
         self._library()
+
+    def _attn(self, kind: str, T: int) -> PA.AttnOperator | PA.GroupAttnOperator:
+        """The flash attention of a kind over a chunk of T tokens."""
+        kv = {"shape": self.shape, "kv_bytes": self.kv_bytes[kind], "kv_pad": self.pad}
+        if kind == "full" and self.grouped:
+            return PA.GroupAttnOperator(T=T, **kv, t_param=CHUNK_T, periodic=True)
+        return PA.AttnOperator(T=T, **kv, sub=self._pt(T), swa=self.win[kind], kv0=self.kv0[kind],
+                               causal=kind != "full" or not self.nc)
 
     def _t(self, T: int) -> int:
         """The sub-chunk of a chunk of size T: ``big`` where the chunk is made of them, else SUB (a short chunk:
@@ -184,7 +191,7 @@ class LfmPrefill(ChunkPrefill):
                 if (k, lay.key, pt) not in preps:
                     preps[(k, lay.key, pt)] = PA.PrepOperator(
                         T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes[k], cs_positions=self.cs_bound,
-                        kv_pad=self.prep_pad, norm=True, eps=eps, kv0=self.kv0[k])
+                        kv_pad=self.prep_pad, norm=True, eps=eps, kv0=self.kv0[k], plain=k == "full" and self.grouped)
         return _Ops(plans, qt, pitch, dp, f_part, n_in, norms, preps)
 
     def _norms(self, n: int, dp: int) -> tuple[ResidualNormOperator, ResidualNormOperator]:
@@ -280,7 +287,7 @@ class LfmPrefill(ChunkPrefill):
                 rl += [(prep, tok("G", b * pt, prep, i=0, row=rg), sl(cs, b * pt * 4 * s.hd, prep, i=1),
                         tok("QS", b * pt, prep, i=2), kv(kv0 + b * gb, kind, self.prep_pad), nw)
                        for b in range(T // pt)]
-                seg = [sl("SEG", 0, attn, i=3)] if attn.nc else []  # (non-causal: its rows' keys, ``run``)
+                seg = [sl("SEG", 0, attn, i=3)] if self.nc and kind == "full" else []  # (its rows' keys, ``run``)
                 rl.append((attn, sl("QS", 0, attn, i=0), kv(kv0, kind, self.pad), sl("A", 0, attn, i=2), *seg))
             (g,) = o.plans[(L, "out" if kind == "conv" else "o")].gemms
             rl += [(g.op, tok("A", j * t, g.op, i=0), self._w(g), tok("Y", j * t, g.op, i=2, row=ry)) for j in range(S)]
@@ -356,11 +363,11 @@ class LfmPrefill(ChunkPrefill):
     def params(self, T: int, p0: int, n: int, sets: tuple[int, ...] = ()) -> dict[str, int]:
         """The scratchpad parameters of a chunk of size T at position p0 with n valid tokens (non-causal: ``sets``, its
         attention's bounds)."""
-        out = ConvPrefillOperator.params(n)
+        out = ConvPrefillOperator.params(n) | self.chunk_params(T)
         for (k, _, pt), prep in self.ops[self._t(T)].preps.items():
             if pt == self._pt(T):
                 at = self.attn[(k, T)]
-                out |= prep.params(p0) | (at.set_params(sets) if at.nc else at.params(p0))
+                out |= prep.params(p0) | (at.set_params(sets) if self.nc and k == "full" else at.params(p0))
         return out
 
     def run(self, x: np.ndarray, p0: int, T: int = 0, *, sets: tuple[int, ...] | None = None) -> None:
@@ -396,10 +403,11 @@ class LfmPrefill(ChunkPrefill):
 
     def attention_seconds(self, L: int, p0: int, S: float) -> float:
         """Estimated time of layer L's flash attention over a chunk of S sub-chunks at p0 beyond its layer's weights'
-        term: a full layer's passes by the cache records they stream."""
+        term: a full layer's passes."""
         if self.ov.kind(L) != "full":
             return 0.0
-        return RECORD_S * self.attn[("full", round(S * SUB))].records(p0)
+        at = self.attn[("full", round(S * SUB))]
+        return at.seconds(p0) if self.grouped else RECORD_S * at.records(p0)
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
         return self._layer_static(L, S) + self.attention_seconds(L, p0, S)

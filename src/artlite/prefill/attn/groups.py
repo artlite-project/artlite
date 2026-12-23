@@ -16,7 +16,8 @@ stream A the first half of every cache object (K records, then V records), B the
 period, its halves [K (hi + lo: twice) | V] with a walk each (``l1_layout.walk_parts``): K by record pairs, each
 interleaved per d-block pair, V by d-block pairs over its half's records. The pass's Q units go ahead of the groups and
 its output gates behind them, split over the two streams, in whole periods too (their rows come out in the K order or in
-the V order: the kernel ``pick``).
+the V order: the kernel ``pick``; a gate per head: rows of 1152 bytes that end with the slot's heads' gates, ``gate``). A
+layer's sinks, scores with no value, are a chunk's first period on both streams; ``fin`` adds a row's to its l.
 
 Per group (``groups.cc.jinja``; cycles of the schedules at 128 dims a head, 64 keys, single K):
 
@@ -36,10 +37,11 @@ within fp32 and its terms down to 2^-126 below 2^16 times its largest count. Sco
 (the sinks of MiniCPM5's last layers, up to 10^5) is found in two or three rounds. The keys after a query are masked in
 its own cache group only; the later groups of its pass are skipped.
 
-The operands: QS holds per 8 tokens every query head's Q unit, then their gates (``PrepOperator(plain=True)``), A the
-output as the O GEMM's panels, per 8 tokens every head's; both to whole blocks of token groups. The design does not depend
-on T: with ``t_param`` the cores read the chunk's T from that scratchpad parameter, and the runtime sequence's middle is a
-periodic region (``periodic``)."""
+The operands: QS holds per 8 tokens every query head's Q unit, then their gates (``PrepOperator(plain=True)``; per value
+as panels, per head as bf16, a column's [token 8][head] after another), A the output as the O GEMM's panels, per 8 tokens
+every head's; both to whole blocks of token groups; SK the sinks (``sinks``). The design does not depend on T: with
+``t_param`` the cores read the chunk's T from that scratchpad parameter, and the runtime sequence's middle is a periodic
+region (``periodic``)."""
 
 import math
 from collections.abc import Iterable
@@ -88,6 +90,7 @@ STACK = 2048
 SLOT, SLOTS = 2 * ROWS, COLS // 2  # the cores of a slot (two columns', a column a stream of its KV head's cache)
 TOP, RAISE, BASE = 160, 240, 144  # A of a row's reference, of a score that moves it; the exponent base of P
 H, S = 1.4765625, 1.421875  # 2^f ~ c ((f + H)^2 + S^2) on [-1/2, 1/2] (bf16 values; the least largest error)
+KAPPA = 4.2003  # 1 / c (the mean of ((f + H)^2 + S^2) / 2^f)
 PASSES_IN_FLIGHT = 2  # passes whose fills are queued at a time (up to 6 BDs each on a stream's shim)
 # the time of an item (``GroupAttnOperator.seconds``; measured at T 1024 and 2048, positions 0 .. 61440, within 2%): a
 # pass, a cache record it streams (by the dims of a head: single K panels, hi + lo)
@@ -146,7 +149,8 @@ class Turns:
 class GroupAttnOperator(ArtcOperator):
     """The attention of T tokens at p0, a cache group's start, on the cache that already holds their K and V (module
     docstring). Runtime sequence: QS (``n_qs`` bf16), KV (the layer's cache: the KV heads' ``kv_bytes`` each, ``kv_pad``
-    past them), A (T x the query heads x hd as bfp16 panels [T / 8][head][hd / 8]). Parameters ``params``; ``part``: the
+    past them), A (T x the query heads x hd as bfp16 panels [T / 8][head][hd / 8]), with ``Shape.sink`` SK (``n_sk``
+    bf16). Parameters ``params``; ``part``: the
     item's place in a larger chunk whose attention runs as items of T tokens (its parameters are its own: ``_<part>``)."""
 
     pfx = kernel_prefix("pag")
@@ -165,13 +169,13 @@ class GroupAttnOperator(ArtcOperator):
 
     @staticmethod
     def takes(s: Shape) -> bool:
-        """Whether the operator computes the attention of a model's shape: single Q and P panels, no gate per head, no
-        sinks; a stream's cores hold query heads or token groups in a row, a slot's token groups are the same in every
-        turn (its cores' constants)."""
+        """Whether the operator computes the attention of a model's shape: single Q and P panels; a stream's cores hold
+        query heads or token groups in a row, a slot's token groups are the same in every turn (its cores' constants);
+        with sinks its heads too; with a gate per head whole columns' heads."""
         t = Turns(s.per, s.per * s.qh)
-        return (s.hd in (64, 128) and (s.qp, s.pp) == (1, 1) and s.kp in (1, 2) and not (s.gate or s.sink)
-                and s.gp in (0, 1) and s.used == 2 * BLOCK and t.heads in (1, SLOT // 2, SLOT)
-                and (t.copies == 1 or t.turns == 1))
+        return (s.hd in (64, 128) and (s.qp, s.pp) == (1, 1) and s.kp in (1, 2) and s.gp in (0, 1)
+                and s.used == 2 * BLOCK and t.heads in (1, SLOT // 2, SLOT) and (t.copies == 1 or t.turns == 1)
+                and not (s.sink and t.turns > 1) and not (s.gate and (s.gp or t.heads % s.qh or s.qh not in (2, 4))))
 
     @staticmethod
     def most(s: Shape) -> int:
@@ -210,7 +214,7 @@ class GroupAttnOperator(ArtcOperator):
     # the cores' buffers
 
     def workspace(self) -> dict[str, int]:
-        return regions([("bias", 2048), ("st", 64)])
+        return regions([("bias", 2048), ("st", 64)] + ([("gate", 2 * QUERIES)] if self.shape.gate else []))
 
     @property
     def _p_bytes(self) -> int:
@@ -266,6 +270,7 @@ class GroupAttnOperator(ArtcOperator):
         s = self.shape
         return _ATTN.render(p=self.pfx, w=Attr(self.workspace()), ND=s.nd, KP=s.kp, TOP=TOP, RAISE=RAISE, BASE=BASE,
                             H=H, S=S, RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)), GATE=s.gp > 0,
+                            HGATE=s.gate, SINK=s.sink, HEADS=self.turns.heads, QH=s.qh,
                             TO=self._p_bytes if s.hd == 128 else 0, DV=self._stream_step // PANEL - s.rg,
                             tri=f"{mask64(lambda q, k: k > q):016X}", ablate=self.ablate)
 
@@ -289,15 +294,39 @@ class GroupAttnOperator(ArtcOperator):
     def n_a(self) -> int:
         return self.tokens * COLS * self.shape.qh * self.shape.hd * 9 // 16
 
+    @property
+    def n_sk(self) -> int:
+        """bf16 of the SK argument (``Shape.sink``): a period of a stream, the layer's sinks (``sinks``) first."""
+        return self.shape.objects * BLOCK // 2
+
+    def sinks(self, sk: np.ndarray) -> np.ndarray:
+        """The SK argument's bytes (uint8) of a layer's sinks (heads,): fp32, in log2 units, as the exponents that a row's
+        bias completes to their terms in P's units (the walk of a period leaves its first 144 bytes in place)."""
+        out = np.zeros(self.n_sk // 2, np.float32)
+        assert sk.size <= 36
+        out[:sk.size] = np.asarray(sk, np.float64) / np.log(2) - BASE + np.log2(KAPPA)
+        return out.view(np.uint8)
+
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.n_qs,), bfloat16),
                 ArgSpec("in", (self.n_kv,), bfloat16, heads=self.shape.kvh, pitch=self.kv_bytes, bound=True),
-                ArgSpec("out", (self.n_a,), bfloat16)]
+                ArgSpec("out", (self.n_a,), bfloat16),
+                *([ArgSpec("in", (self.n_sk,), bfloat16)] if self.shape.sink else [])]
 
-    def _q_halves(self) -> tuple[int, int]:
-        """A stream's halves of its cores' Q units of a pass (or gates), the padding behind them to whole periods."""
-        n = SLOT // 2 * 8 * self.shape.qunit // BLOCK
-        return n, rup(n, self.shape.kp + 1) - n
+    def _periods(self, halves: int) -> tuple[int, int]:
+        """Halves of a cache object ahead of or behind a pass's groups on a stream, the padding behind them to whole
+        periods."""
+        return halves, rup(halves, self.shape.objects) - halves
+
+    @property
+    def _q_halves(self) -> int:
+        """A stream's halves of its cores' Q units of a pass (or of their gates per value)."""
+        return SLOT // 2 * 8 * self.shape.qunit // BLOCK
+
+    @property
+    def _g_halves(self) -> int:
+        """A stream's halves of a pass's gates."""
+        return self._q_halves if self.shape.gp else 2 if self.shape.gate else 0
 
     def get_mlir_artifact(self) -> Module:
         p, s, t = self.pfx, self.shape, self.turns
@@ -316,9 +345,12 @@ class GroupAttnOperator(ArtcOperator):
         k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, u_ty, ws_ty, i32, i32, i32])
         k_pv = Kernel(f"{p}_pv", "kernel.o", [u_ty, ws_ty, o_ty, i32, i32])
         k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, o_ty, q_ty, out_ty])
+        k_gate = Kernel(f"{p}_gate", "kernel.o", [u_ty, ws_ty, i32, i32]) if s.gate else None
+        k_sink = Kernel(f"{p}_sink", "kernel.o", [u_ty, ws_ty, i32, i32]) if s.sink else None
         p_fg, p_fo = ScratchpadParameter(self._pn(P_FG), i32), ScratchpadParameter(self._pn(P_FO), i32)
         p_t = ScratchpadParameter(self.t_param, i32) if self.t_param else None
-        n_q, gates = sum(self._q_halves()) * BLOCK // OBJ, s.gp > 0  # (a stream's L1 objects of the Q units)
+        # (a stream's L1 objects of a pass's Q units, of its gates)
+        n_q, n_g = (sum(self._periods(n)) * BLOCK // OBJ for n in (self._q_halves, self._g_halves))
         m = s.pg // QUERIES  # (token groups a cache group)
         gc = -(-t.groups // m)  # (cache groups of a pass's token groups)
 
@@ -333,21 +365,23 @@ class GroupAttnOperator(ArtcOperator):
                                 obj_types=[out_ty] * ROWS, names=[f"ga_or{c}_{r}" for r in range(ROWS)])
               for c in range(COLS)]
 
-        def core(a_h, b_h, o_h, pick, init, qk, pv, fin, q, ws, wo, *rest):
-            *sc, fg, _fo, t_p, x, me, group = rest
+        def core(a_h, b_h, o_h, pick, init, qk, pv, fin, gate, sink, q, ws, wo, *rest):
+            *sc, fg, _fo, t_p, x, me, group, head, j_head = rest
 
-            def picks() -> None:  # (a pass's Q units, or gates: the core keeps its own)
-                for i in range32(n_q):
+            def own(n: int, fn: Kernel, to: Buffer, arg: int) -> None:  # (of n objects of the core's stream its own part)
+                for i in range32(n):
                     u = (a_h.acquire(1), b_h.acquire(1))[x]
-                    pick(u, q, i, me)
+                    fn(u, to, i, arg)
                     a_h.release(1)
                     b_h.release(1)
 
             for _ in forever_():
+                if s.sink:
+                    own(s.objects * BLOCK // OBJ, sink, ws, head)
                 n_block = self.blocks if t_p is None else ceildiv_i32(t_p.read(), QUERIES * t.groups)
                 for b in range32(n_block):
                     for _turn in range32(t.turns, unroll=False) if t.turns > 1 else (0,):
-                        picks()
+                        own(n_q, pick, q, me)
                         out = o_h.acquire(1)
                         # (the parameters read after the dispatch's first object: the host wrote them before the fills)
                         first = plus_i32(fg.read(), -1)  # (the pass's groups before the chunk's)
@@ -368,8 +402,10 @@ class GroupAttnOperator(ArtcOperator):
                                 pv(va, ws, wo, j, g)
                                 a_h.release(1)
                                 b_h.release(1)
-                        if gates:
-                            picks()
+                        if s.gp:
+                            own(n_g, pick, q, me)
+                        elif s.gate:
+                            own(n_g, gate, ws, j_head)
                         fin(ws, wo, q, out)
                         o_h.release(1)
 
@@ -381,15 +417,17 @@ class GroupAttnOperator(ArtcOperator):
                 i = ROWS * j + r
                 bufs = [Buffer(ty, name=f"{n}{c}_{r}") for n, ty in l1_types.items()]
                 workers.append(Worker(core, [l1[k, 0].cons(depth=2), l1[k, 1].cons(depth=2), o1[c][r].prod(),
-                                             k_pick, k_init, k_qk, k_pv, k_fin, *bufs, p_fg, p_fo, p_t,
-                                             *divmod(i, SLOT // 2), t.turn(k, 0)[2] + i // t.heads],
+                                             k_pick, k_init, k_qk, k_pv, k_fin, k_gate, k_sink, *bufs, p_fg, p_fo, p_t,
+                                             *divmod(i, SLOT // 2), t.turn(k, 0)[2] + i // t.heads,
+                                             t.turn(k, 0)[1] + i % t.heads, i % t.heads],
                                       tile=Tile(c, 2 + r), stack_size=STACK, dynamic_objfifo_lowering=True,
                                       while_true=False))
 
-        def seq(QS, KV, A, lh, oh):
-            self._sequence(QS, KV, A, dict(zip(streams, lh, strict=True)), oh, p_fg, p_fo)
+        def seq(QS, KV, A, *rest):
+            *sk, lh, oh = rest
+            self._sequence(QS, KV, A, *sk, lh=dict(zip(streams, lh, strict=True)), oh=oh, p_fg=p_fg, p_fo=p_fo)
 
-        rt = Runtime(seq, [*(np.ndarray[(n,), bf] for n in (self.n_qs, self.n_kv, self.n_a)),
+        rt = Runtime(seq, [*(np.ndarray[(n,), bf] for n in (self.n_qs, self.n_kv, self.n_a, *([self.n_sk] * s.sink))),
                            [l3[kx].prod(tile=Tile(col[kx], 0)) for kx in streams],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
         module = Program(NPU2(), rt, workers=workers).resolve_program()
@@ -413,7 +451,8 @@ class GroupAttnOperator(ArtcOperator):
         short = self.T < self.tokens
         return repeat.periodic(self.blocks, head=2, tail=int(short)) if self.periodic else range(self.blocks)
 
-    def _sequence(self, QS: object, KV: object, A: object, lh: dict, oh: list, p_fg: object, p_fo: object) -> None:
+    def _sequence(self, QS: object, KV: object, A: object, SK: object = None, *, lh: dict, oh: list, p_fg: object,
+                  p_fo: object) -> None:
         s, t = self.shape, self.turns
         n_qs, n_kv, n_a = self.n_qs, self.n_kv, self.n_a
         heads, uw, aw = COLS * s.qh, s.qunit // 2, PANEL // 2 * s.nd  # (bf16: a Q unit or gates, a unit of A)
@@ -429,6 +468,18 @@ class GroupAttnOperator(ArtcOperator):
             return TensorAccessPattern((size,), start + 8 * (group + g) * step + (first + head) * unit,
                                        [repeats, ROWS, 8, unit] if along else [repeats, 1, 8 * ROWS, unit],
                                        [8 * t.groups * step if repeats > 1 else 0, unit if along else 0, step, 1])
+
+        def gate_rows(turn: tuple[int, int], b: int, x: int) -> TensorAccessPattern:
+            """The rows of BLOCK / 4 bytes that end with the gates of a (slot, turn)'s heads, of the 8 groups of 8 tokens
+            of stream x's cores."""
+            _, first, group = t.turn(*turn)
+            at = 8 * (b * t.groups + group + t.run(ROWS * x, ROWS)[1]) * qw + heads * uw + 8 * (first + t.heads)
+            return TensorAccessPattern((n_qs,), at - BLOCK // 8, [1, 1, 8, BLOCK // 8], [0, 0, qw, 1])
+
+        def padding(halves: int) -> list[ChainPart]:
+            """The padding of ``halves`` halves of cache objects to whole periods (any bytes)."""
+            n = 2 * self._periods(halves)[1]
+            return [ChainPart(QS, TensorAccessPattern((n_qs,), 0, [1, 1, n, BLOCK // 4], [0, 0, BLOCK // 4, 1]))] if n else []
 
         def cache(h: int, x: int, n: int) -> TensorAccessPattern:
             """Stream x's halves of the objects of n cache groups of KV head h."""
@@ -446,9 +497,6 @@ class GroupAttnOperator(ArtcOperator):
             k, j = divmod(c, 2)
             chained_fill(oh[c], A, [rows(n_a, (k, u), 0, self.blocks, i=ROWS * j, step=heads * aw, unit=aw)
                                     for u in range(t.turns)], tg, wait=True)
-        pad = self._q_halves()[1]
-        fill = [ChainPart(QS, TensorAccessPattern((n_qs,), 0, [1, 1, 2 * pad, BLOCK // 4], [0, 0, BLOCK // 4, 1]))] \
-            if pad else []
         inflight = []
         for b in self._blocks():
             own = min((b + 1) * gc, self.T // s.pg) - 1  # (the chunk's groups of the pass after its first)
@@ -456,11 +504,16 @@ class GroupAttnOperator(ArtcOperator):
                 tp = TaskGroup()
                 for (k, x), f in lh.items():
                     h = t.turn(k, u)[0]
-                    q = [ChainPart(QS, rows(n_qs, (k, u), b * t.groups * 8 * qw + z * heads * uw, 1, i=ROWS * x, step=qw,
-                                            unit=uw)) for z in range(1 + (s.gp > 0))]
+                    q, *gates = [ChainPart(QS, rows(n_qs, (k, u), b * t.groups * 8 * qw + z * heads * uw, 1, i=ROWS * x,
+                                                    step=qw, unit=uw)) for z in range(1 + (s.gp > 0))]
+                    if s.gate:
+                        gates = [ChainPart(QS, gate_rows((k, u), b, x))]
                     hist = ChainPart(KV, cache(h, x, 1), length_parameter=p_fg)
                     late = [ChainPart(KV, cache(h, x, own), offset_parameter=p_fo)] if own else []
-                    chained_fill(f, QS, [q[0], *fill, hist, *late, *q[1:], *(fill if q[1:] else [])], tp, wait=True)
+                    sinks = [ChainPart(SK, TensorAccessPattern((self.n_sk,), 0, [1, 1, 2 * s.objects, BLOCK // 4],
+                                                               [0, 0, BLOCK // 4, 1]))] if s.sink and b == u == 0 else []
+                    chained_fill(f, QS, [*sinks, q, *padding(self._q_halves), hist, *late, *gates,
+                                         *(padding(self._g_halves) if gates else [])], tp, wait=True)
                 inflight.append(tp)
                 if len(inflight) >= PASSES_IN_FLIGHT:
                     inflight.pop(0).finish()

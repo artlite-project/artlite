@@ -1,11 +1,11 @@
-"""The prefill attention on Flint's shapes (prefill/attn/ with ``Shape(per=2, sink=True)``): two columns per KV head on
-one broadcast stream (each column four query heads, the KV head's K and V from both columns' halves; no gate), q / k
-RMS-normed with weights per dim, learned sinks (the SK argument), full layers without positional encoding (every pair's
-cos 1, sin 0) and sliding-window layers of 513 positions (keys p - 512 .. p, the cache after a guard of 8 groups), on
-random projections of a chunk at p0 after a cache the host filled: the Q units and the K / V records against their fp64
-model (single panels: within the panels' bfp16 rounding), the output panels against the exact attention with sinks of
-the cores' own operands. Flint's planes (K hi + lo, single Q and P: ``FlintPrefill``'s; its K panels interleaved per d-block
-by the memtile, ``AttnOperator.kilv``) and single K."""
+"""The prefill attention on Flint's shapes (prefill/attn/ with ``Shape(per=2, sink=True)``): a KV head's K and V from two
+columns' halves, four query heads a column (no gate), q / k RMS-normed with weights per dim, learned sinks (the SK
+argument), full layers without positional encoding (every pair's cos 1, sin 0; ``GroupAttnOperator``) and sliding-window
+layers of 513 positions (keys p - 512 .. p, the cache after a guard of 8 groups; ``AttnOperator``), on random projections
+of a chunk at p0 after a cache the host filled: the Q units and the K / V records against their fp64 model (single
+panels: within the panels' bfp16 rounding), the output panels against the exact attention with sinks of the cores' own
+operands. Flint's planes (K hi + lo, single Q and P: ``FlintPrefill``'s; its K panels interleaved per d-block by the
+memtile, ``AttnOperator.kilv``) and single K."""
 
 import numpy as np
 import pytest
@@ -50,8 +50,9 @@ def test_flint_attn(T: int, p0: int, win: int, planes: tuple[int, int, int]) -> 
     n_groups = guard + max_pos // shape.pg
     kvb, kv0 = n_groups * shape.group, guard * shape.group
     prep = PA.PrepOperator(T=T, shape=shape, layout=LAYOUT, kv_bytes=kvb, cs_positions=max_pos, norm=True, eps=1e-6,
-                           kv0=kv0)
-    attn = PA.AttnOperator(T=T, shape=shape, kv_bytes=kvb, swa=win, kv0=kv0)
+                           kv0=kv0, plain=not win)
+    attn = PA.AttnOperator(T=T, shape=shape, kv_bytes=kvb, swa=win, kv0=kv0) if win else \
+        PA.GroupAttnOperator(T=T, shape=shape, kv_bytes=kvb)
     fused = FusedOperator(name=f"fla_test_{'s' if win else 'f'}{kp}{qp}{pp}", input_args=["G", "CS", "NW", "SK"],
                           output_args=["A"], runlist=[(prep, "G", "CS", "QS", "KV", "NW"),
                                                       (attn, "QS", "KV", "A", "SK")]).compile()
@@ -99,7 +100,10 @@ def test_flint_attn(T: int, p0: int, win: int, planes: tuple[int, int, int]) -> 
         y[..., :HD // 2], y[..., HD // 2:] = a * c_ - b * s_, a * s_ + b * c_
         return y
 
-    qs = fused.get_buffer("QS").view(np.uint8)[:prep.n_qs * 2].reshape(COLS, T // 8, QH, shape.qunit)
+    qs = fused.get_buffer("QS").view(np.uint8)[:prep.n_qs * 2]
+    # (a sliding-window layer's by column, a full one's by 8 tokens)
+    qs = qs.reshape(COLS, T // 8, QH, shape.qunit) if win else \
+        qs.reshape(T // 8, COLS, QH, shape.qunit).swapaxes(0, 1)
     qv = _q_values(qs, HD, shape.qp).transpose(0, 2, 1, 3, 4).reshape(COLS * QH, T, HD)  # [head][query][hd]
     def floor(x: np.ndarray, planes: int) -> float:  # (the error of x's single bfp16 panels; hi + lo: 2e-4)
         return 2e-4 if planes == 2 else 1.05 * rel(bfp16.values(x.reshape(-1, x.shape[-1])).reshape(x.shape), x)
