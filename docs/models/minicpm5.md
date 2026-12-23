@@ -110,7 +110,7 @@ tokens per second in all with the 15B, 1.8x and 2.9x with the 2B, 1.5x and 2.5x 
 | | 1K | 8K | 32K | 64K | 128K |
 |---|---|---|---|---|---|
 | 15B: time to the first token (`artlite-bench`, random tokens) | 0.48 s | 3.17 s | 18.4 s | 51.6 s | 163 s |
-| 15B: generation (greedy, an essay's summary) | 36.9 tokens/s | | 27.0 tokens/s | | |
+| 15B: generation (greedy, an essay's summary) | 36.9 tokens/s | 33.9 tokens/s | 27.0 tokens/s | 21.1 tokens/s | |
 | 15B on FastFlowLM 1.0.16: time to the first token (an essay) | 1.28 s | 7.73 s | 58.5 s | 191 s | |
 | 15B on FastFlowLM 1.0.16: generation | 24.5 tokens/s | 19.6 tokens/s | 11.7 tokens/s | 7.6 tokens/s | |
 | 2B: time to the first token | 0.21 s | 1.83 s | 11.5 s | 34.2 s | |
