@@ -109,11 +109,13 @@ def test_new_context() -> None:
     try:
         assert p.stdout.readline().strip() == "ready"
         _native.turn_enter()
-        f = _native.turn_foreign()
-        p.stdin.write("\n")
-        p.stdin.flush()
-        assert not select.select([p.stdout], [], [], 0.3)[0], "a context created in another process's turn"
-        _native.turn_leave()
+        try:
+            f = _native.turn_foreign()
+            p.stdin.write("\n")
+            p.stdin.flush()
+            assert not select.select([p.stdout], [], [], 0.3)[0], "a context created in another process's turn"
+        finally:
+            _native.turn_leave()
         assert int(p.stdout.readline()) == 2  # (its turn after this process's, the context)
         _native.turn_enter()
         _native.turn_leave()
