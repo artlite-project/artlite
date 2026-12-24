@@ -21,11 +21,15 @@ void flush_lines(const void* p, size_t len);
 /// The same for the 64-byte lines at the byte offsets ``offsets[0 .. count)`` of ``base``.
 void flush_line_offsets(const void* base, const int64_t* offsets, size_t count);
 
-/// Zeroed, fresh memory [mem, mem + n) (anonymous or just committed) faulted in and written back by several threads
-/// (up to 8, a thread per 256 MB): no dirty line of the zeroing may later land over what the NPU wrote, and the
-/// driver's pin would fault the pages in one thread (Linux, 16 GB: ~1.7 s; this: ~0.3 s). In pieces of 32 MB: a
-/// populate holds mmap_lock, which other threads' mmap / brk wait for.
-void populate_zeroed(void* mem, size_t n);
+/// Fresh memory [mem, mem + n) (anonymous or just committed) faulted in, zeroed, by several threads (up to 8, a thread
+/// per 256 MB): the driver's pin would fault the pages in one thread (Linux, 16 GB: ~1.7 s; this: ~0.3 s). In pieces of
+/// 32 MB: a populate holds mmap_lock, which other threads' mmap / brk wait for.
+void fault_in(void* mem, size_t n);
+
+/// ``flush_lines`` by as many threads, for memory the driver has just pinned: the NPU must not read the DRAM under the
+/// zeroing's dirty lines, nor may they land later over what it wrote. Only after the pin: until then the kernel moves
+/// pages (compaction on a full or fragmented machine), and the lines of a moved page's copy are dirty again.
+void flush_pinned(const void* mem, size_t n);
 
 #ifndef _WIN32
 /// Advice for memory the driver pins: 2 MB pages where the kernel has them (fewer page walks for the IOMMU and the

@@ -58,7 +58,7 @@ const large_pages_state& large_page_setup() {
   return setup;
 }
 
-// Zeroed memory, populated; from a large page on, on large pages where large_page_setup allows and Windows has the
+// Zeroed memory, faulted in; from a large page on, on large pages where large_page_setup allows and Windows has the
 // free frames (the allocation rounded up to whole large pages).
 void* host_alloc(size_t size) {
   const size_t n = round_up(size), large = large_page_setup().page;
@@ -74,14 +74,14 @@ void* host_alloc(size_t size) {
     if (!p) throw std::bad_alloc();
     if (n >= (size_t(2) << 20)) g_small_bytes += n;
   }
-  artlite::memory::populate_zeroed(p, n);
+  artlite::memory::fault_in(p, n);
   return p;
 }
 
 void host_free(void* p, size_t) { ::VirtualFree(p, 0, MEM_RELEASE); }
 #else
 // Zeroed anonymous memory at a 2 MB boundary (2 MB pages where the kernel has them: fewer page walks for the IOMMU and
-// the CPU), kept out of forked children (pinned pages must not turn copy-on-write), populated.
+// the CPU), kept out of forked children (pinned pages must not turn copy-on-write), faulted in.
 void* host_alloc(size_t size) {
   constexpr size_t huge = size_t(2) << 20;
   const size_t n = round_up(size), span = n + huge;
@@ -95,7 +95,7 @@ void* host_alloc(size_t size) {
     ::munmap(mem, n);
     throw std::system_error(err, std::generic_category(), "madvise(MADV_DONTFORK)");
   }
-  artlite::memory::populate_zeroed(mem, n);
+  artlite::memory::fault_in(mem, n);
   return mem;
 }
 
@@ -152,6 +152,7 @@ xrt::bo& region::xrt_for(const hw_ctx& ctx) {
     hold = std::make_unique<xrt::hw_context>(*ctx.m_ctx);
     // (XRT makes a buffer only on a device object with a context: the context's)
     xrt = std::make_unique<xrt::ext::bo>(ctx.m_device.xrt_device(), host, size);
+    artlite::memory::flush_pinned(host, size);
   }
   return *xrt;
 }

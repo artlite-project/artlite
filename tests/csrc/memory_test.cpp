@@ -36,12 +36,13 @@ TEST(Memory, FlushKeepsTheData) {
   EXPECT_EQ(a, before);
 }
 
-TEST(Memory, PopulateZeroedKeepsFreshMemoryZero) {
+TEST(Memory, FaultInAndFlushKeepFreshMemoryZero) {
   const size_t n = size_t(70) << 20;  // (three pieces of 32 MB)
   void* mem = ::mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   ASSERT_NE(mem, MAP_FAILED);
   EXPECT_EQ(artlite::memory::advise_pinned(mem, n), 0);
-  artlite::memory::populate_zeroed(mem, n);
+  artlite::memory::fault_in(mem, n);
+  artlite::memory::flush_pinned(mem, n);
   const auto* p = static_cast<const uint64_t*>(mem);
   bool zero = true;
   for (size_t i = 0; i < n / 8; i++) zero = zero && p[i] == 0;

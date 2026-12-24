@@ -136,9 +136,7 @@ bo::bo(const pdev& p, size_t size, user_memory)
     // (the advice up to the next 2 MB boundary: the buffer's last part is a 2 MB page as well)
     const size_t advised = (m_aligned_size + huge - 1) / huge * huge;
     if (const int err = artlite::memory::advise_pinned(mem, advised)) shim_err(err, "madvise(MADV_DONTFORK) failed");
-    // fault in (zeroed pages) and write back the zeroes: the NPU's DMA must not find stale DRAM under dirty lines,
-    // nor have its output overwritten by their eviction later (as a SHMEM BO's clflush at allocation)
-    artlite::memory::populate_zeroed(mem, m_aligned_size);
+    artlite::memory::fault_in(mem, m_aligned_size);
 
     std::vector<uint8_t> tbl(sizeof(amdxdna_drm_va_tbl) + sizeof(amdxdna_drm_va_entry));
     amdxdna_drm_va_tbl head = {.dmabuf_fd = -1, .num_entries = 1};
@@ -153,6 +151,7 @@ bo::bo(const pdev& p, size_t size, user_memory)
                err == ENOMEM || err == EPERM ? pdev::memlock_hint() : "");  // (EPERM: a limit of 0)
     }
     m_handle = cbo.handle;
+    artlite::memory::flush_pinned(mem, m_aligned_size);  // (as a SHMEM BO's clflush at allocation)
     amdxdna_drm_get_bo_info info = {.handle = m_handle};
     m_pdev.ioctl(DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info);
     m_xdna_addr = info.xdna_addr;

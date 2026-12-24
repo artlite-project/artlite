@@ -35,28 +35,23 @@ namespace {
 
 constexpr size_t kPage = 4096;
 
-void fault_in(char* p, size_t n) {
+void fault_in_piece(char* p, size_t n) {
 #ifndef _WIN32
   if (!::madvise(p, n, MADV_POPULATE_WRITE)) return;
 #endif
   for (size_t o = 0; o < n; o += kPage) p[o] = 0;  // (Windows, Linux before 5.14)
 }
 
-}  // namespace
-
-void populate_zeroed(void* mem_, size_t n) {
+// fn(offset, bytes) over [0, n) in pieces of 32 MB, by up to 8 threads (one per 256 MB).
+template <typename Fn>
+void in_pieces(size_t n, Fn fn) {
   constexpr size_t piece = size_t(32) << 20;
-  char* const mem = static_cast<char*>(mem_);
   const unsigned threads = static_cast<unsigned>(std::clamp<size_t>(n / (size_t(256) << 20), 1, 8));
   std::atomic<size_t> next{0};
   std::vector<std::exception_ptr> errors(threads);
   auto work = [&](unsigned t) {
     try {
-      for (size_t a; (a = next.fetch_add(piece)) < n;) {
-        const size_t k = std::min(piece, n - a);
-        fault_in(mem + a, k);
-        flush_lines(mem + a, k);
-      }
+      for (size_t a; (a = next.fetch_add(piece)) < n;) fn(a, std::min(piece, n - a));
     } catch (...) {
       errors[t] = std::current_exception();
     }
@@ -67,6 +62,16 @@ void populate_zeroed(void* mem_, size_t n) {
   for (auto& th : pool) th.join();
   for (auto& e : errors)
     if (e) std::rethrow_exception(e);
+}
+
+}  // namespace
+
+void fault_in(void* mem, size_t n) {
+  in_pieces(n, [p = static_cast<char*>(mem)](size_t a, size_t k) { fault_in_piece(p + a, k); });
+}
+
+void flush_pinned(const void* mem, size_t n) {
+  in_pieces(n, [p = static_cast<const char*>(mem)](size_t a, size_t k) { flush_lines(p + a, k); });
 }
 
 #ifndef _WIN32

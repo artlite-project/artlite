@@ -64,8 +64,8 @@ struct bo {
   bo(const pdev& p, size_t size, uint32_t flags);
   // A heap BO of the pdev's device heap (pdev::add_heap_bo), unmapped with the pdev's reservation.
   bo(const pdev& p, size_t size, heap_memory);
-  // A host-only BO in this process's memory: anonymous 2 MB pages (MADV_HUGEPAGE, MADV_DONTFORK), faulted in
-  // and flushed by several threads, then pinned by the driver (a userptr BO, AMDXDNA_BO_SHARE with a VA table).
+  // A host-only BO in this process's memory: anonymous 2 MB pages (MADV_HUGEPAGE, MADV_DONTFORK), faulted in by
+  // several threads, pinned by the driver (a userptr BO, AMDXDNA_BO_SHARE with a VA table), then flushed by them.
   // A SHMEM BO's pages are allocated and mapped by the driver in one thread (16 GB: 1.7 s; this: ~0.3 s).
   bo(const pdev& p, size_t size, user_memory);
   ~bo();

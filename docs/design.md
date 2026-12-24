@@ -103,11 +103,11 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   Two allocation modes: `alloc_bo(size, XCL_BO_FLAGS_HOST_ONLY)` (a data buffer in host memory) and
   `alloc_bo(size, XRT_BO_FLAGS_CACHEABLE)` (an instruction or PDI buffer in the driver's device heap); the CPU caches
   both, so `sync()` them. `alloc_user_bo(size)` (Python
-  `Device.alloc_user_buffer`) is a host-only BO in the process's own memory: 2 MB pages faulted in and
-  flushed by several threads, then pinned by the driver (a userptr BO); 16 GB in ~0.3 s, where the driver
-  allocates a SHMEM BO's pages in one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a
-  SHMEM BO has 4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a
-  fifth of the rate, `docs/probe.md`). The buffer a decode step's phases write their outputs to is a SHMEM BO at any
+  `Device.alloc_user_buffer`) is a host-only BO in the process's own memory: 2 MB pages faulted in by several
+  threads, pinned by the driver (a userptr BO), then flushed by them (not before the pin: until then the kernel moves
+  pages, and a moved page's lines are dirty again); 16 GB in ~0.3 s, where the driver allocates a SHMEM BO's pages in
+  one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a SHMEM BO has 4 KB pages, and the NPU
+  translates each page a DMA row touches (rows on separate pages are written at a fifth of the rate, `docs/probe.md`). The buffer a decode step's phases write their outputs to is a SHMEM BO at any
   size (`overlay.SMALL_PAGES`): writes into a 2 MB page slow the weights' streams by up to 2.5%. The weight packers
   write into a BO with MOVDIR64B direct stores (`memory::stream_copy`: the tiles, the slots, and a decode image's data
   regions through `_native.stream_copy`), so a packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).

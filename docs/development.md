@@ -170,8 +170,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `_native.stream_copy`; a weight image packed so needs no flush). Non-temporal stores are not
   enough: on Zen 5 one into a line the CPU caches stays in the cache, and lines of a destination get cached while it is
   packed (an item's first line; the prefetchers, most likely), so the NPU read single 64-byte lines of a repacked
-  image's old weights. Test a missed flush on the xdna backend: Linux's XRT plugin flushes a buffer it creates, which
-  the XRT backend does at the buffer's first dispatch, after the host's writes.
+  image's old weights. Test a missed flush on the xdna backend: the XRT backend pins a buffer and flushes all of it at
+  its first dispatch, after the host's writes.
 - No kernel statics in fused or overlay designs (rewritten on every reconfiguration; they also collide with pinned
   L1 buffers): scratch and tables are worker `Buffer`s. Every kernel entry that rounds sets
   `aie::set_rounding(conv_even)` before it rounds (the default is floor, and the mode is per-core state).
