@@ -27,8 +27,8 @@ o's weights then resident in the memtile where that is faster):
   GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``) -> XC rows;
 - the norms (the layer's attention norms; ``PrefillNormOperator``) -> XN panels, the q / k / v GEMMs -> GQ / GK / GV;
 - the prep (``prefill.attn.ink.InkPrepOperator``: QS, the visit's records, its raw ring; in parts of up to 512 tokens), the
-  attention (``AttnOperator(ink=True)``; a chunk past 2048 tokens runs in items of 2048, each at its position,
-  after every prep part) -> A, the gate (``InkGateOperator``), o -> Y;
+  attention (``prefill.attn.InkGroupAttnOperator``: the chunk in one item, after every prep part) -> A, the gate
+  (``InkGateOperator``), o -> Y;
 - the post conv and the residual (``InkResidOperator``: the chunk's rows at once, the visit's history window 0);
 - the FFN: the FFN mix (its states and cur after the attention; a loop visit's controller of the stream "ffn") -> XM0
   (XC0), its norm -> XR (hi + lo panels: the router's x), the MoE (``moe.InkMoE``: the router, then a piece from the
@@ -84,7 +84,6 @@ POOLS = (("Y01", "Y2"),
           "A", "Y", "XR"),
          ("FMX", "DXN", "DG", "DQS"))
 SMALL = (64, 128)  # chunk sizes with dedicated operators
-ATTN_T = 2048  # an attention item's tokens at most (its 64 passes of 32 queries; a larger chunk's in parts)
 # chunk sizes (the experts' weights once per chunk: a chunk of 8192 tokens moves 0.61 of a 2048-token one's expert chunks
 # per token, its experts' rows 82% valid)
 SIZES = SMALL + tuple(range(SUB, 1024 + 1, SUB)) + (1536, 2048, 4096, 6144, 8192)
@@ -93,11 +92,10 @@ CG = 64  # positions of a cache group (the overlay's ``pg``)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
 # chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk a
-# visit's attention side (its GEMMs, mixes, norms, prep, gate, post convs) and a loop visit's controllers; per cache group
-# an attention pass streams, the near part's (the relative bias: the cores bind) and a full layer's far part's
-# (~52 GB/s); the experts per expert chunk of the busiest column; per valid token the gathered norm, the combine and the
-# host's routing (and per visit its fixed part)
-TIME = {"CFG_S": 0.12e-3, "SUB_S": 2.1e-3, "CTL_S": 2.6e-3, "NEAR_S": 7.5e-6, "FAR_S": 4.2e-6,
+# visit's attention side (its GEMMs, mixes, norms, prep, gate, post convs) and a loop visit's controllers; the attention
+# operator's own estimate (seconds); the experts per expert chunk of the busiest column; per valid token the gathered
+# norm, the combine and the host's routing (and per visit its fixed part)
+TIME = {"CFG_S": 0.12e-3, "SUB_S": 2.1e-3, "CTL_S": 2.6e-3, "ATTN_S": 1.0,
         "CHUNK_S": 1.29e-3, "TOK_S": 3.3e-6, "ROUTE_S": 1.5e-3}
 # the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
 # tokens': llama.cpp's to 8 tokens, the NPU's from 512 on; between them interpolated in log n)
@@ -150,10 +148,7 @@ class InklingPrefill(ChunkPrefill):
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.row_ops = {t: self._row_ops(t) for t in sorted({self._row_t(T) for T in self.sizes})}
         self.kinds = sorted({x.kind for x in self.vis.values()})
-        self.attn = {(k, T): self._attn(k, T) for k in self.kinds for T in self.sizes if T <= ATTN_T}
-        # (a larger chunk's parts: part 0 uses the ATTN_T design, the others separate parameters)
-        self.parts = {(k, j): self.attn[(k, ATTN_T)] if j == 0 else self._attn(k, ATTN_T, j)
-                      for k in self.kinds for j in range(self.sizes[-1] // ATTN_T) if self.sizes[-1] > ATTN_T}
+        self.attn = {(k, T): self._attn(k, T) for k in self.kinds for T in self.sizes}
         self.preps = {(k, T): self._preps(k, T) for k in self.kinds for T in self.sizes}
         self.resid = {(T, b): InkResidOperator(T=T, block=b, y_pitch=COLS * self.sz[self._t(T)].d_pitch,
                                                y_col=self.sz[self._t(T)].d_pitch, hist_rows=HIST_ROWS)
@@ -221,20 +216,15 @@ class InklingPrefill(ChunkPrefill):
         DRAM's bytes at either size, stay at the sub-chunk's."""
         return ROW_T if T % ROW_T == 0 else cls._t(T)
 
-    def _attn(self, kind: str, T: int, part: int = 0) -> PA.AttnOperator:
-        """The attention of a kind over T tokens (``part``: a part of a larger chunk, at that part's position):
-        sliding-window caches after their guard; full ones read 16 groups before group 0 (the near part's, skipped
-        there: the argument starts that far before the cache, ``_kv``)."""
-        s, ov = self.shape, self.ov
+    def _attn(self, kind: str, T: int) -> PA.InkGroupAttnOperator:
+        """The attention of a kind over a chunk of T tokens: sliding-window caches after their guard; full ones read 16
+        groups before group 0 (the near part's, skipped there: the argument starts that far before the cache, ``_kv``)."""
+        ov = self.ov
         first = next(v for v in self.layers if self.vis[v].kind == kind)
-        return PA.AttnOperator(T=T, shape=s, kv_bytes=ov.kv_bytes(first, self.pos_bound), kv_pad=self._kv_pad(kind),
-                               sub=self._pt(T),
-                               swa=self.cfg.sliding_window if kind == "swa" else 0, kv0=self.guard * s.group, ink=True,
-                               part=part, wrap=self.wrap if kind == "swa" else 0)
-
-    def _attns(self, kind: str, T: int) -> list[PA.AttnOperator]:
-        """The attention items of a chunk of size T (one, or its parts of ATTN_T tokens)."""
-        return [self.attn[(kind, T)]] if T <= ATTN_T else [self.parts[(kind, j)] for j in range(T // ATTN_T)]
+        swa = kind == "swa"
+        return PA.InkGroupAttnOperator(T=T, shape=self.shape, kv_bytes=ov.kv_bytes(first, self.pos_bound),
+                                       kv_pad=self._kv_pad(kind), sub=self._pt(T), swa=self.cfg.sliding_window if swa else 0,
+                                       wrap=self.wrap if swa else 0, t_param=CHUNK_T, periodic=True)
 
     @staticmethod
     def _pt(T: int) -> int:
@@ -395,7 +385,7 @@ class InklingPrefill(ChunkPrefill):
         self.phys = {L: i for i, L in enumerate(phys)}
         prep = next(iter(self.preps.values()))[0]
         self.np_w, self.qr_w, self.prm_w = 5 * 2 * H, 8 * 4 * H, 2 * COLS * prep.prm_w
-        self.e_w = {k: 2 * self._attns(k, self.sizes[-1])[0].n_e for k in self.kinds}
+        self.e_w = 2 * next(iter(self.attn.values())).n_e
         self.tp_w = 2 * 2 * COLS * 4 * (H // COLS)
 
     def _pool(self) -> None:
@@ -436,8 +426,8 @@ class InklingPrefill(ChunkPrefill):
         o = self.phys[L] * self.prm_w
         return f"PRM[{o}:{o + arg_bytes(op, 4)}]"
 
-    def _eb(self, L: int, op: PA.AttnOperator) -> str:
-        o = self.phys[L] * max(self.e_w.values())
+    def _eb(self, L: int, op: PA.InkGroupAttnOperator) -> str:
+        o = self.phys[L] * self.e_w
         return f"ET[{o}:{o + arg_bytes(op, 3)}]"
 
     def _tp(self, L: int, i: int, op: InkResidOperator) -> str:
@@ -500,9 +490,8 @@ class InklingPrefill(ChunkPrefill):
                            sl("TAU", 0, prep, i=3), self._prm(L, prep),
                            tok("QS", 0, prep, i=5, extra=b * pt * self.rb["QS"]), self._kv(v, prep), ring,
                            sl("JUNK", 0, prep, i=8)))
-            for j, at in enumerate(self._attns(x.kind, T)):  # (its parts after every prep part: the chunk's records)
-                rl.append((at, sl("QS", j * at.T * self.rb["QS"], at, i=0), self._kv(v, at),
-                           sl("A", j * at.T * self.rb["A"], at, i=2), self._eb(L, at)))
+            at = self.attn[(x.kind, T)]  # (after every prep part: the chunk's records)
+            rl.append((at, sl("QS", 0, at, i=0), self._kv(v, at), sl("A", 0, at, i=2), self._eb(L, at)))
             gt = r.gate
             rl += [(gt, r.tok("A", jj, gt, i=0), r.tok("GQ", jj, gt, i=1, row=gr["GQ"]), r.tok("A", jj, gt, i=2))
                    for jj in r.items]
@@ -627,7 +616,7 @@ class InklingPrefill(ChunkPrefill):
         own["NP"] = max(own.get("NP", 0), n * self.np_w)
         own["QR"] = max(own.get("QR", 0), n * self.qr_w)
         own["PRM"] = max(own.get("PRM", 0), n * self.prm_w)
-        own["ET"] = max(own.get("ET", 0), n * max(self.e_w.values()))
+        own["ET"] = max(own.get("ET", 0), n * self.e_w)
         own["TP"] = max(own.get("TP", 0), n * self.tp_w)
         own["TAU"] = 4 * (self.ov.max_positions + self.MAX_T)  # (tau per position as fp32, ``_bind``)
         if self.ds is not None:  # (the drafter's cos / sin rows of a chunk, ``_bind``)
@@ -677,10 +666,8 @@ class InklingPrefill(ChunkPrefill):
             pb = prep.prm(qc, rc, kt, vt)
             prm[i * self.prm_w:i * self.prm_w + pb.size] = pb
             E = vec(b + "attn_rel_bias.weight").reshape(-1, cfg.rel_length).T  # (16, extent)
-            k = "full" if full else "swa"
-            at = self._attns(k, self.sizes[-1])[0] if k in self.kinds else next(iter(self.attn.values()))
-            e = at.e_table(E).view(np.uint8)
-            eb[i * max(self.e_w.values()):][:e.size] = e
+            e = next(iter(self.attn.values())).e_table(E).view(np.uint8)
+            eb[i * self.e_w:][:e.size] = e
             for k, name in enumerate((b + "attn_post_conv.weight", b + "ffn_post_conv.weight")):
                 taps = vec(name).reshape(-1, cfg.conv_taps).T  # (4, H)
                 t4 = np.ascontiguousarray(np.stack([taps[:, C * c:C * (c + 1)] for c in range(COLS)]).astype(bfloat16))
@@ -733,13 +720,11 @@ class InklingPrefill(ChunkPrefill):
         for k in self.kinds:
             for prep in self.preps[(k, T)]:
                 out |= prep.params(p0, n)
-            for j, at in enumerate(self._attns(k, T)):
-                out |= at.params(p0 + j * at.T)
+            out |= self.attn[(k, T)].params(p0)
         if self.ds is not None:  # (the drafter's preps: P_KV / P_KVR the visits' preps', FCS the chunk's rows)
             out[P_CS] = 0
         a = p0 - 3 - self.ov._hbase[self.ov.seq]  # (the conv histories' first row in the windows)
-        out |= self.resid[(T, False)].params(n, a)
-        return out | self.chunk_params(T)
+        return out | self.resid[(T, False)].params(n, a) | self.chunk_params(T)
 
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
         """(the routes; the drafter's taps and mixes)"""
@@ -863,9 +848,9 @@ class InklingPrefill(ChunkPrefill):
         operators, the dense GEMMs and the attention run over all T; the experts run over the n tokens' pairs
         (``_expert_chunks``)."""
         S = T / SUB
-        near, far = self._attn_groups(kind, p0, T)
-        return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0, "NEAR_S": near,
-                "FAR_S": far, "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n, "ROUTE_S": 1}
+        return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0,
+                "ATTN_S": self.attn[(kind, T)].seconds(p0), "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n,
+                "ROUTE_S": 1}
 
     def _expert_chunks(self, n: int) -> float:
         """The chunks of CHUNK pairs that a visit's experts run for n tokens: one an expert hit (``HIT``) at least,
@@ -873,22 +858,6 @@ class InklingPrefill(ChunkPrefill):
         E = self.cfg.n_experts
         hit = float(np.interp(np.log2(n), np.log2(HIT_N), HIT)) * E / 128
         return max(hit, min(hit, 0.62 * E) + n * self.cfg.n_experts_used / CHUNK)
-
-    def _attn_groups(self, kind: str, p0: int, T: float) -> tuple[float, float]:
-        """The cache groups that the passes of a visit's attention over T tokens at p0 stream: per pass of 32 queries its
-        near part's (the window and the pass's own; a full layer's also the item's groups before the pass) and a full
-        layer's far part's (from position 0 to 16 groups before the item: at least one)."""
-        pg, items = self.shape.pg, max(1, round(T / ATTN_T))
-        t = T / items  # (an item's tokens)
-        near = far = 0.0
-        for j in range(items):
-            passes, ng = t / 32, t / pg
-            if kind == "swa":
-                near += passes * (self.guard + 1)
-            else:
-                near += passes * (self.guard + 1 + (ng - 1) / 2)
-                far += passes * max(1.0, (p0 + j * t) / pg - self.guard)
-        return near, far
 
     def layer_configs(self, L: int) -> int:
         return self._configs(bool(self.vis[L].messages))
