@@ -21,8 +21,9 @@ H, token-major).
   plane pairs: 8 a column), out = (1 - tanh(F g)) cur + tanh(G g) msg (cur, msg: the stream's mix and message, bf16
   rows), F and G the image's ``ctl_<stream>`` rows (bf16 [288][64] a column, read in place). Column c its slice, core r
   its 72 channels: their -2 F, 2 G rows resident as hi + lo panels, a = -2 F g and b = 2 G g on the MMUL per 8 tokens,
-  out = 2 sigmoid(a) cur + (2 sigmoid(b) - 1) msg (tanh x = 2 sigmoid(2 x) - 1; the fp32 sigmoids as bf16 hi + lo against
-  2 cur and 2 msg on the accumulator: no fp32 products, one rounding).
+  out = 2 sigmoid(a) cur + (2 sigmoid(b) - 1) msg (tanh x = 2 sigmoid(2 x) - 1; the sigmoids of fp32 arguments through
+  their table (``kmath.act_vec``), doubled (minus 1 for G) in fp32, as bf16 hi + lo against cur and msg on the
+  accumulator: one rounding).
 """
 
 import numpy as np
@@ -44,7 +45,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ..model_config import InklingConfig
-from ..operators import templating
+from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, MAX_BD_ITER, stream_walk
@@ -372,14 +373,23 @@ class InkGateOperator(ArtcOperator):
 class InkBlendOperator(ArtcOperator):
     """A controller's blend of T tokens (module docstring). Runtime sequence: GA, GB (the down halves' outputs: rows of
     COLS ``d_pitch`` bf16, column c's 8 fp32 at c ``d_pitch``), CS, MS ((T, H) bf16), W (the image's ``ctl_<stream>``
-    region: per column [F 288][64] then [G 288][64] bf16, ``w_stride`` bf16 apart), OUT ((T, H) bf16)."""
+    region: per column [F 288][64] then [G 288][64] bf16, ``w_stride`` bf16 apart), OUT ((T, H) bf16).
 
-    STACK = 4096  # (the run's frame: kmath's fp32 sigmoid of 64 lanes, twice)
+    A column's inputs arrive in two streams of small objects, so that the next blocks stream in while a block is
+    computed: one to all its cores (a ``G_PIECE``-bf16 object each: the weights, core by core and output tile by tile,
+    F's 8 rows then G's; then per block of 8 tokens GA's two halves of 4 tokens and GB's), one split among them (core
+    r's 8 tokens x 72 channels of CS, then of MS)."""
+
+    STACK = 1280  # (the deepest frame: the gates' accumulators and table pass)
+    G_PIECE = 512  # bf16 of an object of the broadcast stream: 8 rows of W, the g halves of 4 tokens
+    G_DEPTH, S_DEPTH = 8, 4  # a core's objects of each stream: two blocks
+    MEM_G, MEM_S = 4, 2  # the memtile's (each a BD of every channel that carries the stream)
     p = kernel_prefix("ibl")
 
     def __init__(self, *, T: int, d_pitch: int, w_stride: int):
         self.C = CH
-        assert T % 8 == 0 and w_stride >= 2 * self.C * RANK
+        # (the broadcast stream's channel queues the weights' task and one per MAX_BD_ITER blocks: four at most)
+        assert T % 8 == 0 and T <= 3 * 8 * MAX_BD_ITER and w_stride >= 2 * self.C * RANK
         self.T, self.d_pitch, self.w_stride, self.H = T, d_pitch, w_stride, HIDDEN
         super().__init__()
 
@@ -387,7 +397,7 @@ class InkBlendOperator(ArtcOperator):
         return regions([("wp", 2 * 9 * 16 * 72), ("gp", 16 * 72), ("c", 18 * 256)])
 
     def get_kernel_src(self) -> str:
-        return _SRC.render(op="blend", p=self.p, wb=Attr(self.workspace()), C=self.C)
+        return _SRC.render(op="blend", p=self.p, wb=Attr(self.workspace()))
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T, H, nd = self.T, self.H, self.T * COLS * self.d_pitch
@@ -398,64 +408,82 @@ class InkBlendOperator(ArtcOperator):
     def get_mlir_artifact(self) -> Module:
         p, T, H, C = self.p, self.T, self.H, self.C
         bf = np.dtype[bfloat16]
-        w_ty = np.ndarray[(8 * 64,), bf]  # an output tile's rows
-        x_ty = np.ndarray[(2048 + 16 * C,), bf]  # a block's g halves, cur, msg
-        o_ty = np.ndarray[(8 * 72,), bf]
+        rows = C // 4  # (a core's channels)
+        piece = self.G_PIECE
+        g_ty = np.ndarray[(piece,), bf]  # 8 rows of W [64], or the g half of 4 tokens [64] fp32
+        s_ty = np.ndarray[(8 * rows,), bf]  # a core's cur or msg of a block
+        o_ty = np.ndarray[(8 * rows,), bf]
         ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [w_ty, ws_ty, np.int32])
-        k_run = Kernel(f"{p}_run", "kernel.o", [x_ty, ws_ty, o_ty, np.int32])
+        words = kmath.SIGMOID.table_words()
+        tab_ty = np.ndarray[(words.size,), np.dtype[np.uint32]]
+        k_prm = Kernel(f"{p}_prm", "kernel.o", [g_ty, g_ty, ws_ty, np.int32, np.int32, np.int32])
+        k_gate = Kernel(f"{p}_gate", "kernel.o", [g_ty] * 4 + [ws_ty, tab_ty, tab_ty])
+        k_mix = Kernel(f"{p}_mix", "kernel.o", [s_ty, s_ty, ws_ty, o_ty])
         nb = T // 8
-        part = 2 * 72 * 64  # (a core's rows: F, G)
-        w3 = [ObjectFifo(np.ndarray[(4 * part,), bf], name=f"bl_w{c}", depth=1) for c in range(COLS)]
-        w1 = [w3[c].cons().split([r * part for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[w_ty] * 4,
-                                 names=[f"bl_w{c}_{r}" for r in range(4)]) for c in range(COLS)]
-        x3 = [ObjectFifo(x_ty, name=f"bl_x{c}", depth=2) for c in range(COLS)]
-        x1 = [x3[c].cons().forward(tile=Tile(c, 1), obj_type=x_ty, depth=2, name=f"bl_xm{c}") for c in range(COLS)]
-        o3 = [ObjectFifo(np.ndarray[(4 * 8 * 72,), bf], name=f"bl_o{c}", depth=2) for c in range(COLS)]
-        o1 = [o3[c].prod().join([r * 8 * 72 for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[o_ty] * 4,
-                                names=[f"bl_o{c}_{r}" for r in range(4)]) for c in range(COLS)]
+        g3 = [ObjectFifo(g_ty, name=f"bl_g{c}", depth=self.MEM_G) for c in range(COLS)]
+        g1 = [g3[c].cons().forward(tile=Tile(c, 1), obj_type=g_ty, depth=self.MEM_G, name=f"bl_gm{c}")
+              for c in range(COLS)]
+        s3 = [ObjectFifo(np.ndarray[(4 * 8 * rows,), bf], name=f"bl_s{c}", depth=self.MEM_S) for c in range(COLS)]
+        # (the memtile turns a core's [token 8][channel 72] into the kernel's [output tile 9][token 8][8], and back)
+        walk = stream_walk(8 * rows, [(rows // 8, 8), (8, rows), (8, 1)])
+        s1 = [s3[c].cons().split([r * 8 * rows for r in range(4)], tile=Tile(c, 1), depths=[self.MEM_S] * 4,
+                                 obj_types=[s_ty] * 4, names=[f"bl_s{c}_{r}" for r in range(4)], to_stream=[walk] * 4)
+              for c in range(COLS)]
+        o3 = [ObjectFifo(np.ndarray[(4 * 8 * rows,), bf], name=f"bl_o{c}", depth=2) for c in range(COLS)]
+        o1 = [o3[c].prod().join([r * 8 * rows for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[o_ty] * 4,
+                                names=[f"bl_o{c}_{r}" for r in range(4)], from_stream=[walk] * 4) for c in range(COLS)]
 
-        def core(w_h, x_h, o_h, fprm, frun, ws, r):
+        def core(g_h, s_h, o_h, fprm, fgate, fmix, ws, ta, tb, r):
             for _ in forever_():
-                for t in range_(18):
-                    w = w_h.acquire(1)
-                    fprm(w, ws, t)
-                    w_h.release(1)
+                for rr in range_(4):
+                    for j in range_(9):
+                        w = g_h.acquire(2)
+                        fprm(w[0], w[1], ws, rr, j, r)
+                        g_h.release(2)
                 for _ in range_(nb):
-                    x = x_h.acquire(1)
+                    g = g_h.acquire(4)
+                    fgate(g[0], g[1], g[2], g[3], ws, ta, tb)
+                    g_h.release(4)
+                    x = s_h.acquire(2)
                     o = o_h.acquire(1)
-                    frun(x, ws, o, r)
+                    fmix(x[0], x[1], ws, o)
                     o_h.release(1)
-                    x_h.release(1)
+                    s_h.release(2)
 
-        workers = [Worker(core, [w1[c][r].cons(), x1[c].cons(depth=1), o1[c][r].prod(), k_prm, k_run,
-                                 Buffer(ws_ty, name=f"bl_ws{c}_{r}"), r],
+        # (the sigmoid table's two copies in two banks: ``kmath.table_pass``)
+        tabs = [[Buffer(tab_ty, name=f"bl_t{c}_{r}_{i}", initial_value=words) for i in range(2)]
+                for c in range(COLS) for r in range(4)]
+        workers = [Worker(core, [g1[c].cons(depth=self.G_DEPTH), s1[c][r].cons(depth=self.S_DEPTH), o1[c][r].prod(), k_prm,
+                                 k_gate, k_mix,
+                                 Buffer(ws_ty, name=f"bl_ws{c}_{r}"), *tabs[4 * c + r], r],
                           tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
         dp, nw, nd = self.d_pitch, COLS * self.w_stride, T * COLS * self.d_pitch
         Nd = COLS * dp
 
-        def seq(GA, GB, CS, MS, W, OUT, wh, xh, oh):
+        def seq(GA, GB, CS, MS, W, OUT, gh, sh, oh):
             tg = TaskGroup()
             for c in range(COLS):
-                # (core r's rows: F rows 72 r .. and G rows 72 r .., a repeat each)
-                chained_fill(wh[c], W, [TensorAccessPattern((nw,), c * self.w_stride, [4, 2, 8, 576],
-                                                            [part // 2, 288 * 64, 576, 1])], tg)
+                # (core rr's output tile j: F's rows 72 rr + 8 j .., then G's)
+                gh[c].fill(W, TensorAccessPattern((nw,), c * self.w_stride, [4, 9, 2, piece],
+                                                  [rows * RANK, 8 * RANK, C * RANK, 1]), group=tg)
                 for b0 in range(0, nb, MAX_BD_ITER):  # (a chained fill repeats at most MAX_BD_ITER times)
                     m = min(MAX_BD_ITER, nb - b0)
-                    chained_fill(xh[c], GA, [
+                    chained_fill(gh[c], GA, [
                         ChainPart(GA, TensorAccessPattern((nd,), 8 * b0 * Nd, [m, 8, COLS, 16], [8 * Nd, Nd, dp, 1])),
-                        ChainPart(GB, TensorAccessPattern((nd,), 8 * b0 * Nd, [m, 8, COLS, 16], [8 * Nd, Nd, dp, 1])),
-                        ChainPart(CS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 1, 8, C], [8 * H, 0, H, 1])),
-                        ChainPart(MS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 1, 8, C], [8 * H, 0, H, 1]))],
+                        ChainPart(GB, TensorAccessPattern((nd,), 8 * b0 * Nd, [m, 8, COLS, 16], [8 * Nd, Nd, dp, 1]))], tg)
+                    chained_fill(sh[c], CS, [  # ([core][token][channel])
+                        ChainPart(CS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1])),
+                        ChainPart(MS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1]))],
                         tg)
-                oh[c].drain(OUT, TensorAccessPattern((T * H,), c * C, [nb, 4, 8, 72], [8 * H, 72, H, 1]), group=tg, wait=True)
+                oh[c].drain(OUT, TensorAccessPattern((T * H,), c * C, [nb, 4, 8, rows], [8 * H, rows, H, 1]), group=tg,
+                            wait=True)
             tg.finish()
 
         rt = Runtime(seq, [np.ndarray[(nd,), bf], np.ndarray[(nd,), bf], np.ndarray[(T * H,), bf],
                            np.ndarray[(T * H,), bf], np.ndarray[(nw,), bf], np.ndarray[(T * H,), bf],
-                           [f.prod(tile=Tile(c, 0)) for c, f in enumerate(w3)],
-                           [f.prod(tile=Tile(c, 0)) for c, f in enumerate(x3)],
+                           [f.prod(tile=Tile(c, 0)) for c, f in enumerate(g3)],
+                           [f.prod(tile=Tile(c, 0)) for c, f in enumerate(s3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
         return Program(NPU2(), rt, workers=workers).resolve_program()
 

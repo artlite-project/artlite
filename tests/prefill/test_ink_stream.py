@@ -127,7 +127,7 @@ def test_ink_gate(T: int) -> None:
     assert err < 1.5 * floor
 
 
-@pytest.mark.parametrize("T", [256, 64])
+@pytest.mark.parametrize("T", [256, 64, 1024])  # (1024: the blocks in two chained fills)
 def test_ink_blend(T: int) -> None:
     from artlite.operators.design import COLS
     from artlite.prefill.ink_stream import InkBlendOperator
