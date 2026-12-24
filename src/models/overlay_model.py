@@ -77,8 +77,6 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     slot = 0  # the slot of the last token whose logits a dispatch returned (a step's last; 0 after a chunk's)
     softcap = 0.0  # the model's logits of the overlay's l: softcap tanh(l / softcap) (0: l)
     seq = 0  # the lane's sequence on the overlay's device
-    last_step = False  # a prefill without the LM head (no ``_chunk_logits``): a last token whose logits are read runs as
-    # a decode step
     # a block drafter's (one dispatch a round whatever number of its drafts find a slot: DSpark, DFlash2): how many
     # times what the block costs the lanes of a shared round its drafts must be kept (``_block_pays``). Measured on
     # Spark-X with two lanes and a block every round, where the two are about equal (1.0 - 1.2): -1.5% (1.7B) to +7%
@@ -424,7 +422,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     def _group(self, T: int, n: int, i: int, end: int, steps: bool) -> list[tuple[int, int]]:
         """The chunks (size, tokens) that run layer-major together from token i on, the first one of size T taking n
         tokens (``ChunkPrefill.together``): the chunks after it, while each joins (``ChunkPrefill.joins``), up to the
-        prefill's group; ``end``: the tokens chunks may take."""
+        prefill's group; ``end``: the prompt's length."""
         pf, out = self.prefill, [(T, n)]
         if pf.together < 2 or not pf.joins(n):
             return out
@@ -559,13 +557,12 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                              f"{len(tokens)} tokens at position {self.position}")
         steps = readout is None
         out, i, nxt = None, 0, None
-        end = len(tokens) - (1 if logits and self.last_step else 0)  # (the tokens a chunk may take)
         while i < len(tokens):
-            T = self._chunk(end - i, steps=steps) if end > i else 0
+            T = self._chunk(len(tokens) - i, steps=steps)
             if not T:  # (decode steps up to the next position where a chunk can start)
                 n = 1
                 while n < min(self.step_slots, len(tokens) - i) and \
-                        not (end > i + n and self._chunk(end - i - n, self.position + n, steps=steps)):
+                        not self._chunk(len(tokens) - i - n, self.position + n, steps=steps):
                     n += 1
                 last = logits and i + n == len(tokens)
                 o = self.steps(tokens[i:i + n], logits=last or not steps)  # (a readout's rows: the LM head's input)
@@ -576,8 +573,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 if progress is not None:
                     progress(i)
                 continue
-            n = self.prefill.take(T, self.position, end - i)
-            group = self._group(T, n, i, end, steps) if readout is None and sets is None else [(T, n)]
+            n = self.prefill.take(T, self.position, len(tokens) - i)
+            group = self._group(T, n, i, len(tokens), steps) if readout is None and sets is None else [(T, n)]
             k = sum(m for _, m in group)  # (the tokens of the chunks that run now)
             t0 = time.perf_counter()
             args = nxt.result() if nxt is not None else self._chunk_inputs(tokens[i:i + n], first=True)
@@ -586,10 +583,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 later.append(self._pool.submit(lambda t: self._chunk_inputs(t, first=False), tokens[j:j + m]))
                 j += m
             t1 = time.perf_counter()
-            m = self._chunk(end - i - k, self.position + k, steps=steps) if end > i + k else 0  # (the next chunk: its
-            # inputs meanwhile)
-            nxt = self._pool.submit(lambda t: self._chunk_inputs(t, first=False),
-                                    tokens[i + k:min(i + k + m, end)]) if m else None
+            j = i + k  # (the next chunk's first token: its inputs meanwhile)
+            m = self._chunk(len(tokens) - j, self.position + k, steps=steps)
+            nxt = self._pool.submit(lambda t: self._chunk_inputs(t, first=False), tokens[j:j + m]) if m else None
             self.prefill.halt = self.halt  # (this lane's: it has the device)
             try:
                 if later:
