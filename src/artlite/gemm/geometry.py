@@ -336,7 +336,7 @@ class Geometry:
         of a block reads pairs q tiles .. as even row tiles (pass 2 q) and odd ones (2 q + 1), the last chunk from the
         pair's tail tile."""
         if self.qt:
-            return _qt_tile(self.qt, self.qg, self.n_kc, self.pass_rt[p], t, k)
+            return _qt_tile(self.qt, self.qg, self.n_kc, self.pass_rt[p], t, k, self.qt_groups)
         return _tile(self.blocks, self.pass_rt, self.ptail or self.pt_part >= 0, self.tiles, self.n_kc, self.kc_group,
                      self.region_rt, self.rt_stride, p, t, k, self.pt_part)
 
@@ -345,10 +345,16 @@ class Geometry:
         """(``qt``) Row tiles of a group sharing a tail tile."""
         return self.nsb // self.tail if self.qt else 1
 
+    @property
+    def qt_groups(self) -> int:
+        """(``qt``) Groups of row tiles a pass holds: two where a planar pass has twice ``qg`` tiles (the second's
+        tiles after the first's, its tail tile its own: the A strips then stream once per two groups)."""
+        return _qt_groups(self.planar, self.tiles, self.qg) if self.qt else 1
+
     def tail_unit(self, p: int, t: int) -> int:
         """(``qt``) The first unit of pass p's tile t in its tail tile (``tile(p, t, n_kc - 1)``): its row tile's place in
         its group times the tail's super-blocks (past the group's row tiles, a pass's padding tiles: the units after)."""
-        return _qt_member(self.qt, self.qg, self.pass_rt[p], t)[2] * self.tail
+        return _qt_member(self.qt, self.qg, self.pass_rt[p], t, self.qt_groups)[2] * self.tail
 
     @property
     def hdr_groups(self) -> list[tuple[int, int]]:
@@ -395,8 +401,8 @@ class Geometry:
         # (``k_rep`` > 1 with a tail: a ``qt`` region's alone, its planes each K columns)
         assert not tail or ((2 * tail == nsb or spec.qt) and K > kc and (spec.k_rep == 1 or spec.qt) and groups == 1
                             and spec.kc_group in (0, -(-K // kc))), (K, kc, spec.kc_group)
-        # (a ``Region.qt`` region: groups of nsb / tail row tiles share a tail tile; a pass's tiles one group's, its first
-        # row tile at a group's start; a tile-major pass may run past its group's row tiles: tiles after them read
+        # (a ``Region.qt`` region: groups of nsb / tail row tiles share a tail tile; a pass's tiles one group's, or two
+        # groups' (``Geometry.qt_groups``), its first row tile at a group's start; a tile-major pass may run past its group's row tiles: tiles after them read
         # whatever follows, its padding rows)
         assert not spec.qt or (tail and nsb % tail == 0 and not spec.ptail and spec.ptail_part < 0 and not spec.dual
                                and (spec.tiles or 64 // rows) % (nsb // tail) == 0 or (spec.tiles or 64 // rows) <= nsb // tail), \
@@ -574,12 +580,13 @@ class Geometry:
         nk, g, rt, rs = n_kc, kc_group, region_rt, rt_stride
         if spec.qt:  # (the last tile any pass reads, its tail units included; the region: the column's tiles)
             qg = nsb // tail
+            two = _qt_groups(is_planar, tiles, qg)
             last = 0
             for p in range(passes):
                 for t in range(tiles):
-                    last = max(last, 1 + _qt_tile(spec.qt, qg, nk, pass_rt[p], t, nk - 2))
-                    u = _qt_member(spec.qt, qg, pass_rt[p], t)[2] * tail + tail
-                    last = max(last, _qt_tile(spec.qt, qg, nk, pass_rt[p], t, nk - 1) + -(-u // nsb))
+                    last = max(last, 1 + _qt_tile(spec.qt, qg, nk, pass_rt[p], t, nk - 2, two))
+                    u = _qt_member(spec.qt, qg, pass_rt[p], t, two)[2] * tail + tail
+                    last = max(last, _qt_tile(spec.qt, qg, nk, pass_rt[p], t, nk - 1, two) + -(-u // nsb))
             region = rt * spec.tile_bytes
         elif spec.ptail or spec.ptail_part >= 0:  # (the last tile any pass reads; the region: the column's tiles, dual:
             # through the second region's)
@@ -638,19 +645,29 @@ def _tile(blocks: tuple[tuple[int, int], ...], pass_rt: tuple[int, ...], ptail: 
     return pass_rt[p] - n_kc * (i % 2 if part < 0 else part) + pair * t + n_kc - 1
 
 
-def _qt_member(qt: tuple[tuple[int, int, int], ...], qg: int, rt: int, t: int) -> tuple[tuple[int, int, int], int, int]:
-    """(``Geometry.qt``) The image block of the pass whose first row tile is rt, its group of rt, and tile t's place in
-    the group (t past the group's row tiles: on, the pass's padding tiles)."""
+def _qt_groups(is_planar: bool, tiles: int, qg: int) -> int:
+    """``Geometry.qt_groups`` of a ``qt`` GEMM's passes (a tile-major pass of more tiles than a group's runs on into
+    padding tiles, ``_qt_member``)."""
+    return 2 if is_planar and tiles == 2 * qg else 1
+
+
+def _qt_member(qt: tuple[tuple[int, int, int], ...], qg: int, rt: int, t: int, groups: int = 1
+               ) -> tuple[tuple[int, int, int], int, int]:
+    """(``Geometry.qt``) The image block of tile t of the pass whose first row tile is rt, its group, and its place in
+    the group (``groups`` = 2: tiles from qg on are the next group's; else t past the group's row tiles goes on, the
+    pass's padding tiles)."""
+    g, i = divmod(t, qg) if groups > 1 else (0, t)
+    rt += g * qg  # (a pass's second group may be the next image block's)
     b = next(x for x in reversed(qt) if x[0] <= rt)
     G, i0 = divmod(rt - b[0], qg)
     assert i0 == 0, ("a qt pass starts at a group", rt, b)
-    return b, G, t
+    return b, G, i
 
 
-def _qt_tile(qt: tuple[tuple[int, int, int], ...], qg: int, n_kc: int, rt: int, t: int, k: int) -> int:
+def _qt_tile(qt: tuple[tuple[int, int, int], ...], qg: int, n_kc: int, rt: int, t: int, k: int, groups: int = 1) -> int:
     """(``Geometry.qt``) The tile that tile t of the pass whose first row tile is rt reads for K chunk k
     (``decode.image.Region.tile``: per group its row tiles' full chunks, then the tail tile)."""
-    (_, t0, n_rt), G, i = _qt_member(qt, qg, rt, t)
+    (_, t0, n_rt), G, i = _qt_member(qt, qg, rt, t, groups)
     nf = n_kc - 1
     base = t0 + G * (qg * nf + 1)
     return base + (i * nf + k if k < nf else min(qg, n_rt - G * qg) * nf)

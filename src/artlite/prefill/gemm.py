@@ -173,26 +173,55 @@ def _runs(region: Region) -> list[list[int]]:
     return runs
 
 
+def _group_runs(region: Region) -> list[tuple[list[int], int]]:
+    """``_runs`` with the ``Region.qt`` groups a pass of each run holds (``plan_phase``'s ``two_groups``). Two
+    (``geometry.Geometry.qt_groups``) where the input's tiles take it: planar tiles of super-block units, a tail of one
+    super-block, full K chunks a chained fill holds at a BD per unit. Consecutive blocks of whole pairs of groups are then
+    one run (their passes one uniform block: one BD chain), a block of one group and part of a second a run of its own;
+    a run with any other block stays at one group a pass."""
+    out: list[tuple[list[int], int]] = []
+    qg, nsb = region.qg, region.kc // 256
+    for run in _runs(region):
+        b = region.blocks[run[0]]
+        t = 2 * qg
+        if not (region.qt == 1 and planar(b.fmt, b.R, region.kc) and slot(b.fmt).unit_bytes(b.fmt, b.R, nsb)
+                and slot(b.fmt).pass_tiles(b.fmt, b.R, t) and (region.n_kc - 1) * nsb + 1 <= MAX_CHAIN_BDS
+                and all(region.blocks[i].tiles % t == 0 or qg < region.blocks[i].tiles < t for i in run)):
+            out.append((run, 1))
+            continue
+        whole: list[int] = []
+        for i in run:
+            if region.blocks[i].tiles % t == 0:
+                whole.append(i)
+                continue
+            out += [(whole, 2)] if whole else []
+            out.append(([i], 2))
+            whole = []
+        out += [(whole, 2)] if whole else []
+    return out
+
+
 def _valid(region: Region, i: int) -> int:
     """Valid rows of block i in a column (a ``Block.cat`` block: G of its rows one row of the whole K)."""
     b = region.blocks[i]
     return int((b.rows[0] >= 0).sum()) // (b.G if b.cat else 1)
 
 
-def _plan(region: Region, run: list[int], T: int, K: int, few: bool) -> object:
+def _plan(region: Region, run: list[int], T: int, K: int, few: bool, groups: int = 1) -> object:
     b = region.blocks[run[0]]
     if region.qt:
-        return _qt_plan(region, run)
+        return _qt_plan(region, run, groups)
     return choose_planar_plan([_valid(region, i) for i in run], b.R, few_passes=few, T=T, fmt=b.fmt, K=K,
                               kc_group=region.kc_group, tile_bytes=region.tile_bytes, kc=region.kc)
 
 
-def _qt_plan(region: Region, run: list[int]) -> PlanarPlan:
-    """The passes of a ``Region.qt`` region's planar run: a group of row tiles each (``Region.qg``: they share their tail
-    tile), a block's partial last group becomes a separate block (its tail tile is closer: the weight fills' group stride
-    changes there, ``geometry.Geometry.qt``)."""
+def _qt_plan(region: Region, run: list[int], groups: int = 1) -> PlanarPlan:
+    """The passes of a ``Region.qt`` region's planar run: ``groups`` groups of row tiles each (``Region.qg``: a group
+    shares its tail tile), a block's partial last pass becomes a separate block (its tail tile is closer: the weight
+    fills' group stride changes there, ``geometry.Geometry.qt``). Two groups (``_group_runs``): blocks of whole passes
+    run as one, the output columns those of one group a pass."""
     b0 = region.blocks[run[0]]
-    t, R = region.qg, b0.R
+    t, R = region.qg * groups, b0.R
     assert slot(b0.fmt).pass_tiles(b0.fmt, R, t), (b0.fmt, R, t)
     blocks, pitches, rt = [], [], 0
     for i in run:
@@ -202,6 +231,9 @@ def _qt_plan(region: Region, run: list[int]) -> PlanarPlan:
         blocks += [(rt + full * t, 1)] if rem else []
         pitches.append(-(-nt // t) * t * R)
         rt += nt
+    if groups > 1 and len(run) > 1:
+        assert all(region.blocks[i].tiles % t == 0 for i in run), "two qt groups: one run of whole passes"
+        blocks = [(0, rt // t)]
     return PlanarPlan(t, R, tuple(blocks), t * R, tuple(pitches), rt)
 
 
@@ -260,7 +292,7 @@ def _short(region: Region, run: list[int]) -> bool:
 
 
 def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[list[int]], *, few: bool,
-        k_part: tuple[int, int] = (0, 0), plan_T: int = 0, short: bool = False) -> dict[str, object]:
+        k_part: tuple[int, int] = (0, 0), plan_T: int = 0, short: bool = False, groups: int = 1) -> dict[str, object]:
     """GemmQ arguments of a run of blocks (its passes, the row tiles they read) over K chunks k_part = (first,
     count) (default: all); planar passes as planned for plan_T tokens (default T)."""
     b0 = region.blocks[run[0]]
@@ -269,7 +301,7 @@ def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[l
                              "col_bytes": region.col_stride, "passes": len(out_cols[0]), "out_cols": out_cols,
                              "kc": region.kc, "kc_group": region.kc_group}
     if planar(b0.fmt, b0.R, region.kc):
-        plan = _plan(region, run, plan_T or T, region.K_in, few)
+        plan = _plan(region, run, plan_T or T, region.K_in, few, groups)
         blocks = tuple((rt0 + r, n) for r, n in plan.blocks)
         kw.update(tiles=plan.tiles, c_pack=True, blocks=blocks, lines=LINES)
         rt_end = max(r + plan.tiles * n for r, n in blocks)
@@ -500,7 +532,7 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
                a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0,
-               res_margin: float = 1.0, short: bool = False) -> PhasePlan:
+               res_margin: float = 1.0, short: bool = False, two_groups: bool = False) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
@@ -514,7 +546,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     its own (``a_width`` its K: a Qwen4 drafter's eh_proj, whose halves read different panels). ``short`` (an input
     projection): passes of half as many rows for a tile-major block that fits them (``_short``: half the weights a
     pass), of 2 ``M_MAX`` tokens a core where T is a multiple of 4 such core rows (the weights stream once per token
-    chunk)."""
+    chunk). ``two_groups`` (an input projection): a ``Region.qt`` input's passes of two groups of row tiles where they
+    fit (``_group_runs``; the same layout, a column block of one group and part of a second a GEMM of its own)."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
     which = WHICH[name]
     if name == "gate_up" and region.blocks[0].fmt2:
@@ -603,15 +636,15 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     lay = layout or _in_layout(region, TL, pitch)
     off = lay.off
     gemms = []
-    for run in _runs(region):
+    for run, groups in _group_runs(region) if two_groups else [(r, 1) for r in _runs(region)]:
         b0 = region.blocks[run[0]]
         col0s = [off[region.blocks[i].name] for i in run]
         if planar(b0.fmt, b0.R, KC):
-            oc = _plan(region, run, TL, K, False).out_cols(col0s, [lay.pitch] * len(run))
+            oc = _plan(region, run, TL, K, False, groups).out_cols(col0s, [lay.pitch] * len(run))
         else:
             oc = [[lay.pitch * c + o + 64 * p for i, o in zip(run, col0s)
                    for p in range(-(-region.blocks[i].tiles // _tp(region.blocks[i])))] for c in range(COLS)]
-        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL, short=short)
+        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL, short=short, groups=groups)
         if short and _short(region, run) and T % (8 * M_MAX) == 0:
             kw["m"] = 2 * M_MAX
         if mc_param:

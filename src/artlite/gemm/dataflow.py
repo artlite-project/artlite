@@ -215,8 +215,11 @@ class Dataflow:
         pt = max(geo.pt_part, 0)  # (parity e: ``pt_part``'s every pass; ``dual``: both parts of a pair)
         out = []
         if geo.qt:  # (``Geometry.qt``: a pass's tiles one group's, row tile after row tile in the full chunks; the tail's
-            # units in the group's tail tile, tile t's at ``tail_unit``; a block's passes at one group stride)
+            # units in the group's tail tile, tile t's at ``tail_unit``; a block's passes at one group stride. Two
+            # groups' a pass: ``_two_group_bds``)
             assert geo.hdr_units == 0, "qt: tiles of units without headers"
+            if geo.qt_groups > 1:
+                return self._two_group_bds(base, p0, np_)
             last = geo.n_kc - 1
             for k in range(geo.n_kc):
                 it = (geo.tile(p0 + 1, 0, k) - geo.tile(p0, 0, k)) * tw if np_ > 1 else tw
@@ -239,6 +242,28 @@ class Dataflow:
                 for u0, nu in self._tail_units(k, e):
                     out.append(TensorAccessPattern(w_dims, base + geo.tile(p, 0, k) * tw + u0 * sw,
                                                    [np_ // step, nu, geo.tiles, sw], [it, sw, ts, 1]))
+        return out
+
+    def _two_group_bds(self, base: int, p0: int, np_: int) -> list[TensorAccessPattern]:
+        """``_tail_bds`` of passes of two ``Geometry.qt`` groups (``qt_groups``). The groups' row tiles are not at one
+        tile stride, so a shim BD [pass, group, tile, words] covers one unit: a BD per unit of each full K chunk and
+        one for the tail chunk (a unit of each row tile, its group's tail tile's from unit 0 on)."""
+        geo = self.geo
+        tw, (nsl, sw), qg, last = geo.tile_bytes // 2, geo.fill_units, geo.qg, geo.n_kc - 1
+        assert geo.tail == 1, "two qt groups a pass: a tail of one super-block"
+        w_dims = (1, geo.w_bytes // 2)
+        out = []
+        for k in range(geo.n_kc):
+            first = geo.tile(p0, 0, k)
+            it = (geo.tile(p0 + 1, 0, k) - first) * tw if np_ > 1 else tw
+            group = (geo.tile(p0, qg, k) - first) * tw
+            member = (geo.tile(p0, 1, k) - first) * tw if k < last else sw
+            for u in range(nsl if k < last else 1):
+                out.append(TensorAccessPattern(w_dims, base + first * tw + u * sw, [np_, 2, qg, sw],
+                                               [it, group, member, 1]))
+            assert all(geo.tile(p0 + q, 0, k) - first == q * it // tw and
+                       geo.tile(p0 + q, qg, k) - geo.tile(p0 + q, 0, k) == group // tw for q in range(np_)), \
+                "qt: a block's passes at one group stride (a partial last group is a separate block)"
         return out
 
     def b_taps(self, c: int) -> list[tuple[int, TensorAccessPattern]]:

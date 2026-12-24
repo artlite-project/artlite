@@ -49,12 +49,13 @@ def _op3b(*, M: int, K: int, passes: int, kc_group: int = 0, silu: bool = False,
 
 def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int, blocks: tuple[tuple[int, int], ...],
                region_rt: int, kc_group: int = 0, silu: bool = False, mac_rows: int = 3, m: int = 64,
-               lines: bool = False, w_res: bool = False) -> GemmQdOperator:
+               lines: bool = False, w_res: bool = False, qt: tuple = ()) -> GemmQdOperator:
     """GemmQd on planar tiles (``geometry.planar``): ``blocks`` of passes of ``tiles`` row tiles each, packed C (or the
     SiLU groups' outputs), a column's region of ``region_rt`` row tiles (a row tile's K chunks consecutive, or in
     groups of ``kc_group``); ``lines``: whole-line drains, a column's passes from a line boundary; ``w_res``: passes
-    outer, their weights resident."""
-    n_kc = K // kc
+    outer, their weights resident; ``qt``: a ``Region.qt`` region's blocks (``region_rt``: the column's tiles; K with a
+    tail of one super-block)."""
+    n_kc = -(-K // kc)
     g = kc_group or n_kc
     col_bytes = region_rt * n_kc * S
     passes = sum(n for _, n in blocks)
@@ -67,17 +68,31 @@ def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int,
     return GemmQdOperator(fmt=fmt, rows=R, M=M, K=K, N=COLS * pitch, tile_bytes=S, col_bytes=col_bytes, passes=passes,
                           out_cols=out_cols, silu=silu, c_bfp16=silu, kc=kc, kc_group=g,
                           tiles=tiles, c_pack=not silu, region_rt=region_rt, blocks=blocks, mac_rows=mac_rows, m=m,
-                          lines=lines, w_res=w_res)
+                          lines=lines, w_res=w_res, qt=qt)
 
 
 def _tile(op: GemmQOperator, c: int, p: int, kc: int, t: int) -> int:
     """Index (in its column) of tile t of pass p, K chunk kc (a row tile's chunks in groups of
     ``kc_group``: (kc // g) n_rt g + j g + kc % g; a GEMM of a ``decode.image.Region`` of half a chunk short, ``_op_half``:
-    the region's ``tile`` of the pass's row tile)."""
+    the region's ``tile`` of the pass's row tile; ``qt``: groups of 4 row tiles, their full chunks and then their tail
+    tile)."""
+    if getattr(op, "qt", ()):
+        (_, t0, n_rt), G, i = _qt_member(op, p, t)
+        nf = op.n_kc - 1
+        return t0 + G * (4 * nf + 1) + (i * nf + kc if kc < nf else min(4, n_rt - 4 * G) * nf)
     if getattr(op, "region", None) is not None:
         return op.region.tile(_row_tile(op, p, t), kc)
     g, j = op.kc_group, op.pass_rt[p] + t
     return (kc // g) * op.region_rt * g + j * g + kc % g
+
+
+def _qt_member(op: GemmQOperator, p: int, t: int) -> tuple[tuple[int, int, int], int, int]:
+    """(``qt``) The image block, group and place in it of tile t of pass p: a pass of 8 tiles holds two groups of 4 (the
+    second's image block its own; a partial group's missing members read on past it)."""
+    second = t // 4 if op.tiles == 8 else 0
+    rt = op.pass_rt[p] + 4 * second
+    block = [b for b in op.qt if b[0] <= rt][-1]
+    return block, (rt - block[0]) // 4, t - 4 * second
 
 
 def _row_tile(op: GemmQOperator, p: int, t: int) -> int:
@@ -125,8 +140,10 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
         out = []
         if op.hg == 1:
             for kc in range(op.n_kc):
-                for sl in _units(op, p, kc):
-                    out.append([addr(_tile(op, c, p, kc, t)) + sl * op.slice // 4 for t in range(op.tiles)])
+                for sl in _units(op, p, kc):  # (``qt``'s tail chunk: tile t's units from its place in the group on)
+                    at = [_qt_member(op, p, t)[2] * op.tail if op.qt and kc == op.n_kc - 1 else 0
+                          for t in range(op.tiles)]
+                    out.append([addr(_tile(op, c, p, kc, t)) + (sl + at[t]) * op.slice // 4 for t in range(op.tiles)])
             return out
         hw = op.slice // 4 // op.hg  # (a tile's header, words)
         for k0, r in op.hdr_groups:
@@ -284,7 +301,10 @@ def _check_weights(op: GemmQOperator, df: object) -> None:
     for c in (0, COLS - 1):
         stream = np.concatenate([dm.read(w_units, tap) for _, tap in op.flow.b_taps(c)])
         for _, tap in op.flow.b_taps(c):
-            dm.check_shim_tap(tap, 2)
+            if op.geo.qt_groups == 1:
+                dm.check_shim_tap(tap, 2)
+            else:  # (two tail tiles' units, each tile's one contiguous run: the BD's wraps split it)
+                assert len(tap.sizes) == 4 and tap.strides[-1] == 1 and tap.sizes[-1] // 2 <= dm.SHIM_INNER_WORDS_MAX
         chains = op.flow.b_chain(c)
         if chains is not None:  # one task per block: [repeat (each BD's iteration)][BD of the chain][3 dims]
             parts = []
@@ -448,6 +468,14 @@ CASES_PLANAR = [
     ("IQ4_NL", 16, 9280, 1024, {"M": 64, "K": 3072, "tiles": 8, "blocks": ((0, 2),), "region_rt": 16, "mac_rows": 1}),
     ("IQ3_S", 20, 9280, 1024, {"M": 192, "K": 2048, "tiles": 6, "blocks": ((0, 2),), "region_rt": 12}),
     ("IQ3_S", 20, 9280, 1024, {"M": 192, "K": 2048, "tiles": 7, "blocks": ((0, 2),), "region_rt": 14, "silu": True}),
+    # (Inkling's ``Region.qt`` input, 2304 = 2 chunks of 1024 and a super-block, groups of 4 row tiles: passes of a
+    # group, of two groups over two image blocks, and one pass of a group and half of a second)
+    ("Q8_0", 8, 9280, 1024, {"M": 192, "K": 2304, "tiles": 4, "blocks": ((0, 4),), "region_rt": 36,
+                             "qt": ((0, 0, 8), (8, 18, 8))}),
+    ("Q8_0", 8, 9280, 1024, {"M": 192, "K": 2304, "tiles": 8, "blocks": ((0, 2),), "region_rt": 36,
+                             "qt": ((0, 0, 8), (8, 18, 8))}),
+    ("Q8_0", 8, 9280, 1024, {"M": 192, "K": 2304, "tiles": 8, "blocks": ((0, 1),), "region_rt": 14,
+                             "qt": ((0, 0, 6),)}),
 ]
 
 

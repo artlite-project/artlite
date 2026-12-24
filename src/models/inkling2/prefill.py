@@ -123,6 +123,12 @@ HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 98.6, 111.0, 116.0, 120.0, 123.0)
 STEP_S, STEP_POS_S = (0.0854, 0.1153, 0.1374, 0.1531), 0.55e-6
 
 
+def _written(plan: PG.PhasePlan) -> set[tuple[int, int, int, int]]:
+    """(matrix offset, N, column of the array, output column) of everything a plan's GEMMs write."""
+    return {(g.w_off, g.op.N, c, x) for g in plan.gemms for c, starts in enumerate(g.op.out_cols) for s in starts
+            for x in range(s, s + g.op.geo.n_out)}
+
+
 class InklingPrefill(ChunkPrefill):
     """The prefill of an overlay's visits in chunks of the sizes ``CHUNKS`` (module docstring); ``run`` runs one.
     ``dspark``: the drafter whose records the chunks write (its local layers' ring: ``ring``'s, its caches
@@ -297,7 +303,10 @@ class InklingPrefill(ChunkPrefill):
         """The projections and downs of each chunk size T of several sub-chunks of t, planned at T: one item over the
         chunk each (``_gemm_items``), o's weights resident where that is faster (``planar.planar_gemm``: per visit at
         T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens, a down 0.83
-        -> 0.32). Keyed (T, L, projection); each at its sub-chunks' output layout."""
+        -> 0.32). q's passes there hold two tail groups (``plan_phase``'s ``two_groups``; q 7.63 -> 5.90 ms): its A
+        strips stream half as often. k's and v's, one block of 16 row tiles, gain nothing from it (1.16 -> 1.19 ms: 9
+        fill BDs for 3, so one token chunk's fills in flight instead of two). Keyed (T, L, projection); each at its
+        sub-chunks' output layout."""
         out: dict[tuple[int, int, str], PG.PhasePlan] = {}
         if t != SUB:
             return out
@@ -306,9 +315,8 @@ class InklingPrefill(ChunkPrefill):
             for (L, n), p in plans.items():
                 wp = PG.plan_phase(img, img.region(L, n), T, ops=self._gemms, layout=p.layout, layout_T=t,
                                    pitch=dp if n == "o" else 0, w_res=n == "o", res_margin=O_RES, mc_param=CHUNK_T,
-                                   mc_unit=1, short=n != "o")
-                if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
-                                                                              for g in p.gemms]:
+                                   mc_unit=1, short=n != "o", two_groups=n == "q")
+                if _written(wp) == _written(p):
                     out[(T, L, n)] = wp
         return out
 

@@ -116,10 +116,13 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          # Inkling 2 Mini (``decode.image.Region.qt``: the hidden 2304, a quarter tail shared by groups of 4 row tiles):
          # q (Q8_0 q, gate, r: passes of a group, r's partial last group; the sink's F32 rows as BFP16 planes), a full
          # layer's k (the tap deltas' planes), a controller's down half (planes: fp32), o (K 3072); the blocks of a
-         # few planes in passes of 32 rows (``plan_phase``'s ``short``; the router: tests/moe/test_prefill.py)
+         # few planes in passes of 32 rows (``plan_phase``'s ``short``; the router: tests/moe/test_prefill.py); q past
+         # 256 tokens as a whole chunk's: passes of two tail groups (``two_groups``: q and gate as one block, r a GEMM
+         # of its own)
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 5, "k", 256),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 256),
-         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "o", 256)]
+         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "o", 256),
+         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 1024)]
 
 _images: dict[tuple, tuple] = {}
 
@@ -201,7 +204,8 @@ def _plan(model: str, img: object, region: object, T: int) -> PG.PhasePlan:
     elif model.startswith("spark"):
         from models.spark.prefill import plan_gemm
     else:
-        return PG.plan_phase(img, region, T, pitch=pitch, short=model == "inkling" and region.name not in PG.OUT)
+        ink = model == "inkling" and region.name not in PG.OUT
+        return PG.plan_phase(img, region, T, pitch=pitch, short=ink, two_groups=ink and region.name == "q" and T > 256)
     return plan_gemm(img, region, T, pitch=pitch)
 
 
