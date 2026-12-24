@@ -73,7 +73,7 @@ def test_gather(tmp_path: Path, qtype: str) -> None:
     e, w = _engram(tmp_path / "t.gguf", qtype)
     if qtype == "IQ4_NL":
         assert np.array_equal(w, IQ4_NL.dequantize_rows(np.ascontiguousarray(e.table)).reshape(w.shape))
-    for n in (300, 3000):
+    for n in (0, 16, 300, 3000):
         rows = np.random.default_rng(n).integers(0, len(w), n).astype(np.int32)
         assert np.array_equal(e.gather(rows).astype(np.float32), bf16_round(w[rows]))
     tokens = [3, 4, EOS, 5, 6]
@@ -83,6 +83,12 @@ def test_gather(tmp_path: Path, qtype: str) -> None:
     with pytest.raises(Error, match=f"row {len(w)} of a table of {len(w)}"):  # (the read's range check, then the
         # gather's)
         e.gather(bad)
+    with pytest.raises(Error, match="past the end of a file"):
+        e._reads.read_rows(e._at[0], e._at[1], e.table.shape[1], np.array([-1], np.int32),
+                           np.empty((1, e.table.shape[1]), np.uint8))
+    with pytest.raises(Error, match="past the end of a file"):
+        e._reads.read_rows(e._at[0], e._at[1], e.table.shape[1], np.array([len(w) + 1000], np.int32),
+                           np.empty((1, e.table.shape[1]), np.uint8))
     with pytest.raises(Error, match="row 414 of a table of 414"):
         _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.uint16))
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <functional>
@@ -37,6 +38,10 @@ using Native = int;
 struct FileReads::Impl {
   struct File {
     Native h;
+#ifdef _WIN32
+    HANDLE mapping = nullptr;     // (for buffered row reads: mapped once, unlocked after each read_rows)
+    const uint8_t* view = nullptr;
+#endif
     uint64_t size;
     bool direct;  // (opened past the file cache: its reads aligned)
   };
@@ -103,19 +108,27 @@ struct FileReads::Impl {
     size_t got = 0;
     while (got < bytes) {
 #ifdef _WIN32
+      struct Event {
+        HANDLE h = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ~Event() {
+          if (h) ::CloseHandle(h);
+        }
+      };
+      thread_local Event ev;
+      if (!ev.h) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "CreateEvent");
       OVERLAPPED ov{};
       const uint64_t at = offset + got;
       ov.Offset = static_cast<DWORD>(at);
       ov.OffsetHigh = static_cast<DWORD>(at >> 32);
-      ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-      if (!ov.hEvent) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "CreateEvent");
+      ov.hEvent = ev.h;
       DWORD r = 0;
-      const BOOL ok = (::ReadFile(f.h, dst + got, static_cast<DWORD>(bytes - got), nullptr, &ov) ||
-                       ::GetLastError() == ERROR_IO_PENDING) &&
-                      ::GetOverlappedResult(f.h, &ov, &r, TRUE);
-      const DWORD err = ok ? 0 : ::GetLastError();
-      ::CloseHandle(ov.hEvent);
-      if (!ok && err != ERROR_HANDLE_EOF) throw std::system_error(static_cast<int>(err), std::system_category(), "read");
+      const BOOL issued = ::ReadFile(f.h, dst + got, static_cast<DWORD>(bytes - got), nullptr, &ov);
+      const BOOL ok = (issued || ::GetLastError() == ERROR_IO_PENDING) && ::GetOverlappedResult(f.h, &ov, &r, !issued);
+      if (!ok) {
+        const DWORD err = ::GetLastError();
+        if (err != ERROR_HANDLE_EOF) throw std::system_error(static_cast<int>(err), std::system_category(), "read");
+        break;
+      }
 #else
       const ssize_t r = ::pread(f.h, dst + got, bytes - got, static_cast<off_t>(offset + got));
       if (r < 0) {
@@ -155,6 +168,10 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
       throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "GetFileSizeEx");
     }
     f.size = static_cast<uint64_t>(size.QuadPart);
+    if (!f.direct && f.size > 0) {
+      f.mapping = ::CreateFileMappingW(f.h, nullptr, PAGE_READONLY, 0, 0, nullptr);
+      if (f.mapping) f.view = static_cast<const uint8_t*>(::MapViewOfFile(f.mapping, FILE_MAP_READ, 0, 0, 0));
+    }
 #else
     f.h = direct ? ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECT) : -1;
     if (f.h < 0) {  // (a file system without O_DIRECT, tmpfs: buffered)
@@ -186,6 +203,8 @@ FileReads::~FileReads() {
   for (auto& t : im.threads) t.join();
   for (Impl::File& f : im.files) {
 #ifdef _WIN32
+    if (f.view) ::UnmapViewOfFile(f.view);
+    if (f.mapping) ::CloseHandle(f.mapping);
     ::CloseHandle(f.h);
 #else
     ::close(f.h);
@@ -230,7 +249,53 @@ void FileReads::read_rows(uint32_t file, uint64_t base, uint64_t stride, size_t 
   if (file >= im.files.size()) throw Error(std::format("FileReads: file {} of {}", file, im.files.size()));
   const Impl::File& f = im.files[file];
   if (f.direct) throw Error("FileReads: rows are buffered reads (a FileReads opened without direct)");
+  if (rows.empty()) return;
   const size_t items = (rows.size() + kRowItem - 1) / kRowItem;
+#ifdef _WIN32
+  // (read through the file's read-only view, prefetched in items of kRowItem rows, then dropped from the working set:
+  // PrefetchVirtualMemory issues the disk's scattered reads together, copies cached rows without NTFS ReadFile lock
+  // contention, and VirtualUnlock takes the touched pages out of the process working set while leaving them in the
+  // system file cache)
+  uint64_t lo = f.size, hi = 0;
+  for (const int32_t row : rows) {
+    const uint64_t urow = static_cast<uint64_t>(row);
+    const uint64_t at = base + urow * stride;
+    if (row < 0 || base > f.size || (stride > 0 && urow > (f.size - base) / stride) || row_bytes > f.size - at)
+      throw Error(std::format("FileReads: row {} ({} bytes at {}) past the end of a file of {}", row, row_bytes, at,
+                              f.size));
+    lo = std::min(lo, at);
+    hi = std::max(hi, at + row_bytes);
+  }
+  if (row_bytes == 0) return;
+  if (f.view) {
+    const HANDLE proc = ::GetCurrentProcess();
+    im.run(items, [&](size_t k) {
+      const size_t i0 = k * kRowItem, i1 = std::min(rows.size(), (k + 1) * kRowItem);
+      WIN32_MEMORY_RANGE_ENTRY ranges[kRowItem];
+      for (size_t i = i0; i < i1; i++) {
+        const uint64_t at = base + static_cast<uint64_t>(rows[i]) * stride;
+        ranges[i - i0] = {const_cast<uint8_t*>(f.view + at), row_bytes};
+      }
+      ::PrefetchVirtualMemory(proc, i1 - i0, ranges, 0);
+      for (size_t i = i0; i < i1; i++) {
+        const uint64_t at = base + static_cast<uint64_t>(rows[i]) * stride;
+        std::memcpy(out + i * row_bytes, f.view + at, row_bytes);
+      }
+    });
+    const size_t ps = platform::page_size();
+    if (rows.size() <= 64) {
+      for (const int32_t row : rows) {
+        const uint64_t at = base + static_cast<uint64_t>(row) * stride;
+        const uint64_t a = at / ps * ps, b = std::min(f.size, (at + row_bytes + ps - 1) / ps * ps);
+        platform::drop_pages(const_cast<uint8_t*>(f.view + a), static_cast<size_t>(b - a));
+      }
+    } else {
+      const uint64_t a = lo / ps * ps, b = std::min(f.size, (hi + ps - 1) / ps * ps);
+      platform::drop_pages(const_cast<uint8_t*>(f.view + a), static_cast<size_t>(b - a));
+    }
+    return;
+  }
+#endif
   im.run(items, [&](size_t k) {
     const size_t i0 = k * kRowItem, i1 = std::min(rows.size(), (k + 1) * kRowItem);
 #ifndef _WIN32
