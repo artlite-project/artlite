@@ -838,3 +838,36 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     got = block()
     assert torch.equal(got[0], want[0]) and np.array_equal(got[1], want[1])
     print(f"a checkpoint: {cp.nbytes / 2**20:.0f} MiB")
+
+
+def test_checkpoint_parts(app: tuple[NpuQwen, BpeTokenizer]) -> None:
+    """A checkpoint after an answer whose last round of two parts (a design of 16 slots) kept tokens of the first part
+    only: the conv histories are in the other conv objects (``cursor``'s ``gb``). Restored after another sequence, the
+    continuation's logits are, bit for bit, those of the same continuation run with nothing in between."""
+    m, tk = app
+    ov = m.overlay
+    if ov.SLOTS != 16:
+        pytest.skip("one set of conv objects")
+    A, B = tk.encode(essays()[:4000])[:801], tk.encode(essays()[20000:24000])[:700]
+    cont = tk.encode(" The essay argues that progress makes things more addictive.")
+    greedy = Sampling(temp=0.0)
+
+    def follow() -> np.ndarray:
+        return np.stack([m.step(t).copy() for t in cont])
+
+    for n in range(16, 80, 8):  # (an answer that ends so)
+        m.reset()
+        list(m.generate(m.forward(A), n, greedy, A))
+        cp = m.checkpoint()
+        if ov.cur.gb and not ov.cur.conv_in_ghdr:
+            break
+    else:
+        pytest.fail("no answer's last round ended in its first part")
+    end = m.position
+    records = m.read_records(0, end)
+    want = follow()
+    m.reset()
+    list(m.generate(m.forward(B), 8, greedy, B))
+    m.write_records(records, 0, end)
+    m.restore(end, cp)
+    assert np.array_equal(follow(), want)

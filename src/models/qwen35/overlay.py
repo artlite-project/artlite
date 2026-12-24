@@ -1142,14 +1142,14 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         cur.accepted = True
 
     def snapshot(self, position: int) -> Snapshot:
-        """(and the GDN layers' states, conv objects with their replay objects, and conv states of the prefill, the lazy
-        commit's cursor, ``rope``)"""
+        """(and the GDN layers' states, the conv objects of the next step (``gobj_buf``) with their replay objects, and
+        conv states of the prefill, the lazy commit's cursor, ``rope``)"""
         out = super().snapshot(position)
         extra = out.extra
         if self.gsh is not None:
-            for name in ("GSTATE", "GOBJ", "GHDR"):
-                self.dev.fetch(name)
-                v = self.dev.view(name)[self._gspan()] if name == "GSTATE" else self.dev.view(name)
+            for name, buf in (("GSTATE", "GSTATE"), ("GOBJ", self.gobj_buf()), ("GHDR", "GHDR")):
+                self.dev.fetch(buf)
+                v = self.dev.view(buf)[self._gspan()] if name == "GSTATE" else self.dev.view(buf)
                 extra[name] = np.empty(v.shape, np.uint8)
                 extra[name][:] = v
         extra["cursor"] = self.cur.copy()
@@ -1160,9 +1160,9 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         super().restore(snapshot)
         self.cur.assign(snapshot.extra["cursor"])
         if self.gsh is not None:
-            for name in ("GSTATE", "GOBJ", "GHDR"):
-                self.dev.view(name)[self._gspan() if name == "GSTATE" else slice(None)] = snapshot.extra[name]
-                self.dev.flush(name)
+            for name, buf in (("GSTATE", "GSTATE"), ("GOBJ", self.gobj_buf()), ("GHDR", "GHDR")):  # (the cursor's set)
+                self.dev.view(buf)[self._gspan() if name == "GSTATE" else slice(None)] = snapshot.extra[name]
+                self.dev.flush(buf)
         self.rope[:] = snapshot.extra["rope"]
 
     def _gspan(self) -> slice:

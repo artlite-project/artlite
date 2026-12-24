@@ -1,5 +1,5 @@
-"""The transactions of the decode overlays' steps (``ModelOverlay.keys``, ``prepare``), on the fake device
-(``txn_dump.fake_npu``) from the model files' skeletons: no model files, no compile, no NPU."""
+"""The transactions of the decode overlays' steps (``ModelOverlay.keys``, ``prepare``) and what a checkpoint keeps, on
+the fake device (``txn_dump.fake_npu``) from the model files' skeletons: no model files, no compile, no NPU."""
 
 import types
 from collections.abc import Callable
@@ -112,3 +112,26 @@ def test_parts(app: str) -> None:
             for x, y in zip(built(k), want, strict=True):
                 np.testing.assert_array_equal(x, y, err_msg=repr(k))
         assert len(ov._pieces) == len(first), "parts issued again"
+
+
+@pytest.mark.parametrize("app", ["qwen-1B-Q4_K_M", "qwen-3.8-27B-Q4_K_M-dspine"])
+def test_checkpoint_conv_objects(app: str) -> None:
+    """A checkpoint keeps the conv objects that the next step reads: of a design of 16 slots, whichever of its two sets
+    that is (``cursor``'s ``gb``: a round of two parts that kept tokens of its first part only moves it). A restore
+    after another sequence puts them where the restored cursor reads them."""
+    with fake_npu(digests=False) as attach, unbuilt(app) as b:
+        ov = b.overlay
+        attach(ov.op)
+        ov.load()
+        rng = np.random.default_rng(0)
+        for gb in range(2 if ov.SLOTS == 16 else 1):
+            ov.cur.gb = gb
+            for name in ("GOBJ", "GOBJ2")[:1 + (ov.SLOTS == 16)]:
+                v = ov.dev.view(name)
+                v[:] = rng.integers(0, 256, v.size, np.uint8)
+            live = ov.dev.view(ov.gobj_buf()).copy()
+            snapshot = ov.snapshot(40)
+            ov.reset()
+            ov.restore(snapshot)
+            assert ov.cur.gb == gb
+            np.testing.assert_array_equal(ov.dev.view(ov.gobj_buf()), live)
