@@ -136,7 +136,8 @@ void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int6
 /// tasks (body 0 its own, 1 a pair's, in an even column; an odd column's chunk of a pair has none), its drains (body 6 +
 /// 4 (k % 2) + 2 (the column's last) + (its rows from m on active)) and its inputs' (body 2 + 2 set + (active); set k % 2,
 /// but 0 for a chunk with weights' tasks unless ``ahead``: then the block before has them, if it has weights' tasks).
-/// Bases: the expert's weights, the chunk's C and A, the marker.
+/// Weights of several ``parts``: part i's tasks in a block of their own after it (body 14 + 2 (i - 1) + (a pair's)), which
+/// runs once the part before left the shim, in the same BDs. Bases: the expert's weights, the chunk's C and A, the marker.
 struct ExpertStreams {
   uint64_t slab;              // the experts' weights: expert e's runs[e] bytes from here, or e stride
   int64_t stride;
@@ -149,6 +150,7 @@ struct ExpertStreams {
   std::pair<int, int> locks;  // the drains' locks (chunk k: k % 2)
   bool ahead;                 // a chunk's inputs pushed with the weights of the one before it
   int waits;                  // columns 2 i and 2 i + 1 start i ``waits`` later (``CtlWriter``)
+  int parts;                  // the parts of a chunk's weights
 };
 void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStreams& e, const CtlOut& o);
 

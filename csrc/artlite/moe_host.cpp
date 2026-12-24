@@ -577,8 +577,8 @@ void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int6
 }
 
 void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStreams& e, const CtlOut& o) {
-  constexpr int kWeights = 0, kInputs = 2, kDrains = 6;  // (the first body of each kind)
-  check(b, kDrains + 8, 4);
+  constexpr int kWeights = 0, kInputs = 2, kDrains = 6, kParts = 14;  // (the first body of each kind)
+  check(b, kParts + 2 * (e.parts - 1), 4);
   check(p);
   const int lock[2] = {e.locks.first, e.locks.second};
   for (int c = 0; c < p.cols; c++) {
@@ -619,6 +619,10 @@ void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStre
       w.add(kDrains + 4 * (k % 2) + 2 * (k + 1 == n) + active(k), bases);
       pushed = e.ahead && weights(k) && k + 1 < n;
       if (pushed) inputs(k + 1);
+      for (int i = 1; i < e.parts && weights(k); i++) {
+        w.begin(0);
+        w.add(kParts + 2 * (i - 1) + (k < shared), bases);
+      }
     }
     w.end();
     std::fill(out + o.words - e.marker, out + o.words, 0xFFFFFFFFu);

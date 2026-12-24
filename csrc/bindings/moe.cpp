@@ -167,18 +167,19 @@ void bind_moe(nb::module_& m) {
       "moe_expert_streams",
       [](const artlite::CtlBlocks& blocks, const Chunks& p, uint64_t slab, int64_t stride,
          std::optional<Array<const int64_t>> runs, uint64_t a, int64_t a_slot, uint64_t c, int64_t c_slot, int m,
-         int objects, size_t marker, std::pair<int, int> locks, bool ahead, int waits, Array<uint32_t, 2> out,
-         uint64_t at) {
+         int objects, size_t marker, std::pair<int, int> locks, bool ahead, int waits, int parts,
+         Array<uint32_t, 2> out, uint64_t at) {
         const artlite::MoeChunks chunks_ = chunks(p);
         if (marker > out.shape(1)) throw artlite::Error("moe_expert_streams: the marker's room");
-        artlite::ExpertStreams e{slab, stride, {}, a, c, a_slot, c_slot, m, objects, marker, locks, ahead, waits};
+        if (parts < 1) throw artlite::Error("moe_expert_streams: the weights' parts");
+        artlite::ExpertStreams e{slab, stride, {}, a, c, a_slot, c_slot, m, objects, marker, locks, ahead, waits, parts};
         if (runs) e.runs = {runs->data(), runs->shape(0)};
         return streams(out, at, chunks_.cols,
                        [&](const artlite::CtlOut& o) { artlite::moe_expert_streams(blocks, chunks_, e, o); });
       },
       "blocks"_a, "chunks"_a, nb::kw_only(), "slab"_a, "stride"_a, "runs"_a = nb::none(), "a"_a, "a_slot"_a, "c"_a,
-      "c_slot"_a, "m"_a, "objects"_a, "marker"_a, "locks"_a, "ahead"_a = false, "waits"_a = 0, "out"_a.noconvert(),
-      "at"_a, "An expert GEMM's streams, column c's into out[c]: artlite::moe_expert_streams.");
+      "c_slot"_a, "m"_a, "objects"_a, "marker"_a, "locks"_a, "ahead"_a = false, "waits"_a = 0, "parts"_a = 1,
+      "out"_a.noconvert(), "at"_a, "An expert GEMM's streams, column c's into out[c]: artlite::moe_expert_streams.");
   m.def(
       "moe_combine_streams",
       [](const artlite::CtlBlocks& blocks, Array<const int32_t, 2> pos, int64_t T, int chunk,

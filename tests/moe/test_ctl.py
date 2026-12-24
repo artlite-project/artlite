@@ -245,13 +245,19 @@ def test_combine_streams(K: int, two: bool) -> None:
 
 
 # expert GEMMs (``ExpertGemmOperator``'s arguments): MiniCPM5's Q4_K gate / up and Q6_K down (26 C objects per chunk and
-# channel: the most of any file), Inkling's units (an expert's parts: one weight task, 3 BDs)
+# channel: the most of any file), Inkling's: a unit's gate / up (an expert's part: one weight task, 3 BDs), passes over
+# two units (two weight tasks, the second in a block of its own), the last unit's down, which reads H from its column on; ``PLACES``: where
+# the last two's weights and columns are
 GEMMS = {"gu": {"kind": "gu", "fmt": "Q4_K", "R": 16, "row_tiles": 32, "G": 1, "K": 2048, "tile_bytes": 9216, "kc": 1024,
                 "kc_group": 2, "out": 512},
          "down": {"kind": "down", "fmt": "Q6_K", "R": 10, "row_tiles": 52, "G": 4, "K": 1024, "tile_bytes": 9216,
                   "kc": 1024, "kc_group": 1, "out": 2048},
          "unit": {"kind": "gu", "fmt": "NVFP4", "R": 16, "row_tiles": 64, "G": 1, "K": 2304, "tile_bytes": 9216,
                   "kc": 1024, "kc_group": 3, "out": 1024, "act": "situ", "expert_halves": 1, "qt": 1}}
+GEMMS["units"] = GEMMS["unit"] | {"row_tiles": 72, "out": 1152}
+GEMMS["unit down"] = {"kind": "down", "fmt": "NVFP4", "R": 16, "row_tiles": 18, "G": 8, "K": 1024, "tile_bytes": 9216, "kc": 1024,
+                      "kc_group": 1, "out": 2304, "expert_halves": 1, "a_pitch": 1152}
+PLACES = {"units": {"col0": 576, "parts": ((0, 14), (1824768, 4))}, "unit down": {"col0": 1024}}
 
 
 @dataclass
@@ -266,8 +272,8 @@ class Tasks:
 
 def _run(blocks: list[Block], op: ExpertGemmOperator, plan: Plan, c: int) -> list[Tasks]:
     """Column c's blocks run with every drain as late as the locks allow, and as early: a BD is written only when no task
-    may still read it, a lock never holds more than its range, the k-th block with drains starts chunk k. Returns the
-    chunks' tasks."""
+    may still read it, a lock never holds more than its range, the k-th block with drains starts chunk k (a block of
+    weights alone: a later part of the chunk's before it). Returns the chunks' tasks."""
     n, shared = int(plan.counts[c]), int(plan.shared[c])
     own = [c % 2 == 0 or k >= shared for k in range(n)]  # (chunks whose weights come through the column's channel)
     held = {lk: [(-1, 1)] for lk in EG.LOCKS}  # (per lock the releases not acquired: the chunk they end, their number)
@@ -282,9 +288,11 @@ def _run(blocks: list[Block], op: ExpertGemmOperator, plan: Plan, c: int) -> lis
         if not b.tasks:  # (an empty block: an acquire alone)
             assert not b.bds and b.acquire is not None
             continue
+        part = all(channel == MM2S1 for channel, *_ in b.tasks) and k > 0 and bool(out[k - 1].weights)
+        k -= part
         for bd in b.bds:  # (a chunk's weights have left the shim before the next block, and by then its inputs)
             channel, of = users.get(bd, (None, -1))
-            passed = of < k and own[of] and channel in (MM2S1, (txn.MM2S, 0))
+            passed = (of < k and own[of] and channel in (MM2S1, (txn.MM2S, 0))) or (part and of == k and channel == MM2S1)
             assert of < done or passed, f"block {k}: BD {bd} of chunk {of} written, chunks done {done}"
         for channel, bd, repeat, token in b.tasks:
             chain = _chain(b, bd)
@@ -321,9 +329,9 @@ def test_expert_streams(name: str, pairs: bool) -> None:
     weights, a pair's once, to both columns, from the even one, whose chunks pass in the same order in both; the blocks
     run without writing a BD in use or a lock past its range (``_run``)."""
     cap = 6
-    op = ExpertGemmOperator(cap=cap, **GEMMS[name])
+    op, place = ExpertGemmOperator(cap=cap, **GEMMS[name]), PLACES.get(name, {})
     *_, ahead = op.a_bds
-    assert ahead == (name != "down")
+    assert ahead == ("down" not in name)  # (6 weight BDs; a chunk of 9 passes)
     rng = np.random.default_rng(3)
     assert 0 < op.stagger * 3 <= 256
     for op.STAGGER_FROM in (cap + 1, 1, 1, 3):
@@ -335,32 +343,34 @@ def test_expert_streams(name: str, pairs: bool) -> None:
         kw = [{"stride": 0}, {"stride": 9 << 20}, {"runs": runs}][int(rng.integers(3))]
         base = [slab + (int(runs[e]) if "runs" in kw else e * (kw["stride"] or 2 * half)) for e in range(160)]
         waits = op.stagger if max((plan.sizes[c] > M).sum() for c in range(COLS)) >= op.STAGGER_FROM else 0
-        out = _columns(op, at, EG.BLOCK_BDS, plan, waits=waits, slab=slab, half_bytes=half, a=a, c=c_, **kw)
-        chains = op.w_chains(half)
+        out = _columns(op, at, EG.BLOCK_BDS, plan, waits=waits, slab=slab, half_bytes=half, a=a, c=c_, **place, **kw)
+        chains = [(taps, start, passes) for start, passes in place.get("parts", ((0, op.ph),)) for taps in op.w_chains(half)]
+        later = len(place.get("parts", (0,))) - 1  # (blocks a chunk with weights has after its first)
         for c, blocks in enumerate(out):
             n, shared = int(plan.counts[c]), int(plan.shared[c])
-            assert len(blocks) == n + (c % 2 and 0 < shared < n)
+            assert len(blocks) == n + (c % 2 and 0 < shared < n) + later * (n - c % 2 * shared)
             marker = at + 4 * ((c + 1) * op.cb_words - EG.MARKER)
             for k, t in enumerate(_run(blocks, op, plan, c)):
                 e, slot = int(plan.experts[c, k]), c * cap + k
                 active = plan.sizes[c, k] > M or k + 1 == n
                 follows = c % 2 == 1 and k < shared
                 assert len(t.weights) == (0 if follows else len(chains))
-                for (packet, bds, repeat), taps in zip(t.weights, chains):
-                    assert packet == (ctl.PAIR if k < shared else ctl.XID) and repeat == taps[0].sizes[0]
+                for (packet, bds, repeat), (taps, start, passes) in zip(t.weights, chains):
+                    assert packet == (ctl.PAIR if k < shared else ctl.XID) and repeat == passes
                     assert all(_packet(w) == packet for w in bds)
-                    assert [_address(w) for w in bds] == [base[e] + 2 * t.offset - op.hdr_skip for t in taps]
+                    assert [_address(w) for w in bds] == [base[e] + start + 2 * t.offset - op.hdr_skip for t in taps]
                     assert [w[0] for w in bds] == [t.sizes[1] * t.sizes[2] * t.sizes[3] // 2 for t in taps]
                 block, strips, repeat = t.inputs
                 early = ahead and k and (c % 2 == 0 or k > shared)
                 assert block == k - early and repeat == op.a_pieces
-                assert [_address(w) for w in strips] == [
-                    a + 2 * (slot * op.a_slot + r * op.a_strip) if r == 0 or active else marker for r in range(3)]
-                piece = op.a_strip // 2 // op.a_pieces
+                col0, h0 = (0, place.get("col0", 0)) if op.kind == "down" else (place.get("col0", 0), 0)  # (C's, A's)
+                assert [_address(w) for w in strips] == [a + 2 * (slot * op.a_slot + r * op.a_strip) + h0 // 8 * 72
+                                                         if r == 0 or active else marker for r in range(3)]
+                piece = M * op.KA * 9 // 16 // 2 // op.a_pieces
                 assert [w[0] for w in strips] == [piece if r == 0 or active else 18 for r in range(3)]
                 step = 2 * op.a_taps()[0].strides[0]
                 assert all(w[6] == ((repeat - 1) << 20 | (step // 4 - 1)) for w in strips[:1 + 2 * active])
-                drains = op.drain_taps()[:1 + active]
+                drains = op.drain_taps(col0)[:1 + active]
                 assert set(t.drains) == set(range(len(drains)))
                 for ch, tap in enumerate(drains):
                     bd, repeat = t.drains[ch]

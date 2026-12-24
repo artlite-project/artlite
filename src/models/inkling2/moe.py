@@ -11,14 +11,15 @@ panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
    (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``) and what the gathered norm reads: its
    control streams (CBG), its row groups' gate / up scales (GS: the experts' NVFP4 tensor scales, which the decode
    applies in its GEMVs), the columns' chunk counts; while the NPU runs the gathered norm, the host writes the rest
-   (``host_streams``): the control streams of the units' GEMMs (CBU0, CBU1, CBU2, CBD01, CBD2) and of the combine
-   (CBC), the weights (DS);
-3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale), the units' gate / up (H01: units 0 and 1,
-   one design, into columns 0 and 512, a unit of Q8_0's 8-row tiles in two parts of 256 columns: a chunk's drains within
-   its lock's range; H2: unit 2; UD-Q4_K_M's Q5_K units end in zero windows: H01 of 1040 columns, H2 of 144, which the
-   downs read at that pitch), C = situ(gate, up); their downs (Y01: units 0 and 1 as the two halves, row groups of
-   2; Y2: unit 2's, row groups of 8); the combine (DL: per token sum_i w_i (Y01_i + Y2_i), bf16 rows; one per size and
-   the downs' layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
+   (``host_streams``): the control streams of the experts' GEMMs (CBU0 .., CBD01, CBD2) and of the combine (CBC), the
+   weights (DS);
+3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale); the experts' gate / up (EH, h = situ(gate,
+   up)) in items of equal passes over the units' tail groups in order, as few as a chunk's drains fit their lock's range
+   (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one design; UD-Q4_K_M's
+   Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; their
+   downs, which read EH at its pitch (Y01: units 0 and 1 as the two halves, row groups of 2; Y2: unit 2's, row groups
+   of 8, from column 1024); the combine (DL: per token sum_i w_i (Y01_i + Y2_i), bf16 rows; one per size and the downs'
+   layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
 
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""
@@ -37,14 +38,7 @@ from artlite.moe.plan import CHUNK
 from artlite.operators.design import COLS
 from artlite.prefill import gemm as PG
 
-UNITS01 = 1024  # (H01's columns: units 0 and 1)
-
-
-def gu_span(region: object) -> int:
-    """The H columns a unit's gate / up writes (a ``Region.qt`` slab region's): its groups' whole windows, 8 outputs
-    each."""
-    (b,) = region.blocks
-    return region.groups(b) * 8 * (region.qg * b.R // 16)
+from .image import EXPERT_UNITS
 
 
 class InkMoE:
@@ -65,32 +59,23 @@ class InkMoE:
         lb = cfg.situ_linear_beta
         self.units, self.gemm_items = {}, {}
         for L in self.layers:
-            r = {n: image.region(L, n) for n in ("exp_gu0", "exp_gu1", "exp_gu2", "exp_dn0", "exp_dn2")}
-            g0 = r["exp_gu0"]
-            tiles, qg = g0.blocks[0].tiles, g0.qg
-            parts = 1 if 2 * tiles // qg <= MAX_REPEAT else 2  # (a part's drains: 2 per pass of a group)
-            assert tiles % (parts * qg) == 0 and 2 * tiles // qg // parts <= MAX_REPEAT, (L, tiles)
-            # (H's columns: a unit's whole passes from its first column, past the expert's outputs where its last group
-            # ends in zero windows (Q5_K's: ``image.unit_gu_rows``); unit 0's spare ones are unit 1's, which comes later)
-            w01, w2 = max(UNITS01, UNITS01 // 2 + gu_span(r["exp_gu1"])), max(cfg.expert_ffn - UNITS01, gu_span(r["exp_gu2"]))
-            ops = {"gu01": self._op(ExpertGemmOperator.of("gu", g0, cap=self.cap, out=w01, expert_halves=1, act="situ",
-                                                          situ_lb=lb, row_tiles=tiles // parts)),
-                   "gu2": self._op(ExpertGemmOperator.of("gu", r["exp_gu2"], cap=self.cap, out=w2,
-                                                         expert_halves=1, act="situ", situ_lb=lb)),
-                   "dn01": self._op(ExpertGemmOperator.of("down", r["exp_dn0"], cap=self.cap, out=self.H,
-                                                          a_pitch=w01 if w01 != UNITS01 else 0)),
-                   "dn2": self._op(ExpertGemmOperator.of("down", r["exp_dn2"], cap=self.cap, out=self.H, expert_halves=1,
-                                                         a_pitch=w2 if w2 != cfg.expert_ffn - UNITS01 else 0))}
-            self.units[L] = (r, ops)
-            # (per item: its control stream, its operator, its slab's offset in the image, its H column, A, C)
-            gs = (qg * g0.n_kc - qg + 1) * g0.tile_bytes  # (a tail group: its row tiles' full chunks, its tail tile)
-            part = UNITS01 // 2 // parts
-            self.gemm_items[L] = [(f"CBU{u}{q}", "gu01", r[f"exp_gu{u}"].offset + q * tiles // parts // qg * gs,
-                                   UNITS01 // 2 * u + part * q, "XP", "H01") for u in (0, 1) for q in range(parts)] + \
-                [("CBU2", "gu2", r["exp_gu2"].offset, 0, "XP", "H2"), ("CBD01", "dn01", r["exp_dn0"].offset, 0, "H01", "Y01"),
-                 ("CBD2", "dn2", r["exp_dn2"].offset, 0, "H2", "Y2")]
+            gu, (gus, width) = image.region(L, "exp_gu0"), self.gate_ups(L)
+            ops = {f"gu{n}": self._op(ExpertGemmOperator.of("gu", gu, cap=self.cap, out=width, expert_halves=1, act="situ",
+                                                            situ_lb=lb, row_tiles=n)) for n, *_ in gus}
+            dn01, dn2 = image.region(L, "exp_dn0"), image.region(L, "exp_dn2")
+            ops["dn01"] = self._op(ExpertGemmOperator.of("down", dn01, cap=self.cap, out=self.H, a_pitch=width))
+            ops["dn2"] = self._op(ExpertGemmOperator.of("down", dn2, cap=self.cap, out=self.H, expert_halves=1, a_pitch=width))
+            self.units[L] = ops
+            # (per item: its control stream, its operator, its slab's offset in the image, where its weights and columns
+            # are (``ExpertGemmOperator.streams``), A, C)
+            uo = image.unit_offsets(L)
+            run = {"half_bytes": uo[1], "stride": uo[-1]}
+            self.gemm_items[L] = [(f"CBU{i}", f"gu{row_tiles}", slab, {**run, "col0": col0, "parts": parts}, "XP", "EH")
+                                  for i, (row_tiles, slab, col0, parts) in enumerate(gus)] + \
+                [("CBD01", "dn01", dn01.offset, run, "EH", "Y01"),
+                 ("CBD2", "dn2", dn2.offset, {**run, "col0": EXPERT_UNITS[2][0]}, "EH", "Y2")]
         self.comb = {}
-        for _, u in self.units.values():
+        for u in self.units.values():
             for T in sizes:
                 key = (T, u["dn01"].y_layout, u["dn2"].y_layout)
                 if key not in self.comb:
@@ -106,7 +91,30 @@ class InkMoE:
         self.tab = {L: (vec(f"blk.{L}.exp_probs_b.bias", 0.0).astype(np.float32),
                         vec(f"blk.{L}.ffn_down_exps.scale") * cfg.expert_weights_scale,
                         vec(f"blk.{L}.ffn_gate_up_exps.scale").astype(np.float32)) for L in self.layers}
-        self.unit_offsets = {L: image.unit_offsets(L) for L in self.layers}
+
+    def gate_ups(self, L: int) -> tuple[list[tuple[int, int, int, tuple[tuple[int, int], ...]]], int]:
+        """Layer L's gate / up items (module docstring): (row tiles, their slab's offset, their first column of EH, their
+        passes' places: (bytes after the slab, passes) per unit), and EH's columns."""
+        rs = [self.img.region(L, f"exp_gu{u}") for u in range(len(EXPERT_UNITS))]
+        b, qg = rs[0].blocks[0], rs[0].qg
+        passes = [r.blocks[0].tiles // qg for r in rs]
+        out = 8 * (qg * b.R // 16)  # (a pass's columns)
+        group = (qg * rs[0].n_kc - qg + 1) * rs[0].tile_bytes  # (a tail group: its row tiles' full chunks, its tail tile)
+        if any(p * out != n for p, (_, n) in zip(passes, EXPERT_UNITS)):
+            return ([(r.blocks[0].tiles, r.offset, h0, ()) for r, (h0, _) in zip(rs, EXPERT_UNITS)],
+                    max(h0 + p * out for p, (h0, _) in zip(passes, EXPERT_UNITS)))
+        total = sum(passes)
+        items = next(n for n in range(1, total + 1) if total % n == 0 and 2 * total // n <= MAX_REPEAT)
+        per = total // items
+        where = [(r.offset, p) for r, n in zip(rs, passes) for p in range(n)]
+        out_items = []
+        for i in range(items):
+            mine = where[i * per:(i + 1) * per]
+            first = [(at + p * group, sum(a == at for a, _ in mine)) for j, (at, p) in enumerate(mine)
+                     if not j or at != mine[j - 1][0]]
+            assert len(first) <= 2, (L, first)
+            out_items.append((per * qg, first[0][0], i * per * out, tuple((at - first[0][0], n) for at, n in first)))
+        return out_items, total * out
 
     def _op(self, op: ExpertGemmOperator) -> ExpertGemmOperator:
         """One object per distinct design (the layers share them)."""
@@ -138,11 +146,11 @@ class InkMoE:
                 "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:
-        """Bytes of the chunk-independent buffers (the control streams, GS, XP, H01, H2, Y01, Y2: the layers' largest)."""
+        """Bytes of the chunk-independent buffers (the control streams, GS, XP, EH, Y01, Y2: the layers' largest)."""
         out = {"CBG": 4 * COLS * self.gnorm.cb_words, "CBC": 4 * COLS * max(c.cb_words for c in self.comb.values()),
                "GS": 4 * COLS * self.gnorm.n_groups, "XP": 2 * COLS * self.cap * self.gnorm.slot}
         for L, items in self.gemm_items.items():
-            ops = self.units[L][1]
+            ops = self.units[L]
             for name, op, _, _, _, c in items:
                 o = ops[op]
                 out[name] = max(out.get(name, 0), 4 * COLS * o.cb_words)
@@ -153,7 +161,7 @@ class InkMoE:
         """Layer L's block for a chunk of T tokens after its router (the host's routing before the first): the
         gathered norm, the units' GEMMs, the combine. ``sl(buf, off, op, i)``: the prefill's slices; ``norm``: the
         FFN norm weight's slice."""
-        _, u = self.units[L]
+        u = self.units[L]
         g = self.gnorm
         cb = self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)]
         rl = [(g, sl("CBG", 0, g, 0), norm, sl("GS", 0, g, 2), sl("XP", 0, g, 3))]
@@ -212,10 +220,9 @@ class InkMoE:
         L_, n_, plan, wts = self._routed
         assert (L_, n_) == (L, n), (L_, L)
         addr = functools.partial(self._addr, dev=dev, lib=lib, buf=buf)
-        u, uo = self.units[L][1], self.unit_offsets[L]
-        for name, op, slab, col0, a, c in self.gemm_items[L]:
-            self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, half_bytes=uo[1], stride=uo[3],
-                        col0=col0, a=addr(a), c=addr(c))
+        u = self.units[L]
+        for name, op, slab, where, a, c in self.gemm_items[L]:
+            self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, a=addr(a), c=addr(c), **where)
         self._write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, dev=dev, at=addr("CBC"),
                     y=(addr("Y01"), addr("Y2")))
         row = 2 * ds_row(0, self.K)
