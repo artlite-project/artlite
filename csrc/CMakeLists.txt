@@ -1,6 +1,7 @@
 # What every backend shares (dequantization, executables, a model file's scattered reads, GGUF strings, host memory
 # operations, the parameter scratchpad, weight packing, the MoE prefill's host step, an expert pool's slots and waits,
-# sampling, byte-level BPE, torch's normal noise, the DiT's activation panels, Qwen4's n-gram embeddings)
+# sampling, byte-level BPE, torch's normal noise, the DiT's activation panels, Qwen4's n-gram embeddings, a drafter's
+# mixes of a prompt chunk's taps)
 add_library(artlite_core OBJECT
   artlite/awq_rows.cpp
   artlite/bpe.cpp
@@ -19,6 +20,7 @@ add_library(artlite_core OBJECT
   artlite/sampling.cpp
   artlite/scratchpad.cpp
   artlite/slot_pack.cpp
+  artlite/tap_mix.cpp
   artlite/tile_pack.cpp
   artlite/torch_randn.cpp
 )
@@ -28,6 +30,7 @@ if(MSVC)
                               artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
                               artlite/lora.cpp
                               PROPERTIES COMPILE_OPTIONS /arch:AVX512)
+  set_source_files_properties(artlite/tap_mix.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:precise")
   # (the embedding rows' fp32 operations as gguf_model's QTensor.dequantize orders them: no fused multiply-adds)
   set_source_files_properties(artlite/dequant.cpp artlite/paro_rounds.cpp PROPERTIES COMPILE_OPTIONS /fp:precise)
   # (torch's noise: its AVX2 arithmetic, the FMAs spelled out, no others)
@@ -41,6 +44,8 @@ else()
                               PROPERTIES COMPILE_OPTIONS -march=znver5)
   set_source_files_properties(artlite/dequant.cpp artlite/paro_rounds.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
   set_source_files_properties(artlite/torch_randn.cpp PROPERTIES COMPILE_OPTIONS "-march=znver5;-ffp-contract=off")
+  # (the drafter's taps' mixes: numpy's arithmetic, no fused multiply-adds)
+  set_source_files_properties(artlite/tap_mix.cpp PROPERTIES COMPILE_OPTIONS "-march=znver5;-ffp-contract=off")
 endif()
 
 # A backend: its shim, the Kernel on it (kernel.cpp over the backend's part, kernel_backend.h) and the code over its contexts (the profiler, the NPU's turn between processes)

@@ -21,6 +21,7 @@
 #include "artlite/panels.h"
 #include "artlite/paro_rounds.h"
 #include "artlite/slot_pack.h"
+#include "artlite/tap_mix.h"
 #include "artlite/tile_pack.h"
 #include "bindings/bindings.h"
 
@@ -190,6 +191,37 @@ void bind_pack(nb::module_& m) {
       "x"_a, "out"_a.noconvert(),
       "The prefill GEMMs' A panels (the tests' to_panels: bit for bit) of x (T, C) fp32 (C a multiple of 16) into out "
       "(bytes: [T / 8][C / 8][8][9 B]); only the T tokens' blocks are written (artlite::row_panels).");
+
+  m.def(
+      "tap_mix",
+      [](Array<const uint16_t, 2> x, const std::vector<Array<const float, 2>>& states, Array<const float> norm,
+         float eps, Array<const float, 2> alpha, Array<uint16_t, 3> out, Array<const int64_t> rows,
+         Array<float, 3> kept, unsigned threads) {
+        const size_t n = x.shape(0), H = x.shape(1), k = states.size(), L = alpha.shape(0);
+        std::vector<const float*> ps;
+        for (const auto& s : states) {
+          if (s.shape(0) != n || s.shape(1) != H) throw artlite::Error("tap_mix: a state of x's shape per tap");
+          ps.push_back(s.data());
+        }
+        if (!n || H % 32 || norm.shape(0) != H || alpha.shape(1) != k + 1 || out.shape(0) != L || out.shape(1) < n ||
+            out.shape(2) != H || kept.shape(0) != rows.shape(0) || kept.shape(1) != k + 1 || kept.shape(2) != H)
+          throw artlite::Error(std::format("tap_mix: {} x {} rows (H a multiple of 32) of {} states into {} mixes", n,
+                                           H, k, L));
+        if (reinterpret_cast<uintptr_t>(out.data()) % 64) throw artlite::Error("tap_mix: out at a 64-byte boundary");
+        for (size_t r = 0; r < rows.shape(0); r++)
+          if (rows.data()[r] < 0 || size_t(rows.data()[r]) >= n)
+            throw artlite::Error(std::format("tap_mix: row {} of {}", rows.data()[r], n));
+        nb::gil_scoped_release release_gil;
+        artlite::tap_mix({x.data(), ps, norm.data(), eps, H}, alpha.data(), L, n, out.shape(1), out.data(),
+                         {rows.data(), rows.shape(0)}, kept.data(), threads);
+      },
+      "x"_a.noconvert(), "states"_a, "norm"_a, "eps"_a, "alpha"_a, "out"_a.noconvert(), "rows"_a, "kept"_a.noconvert(),
+      "threads"_a = 0,
+      "A drafter's mixes of a chunk's taps: the last state x (n, H) (bf16 words; H a multiple of 32) RMS-normed (eps) "
+      "and scaled by norm, then per mix l of alpha (L, k + 1) its alpha[l, k] of that plus alpha[l, j] of the states "
+      "(n, H) fp32 in order into out[l, :n] (L, pitch, H) bf16 words, written to DRAM (no flush needed), and rows "
+      "``rows`` of the states and the normed x into kept (rows, k + 1, H); numpy's arithmetic bit for bit "
+      "(artlite::tap_mix).");
 
   m.def(
       "awq_rows",
