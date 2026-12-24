@@ -306,14 +306,15 @@ def _inkling(path: str, sequences: int = 1) -> AppBuild:
     """Inkling 2's whole step and its prefill (the sliding-window caches linear: ``NpuInkling(prefill=True)``), with its
     DSpark drafter (``inkling_dspark_of``: the app's default) where its file is: the steps' taps, the chunks' drafter
     records, the drafter's design; ``sequences``: several, as ``artlite-server -np`` loads it (no drafter)."""
-    from models.inkling2.dspark import DSparkOverlay
+    from models.inkling2.dspark import DSparkOverlay, listed_tokens
     from models.inkling2.overlay import InklingOverlay
     from models.inkling2.prefill import InklingPrefill
 
     file = inkling_dspark_of(path) if sequences == 1 else None
     dg = GGUFFile(file) if file is not None else None
     taps = InklingDSparkConfig.from_gguf(dg).taps[:-1] if dg is not None else ()
-    ov = InklingOverlay(GGUFFile(path), max_positions=4096, wrap=0, taps=taps, sequences=sequences)
+    ov = InklingOverlay(GGUFFile(path), max_positions=4096, wrap=0, taps=taps, sequences=sequences,
+                        listed=listed_tokens(dg) if dg is not None else None)
     ds = DSparkOverlay(ov, dg, wrap=0, pad=InklingPrefill.DRAFTER_PAD) if dg is not None else None
     pf = InklingPrefill(ov, dspark=ds)
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)

@@ -13,10 +13,10 @@ H, token-major).
   window (the decode's: [row 8][column slice] fp32, ``P_HA`` its first row), cur += conv (a block visit: cur' = conv in
   another state); the inputs of the chunk's last 3 valid tokens (``P_N`` = n >= 3) into the window's rows 0 .. 2 (the
   decode's next step: its window's first position p0 + n - 3). Column c its slice of the hidden (``C`` channels), one core.
-- ``InkGateOperator``: the attention's output gate: o (bfp16 panels, ``prefill.attn.AttnOperator``'s A) times sigmoid of
-  the gate logits (the q GEMM's "gate" block, bf16), per channel. Column c its KV head's query heads: per token group
-  its panels and gates as one object (a chained fill), the memtile dealing each 4 of them to the column's cores; a core
-  takes its group's sigmoids through kmath's table into a buffer, then scales the panels.
+- ``InkGateOperator``: the attention's output gate: o (bfp16 panels, ``prefill.attn.InkGroupAttnOperator``'s A) times
+  sigmoid of the gate logits (the q GEMM's "gate" block, bf16), per channel. Column c its KV head's query heads: per
+  token group its panels and gates as one object (a chained fill), the memtile dealing each 4 of them to the column's
+  cores; a core takes its group's sigmoids through kmath's table into a buffer, then scales the panels.
 - ``InkBlendOperator``: a loop visit's controller of a stream: g = g_a + g_b (its down's two halves, the GEMMs' fp32 sums of
   plane pairs: 8 a column), out = (1 - tanh(F g)) cur + tanh(G g) msg (cur, msg: the stream's mix and message, bf16
   rows), F and G the image's ``ctl_<stream>`` rows (bf16 [288][64] a column, read in place). Column c its slice, core r

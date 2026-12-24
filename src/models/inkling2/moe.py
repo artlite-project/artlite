@@ -1,11 +1,11 @@
 """Inkling's MoE in the prefill (``prefill.InklingPrefill``'s FFN; ``artlite.moe``'s work-list operators on
-``image``'s expert units of 512, 512 and 128 channels of h, NVFP4). Per visit, after its FFN norm (XN: single bfp16
-panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
+``image``'s expert units of 512, 512 and 128 channels of h, NVFP4). Per visit, after its FFN norm (XR:
+rms(x) ffn_norm as [hi | lo] bfp16 panels; XF: the FFN's input x as bf16 rows):
 
-1. the router (``artlite.moe.gemm.router``: its F32 rows as BFP16 planes against x as [hi | lo] panels (XR: the FFN
-   norm's), one item over the chunk that reads each weight k-tile once and sums both planes' products and each
-   expert's pair into fp32 logits, LG; the decode's router takes x hi + lo too: single panels changed 2% of the top-8
-   sets a visit and 2.6x the prefill's KL to decode steps) — a piece of the program ends there;
+1. the router (``artlite.moe.gemm.router``: its F32 rows as BFP16 planes against XR, one item over the chunk that
+   reads each weight k-tile once and sums both planes' products and each expert's pair into fp32 logits, LG; the
+   decode's router takes x hi + lo too: single panels changed 2% of the top-8 sets a visit and 2.6x the prefill's KL
+   to decode steps) — a piece of the program ends there;
 2. the host's routing (``host_route``): the top 8 of sigmoid(l) + exp_probs_b (ties: the lower id), the weights
    sigmoid(l) / (their sum + 1e-20) times ``expert_weights_scale`` and the expert's down scale
    (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``) and what the gathered norm reads: its

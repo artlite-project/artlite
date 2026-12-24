@@ -19,10 +19,10 @@ struct {{ p }}_st {
     int32_t msk;  // (WIN: the chunk reaches below a row's segment; NC: a row does not see all of its keys)
     int32_t lo0, lo1;  // (the least and the largest segment start (WIN) or lo (NC) of the core's rows)
     int32_t c0;  // (WIN: the chunk's first record)
-    int32_t w0;  // (the window's first record, or the near part's)
-    int32_t nfar;  // (the stream's chunks from position 0 before it: the history's, the far part's)
+    int32_t w0;  // (the window's first record)
+    int32_t nfar;  // (the stream's chunks from position 0 before it: the history's)
     int32_t kc;  // (the chunk's first key, chunk-relative)
-    union { int32_t g, h0, fend; };  // (RING: the pass's cache group; NC: the least hi; INK: the far part's real end record)
+    union { int32_t g, h0; };  // (RING: the pass's cache group; NC: the least hi)
     union { int32_t slot, h1; };  // (RING: the group's slot; NC: the largest hi)
     int32_t first;  // (the pass's first computed chunk to come: ``raise``)
     int32_t g0;  // (RING: the chunk's first group every row sees)
@@ -31,7 +31,7 @@ struct {{ p }}_st {
 };
 static_assert(sizeof({{ p }}_st) == 64);
 {{ region_struct(p ~ "_ws", w, sc=p ~ "_tile", bias="float", l="float", vm="bfloat16", up="int32_t", st=p ~ "_st", lo="int16_t",
-                 lh="int16_t", gt="float", sk="float", rp="al::panel", isk="float", bt="float", tt="float", ep="al::panel") }}
+                 lh="int16_t", gt="float", sk="float") }}
 
 namespace {
 

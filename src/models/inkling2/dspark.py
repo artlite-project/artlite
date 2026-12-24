@@ -118,18 +118,15 @@ class DSparkOverlay(AttentionOverlay):
                 or cfg.vocab_size != tc.vocab_size or cfg.taps[-1] != len(tc.visits)):
             raise ValueError(f"{gguf.path}: the drafter of another model than {target.gguf.path}")
         image = DSparkImage(gguf, cfg, tile_bytes=target.T)
-        lm, listed = target.image.region(-1, "lm"), target.image.listed
-        if listed is not None:  # (the block's logits: the listed tokens' rows, the first of every column)
-            lm = head_region(lm, len(listed) // COLS)
-        image.vocab = target.vocab if listed is None else len(listed)
-        self.lm, self.target = lm, target
+        image.vocab = n = len(target.image.listed)  # (the block's logits: the listed tokens' rows, the first of every column)
+        self.lm, self.target = head_region(target.image.region(-1, "lm"), n // COLS), target
         super().__init__(gguf, layers=list(range(cfg.layers)), vocab=None, kv_k="hilo", weights=None, image=image,
                          sequences=target.sequences)
         target.followers.append(self)
         self.hd, self.q_heads = cfg.head_dim, cfg.heads // cfg.kv_heads
         self.at = at = Attn(hds=(self.hd,), rot=(self.hd // 2,), chain=1, heads=self.q_heads, kp=self.kp, qk_norm=True,
                             qk_weights=True, eps=cfg.rms_norm_eps, a_bytes=self.T, states=True, block=True)
-        fmts = image.formats() | set(lm.blocks[0].formats)
+        fmts = image.formats() | set(self.lm.blocks[0].formats)
         R = image.R | target.image.R
         self.op = DSparkDecodeOperator(hidden=self.H, rows={f: R[f] for f in sorted(fmts)}, tile_bytes=self.T,
                                        eps=cfg.rms_norm_eps, attn=at)
@@ -585,8 +582,8 @@ class DSparkOverlay(AttentionOverlay):
         return self._npu_logits(S)
 
     def screened(self) -> np.ndarray:
-        """The block's screened logits (4, listed tokens) bf16, in the model's ``listed`` order (none: every token's, by id;
-        a view of the NPU's buffer; the head plane's)."""
+        """The block's screened logits (4, listed tokens) bf16, in the model's ``listed`` order (a view of the NPU's buffer;
+        the head plane's)."""
         return self._npu_logits(SLOTS)
 
     def static_bias(self) -> None:
@@ -604,8 +601,8 @@ __all__ = ["INJ", "DSparkOverlay"]
 
 def listed_tokens(gguf: GGUFFile) -> np.ndarray:
     """The tokens whose logits the drafter's block takes (int64, ascending): the ``LISTED`` with the longest rows of
-    ``markov_w1`` (the chain's previous-token term)."""
-    n = gguf.tensor("markov_w1.weight").rows
+    ``markov_w1`` (the chain's previous-token term; its rows past the vocabulary are no tokens')."""
+    n = InklingDSparkConfig.from_gguf(gguf).vocab_size
     norms = np.empty(n, np.float32)
     for a in range(0, n, 16384):
         w = np.asarray(gguf.rows("markov_w1.weight", np.arange(a, min(a + 16384, n))), np.float32)
@@ -619,8 +616,7 @@ class MarkovChain:
 
     CAND = 64  # candidates per row from each of the two rankings (module docstring)
 
-    def __init__(self, gguf: GGUFFile, cfg: InklingDSparkConfig, screen: Screen, fb: np.ndarray, *,
-                 listed: np.ndarray | None = None):
+    def __init__(self, gguf: GGUFFile, cfg: InklingDSparkConfig, screen: Screen, fb: np.ndarray, *, listed: np.ndarray):
         R, H = cfg.rank, cfg.hidden
         t = gguf.tensor("joint_proj.weight")
         wj = np.asarray(t.raw).view(bfloat16).reshape(t.rows, t.cols).astype(np.float32)
@@ -634,7 +630,7 @@ class MarkovChain:
             self.bho = tensor_f32(gguf, "dspark_hidden_out.bias")
         self.gguf, self.cfg, self.screen, self.fb = gguf, cfg, screen, fb
         # (the tokens of the block's screened logits, their screened rows' scales and biases)
-        self.tokens = np.arange(len(fb)) if listed is None else listed
+        self.tokens = listed
         self.scale, self.bias = screen.scale[self.tokens], fb[self.tokens]
 
     def resident(self) -> None:
