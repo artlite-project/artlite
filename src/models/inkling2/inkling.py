@@ -80,7 +80,6 @@ class NpuInkling(OverlayModel):
     _round_s = 1  # (the last round's step: its tokens, ``_mtp``'s guess of the next one's)
     _catch_up = 0.0  # (the last round's injections of earlier rows: ``_drafter_once``)
     STEP_COST = (1.0, 1.35, 1.61, 1.79)  # (steps of S on essay tokens: each slot's own experts)
-    PLANNER = {"ewma_rate": 0.2}  # noqa: RUF012  (the drafter's edge is small: ``drafts.Planner``)
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo",
                  wrap: int | None = None, sequences: int = 1, prefill: bool = False, dspark: str | None = None):
