@@ -49,7 +49,7 @@ from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
-from .dspark import DSparkOverlay, MarkovChain
+from .dspark import DSparkOverlay, MarkovChain, listed_tokens
 from .overlay import InklingOverlay
 from .prefill import InklingPrefill
 
@@ -89,7 +89,8 @@ class NpuInkling(OverlayModel):
             raise ValueError("the DSpark drafter drafts for one sequence (sequences > 1: none)")
         dg = GGUFFile(dspark) if dspark else None
         taps = InklingDSparkConfig.from_gguf(dg).taps[:-1] if dg is not None else ()
-        self.overlay = InklingOverlay(gguf, max_positions=capacity, kv_k=kv_k, wrap=wrap, sequences=sequences, taps=taps)
+        self.overlay = InklingOverlay(gguf, max_positions=capacity, kv_k=kv_k, wrap=wrap, sequences=sequences, taps=taps,
+                                      listed=None if dg is None else listed_tokens(dg))
         if dg is not None and self.overlay.screen is None:  # (its Markov head walks the screened head's candidates)
             raise ValueError("the DSpark drafter drafts from the screened LM head (ARTLITE_LM_SCREEN is off)")
         # (with the prefill: its chunks write the drafter's records, in caches of the model's ring)
@@ -117,7 +118,7 @@ class NpuInkling(OverlayModel):
         if self.dspark is not None:
             d = self.dspark
             d.load()
-            self.chain = MarkovChain(d.gguf, d.cfg, d.screen, d.fb)
+            self.chain = MarkovChain(d.gguf, d.cfg, d.screen, d.fb, listed=self.overlay.image.listed)
             self.chain.resident()
 
     def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:

@@ -35,7 +35,10 @@ kc / 512 = 2 or kc / 128 = 8 rows: the last unit's of half a super-block each). 
 per expert: expert e's units are one run of the image.
 
 "lm": rows vocab / 8 c .. of ``output`` (the vocabulary padded to whole C objects per column; rows past the file's
-vocabulary zero), screened (``decode.screen``: the Q8_0 head's high plane, Q8_0H).
+vocabulary zero), screened (``decode.screen``: the Q8_0 head's high plane, Q8_0H). With a drafter (``listed``: the
+tokens whose logits it takes) their rows are first in every column, the other tokens' after them (``decode.head``), so
+that the drafter's block reads a prefix of each column (``head_region``); the model's logits come back in id order
+(``order``).
 """
 
 from dataclasses import replace
@@ -43,6 +46,7 @@ from dataclasses import replace
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite.decode.head import head_rows, lm_order
 from artlite.decode.image import NormedImage, column_rows, f32_planes, group_rows
 from artlite.decode.protocol import C_LEN, MAX_K
 from artlite.decode.screen import plane, screened
@@ -78,10 +82,11 @@ def unit_k(n: int) -> int:
 
 class InklingImage(NormedImage):
     """The weight image of an Inkling 2 GGUF file (module docstring; layers: the physical layers to lay out, default
-    all; vocab: LM rows, default the padded vocabulary)."""
+    all; vocab: LM rows, default the padded vocabulary; listed: the tokens, ascending, a multiple of 8 of them, whose
+    LM rows are first in every column, default none)."""
 
     def __init__(self, gguf: GGUFFile, cfg: InklingConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None):
+                 vocab: int | None = None, listed: np.ndarray | None = None):
         cfg = cfg or InklingConfig.from_gguf(gguf)
         H = cfg.hidden_size
         if vocab is None:
@@ -102,6 +107,10 @@ class InklingImage(NormedImage):
         # of the design a code page: UD-Q4_K_M's five fit their slot)
         self.screen = screened(self.qtype(lm), self.formats(), opt_in=True, max_formats=None)
         rows = column_rows(self.vocab)
+        self.listed = listed
+        if listed is not None:
+            rows = head_rows(self.vocab, listed, np.empty(0, np.int64))
+            self.order = lm_order(rows, len(listed) // COLS, 0)[:min(self.vocab, cfg.vocab_size)]
         self._add(-1, "lm", [("lm", (lm,), np.where(rows < cfg.vocab_size, rows, -1),
                               *((plane(self.qtype(lm)),) if self.screen else ()))], H)
         self._place()

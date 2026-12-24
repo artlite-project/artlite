@@ -115,12 +115,13 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
   injections turn into the K / V of its 3 layers (layer 1 attends to every position, the other two to the last 1024); a
   prompt chunk writes those K / V itself (the taps mixed on the host, the drafter's GEMMs and K / V prep in the chunk's
   program). A round: one dispatch of the drafter, the injections of the positions since its last round and a
-  block of 4 rows (the token, 3 mask rows) through its layers and the model's screened LM head, while the host patches
-  the model's step of the round; its Markov head on the host over each row's candidates (their logits exact from the
-  file's rows), then the model's step of the token and the drafts that pay at its step times. A step of S tokens costs
-  ~1.35, 1.6, 1.8 times a step of one for S = 2, 3, 4 (each token routes to different experts), so drafting pays off
-  only when the drafter guesses well: the rounds' planner leaves the drafter out when its rounds give fewer tokens per
-  second than steps of one.
+  block of 4 rows (the token, 3 mask rows) through its layers and the model's screened LM head, of which it reads the
+  rows of 65,536 tokens (those with the longest previous-token term in its Markov head; the model's image lays them out
+  first), while the host patches the model's step of the round; its Markov head on the host over each row's candidates
+  (their logits exact from the file's rows), then the model's step of the token and the drafts that pay at its step
+  times. A step of S tokens costs ~1.35, 1.6, 1.8 times a step of one for S = 2, 3, 4 (each token routes to different
+  experts), so drafting pays off only when the drafter guesses well: the rounds' planner leaves the drafter out when its
+  rounds give fewer tokens per second than steps of one.
 
 Memory: the weights the NPU streams are re-laid-out into device buffers at load, in memory, at their quantization's
 size: 17.15 GB, UD-Q4_K_M's 16.22 GB (a K of 2304 as two chunks of 1024 and a quarter of one, nothing padded but
@@ -156,10 +157,10 @@ process, against steps of one at 12.1 tokens/s): math 1.43x (17.3 tokens/s), an 
 code 1.09x, an instruction 1.08x, a story 1.06x, the others (chat, JSON, explanations, another code prompt) 0.99 -
 1.02x, where the planner leaves the drafter out after its first rounds; a 32K essay summary 9.8 -> 10.2 tokens/s. The
 planner starts from the earlier prompts' rounds: the code prompt as a process's first, 16.3 - 16.8 tokens/s (1.35x).
-The drafter's work a round ~16 ms (one dispatch of its injections and block, the head's plane; its Markov head on the
-host); a prompt's drafter records ~1% of its time (pp8192 636 against 644 tokens/s; at 1K within the noise). Its drafts
-accepted, teacher-forced on the model's own greedy text (of the 3 a round verifies): code 1.8, math 2.0, prose 2.2, chat
-1.0.
+The drafter's work a round is one dispatch of its injections and block (7.6 ms with 4 positions injected) and its
+Markov head on the host; a prompt's drafter records ~1% of its time (pp8192 636 against 644 tokens/s; at 1K within the
+noise). Its drafts accepted, teacher-forced on the model's own greedy text (of the 3 a round verifies): code 1.8, math
+2.0, prose 2.2, chat 1.0.
 
 Accuracy against llama.cpp's CPU runs of the same file:
 

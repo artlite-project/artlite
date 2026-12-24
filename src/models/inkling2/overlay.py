@@ -219,7 +219,8 @@ class InklingOverlay(AttentionOverlay):
     """An Inkling GGUF model's visits on its decode overlay (module docstring). ``visits``: the visits to run (default all;
     tests run slices), ``max_positions``: the caches' capacity, ``kv_k``: the caches' K precision, ``wrap``: the
     sliding-window caches' ring (groups; 0: linear; default ``WRAP`` past that many groups of capacity); ``taps``: a
-    DSpark drafter's visits whose input residual the steps copy out (module docstring)."""
+    DSpark drafter's visits whose input residual the steps copy out (module docstring), ``listed``: the tokens whose
+    logits its block takes (``InklingImage``)."""
 
     CONFIG, IMAGE = InklingConfig, InklingImage
     AHEAD = True  # (the next step patched while one runs: ~1.2 ms a step off the host's path)
@@ -233,7 +234,7 @@ class InklingOverlay(AttentionOverlay):
 
     def __init__(self, gguf: GGUFFile, *, visits: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "hilo", wrap: int | None = None, sequences: int = 1,
-                 taps: tuple[int, ...] = ()):
+                 taps: tuple[int, ...] = (), listed: np.ndarray | None = None):
         cfg = InklingConfig.from_gguf(gguf)
         vs = list(range(len(cfg.visits))) if visits is None else list(visits)
         self.vis = {v: cfg.visits[v] for v in vs}
@@ -245,7 +246,7 @@ class InklingOverlay(AttentionOverlay):
         # (the whole model's last visit: then the output's mix, its norm and the LM head)
         self.lm_ok = self.after == len(cfg.visits)
         layers = {x.layer for x in self.vis.values()} | ({cfg.visits[self.after].layer} if not self.lm_ok else set())
-        image = InklingImage(gguf, cfg, layers=sorted(layers), vocab=vocab)
+        image = InklingImage(gguf, cfg, layers=sorted(layers), vocab=vocab, listed=listed)
         super().__init__(gguf, layers=vs, vocab=vocab, kv_k=kv_k, weights=None, image=image, sequences=sequences)
         img = self.image
         fmts = {b.fmt for L in img.layers for name in ("q", "k", "v", "o", "router") for b in img.region(L, name).blocks}

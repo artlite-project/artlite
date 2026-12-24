@@ -4,7 +4,10 @@ its share of the head's fixed tokens (``head_tokens``: the special tokens and th
 tokenizer's BPE merges, a frequency order), then ``TABLE_ROWS`` / 8 rows of a table of the sequence's own tokens past
 them (``HeadTable``: the most recently seen; rows that repeat other rows of the region, the drafter's alone), then the
 column's other tokens (``head_rows``). The model's logits come back in id order through the LM rows of the ids
-(``lm_order``, ``LogitsOrder``)."""
+(``lm_order``, ``LogitsOrder``).
+
+A drafter that reads only some of the model's tokens (Inkling's DSpark: ``head_region`` of rows that are those tokens) has
+them first in each column instead (``head_rows`` with an empty table, ``lm_order`` with ``table`` 0)."""
 
 import itertools
 import math
@@ -21,6 +24,7 @@ from .protocol import C_LEN
 
 HEAD_ROWS = 65536  # a drafter head's fixed rows: the special tokens and the first ids of the vocabulary
 TABLE_ROWS = 512  # its rows of the sequence's own tokens past them (``HeadTable.see``), 64 per column
+GATHER_RUN = 64  # an LM order whose runs are shorter than this in the mean is gathered (``LogitsOrder``)
 DFLASH_HEAD_ROWS = 80000  # a DFlash2 drafter's: one pass a round, so 1.3 ms for the rare tokens that end a chain of
 # drafts (code, JSON)
 
@@ -55,13 +59,13 @@ def head_rows(n_ids: int, fixed: np.ndarray, table: np.ndarray) -> np.ndarray:
     return np.concatenate([fixed.reshape(COLS, -1), table.reshape(COLS, -1), other.reshape(COLS, -1)], 1)
 
 
-def lm_order(rows: np.ndarray, cols: int) -> np.ndarray:
+def lm_order(rows: np.ndarray, cols: int, table: int = TABLE_ROWS) -> np.ndarray:
     """The LM row of each token id (n_ids,) of ``head_rows``' rows: its fixed or other row (the table's repeat them;
-    ``cols``: the head's rows per column)."""
+    ``cols``: the head's rows per column, ``table``: the table's rows among them in all columns)."""
     per = rows.shape[1]
     own = np.ones(per, bool)
-    own[cols - TABLE_ROWS // COLS:cols] = False
-    out = np.empty(per * COLS - TABLE_ROWS, np.int64)
+    own[cols - table // COLS:cols] = False
+    out = np.empty(per * COLS - table, np.int64)
     out[rows[:, own]] = np.arange(COLS * per).reshape(COLS, per)[:, own]
     return out
 
@@ -70,10 +74,10 @@ def head_region(lm: Region, cols: int) -> Region:
     """The drafter head of an LM region: its first ``cols`` rows of each column, in place."""
     b = lm.block("lm")
     assert lm.kc_group == lm.n_kc, "a row tile's K chunks consecutive: the head's rows a prefix of each column"
-    assert not lm.qt, "row tiles with separate tail tiles"
+    assert cols % (b.R * b.G * lm.qg) == 0, "whole row tiles (a ``qt`` region's: whole groups that share a tail tile)"
     assert not b.pt or cols % (2 * b.R * b.G) == 0, "whole pairs of row tiles (their shared tail tiles)"
     return Region(-1, "lm", [Block(b.name, b.tensors, b.rows[:, :cols], b.fmt, b.R, b.G, pt=b.pt)], lm.n_kc, lm.kc_group,
-                  lm.tile_bytes, lm.kc, offset=lm.offset, col_stride=lm.col_stride, half=lm.half)
+                  lm.tile_bytes, lm.kc, offset=lm.offset, col_stride=lm.col_stride, half=lm.half, qt=lm.qt)
 
 
 class HeadView:
@@ -157,16 +161,21 @@ class HeadTable:
 
 class LogitsOrder:
     """A model's logits in id order from LM rows in the order ``order`` (the LM row of each token id: ``lm_order``),
-    copied by runs of consecutive rows into a dedicated buffer (valid until the next copy)."""
+    copied by runs of consecutive rows into a dedicated buffer (valid until the next copy); an order of short runs (a
+    drafter's tokens scattered over the vocabulary) is gathered id by id."""
 
     def __init__(self, order: np.ndarray, slots: int):
         cuts = [0, *(np.flatnonzero(np.diff(order) != 1) + 1).tolist(), len(order)]
         self._out = np.empty((slots, len(order)), np.uint16)
-        self._runs = [(a, b, int(order[a])) for a, b in itertools.pairwise(cuts)]
+        short = len(cuts) > len(order) // GATHER_RUN
+        self._order = np.asarray(order, np.intp) if short else None
+        self._runs = [] if short else [(a, b, int(order[a])) for a, b in itertools.pairwise(cuts)]
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
         """x (S, rows) uint16 (bf16 bits) -> (S, ids) uint16."""
         S, out = x.shape[0], self._out
+        if self._order is not None:
+            return np.take(x, self._order, axis=1, out=out[:S], mode="clip")
         for a, b, r in self._runs:
             out[:S, a:b] = x[:, r:r + b - a]
         return out[:S]

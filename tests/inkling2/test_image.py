@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
+from artlite.decode.head import head_region
 from artlite.decode.image import Block, Region
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import InklingConfig, inkling_gguf
@@ -125,16 +126,39 @@ def test_pack(ink: tuple[GGUFFile, InklingConfig]) -> None:
             continue
         for b in r.blocks:
             for t in {int(rng.integers(b.tiles)), int(rng.integers(b.tiles)), b.tiles - 1}:
-                c = int(rng.integers(r.cols))
-                n = b.R * b.G
-                rows = b.rows[c, t * n:(t + 1) * n]
-                ref = pack_rows([_tensor(img, x, b.kslice) for x in b.tensors], rows, b.fmt, b.R, S, r.n_kc, G=b.G)
-                col = out[r.offset + c * r.col_stride:r.offset + c * r.col_stride + r.col_bytes].reshape(-1, S)
-                for kc in range(r.n_kc - (1 if r.qt else 0)):
-                    assert np.array_equal(col[r.tile(r.rt0[b.name] + t, kc)], ref[0, kc]), (r.layer, r.name, b.name, kc)
-                if r.qt:
-                    tail = col[r.tile(r.rt0[b.name] + t, r.n_kc - 1)]
-                    assert np.array_equal(tail, _tail(img, r, b, c, t // r.qg)), (r.layer, r.name, b.name, t)
+                _check_row_tile(img, out, r, b, int(rng.integers(r.cols)), t)
+
+
+def _check_row_tile(img: InklingImage, out: np.ndarray, r: Region, b: Block, c: int, t: int) -> None:
+    """Row tile t of block b in column c of the packed image ``out`` against ``pack_rows`` and ``_tail``."""
+    n = b.R * b.G
+    rows = b.rows[c, t * n:(t + 1) * n]
+    ref = pack_rows([_tensor(img, x, b.kslice) for x in b.tensors], rows, b.fmt, b.R, S, r.n_kc, G=b.G)
+    col = out[r.offset + c * r.col_stride:r.offset + c * r.col_stride + r.col_bytes].reshape(-1, S)
+    for kc in range(r.n_kc - (1 if r.qt else 0)):
+        assert np.array_equal(col[r.tile(r.rt0[b.name] + t, kc)], ref[0, kc]), (r.layer, r.name, b.name, kc)
+    if r.qt:
+        tail = col[r.tile(r.rt0[b.name] + t, r.n_kc - 1)]
+        assert np.array_equal(tail, _tail(img, r, b, c, t // r.qg)), (r.layer, r.name, b.name, t)
+
+
+def test_listed(ink: tuple[GGUFFile, InklingConfig]) -> None:
+    """A drafter's tokens first in every column (``InklingImage(listed=)``): each token's row once, ``order`` its place,
+    the drafter's head (``head_region``) their rows in the tokens' order, sampled row tiles the file's rows."""
+    g, cfg = ink
+    listed = np.sort(np.random.default_rng(0).choice(cfg.vocab_size, 65536, replace=False))
+    img = InklingImage(g, cfg, layers=[0], listed=listed)
+    r = img.region(-1, "lm")
+    b = r.blocks[0]
+    rows = b.rows.reshape(-1)
+    assert np.array_equal(rows[img.order], np.arange(cfg.vocab_size)) and (rows >= 0).sum() == cfg.vocab_size
+    head = head_region(r, len(listed) // COLS)
+    assert np.array_equal(head.blocks[0].rows.reshape(-1), listed) and 3 * head.nbytes < r.nbytes
+    out = np.zeros(img.nbytes, np.uint8)
+    img.pack(out)
+    cols = len(listed) // COLS
+    for c, t in ((0, 0), (3, cols // b.R - 1), (5, cols // b.R), (7, b.tiles - 1)):
+        _check_row_tile(img, out, r, b, c, t)
 
 
 def test_tails(ink: tuple[GGUFFile, InklingConfig]) -> None:

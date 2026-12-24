@@ -3,8 +3,8 @@
 - the model's taps (``InklingOverlay(taps=)``: the residual entering the tap visits, the combine's second copy) against
   the CPU model's (``dspark_ref.model_taps``) over an essay's tokens;
 - injections of an essay's taps (the K / V records of every layer against the reference's) and a block after them (its
-  rows' normed states, ``joint_proj``'s h part, the head plane's screened logits and their argmax), the reference's
-  block of 4 rows;
+  rows' normed states, ``joint_proj``'s h part, the head plane's screened logits of the listed tokens and their argmax
+  among them), the reference's block of 4 rows;
 - a round's one dispatch: the injection and the block's two, bit for bit;
 - greedy rounds with drafts: the same text as without them (two chat prompts, 96 tokens), drafts accepted.
 
@@ -107,11 +107,13 @@ def test_block(run: tuple[NpuInkling, list[int], np.ndarray]) -> None:
     d.block(m._step_inputs([toks[44]])[0][0], 44)
     h, base = ref.block(toks[44], 44)
     jr = (h @ ref.w("joint_proj.weight")[:, 2 * d.cfg.rank:2 * d.cfg.rank + d.cfg.hidden].T).numpy()
-    sc = d.screened().astype(np.float32)[:, :base.shape[1]]
-    eh, ej, es = _rel(d.h(), h.numpy()), _rel(d.jh_rows()[1:], jr[1:]), _rel(sc[1:], base.numpy()[1:])
+    listed = m.overlay.image.listed
+    base = base.numpy()[:, listed]
+    sc = d.screened().astype(np.float32)
+    eh, ej, es = _rel(d.h(), h.numpy()), _rel(d.jh_rows()[1:], jr[1:]), _rel(sc[1:], base[1:])
     print(f"h {eh:.2e}, jh {ej:.2e}, screened logits {es:.2e}")
     assert eh < 2e-2 and ej < 3e-2 and es < 0.1  # (the plane: the high nibbles of the codes)
-    assert (sc[1:].argmax(1) == base.numpy()[1:].argmax(1)).all()
+    assert sc.shape == base.shape and (sc[1:].argmax(1) == base[1:].argmax(1)).all()
 
 
 def test_round(run: tuple[NpuInkling, list[int], np.ndarray]) -> None:

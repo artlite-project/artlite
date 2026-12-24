@@ -4,7 +4,8 @@
 ``states``, ``qtails``), no MoE; the attention cores with q / k weights, NeoX RoPE and the block mask (``decode.attn``'s
 ``block``: every row of a step sees all its positions and the window's before them); the residual stream's F_INK steps
 without the conv (``INK_PLAIN``: cur += the phase's rows). Its formats: the drafter's (Q8_0), BFP16 (``jh``) and the
-model's head plane (Q8_0H: its LM region, read in place in the model's weight buffer), as pages.
+model's head plane (Q8_0H: the first rows of each column of its LM region, ``dspark``'s ``LISTED`` tokens', read in place
+in the model's weight buffer), as pages.
 
 ``DSparkImage`` (``decode.image.NormedImage``; K chunks of 1024, the model's tile size: an input of the hidden 2304 is a
 ``Region.qt`` region), column-major; column c holds KV head c (query heads 3 c .. 3 c + 2) and the residual's channels
