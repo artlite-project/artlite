@@ -1140,15 +1140,14 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                        f"{P}_hst{c}": L["h_hst"]}
                 pools |= {f"{P}_a{c}__cons0": [L["m_a0"], L["m_a1"]], f"{P}_x{c}__cons0": [L[k] for k in ("m_x0", "m_x1") if k in L],
                           f"{P}_res{c}": [L["h_res"]]}
-        elif self.pin:  # (the main core's A objects in regions 0 and 1 after its stack, the workspace after the place of a
-            # table's copy at region 2's start, the sum panels after it: ``TAB_PIN``)
+        elif self.pin:  # (the workspace after the place of a table's copy at region 2's start, the sum panels after it:
+            # ``TAB_PIN``; aiecc places the main core's A objects in what they leave free, regions 0 and 1 after its stack)
             a0, a1 = self.stacks[0], 0x4000
             ws_at = TAB_PIN[0][0] - 0x70000 + TAB_BYTES
             assert a0 + self.tile_bytes <= a1 and a1 + self.tile_bytes <= ws_at - TAB_BYTES, (a0, a1, ws_at)
             assert ws_at + ws_bytes + self.xs_bytes <= TAB_PIN[0][1] - 0x70000, (ws_at, ws_bytes, self.xs_bytes)
             for c in range(COLS):
                 at |= {f"{P}_ws{c}": ws_at, f"{P}_xs{c}": ws_at + ws_bytes}
-                pools |= {f"{P}_a{c}__cons0": [a0, a1]}
         elif s8:  # (the workspace and the sum panels in the main core's regions 1, 2: the A buffers in regions 0, 3)
             at |= {f"{P}_ws{c}": WS8_AT for c in range(COLS)} | {f"{P}_xs{c}": WS8_AT + ws_bytes for c in range(COLS)}
             assert WS8_AT + ws_bytes + self.xs_bytes + self.tile_bytes + XB + 4 * 2 * C_LEN <= 0x10000
