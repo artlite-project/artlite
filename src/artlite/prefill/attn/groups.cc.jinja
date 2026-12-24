@@ -362,18 +362,34 @@ __attribute__((always_inline)) inline void {{ p }}_pvg(const al::panel *__restri
 __attribute__((noinline)) void {{ p }}_pv4(const al::panel *__restrict pp, const al::panel *__restrict v,
                                         const float *__restrict ol_, float *__restrict os_)
 {
+{% if INK %}
+    // (one pointer for o's loads and one for its stores: a pair's row blocks in turn, so that the schedule stores one
+    // half's region while it loads the other's; four pointers met in one region 9 times an iteration)
+    const float *__restrict ol = ol_;
+    float *__restrict os = os_;
+{% else %}
     const float __aie_dm_resource_c *__restrict ol0 = al::bank<aie_dm_resource::c>(ol_);
     const float __aie_dm_resource_d *__restrict ol1 = al::bank<aie_dm_resource::d>(ol_ + {{ HALF }});
     float __aie_dm_resource_c *__restrict os0 = al::bank<aie_dm_resource::c>(os_);
     float __aie_dm_resource_d *__restrict os1 = al::bank<aie_dm_resource::d>(os_ + {{ HALF }});
+{% endif %}
     al::BInR<aie_dm_resource::b> ps(pp);  // (o's loads take the other port)
     al::BInR<aie_dm_resource::b> vs(v);
     dims_2d_t pat_p({{ NB // 2 - 1 }}, -8, {{ -4 * NB }}), pat_v({{ NB // 2 - 1 }}, {{ -DS - 4 }}, {{ -DS }});
     for (int it = 0; it < {{ NJ * NB // 2 }}; it++) {
+{% if INK %}
+        al::MM8 c00(aie::accum<accfloat, 64>(aie::load_v<64>(ol)));
+        al::MM8 c01(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 64)));
+        ol += {{ HALF }};
+        al::MM8 c10(aie::accum<accfloat, 64>(aie::load_v<64>(ol)));
+        al::MM8 c11(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 64)));
+        ol += {{ 128 - HALF }};
+{% else %}
         al::MM8 c00(aie::accum<accfloat, 64>(aie::load_v<64>(ol0)));
         al::MM8 c01(aie::accum<accfloat, 64>(aie::load_v<64>(ol0 + 64)));
         al::MM8 c10(aie::accum<accfloat, 64>(aie::load_v<64>(ol1)));
         al::MM8 c11(aie::accum<accfloat, 64>(aie::load_v<64>(ol1 + 64)));
+{% endif %}
 {% for r in range(4) %}
         {
             const al::BV P0 = ps.pop(), V0 = vs.pop();
@@ -389,6 +405,14 @@ __attribute__((noinline)) void {{ p }}_pv4(const al::panel *__restrict pp, const
         vs.seek({{ DS - 4 }});
 {% endif %}
 {% endfor %}
+{% if INK %}
+        aie::store_v(os, c00.template to_vector<float>());
+        aie::store_v(os + 64, c01.template to_vector<float>());
+        os += {{ HALF }};
+        aie::store_v(os, c10.template to_vector<float>());
+        aie::store_v(os + 64, c11.template to_vector<float>());
+        os += {{ 128 - HALF }};
+{% else %}
         aie::store_v(os0, c00.template to_vector<float>());
         aie::store_v(os0 + 64, c01.template to_vector<float>());
         aie::store_v(os1, c10.template to_vector<float>());
@@ -397,6 +421,7 @@ __attribute__((noinline)) void {{ p }}_pv4(const al::panel *__restrict pp, const
         ol1 += 128;
         os0 += 128;
         os1 += 128;
+{% endif %}
         ps.seek(pat_p);
         vs.seek(pat_v);
     }
