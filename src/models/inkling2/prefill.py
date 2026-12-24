@@ -23,7 +23,8 @@ o's weights then resident in the memtile where that is faster):
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: per stream s
   (q, k, v) its message (the mix of the bank with the message query s) MS, the controller's down halves (the norms
-  without weights -> DP panels, the GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``) -> XC rows;
+  without weights: the input's -> XN0 panels, once where the three streams share it, the message's -> DP panels; the
+  GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``) -> XC rows;
 - the norms (the layer's attention norms; ``PrefillNormOperator``) -> XN panels, the q / k / v GEMMs -> GQ / GK / GV;
 - the prep (``prefill.attn.ink.InkPrepOperator``: QS, the visit's records, its raw ring; in parts of up to 512 tokens), the
   attention (``AttnOperator(ink=True)``; a chunk past 2048 tokens runs in items of 2048, each at its position,
@@ -480,8 +481,8 @@ class InklingPrefill(ChunkPrefill):
                             r.tok(f"XM{j}", jj, mx, i=len(states) + 1)) for jj in r.items]
                     inputs.append((f"XM{j}", j if full else 0))
             if x.messages:  # (per stream its message, the controller's down halves, the blend)
-                inputs = [(self._control(rl, o, r, S, tok, v, s, inputs[si if full else 0][0], f"XC{si}"), si if full else 0)
-                          for si, s in enumerate(CTL)]
+                inputs = [(self._control(rl, o, r, S, tok, v, s, inputs[si if full else 0][0], f"XC{si}",
+                                         normed=si > 0 and not full), si if full else 0) for si, s in enumerate(CTL)]
             nm = o.norm
             for j, (src, ni) in enumerate(inputs):
                 rl += [(nm, tok(src, jj, nm, i=0), self._np(L, ni), tok(f"XN{j}", jj, nm, i=2)) for jj in range(S)]
@@ -522,19 +523,22 @@ class InklingPrefill(ChunkPrefill):
         return rl
 
     def _control(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, S: int, tok: object, v: int, s: str,
-                 xs: str, out: str) -> str:
+                 xs: str, out: str, *, normed: bool = False) -> str:
         """Visit v's controller of stream s on the rows xs (the bank's message with the stream's query, the down halves
-        on the norms without weights, the blend) into the rows ``out``; returns ``out``."""
+        on the norms without weights, the blend) into the rows ``out``; returns ``out``. ``normed``: XN0 already holds
+        xs normed, from the visit's controller before (the streams of a sliding-window visit share their input)."""
         w, L = self.walk[v], self.vis[v].layer
         bl, mx2 = o.blend, r.mixes[2]
         si = self.ctl.index(s)
         rl += [(mx2, r.tok(w.bank[0], jj, mx2, i=0), r.tok(w.bank[1], jj, mx2, i=1), self._qr(L, 4 + si),
                 r.tok("MS", jj, mx2, i=3)) for jj in r.items]
-        for h, src in (("a", xs), ("b", "MS")):
-            nm = o.norm1
-            rl += [(nm, tok(src, jj, nm, i=0), self._np(L, 3), tok("DP", jj, nm, i=2)) for jj in range(S)]
+        nm = o.norm1
+        # (the input's panels in XN0, which the visit's norms write only after its controllers; the message's in DP)
+        for src, xn in (() if normed else ((xs, "XN0"),)) + (("MS", "DP"),):
+            rl += [(nm, tok(src, jj, nm, i=0), self._np(L, 3), tok(xn, jj, nm, i=2)) for jj in range(S)]
+        for h, xn in (("a", "XN0"), ("b", "DP")):
             p = o.plans[(L, f"d{s}{h}")]
-            rl += [(g.op, tok("DP", jj, g.op, i=0), self._w(g), tok(f"G{h.upper()}", jj, g.op, i=2))
+            rl += [(g.op, tok(xn, jj, g.op, i=0), self._w(g), tok(f"G{h.upper()}", jj, g.op, i=2))
                    for g in p.gemms for jj in range(S)]
         reg = self.img.region(L, f"ctl_{s}")
         wsl = f"W[{reg.offset}:{reg.offset + arg_bytes(bl, 4)}]"
