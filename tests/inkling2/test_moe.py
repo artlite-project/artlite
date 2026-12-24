@@ -47,8 +47,8 @@ def test_expert_gemms(quant: str, L: int) -> None:
     expert that read its weights once): the gate / up (``Region.qt`` inputs: passes of a tail group; items of equal
     passes over the units in turn, NVFP4 2, Q8_0 3; UD-Q4_K_M's layer 20 (Q5_K: 3 windows a group, the tail tile's header
     records moved) an item a unit, into an EH of 1168 columns), H = situ(gate, up) on the chunk's A panels (scaled by the
-    expert's gate / up scale, as the gathered norm does); their downs (units 0 and 1 as two halves: row groups of
-    2, two super-blocks a slot; unit 2: of 8, half a super-block a slot) against the exact product of the NPU's H."""
+    expert's gate / up scale, as the gathered norm does); the down (units 0 and 1 as two halves: row groups of 2, two
+    super-blocks a slot; unit 2 the third part: half a super-block a slot) against the exact product of the NPU's H."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address
@@ -81,7 +81,7 @@ def test_expert_gemms(quant: str, L: int) -> None:
     XP = artlite.from_numpy(pan.reshape(-1), dev)
     UNSET = 0x7FC1
     buf = {"XP": XP}
-    for name, op in (("EH", ops[moe.gemm_items[L][0][1]]), ("Y01", ops["dn01"]), ("Y2", ops["dn2"])):
+    for name, op in (("EH", ops[moe.gemm_items[L][0][1]]), ("EY", ops["dn"])):
         buf[name] = artlite.from_numpy(np.full(COLS * moe.cap * op.c_slot, UNSET, np.int16).view(bfloat16), dev)
     items, cbs = [], []
     for _, name, slab, where, a_in, out in moe.gemm_items[L]:
@@ -98,10 +98,9 @@ def test_expert_gemms(quant: str, L: int) -> None:
     for b in buf.values():
         b.sync_from_device()
     hv = buf["EH"].numpy().reshape(COLS, moe.cap, -1)
-    yv = {n: ops[o].y_rows(buf[n].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H].view(bfloat16)
-          for n, o in (("Y01", "dn01"), ("Y2", "dn2"))}
+    yv = ops["dn"].y_rows(buf["EY"].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H].view(bfloat16)
     b = f"blk.{L}."
-    errs: dict[str, list[float]] = {"EH": [], "Y01": [], "Y2": []}
+    errs: dict[str, list[float]] = {"EH": [], "EY": []}
     for c in range(COLS):
         for k in range(int(ns[c])):
             e = int(ex[c][k])
@@ -112,19 +111,18 @@ def test_expert_gemms(quant: str, L: int) -> None:
             hg, hu = aq @ gu[:F].T, aq @ gu[F:].T
             got = bfp16.from_panels(hv[c, k], CHUNK, width).astype(np.float64)[:rows, :F]
             errs["EH"].append(rel_max(got, _situ(hg, hu, lb)))
-            for name, u in (("Y01", slice(0, 1024)), ("Y2", slice(1024, F))):
-                errs[name].append(rel_max(yv[name][c, k, :rows].astype(np.float64), got[:, u] @ dn[:, u].T))
+            errs["EY"].append(rel_max(yv[c, k, :rows].astype(np.float64), got @ dn.T))
     print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
     # rms error is 0.8%; the downs up to 1.8e-2)
-    assert max(errs["EH"]) < 4e-2 and max(errs["Y01"] + errs["Y2"]) < 2e-2
+    assert max(errs["EH"]) < 4e-2 and max(errs["EY"]) < 2e-2
 
 
 def test_moe_block() -> None:
     """Visit 0 with its FFN through the prefill (``models.inkling2.prefill``, a chunk of 200 tokens): the FFN's input
     (the depth mix after the attention) against the CPU model's, the router's logits, the top 8 the host takes from them
     against the model's sets (near ties flip: the MoE's chaos), and the combine's output (DL) against an fp64 MoE on the
-    NPU's routing (the gathered norm with the experts' gate / up scales, the units' GEMMs, the combine of both downs)."""
+    NPU's routing (the gathered norm with the experts' gate / up scales, the experts' GEMMs, the combine)."""
     from artlite.decode.route import top_k_bias
     from models.inkling2.overlay import InklingOverlay
     from models.inkling2.prefill import InklingPrefill

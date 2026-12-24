@@ -49,15 +49,17 @@ per group of 4 row tiles their 2 full chunks each, then the group's tail tile) i
 [8 gate | 8 up] windows: 64 rows, Q8_0's 32, Q5_K's 48 of 52; a weight task of 3 BDs, a K chunk's units over the group's
 tiles, the tail tile's units, one a row tile; a format with a header unit: the tail tile's, then its super-blocks, whose
 records ``DqKernels.qt`` moves to super-block 0's rows), C = situ(gate, up)
-(``act``), its outputs from column ``col0`` of a wider H (``streams``); an item's passes may continue in the next part's
-weights (``parts``: units in equal items of one design, whatever their channels; the later part's tasks are a block of
-their own, which runs once the first's have left the shim, in the same BDs); a down of 2 super-blocks a slot (G 2, units 0
-and 1 as the two halves: per slot and half a BD) or of half a super-block a slot (G 8, one half: the units in order, slot
-j the k-tiles 2 j, 2 j + 1 of unit j / 2), which reads H from ``col0``. A chunk's drained objects count on its shim lock,
-at most ``MAX_REPEAT`` (Q8_0's units: 3 items, not 2).
+(``act``), its outputs from column ``col0`` of a wider H. An item's passes may continue in the next part's weights
+(``streams``' ``parts``: units in equal items of one design, whatever their channels; the later part's tasks are a block
+of their own, which runs once the first's have left the shim, in the same BDs). Its down is one operator: units 0 and 1
+as the two halves, 2 super-blocks a slot (G 2, per slot and half a BD), and in every slot after them 2 k-tiles of
+unit 2 (``third``: tiles of row groups of half a super-block, G 8: slot j's are the k-tiles 2 j, 2 j + 1 of 4; the tile,
+one weight object, comes whole in every slot, a BD). Its 6 weight BDs leave none to queue A strips
+early. A chunk's drained objects count on its shim lock, at most ``MAX_REPEAT`` (Q8_0's units: 3 items, not 2).
 """
 
 import functools
+from dataclasses import replace
 
 import numpy as np
 from aie.dialects import arith
@@ -87,6 +89,7 @@ from ml_dtypes import bfloat16
 from .. import _native, txn
 from ..formats import FORMATS, KT, gu_tiles, slot
 from ..formats.common import table_copies
+from ..gemm.dataflow import Dataflow
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
 from ..gemm.geometry import Geometry, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
@@ -141,14 +144,15 @@ class ExpertGemmOperator(GemmQdOperator):
 
     def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int, K: int, tile_bytes: int, kc: int,
                  kc_group: int, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
-                 situ_lb: float = 25.0, a_pitch: int = 0, ablate: tuple[str, ...] = ()):
+                 situ_lb: float = 25.0, a_pitch: int = 0, third: int = 0, ablate: tuple[str, ...] = ()):
         """expert_halves: the expert's parts this operator streams (1, 2); qt: a gate / up's ``Region.qt`` tail
         (super-blocks); act: the gate / up's activation ("silu", "situ" of linear beta ``situ_lb``); a_pitch: (down) the
-        columns of a token's A (its gate / up's H, of whole passes: ``out`` of that operator; default its K)."""
+        columns of a token's A (its gate / up's H, of whole passes: ``out`` of that operator; default its K); third: (down)
+        the columns of the expert's third part, after the halves' (module docstring)."""
         assert kind in ("gu", "down") and expert_halves in (1, 2) and (not qt or (kind == "gu" and expert_halves == 1))
-        assert not a_pitch or kind == "down"
-        self.kind, self.cap, self.eh, self.a_pitch = kind, cap, expert_halves, a_pitch
-        self._blocks: dict[tuple[int, int], _native.CtlBlocks] = {}
+        assert not (a_pitch or third) or kind == "down"
+        self.kind, self.cap, self.eh, self.a_pitch, self.third = kind, cap, expert_halves, a_pitch, third
+        self._blocks: dict[tuple, _native.CtlBlocks] = {}
         eh = expert_halves
         if kind == "gu":
             if qt:  # (passes of one tail group's row tiles: their whole [8 gate | 8 up] windows, 64 rows, Q8_0's 8-row
@@ -175,17 +179,15 @@ class ExpertGemmOperator(GemmQdOperator):
                 kw["qt"] = ((0, 0, row_tiles),)
             self.ph = ph
         else:
-            assert eh == 2 or G > 1, "a down of one half: row groups"
+            assert eh == 2, "a down of both halves"
             tiles = min(4, 64 // R)  # (the C packing's MAC columns: at most 64; Q3_K's 21 rows 3, IQ3_XXS's 23 2)
-            if G > kc // 256:  # (half super-blocks a slot)
-                assert eh == 1 and G == 2 * (kc // 256), G
-            if G > kc // 256 or -(-row_tiles // tiles) * G > MAX_REPEAT:  # (whole passes of at most 63 A strips, the
-                # lock's range: up to 64 MAC columns, Q8_0's 8 tiles of 8 rows)
+            if -(-row_tiles // tiles) * G > MAX_REPEAT:  # (whole passes of at most 63 A strips, the lock's range: up to 64
+                # MAC columns, Q8_0's 8 tiles of 8 rows)
                 tiles = max(t for t in range(1, 64 // R + 1) if row_tiles % t == 0 and row_tiles // t * G <= MAX_REPEAT)
             passes = -(-row_tiles // tiles)
             assert passes * G <= MAX_REPEAT, (passes, G)
             row = -(-2 * tiles * R // 8) * 8  # (a C object's token row: two slots' rows, whole 8-value items)
-            kw = {"fmt": fmt, "rows": R, "K": eh * kc, "N": max(out, passes * G // 2 * row), "passes": passes,
+            kw = {"fmt": fmt, "rows": R, "K": 2 * kc, "N": max(out, passes * G // 2 * row), "passes": passes,
                   "out_cols": [[tiles * G * R * p for p in range(passes)]] * COLS, "kc_group": 1,
                   "region_rt": row_tiles, "rt_stride": 1, "groups": G,
                   "blocks": ((0, passes),), "c_pack": True, "slots": 2}
@@ -195,16 +197,21 @@ class ExpertGemmOperator(GemmQdOperator):
         if ablate:  # (GemmQOperator's experiment switches)
             kw["ablate"] = ablate
         super().__init__(mac_rows=MAC_ROWS, m=M, M=CHUNK, tile_bytes=tile_bytes, col_bytes=0, kc=kc, **kw)
+        if third:  # (in every slot its k-tiles after the halves')
+            assert not self.hdr_units and self.slots == G and third == kc // (2 * self.nsb), (fmt, R, third)
+            assert self.tiles % self.nsb == 0 and row_tiles % self.tiles == 0, (R, row_tiles)
+            self.geo = replace(self.geo, KA=self.geo.KA + third)
+            self.flow = Dataflow.make(self.geo)
         assert self.mc == 1 and self.flow.b_obj > 0
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
 
     @classmethod
     def of(cls, kind: str, region: object, *, cap: int, out: int, expert_halves: int = 2, act: str = "silu",
-           situ_lb: float = 25.0, row_tiles: int = 0, a_pitch: int = 0,
+           situ_lb: float = 25.0, row_tiles: int = 0, a_pitch: int = 0, third: object = None,
            ablate: tuple[str, ...] = ()) -> "ExpertGemmOperator":
         """The operator of a layer's slab region ("exp_gu" / "exp_down"; Inkling's "exp_gu<u>" / "exp_dn<u>";
-        ``row_tiles``: a gate / up's rows an item, default all)."""
+        ``row_tiles``: a gate / up's rows an item, default all; ``third``: the region of the down's third part)."""
         (b,) = region.blocks
         assert not region.half, "an expert's input of whole K chunks"
         kw = {"act": act, "situ_lb": situ_lb} if act != "silu" else {}  # (the defaults left out: the designs' keys)
@@ -212,6 +219,11 @@ class ExpertGemmOperator(GemmQdOperator):
             kw["expert_halves"] = expert_halves
         if a_pitch:
             kw["a_pitch"] = a_pitch
+        if third is not None:
+            (t,) = third.blocks
+            assert (t.fmt, t.R, t.G) == (b.fmt, b.R, 2 * (region.kc // 256)), "the third part's tiles"
+            assert t.G * t.tiles == b.G * b.tiles, "the third part's rows"
+            kw["third"] = third.K // t.G
         if kind == "gu" and region.qt:
             kw["qt"] = region.qt
         return cls(kind=kind, fmt=b.fmt, R=b.R, row_tiles=row_tiles or b.tiles, G=b.G, K=region.K_in if kind == "gu" else region.K,
@@ -279,12 +291,13 @@ class ExpertGemmOperator(GemmQdOperator):
     # Host side: a chunk's tasks
     # ------------------------------------------------------------------
 
-    def w_chains(self, half_bytes: int) -> list[list[TensorAccessPattern]]:
+    def w_chains(self, half_bytes: int, third: int = 0) -> list[list[TensorAccessPattern]]:
         """A chunk's weight tasks as chains of taps (bf16 units from its expert's slab, the second half half_bytes
         after the first): "gu" per half one chain (a BD per K chunk, [pass, unit, tile, words]; a ``qt`` input's: its
         full chunks over the group's row tiles, then the tail tile's units); "down" one chain: the header units of both
         halves, then per slot its super-blocks of both halves ([pass, half, tile, words]; 2 super-blocks a slot: per
-        slot and half [pass, super-block, tile, words]; half super-blocks a slot: per half its units in order)."""
+        slot and half [pass, super-block, tile, words], then the third part's tiles, ``third`` bytes from the slab, whole in
+        every slot)."""
         tw, (nsl, sw) = self.tile_bytes // 2, self.fill_units
         nt, rs, eh = self.tiles, self.rt_stride, self.eh
         half = half_bytes // 2
@@ -303,15 +316,16 @@ class ExpertGemmOperator(GemmQdOperator):
             return [[TensorAccessPattern((1, 1 << 30), h * half + k * tw, [self.ph, nsl, nt, sw],
                                          [nt * rs * tw, sw, rs * tw, 1]) for k in range(g)] for h in range(eh)]
         hu = self.hdr_units
-        if self.G > self.nsb:  # (half super-blocks a slot, one half: the units in order)
-            assert hu == 0 and eh == 1
-            return [[TensorAccessPattern((1, 1 << 30), 0, [self.ph, self.nsb, nt, sw], [nt * rs * tw, sw, rs * tw, 1])]]
         spg = self.nsb // self.G
         if spg > 1:  # (per slot and half its super-blocks)
-            assert hu == 0 and eh == 2
-            return [[TensorAccessPattern((1, 1 << 30), h * half + j * spg * sw, [self.ph, spg, nt, sw],
-                                         [nt * rs * tw, sw, rs * tw, 1]) for j in range(self.G) for h in range(2)]]
-        assert eh == 2 and hu + self.G <= len(W_BDS), (hu, eh)
+            assert hu == 0
+            n = nt // self.nsb  # (the third part's tiles of a pass)
+            tail = [TensorAccessPattern((1, 1 << 30), third // 2, [self.ph, n, self.nsb, sw], [n * tw, tw, sw, 1])] \
+                if self.third else []
+            return [[tap for j in range(self.G) for tap in
+                     [TensorAccessPattern((1, 1 << 30), h * half + j * spg * sw, [self.ph, spg, nt, sw],
+                                          [nt * rs * tw, sw, rs * tw, 1]) for h in range(2)] + tail]]
+        assert hu + self.G <= len(W_BDS), hu
         return [[TensorAccessPattern((1, 1 << 30), j * sw, [self.ph, 2, nt, sw], [nt * rs * tw, half, rs * tw, 1])
                  for j in range(hu + self.G)]]
 
@@ -348,7 +362,8 @@ class ExpertGemmOperator(GemmQdOperator):
         ahead = len(free) == len(A_BDS) and (self.passes - 1) * (self.KA // KT) >= 2 * 4 + self.b_depth + 2 * D_DEPTH
         return A_BDS, free if ahead else W_BDS[:len(A_BDS)], ahead
 
-    def bodies(self, half_bytes: int, *, col0: int = 0, parts: tuple[tuple[int, int], ...] = ()) -> list[ctl.Template]:
+    def bodies(self, half_bytes: int, *, col0: int = 0, third: int = 0,
+               parts: tuple[tuple[int, int], ...] = ()) -> list[ctl.Template]:
         """What the chunks' blocks are made of (``_native.moe_expert_streams``' order; ``ctl.template``; bases: 0 the
         expert's slab, 1 the chunk's C slot, 2 its A slot, 3 the marker panel): the weight tasks (``w_chains``) to the
         column, to both of a pair; the A strips in each set of ``a_bds``, rows 1 and 2's the marker or not; the drains in
@@ -370,24 +385,21 @@ class ExpertGemmOperator(GemmQdOperator):
         def weights(packet: int, start: int, passes: int) -> ctl.Template:
             ids = iter(W_BDS)
             chains = [[TensorAccessPattern(tap.tensor_dims, tap.offset, [passes, *tap.sizes[1:]], tap.strides)
-                       for tap in chain] for chain in self.w_chains(half_bytes)]
+                       for tap in chain] for chain in self.w_chains(half_bytes, third)]
             return body([((txn.MM2S, 1), [(next(ids), 0, start + 2 * tap.offset - self.hdr_skip, {"tap": tap, "packet": packet})
                                           for tap in chain], {"repeat": passes}) for chain in chains])
 
         def inputs(ids: tuple[int, ...], active: bool) -> ctl.Template:
             marker = TensorAccessPattern((1, 36), 0, [1, 1, 1, 36], [0, 0, 0, 1])
-            strips = [(bd, 2, 2 * tap.offset + h0, {"tap": tap}) if r == 0 or active else (bd, 3, 0, {"tap": marker})
+            strips = [(bd, 2, 2 * tap.offset, {"tap": tap}) if r == 0 or active else (bd, 3, 0, {"tap": marker})
                       for r, (bd, tap) in enumerate(zip(ids, self.a_taps()))]
             return body([((txn.MM2S, 0), strips, {"repeat": self.a_pieces})])
 
         def drains(i: int, last: bool, active: bool) -> ctl.Template:
             return body([((txn.S2MM, ch), [(C_BDS[i][ch], 1, 2 * tap.offset, {"tap": tap, "release": (LOCKS[i], 1)})],
                           {"repeat": tap.sizes[0], "token": last})
-                         for ch, tap in enumerate(self.drain_taps(0 if down else col0)[:1 + active])])
+                         for ch, tap in enumerate(self.drain_taps(col0)[:1 + active])])
 
-        down = self.kind == "down"
-        h0 = col0 // 8 * 72 if down else 0  # (bytes: H's panels before the down's)
-        assert col0 % 8 == 0 and (not down or col0 + self.KA <= self.a_width), col0
         no_yes = (False, True)
         parts = parts or ((0, self.ph),)
         assert sum(n for _, n in parts) == self.ph, (parts, self.ph)
@@ -395,29 +407,30 @@ class ExpertGemmOperator(GemmQdOperator):
         return [*first, *(inputs(ids, ac) for ids in self.a_bds[:2] for ac in no_yes),
                 *(drains(i, la, ac) for i in (0, 1) for la in no_yes for ac in no_yes), *(b for part in later for b in part)]
 
-    def blocks(self, half_bytes: int, *, col0: int = 0, parts: tuple[tuple[int, int], ...] = ()) -> _native.CtlBlocks:
+    def blocks(self, half_bytes: int, *, col0: int = 0, third: int = 0,
+               parts: tuple[tuple[int, int], ...] = ()) -> _native.CtlBlocks:
         """What the streams are made of (``bodies``; a wait in the weights' first BD)."""
-        key = (half_bytes, col0, parts)
+        key = (half_bytes, col0, third, parts)
         if key not in self._blocks:
-            self._blocks[key] = ctl.blocks(self.bodies(half_bytes, col0=col0, parts=parts), b0_words=self.b0_words,
-                                           bds=BLOCK_BDS, wait_bd=W_BDS[0])
+            self._blocks[key] = ctl.blocks(self.bodies(half_bytes, col0=col0, third=third, parts=parts),
+                                           b0_words=self.b0_words, bds=BLOCK_BDS, wait_bd=W_BDS[0])
         return self._blocks[key]
 
     def streams(self, plan: Plan, *, slab: int, half_bytes: int, a: int, c: int, out: np.ndarray, at: int,
-                stride: int = 0, runs: np.ndarray | None = None, col0: int = 0,
+                stride: int = 0, runs: np.ndarray | None = None, col0: int = 0, third: int = 0,
                 parts: tuple[tuple[int, int], ...] = ()) -> list[tuple[int, int]]:
         """The control streams of ``plan``'s chunks, column c's into out[c] (uint32, (COLS, ``cb_words``): the first
         argument, at device address ``at``), the marker panel at each column's end; ``a``, ``c``: the device addresses
         of the A and C arguments (column c's chunk k: slot c cap + k). Expert e's weights: at device address slab + e
         stride, its second half ``half_bytes`` on (stride: default 2 ``half_bytes``; Inkling's: the units' run), or at
-        slab + runs[e] (an image of an expert pool: its slot's or staging run, ``moe.pool``). ``col0``: the
-        first column of H that a gate / up writes (``drain_taps``), a down reads; ``parts``: a gate / up's passes from
-        several places, (bytes after the slab, passes) each, by default all from the slab. Returns the byte ranges of the
-        argument it wrote (offset, bytes)."""
+        slab + runs[e] (an image of an expert pool: its slot's or staging run, ``moe.pool``). ``col0``: a gate / up's
+        first column of H (``drain_taps``); ``parts``: its passes from several places, (bytes after the slab, passes) each,
+        by default all from the slab; ``third``: a down's third part, bytes after the slab. Returns the byte ranges of
+        the argument it wrote (offset, bytes)."""
         objects = self.passes * self.vp * self.halves  # (C objects per drain channel and chunk)
         assert 2 * objects <= MAX_REPEAT, "a chunk's drains beyond its lock's range"
         words = _native.moe_expert_streams(
-            self.blocks(half_bytes, col0=col0, parts=parts), plan.chunks, slab=slab,
+            self.blocks(half_bytes, col0=col0, third=third, parts=parts), plan.chunks, slab=slab,
             stride=stride or 2 * half_bytes, runs=None if runs is None else np.ascontiguousarray(runs, np.int64),
             a=a, a_slot=2 * self.a_slot, c=c, c_slot=2 * self.c_slot, m=M, objects=objects,
             marker=MARKER, locks=LOCKS, ahead=self.a_bds[2], waits=self.waits(plan), parts=max(len(parts), 1), out=out, at=at)
@@ -527,6 +540,7 @@ class ExpertGemmOperator(GemmQdOperator):
                 c_l1[r].append(parts[r - 1])
 
         passes, planes, nsb = self.passes, self.hdr_units, self.nsb
+        assert not self.third or dk.units, "a third part: tiles of units"
         two = down and self.eh == 2  # (the down: the halves' headers both held, ``hb`` / ``ws`` per half)
 
         halves = self.halves
@@ -540,10 +554,10 @@ class ExpertGemmOperator(GemmQdOperator):
                     dfo.release(1)
                 bf.release(1)
 
-        def dq_unit(bf, dfo, sbk, dq, ws, hb, sb, ex):  # (a super-block unit: one weight object for its k-tiles)
+        def dq_unit(bf, dfo, sbk, dq, ws, hb, sb, ex, kts=None):  # (a super-block unit: one weight object for its k-tiles)
             b = bf.acquire(1)
             sbk(b, ws, hb, sb)
-            for kt in range_(4):
+            for kt in range_(4) if kts is None else kts:
                 for h in range(halves):
                     d = dfo.acquire(1)
                     dq(b, ws, d, sb, kt, *([h] if halves > 1 else []), *ex)
@@ -563,6 +577,12 @@ class ExpertGemmOperator(GemmQdOperator):
             nk = prm.read() & 0xFF  # (the column's chunks: ``N_PARAM``)
             for _ in range32(nk):
                 for _ in range_(passes):
+                    if self.third:  # (per slot its super-blocks of both halves, its k-tiles of the third part's)
+                        for j in range(self.G):
+                            for _ in range_(2 * (nsb // self.G)):
+                                dq_unit(bf, dfo, sbk, dq, ws0, hb0, j, ex)
+                            dq_unit(bf, dfo, sbk, dq, ws0, hb0, j, ex, kts=range(j * 4 // self.G, (j + 1) * 4 // self.G))
+                        continue
                     if dk.units:  # (per super-block its unit: of the gate / up's half, or each down half's)
                         if two:
                             for sb in range_(nsb):

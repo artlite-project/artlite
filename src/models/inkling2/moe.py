@@ -11,15 +11,14 @@ panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
    (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``) and what the gathered norm reads: its
    control streams (CBG), its row groups' gate / up scales (GS: the experts' NVFP4 tensor scales, which the decode
    applies in its GEMVs), the columns' chunk counts; while the NPU runs the gathered norm, the host writes the rest
-   (``host_streams``): the control streams of the experts' GEMMs (CBU0 .., CBD01, CBD2) and of the combine (CBC), the
-   weights (DS);
+   (``host_streams``): the control streams of the experts' GEMMs (CBU0 .., CBD) and of the combine (CBC), the weights
+   (DS);
 3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale); the experts' gate / up (EH, h = situ(gate,
    up)) in items of equal passes over the units' tail groups in order, as few as a chunk's drains fit their lock's range
    (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one design; UD-Q4_K_M's
-   Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; their
-   downs, which read EH at its pitch (Y01: units 0 and 1 as the two halves, row groups of 2; Y2: unit 2's, row groups
-   of 8, from column 1024); the combine (DL: per token sum_i w_i (Y01_i + Y2_i), bf16 rows; one per size and the downs'
-   layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
+   Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; the
+   experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part); the combine (DL: per token sum_i w_i EY_i,
+   bf16 rows; one per size and the downs' layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
 
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""
@@ -59,12 +58,12 @@ class InkMoE:
         lb = cfg.situ_linear_beta
         self.units, self.gemm_items = {}, {}
         for L in self.layers:
+            dn, third = image.region(L, "exp_dn0"), image.region(L, "exp_dn2")
             gu, (gus, width) = image.region(L, "exp_gu0"), self.gate_ups(L)
             ops = {f"gu{n}": self._op(ExpertGemmOperator.of("gu", gu, cap=self.cap, out=width, expert_halves=1, act="situ",
                                                             situ_lb=lb, row_tiles=n)) for n, *_ in gus}
-            dn01, dn2 = image.region(L, "exp_dn0"), image.region(L, "exp_dn2")
-            ops["dn01"] = self._op(ExpertGemmOperator.of("down", dn01, cap=self.cap, out=self.H, a_pitch=width))
-            ops["dn2"] = self._op(ExpertGemmOperator.of("down", dn2, cap=self.cap, out=self.H, expert_halves=1, a_pitch=width))
+            ops["dn"] = self._op(ExpertGemmOperator.of("down", dn, cap=self.cap, out=self.H, third=third,
+                                                       a_pitch=width if width != cfg.expert_ffn else 0))
             self.units[L] = ops
             # (per item: its control stream, its operator, its slab's offset in the image, where its weights and columns
             # are (``ExpertGemmOperator.streams``), A, C)
@@ -72,14 +71,13 @@ class InkMoE:
             run = {"half_bytes": uo[1], "stride": uo[-1]}
             self.gemm_items[L] = [(f"CBU{i}", f"gu{row_tiles}", slab, {**run, "col0": col0, "parts": parts}, "XP", "EH")
                                   for i, (row_tiles, slab, col0, parts) in enumerate(gus)] + \
-                [("CBD01", "dn01", dn01.offset, run, "EH", "Y01"),
-                 ("CBD2", "dn2", dn2.offset, {**run, "col0": EXPERT_UNITS[2][0]}, "EH", "Y2")]
+                [("CBD", "dn", dn.offset, {**run, "third": third.offset - dn.offset}, "EH", "EY")]
         self.comb = {}
         for u in self.units.values():
             for T in sizes:
-                key = (T, u["dn01"].y_layout, u["dn2"].y_layout)
+                key = (T, u["dn"].y_layout)
                 if key not in self.comb:
-                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K, y2=key[2])
+                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K)
         # the host's tables per layer: exp_probs_b, the downs' scales times expert_weights_scale, the gate / up scales
         g = image.gguf
 
@@ -146,7 +144,7 @@ class InkMoE:
                 "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:
-        """Bytes of the chunk-independent buffers (the control streams, GS, XP, EH, Y01, Y2: the layers' largest)."""
+        """Bytes of the chunk-independent buffers (the control streams, GS, XP, EH, EY: the layers' largest)."""
         out = {"CBG": 4 * COLS * self.gnorm.cb_words, "CBC": 4 * COLS * max(c.cb_words for c in self.comb.values()),
                "GS": 4 * COLS * self.gnorm.n_groups, "XP": 2 * COLS * self.cap * self.gnorm.slot}
         for L, items in self.gemm_items.items():
@@ -163,7 +161,7 @@ class InkMoE:
         FFN norm weight's slice."""
         u = self.units[L]
         g = self.gnorm
-        cb = self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)]
+        cb = self.comb[(T, u["dn"].y_layout)]
         rl = [(g, sl("CBG", 0, g, 0), norm, sl("GS", 0, g, 2), sl("XP", 0, g, 3))]
         for name, op, _, _, a, c in self.gemm_items[L]:
             o = u[op]
@@ -223,8 +221,7 @@ class InkMoE:
         u = self.units[L]
         for name, op, slab, where, a, c in self.gemm_items[L]:
             self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, a=addr(a), c=addr(c), **where)
-        self._write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, dev=dev, at=addr("CBC"),
-                    y=(addr("Y01"), addr("Y2")))
+        self._write("CBC", self.comb[(T, u["dn"].y_layout)], plan.pos, dev=dev, at=addr("CBC"), y=(addr("EY"),))
         row = 2 * ds_row(0, self.K)
         _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
 

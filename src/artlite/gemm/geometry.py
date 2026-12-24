@@ -410,9 +410,8 @@ class Geometry:
                             and all(cnt % 2 == 0 for _, cnt in blocks_of(spec))), "dual: GemmQ pass pairs"
         # planar tiles of super-block units (``Slot.unit_bytes``): the weight objects are units of the pass's tiles
         units = slot(fmt).unit_bytes(fmt, rows, nsb) if is_planar else 0
-        # (row groups: whole super-blocks a slot, or half a super-block: an expert's down unit of 128 columns)
-        assert groups == 1 or (dq_core and k_rep == 1 and not silu and
-                               (kc // 256 % groups == 0 or groups == 2 * (kc // 256))), groups
+        # (row groups: whole super-blocks a slot)
+        assert groups == 1 or (dq_core and k_rep == 1 and not silu and kc // 256 % groups == 0), groups
         KA = k_rep * K // groups * (2 if dual else 1)
         a_k0, a_K = spec.a_cols[0], spec.a_cols[1] or KA
         assert a_k0 % kc == 0 and a_k0 + KA + (COLS - 1) * spec.a_split <= a_K

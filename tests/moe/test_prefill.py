@@ -474,20 +474,20 @@ def test_moe_block(model: str, L: int) -> None:
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
 
 
-@pytest.mark.parametrize("ds_pitch", [0, 288])
-def test_combine(ds_pitch: int) -> None:
-    """The combine alone on Inkling's two outputs per slot (random bf16; chunk slots at random tokens), against fp64:
-    without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+@pytest.mark.parametrize(("ds_pitch", "outputs"), [(0, 1), (0, 2), (288, 2)])
+def test_combine(ds_pitch: int, outputs: int) -> None:
+    """The combine alone on one (Inkling's) or two outputs per slot (random bf16; chunk slots at random tokens), against
+    fp64: without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
     from artlite.moe.gather import ds_row, wt_row
     from artlite.moe.plan import CHUNK
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
     H, K, T, cap = 2304, 8, 256, 4
-    layouts = ((18, 1, 4, 32, 128), (6, 4, 3, 32, 96))  # (passes, vp, tiles, run, row)
-    op = CombineOperator(E=H, T=T, ds_pitch=ds_pitch, y_layout=layouts[0], K=K, y2=layouts[1])
-    other = CombineOperator(E=H, T=64, ds_pitch=ds_pitch, y_layout=layouts[0], K=K, y2=layouts[1])  # (a library's two)
-    lib = Library(f"t_combine{ds_pitch}", [op, other]).compile().load()
+    layouts = ((18, 1, 4, 32, 128), (6, 4, 3, 32, 96))[:outputs]  # (passes, vp, tiles, run, row)
+    kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layouts[0], "K": K, **({"y2": layouts[1]} if outputs == 2 else {})}
+    op, other = CombineOperator(T=T, **kw), CombineOperator(T=64, **kw)  # (a library's two)
+    lib = Library(f"t_combine{ds_pitch}_{outputs}", [op, other]).compile().load()
     dev = lib.device
     rng = np.random.default_rng(ds_pitch)
     n = T - 3  # (the padding tokens' rows: the first token's first)
@@ -524,7 +524,7 @@ def test_combine(ds_pitch: int) -> None:
         a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
         want += (a[every] * w[:, :, None]).sum(1)
     err = rel_max(got[:n], want[:n])
-    print(f"ds_pitch {ds_pitch}: err max {err:.2e}")
+    print(f"ds_pitch {ds_pitch}, {outputs} outputs: err max {err:.2e}")
     assert err < 8e-3
 
 

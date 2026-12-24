@@ -9,7 +9,7 @@ pass that is not the last's). A visit's states for its mixes are the block state
 order of buffers: a block visit's input becomes a block state, its output starts a new cur; a pass restarts from P and
 the prelude's blocks).
 
-The temporaries that are never alive at once share one buffer (TMP, ``POOLS``): the experts' outputs (Y01, Y2: within
+The temporaries that are never alive at once share one buffer (TMP, ``POOLS``): the experts' outputs (EY: within
 a visit's MoE, after its gathered norm), a visit's attention side (its inputs' rows and panels, the GEMMs' outputs, the
 attention's, the controllers'; dead once the gathered norm read the FFN's input), the drafter's (at the chunk's end) and
 a pass's partial scores (PS: within the coefficients' items, before the pass's first visit writes a pooled buffer).
@@ -97,7 +97,7 @@ ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks o
 O_RES = 1.1
 # (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's, the
 # partial scores of a pass's messages)
-POOLS = (("Y01", "Y2"),
+POOLS = (("EY",),
          ("EB", "XM0", "XM1", "XM2", "MS", "MP", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "GA", "GB", "GQ", "GK",
           "GV", "A", "Y", "XR"),
          ("FMX", "DXN", "DG", "DQS"), ("PS",))
