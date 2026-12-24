@@ -1,6 +1,6 @@
 """Inkling's attention prep (``InkPrepOperator``): a chunk of T tokens of one visit, from the q / k / v GEMMs' outputs
 (``prefill.gemm``'s layouts of ``models.inkling2.image``'s regions) to the Inkling attention's operands
-(``AttnOperator(ink=True)``) and the visit's K / V records in the decode's cache, so the decode continues from them.
+(``ink_groups.InkGroupAttnOperator``) and the visit's K / V records in the decode's cache, so the decode continues from them.
 
 Per column c (KV head c, query heads 3 c .. 3 c + 2), core (c, 2) the queries, (c, 4) K, (c, 5) V:
 
@@ -14,9 +14,8 @@ Per column c (KV head c, query heads 3 c .. 3 c + 2), core (c, 2) the queries, (
   the last 8 valid positions (``n``: the chunk's valid tokens, ``P_N``; padding tokens' records are junk that later
   tokens overwrite) and writes them back as the ring at the chunk's end.
 
-QS per column and token group: ``QS_UNITS`` units of the attention's stream B: the 3 heads' Q units, then a unit of
-INK rows (rows of 72 bf16: per head R hi, R lo, then the sinks [head][token] fp32; the attention's cores run row blocks
-in pairs, a query block's fourth row block zero: its Q units' slot holds them).
+QS per column and token group: ``QS_UNITS`` units: the 3 heads' Q units, then a unit of INK rows (rows of 72 bf16: per
+head R hi, R lo, then the sinks [head][token] fp32).
 
 The PRM argument per column (``prm``): its KV head's K and V taps [4][hd], its query heads' q clip [3][hd] and r clip
 [3][16] scales (bf16). The K and V cores take [old ring K | K taps | old ring V | V taps] once per chunk (stream B,
@@ -60,13 +59,14 @@ _PREP = templating.load("artlite/prefill/attn/ink_prep.cc.jinja")
 P_TAU = "pi_tau"  # bf16 offset of the chunk's first position in the TAU table (2 p0)
 P_N = "pi_n"  # the chunk's valid tokens
 HEADS = 3  # query heads per column (per KV head)
-QS_UNITS = 4  # stream B units per token group and column: 3 Q units, 1 of INK rows
+QS_UNITS = 4  # units per token group and column: 3 Q units, 1 of INK rows
 INK_ROWS = 7  # (rows of 72 bf16: per head R hi, R lo; the sinks)
 RING_BYTES = 9216  # a raw ring's bytes in the decode's KV buffer ([slot 8][K | V] fp32, then 1 KB unused)
 
 
 def ink_shape(a_bytes: int, kp: int = 2) -> Shape:
-    """The Inkling attention's shape: head_dim 128, 4 row blocks a query block (3 heads and a zero one), hi + lo Q."""
+    """The Inkling attention's shape: head_dim 128, 4 units a token group and column in QS (3 heads' Q and the INK rows),
+    hi + lo Q."""
     return Shape(128, 4, kp, a_bytes, qp=2, pp=1, per=1)
 
 

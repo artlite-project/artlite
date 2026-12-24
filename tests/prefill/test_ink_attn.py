@@ -1,4 +1,4 @@
-"""Inkling's prefill attention (``prefill.attn.ink``'s prep, ``AttnOperator(ink=True)``) on random projections of a chunk
+"""Inkling's prefill attention (``prefill.attn.ink``'s prep, ``InkGroupAttnOperator``) on random projections of a chunk
 at p0 after a cache and a raw ring the host filled: the Q units, R panels and sinks against their fp64 model (hi + lo
 panels: within ~2^-16), the K / V records against the convs over the raw history (the ring's rows before p0), clipped /
 normed, the ring written back (the last 8 valid positions' raw rows), a full layer's tap deltas and tau."""
@@ -159,8 +159,7 @@ ATTN = [(256, 0, False), (512, 1088, False), (256, 0, True), (512, 1536, True), 
 
 
 @pytest.mark.parametrize(("T", "p0", "full"), ATTN, ids=[f"T{a}-p{b}-{'full' if c else 'swa'}" for a, b, c in ATTN])
-@pytest.mark.parametrize("groups", [False, True], ids=["attn", "groups"])
-def test_ink_attention(T: int, p0: int, full: bool, groups: bool) -> None:
+def test_ink_attention(T: int, p0: int, full: bool) -> None:
     """The prep and the attention of a chunk after a random cache: the output panels against the exact attention (the
     relative bias R . E[:, d] for d < 1024, sliding window 1024, the rows' sinks) of the cores' own operands (the prep's Q
     and R panels and sinks, the cache's K / V)."""
@@ -169,22 +168,18 @@ def test_ink_attention(T: int, p0: int, full: bool, groups: bool) -> None:
     guard = PA.mode.swa_groups(WIN, s.pg)  # (a full layer's cache too: the near part reads from 16 groups before)
     n_groups = guard + max_pos // s.pg
     kvb, kv0 = n_groups * s.group, guard * s.group
-    pt = min(T, 512)  # (the prep in parts of 512 tokens, the attention's items: as the prefill's)
+    pt = min(T, 512)  # (the prep in parts of 512 tokens, as the prefill's)
     preps = [InkPrepOperator(T=pt, shape=s, lq=LQ, lk=LK[full], lv=LV[full], full=full, kv_bytes=kvb,
                              tau_positions=max_pos, kv0=kv0, part=k) for k in range(T // pt)]
     prep = preps[0]
-    swa = 0 if full else WIN
-    if groups:
-        attn = PA.InkGroupAttnOperator(T=T, shape=s, kv_bytes=kvb, kv_pad=4 * s.group, swa=swa, sub=pt)
-    else:
-        attn = PA.AttnOperator(T=T, shape=s, kv_bytes=kvb, swa=swa, kv0=kv0, sub=pt, ink=True)
+    attn = PA.InkGroupAttnOperator(T=T, shape=s, kv_bytes=kvb, kv_pad=4 * s.group, swa=0 if full else WIN, sub=pt)
     lk, lv = LK[full], LV[full]
 
     def part(buf: str, k: int, row: int, op: object, i: int) -> str:
         a = k * pt * row
         return f"{buf}[{a}:{a + arg_bytes(op, i)}]"
 
-    fused = FusedOperator(name=f"ink_{'groups' if groups else 'attn'}_test_{'f' if full else 's'}{T}",
+    fused = FusedOperator(name=f"ink_attn_test_{'f' if full else 's'}{T}",
                           input_args=["GQ", "GK", "GV", "TAU", "PRM", "E"], output_args=["A", "RING"],
                           runlist=[(pp, part("GQ", k, 2 * LQ.N, pp, 0), part("GK", k, 2 * lk.N, pp, 1),
                                     part("GV", k, 2 * lv.N, pp, 2), "TAU", "PRM", part("QS", k, 2 * pp.n_qs // pt, pp, 5),
