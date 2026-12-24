@@ -13,8 +13,8 @@ L:
   fp32 [query][288]: the visit before reads it for the partial sums of this visit's mixes;
 - loop layers, per stream s of q, k, v: "d<s>a", "d<s>b" (the halves of the controller's down, 64 rows of K 4608: the
   mix's columns, the message's; rows 8 c .. of each column as two BFP16 planes, B_PAIR; normed without weights: their
-  norm-weight objects ones), "ctl_<s>" (the blend's: the column's rows of the forget and gain matrices, bf16 [288][64]
-  each, 4 objects each: ``ctl_objects``);
+  norm-weight objects ones); then, per stream again, "ctl_<s>" (the blend's: the column's rows of the forget and gain
+  matrices, bf16 [288][64] each, 4 objects each: ``ctl_objects``);
 - "q" (normed: ``attn_norm``, a full layer's ``attn_q_inp_norm``): blocks "q" (``attn_q`` rows 384 c ..), "gate"
   (``attn_gate`` rows 384 c ..), "r" (``attn_rel`` rows 48 c ..), "sink" (``attn_sink_proj`` rows 3 c .., two planes);
 - "k" (``attn_norm`` / ``attn_k_inp_norm``): "k" (``attn_k`` rows 128 c ..), a full layer's "kd" (``attn_k_conv_proj``
@@ -132,9 +132,11 @@ class InklingImage(NormedImage):
         if L > 0:
             self._ink(L, "inkq", 1)
         loop = self.loop_layer(L)
-        if loop:
+        if loop:  # (all downs, then all blends' rows: ``overlay.InklingOverlay.phases``)
             for s in "qkv":
-                self._ctl(L, s)
+                self._ctl_down(L, s)
+            for s in "qkv":
+                self._ctl_blend(L, s)
         heads = (nq * cols + np.arange(nq)[None])  # (COLS, 3)
         q_rows = (hd * heads[..., None] + np.arange(hd)).reshape(COLS, -1)
         self._norm(L, "q")
@@ -153,22 +155,26 @@ class InklingImage(NormedImage):
         self._ink(L, "inkf", 1)
         self._ink(L, "inkfq", 1)
         if loop:
-            self._ctl(L, "ffn")
+            self._ctl_down(L, "ffn")
+            self._ctl_blend(L, "ffn")
         E = cfg.n_experts
         mine = E // COLS * cols + np.arange(E // COLS)[None]  # (the column's experts)
         self._norm(L, "router")
         self._add(L, "router", [("router", (b + "ffn_gate_inp.weight",), f32_planes(mine))], H)
         self._ink(L, "inkc", 1)
 
-    def _ctl(self, L: int, s: str) -> None:
+    def _ctl_down(self, L: int, s: str) -> None:
         """A loop layer's controller of stream s (module docstring): its down's halves (the mix's columns, the message's:
-        rows CTL_RANK / 8 c .. as planes, normed without weights), then its blend's rows."""
+        rows CTL_RANK / 8 c .. as planes, normed without weights)."""
         r, H = CTL_RANK // COLS, self.cfg.hidden_size
         name = self.cfg.ctrl_tensor(L, s, "down")
         rows = f32_planes(r * np.arange(COLS)[:, None] + np.arange(r)[None])
         for h, part in enumerate("ab"):
             self._norm(L, f"d{s}{part}")
             self._add(L, f"d{s}{part}", [(f"d{s}{part}", (self._f32_cols(name, H * h, H),), rows)], H)
+
+    def _ctl_blend(self, L: int, s: str) -> None:
+        """A loop layer's controller of stream s: its blend's rows."""
         self._ink(L, f"ctl_{s}", 2 * self.ctl_objects())
 
     def _experts(self, L: int) -> None:

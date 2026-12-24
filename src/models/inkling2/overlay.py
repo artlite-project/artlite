@@ -302,7 +302,8 @@ class InklingOverlay(AttentionOverlay):
         out = []
         for v in self.layers:
             msg = self.vis[v].messages  # (a loop visit after the first pass: its streams' controllers)
-            ctl = [n for c in "qkv" for n in (f"d{c}a", f"d{c}b", f"b{c}")] if msg else []
+            # (all downs, then all blends: the blends wait for DDR once and load their page once)
+            ctl = [f"d{c}{h}" for c in "qkv" for h in "ab"] + [f"b{c}" for c in "qkv"] if msg else []
             out += [(v, n) for n in ctl + list(PHASES)]
             out += [(v, n) for n in (["dffna", "dffnb", "bffn"] if msg else []) + list(FFN_PHASES)]
         if lm and self.lm_ok:
@@ -770,17 +771,19 @@ class InklingOverlay(AttentionOverlay):
         bk, nxt = self.bank_of(v), v + 1 < len(self.cfg.visits) and self.cfg.visits[v + 1].messages
         ST = self.state_bytes(sp)
         self._windows(seq, st, v, 1, fills=False)
-        for c in range(COLS):
-            seq.drain("C", c, dev.address("ACT", self.sa + n1 * ST + c * row * sp), row * sp)
-            seq.drain("C", c, dev.address("ACT", self.ps[(v + 1, "a")] + (XB - XPAY) + 512 * c), 512)
-            if bk is not None:  # (cur again: its bank's copy)
-                seq.drain("C", c, dev.address("ACT", self.sa + (BANK0 + 2 * bk[0] + bk[1]) * ST + c * row * sp), row * sp)
-            elif v + 1 in self.taps:  # (cur again: the tap's copy)
-                t = self.taps.index(v + 1)
-                seq.drain("C", c, dev.address("ACT", self.tap_off + t * self.state_bytes(SLOTS) + c * row * sp), row * sp)
-            if nxt:  # (the next visit's message mixes' partial sums)
-                for m in ("ma", "mb"):
-                    seq.drain("C", c, dev.address("ACT", self.ps[(v + 1, m)] + (XB - XPAY) + 512 * c), 512)
+        # (cur, the next mix's partial sums, cur again as a bank's or a tap's copy, the next visit's message mixes' partial
+        # sums: per output where column c's goes and its bytes)
+        out = [(self.sa + n1 * ST, row * sp, row * sp), (self.ps[(v + 1, "a")] + (XB - XPAY), 512, 512)]
+        if bk is not None:
+            out.append((self.sa + (BANK0 + 2 * bk[0] + bk[1]) * ST, row * sp, row * sp))
+        elif v + 1 in self.taps:
+            out.append((self.tap_off + self.taps.index(v + 1) * self.state_bytes(SLOTS), row * sp, row * sp))
+        if nxt:
+            out += [(self.ps[(v + 1, m)] + (XB - XPAY), 512, 512) for m in ("ma", "mb")]
+        # (round-robin over the columns: up to 6 drains a column, of which a channel queues 4)
+        for off, step, nbytes in out:
+            for c in range(COLS):
+                seq.drain("C", c, dev.address("ACT", off + c * step), nbytes)
 
     def bank_of(self, v: int, cfg: InklingConfig | None = None) -> tuple[int, int] | None:
         """(bank, state) visit v's combine writes cur into: a pass's (not the last's) mid-core residual (after the core's
