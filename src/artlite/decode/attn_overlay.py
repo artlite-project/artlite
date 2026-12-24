@@ -512,9 +512,9 @@ class AttentionOverlay(ModelOverlay):
     # ------------------------------------------------------------------
 
     def _substeps(self, p: int, S: int, hd: int) -> tuple[tuple[int, int], ...]:
-        """The sub-steps (first slot, slots) of the attention of head dim ``hd`` in a step at p .. p + S - 1: within a cache
-        group of that head dim (``decode.attn``)."""
-        out = tuple(substeps(p, S, self.at.pg[hd], self.at.slots(hd)))
+        """The sub-steps (first slot, slots) of the attention of head dim ``hd`` in a step at p .. p + S - 1 (``Attn.span``,
+        ``Attn.slots``)."""
+        out = tuple(substeps(p, S, self.at.span(hd), self.at.slots(hd)))
         assert len(out) <= U, (p, S)
         return out
 

@@ -16,7 +16,7 @@ from ml_dtypes import bfloat16
 
 def substeps(p: int, S: int, pg: int, r: int) -> list[tuple[int, int]]:
     """The sub-steps (first slot, slots) of a layer's attention in a step at positions p .. p + S - 1: the slots of one
-    cache group of pg positions, at most r of them."""
+    unit of pg positions (a cache group, ``decode.attn.Attn.span``), at most r of them."""
     out, a = [], 0
     while a < S:
         n = min(S - a, r, pg - (p + a) % pg)
