@@ -4,10 +4,10 @@ slots.
 A slot (``common.Slot``, one module per format family: ``q4`` Q4_0 / Q4_1 / Q4_1_64, ``q4k``, ``q5k``, ``q6k``, ``bf16``
 BFP16 (of a BF16 tensor), ``q2k``, ``q20`` (Q2_0: Q2_K's codes), ``q3k``, ``q8`` (Q8_0), ``q6h``, ``q8h`` (Q6_K's and
 Q8_0's high planes: a screened LM head's), ``iq1`` (IQ1_S, IQ1_M), ``iq2`` (IQ2_XXS, IQ2_XS, IQ2_S), ``iq3`` (IQ3_XXS), ``iq3s`` (IQ3_S), ``iq4`` (IQ4_NL,
-IQ4_XS), ``nvfp4`` (NVFP4: IQ4_NL's tiles and kernels with 16-k UE4M3 scales), ``awq`` (P4_128, P5_128: a ParoQuant
-checkpoint's linears); ``k23``: their shared parts, a slot without formats) holds for its formats the ``TileFormat``
+IQ4_XS), ``nvfp4`` (NVFP4: IQ4_NL's tile geometry, the codes as ranks, 16-k UE4M3 scales), ``awq`` (P4_128, P5_128: a
+ParoQuant checkpoint's linears); ``k23``: their shared parts, a slot without formats) holds for its formats the ``TileFormat``
 records (tile geometry; the C++ packer ``_native.pack_tiles`` lays the GGUF fields out in the tiles losslessly: only
-fp16 -> bf16 scales change (NVFP4's UE4M3 scales: recoded, ``nvfp4``), BFP16 rounds bf16 weights once), the
+fp16 -> bf16 scales change (NVFP4's codes and UE4M3 scales: recoded, ``nvfp4``), BFP16 rounds bf16 weights once), the
 kernel-source fragments of the prefill GEMMs (``gemm/<fmt>``: ``gemm_q``, ``gemm_qd``) and of the decode GEMV
 (``mmv/<fmt>``: ``decode.gemv``, which dispatches on ``TileFormat.fid``), and the hooks of both.
 

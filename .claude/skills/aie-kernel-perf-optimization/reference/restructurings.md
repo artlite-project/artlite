@@ -144,7 +144,7 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   uses). The transposes took GemmQ's tile-major dequant from II 46 to 40, bit-exact, and the GemmQd dequants 5-20% per
   call (Q4_0 / Q4_1, Q5_K, Q6_K); the fused form then took GemmQd's Q8_0 scale pass 27-29%, Q5_K's scale expansion
   11-13% and IQ3_S's 12% further. Every fused op reads the source register: where the source is reloaded each
-  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q6_K and IQ4_NL / NVFP4
+  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q6_K and IQ4_NL
   dequants: 30 and 21 against 36 and 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
   only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
 - **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, v, v)`,
@@ -495,6 +495,13 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
   per panel vs. 8.5 for IQ2 with its doubled tables. A gather's lanes 0, 2 read bank 0 and lanes 1, 3 bank 1; with the
   copies split by an index bit, the gather's two rows share a region in half of the gathers, which then wait a cycle
   (~512 cycles per IQ1 tile and core).
+- **No table where the values are piecewise linear in a rank** (NVFP4's 0, 1, 2, 3, 4, 6, 8, 12 and their negatives,
+  `formats/nvfp4.py`): the packer stores each value's rank as a signed nibble, and the kernel adds a multiple of the rank
+  and one of its int8 `min` / `max` per change of slope in an acc32 (a panel: 3 on the move slot, 3 MACs): 3 cycles per
+  panel against the gathers' 9.5 in the decode, 6 against 10.5 with the bf16 scales and the bfp16 push in the prefill. A
+  spare code saves a `min` / `max`: -12 at rank -8 instead of -7 leaves three changes of slope of an odd function's four,
+  and with them the constants' registers (the prefill's loop: II 6 instead of 9). Starting the acc32 at the bits of 1.5
+  2^23 makes the sum an fp32 after one subtraction.
 - **Skip the table when the tile has room** (IQ1_S): its 9280-B tile held 6400 B of indices, scales and `d`. The packer
   instead stores each 8-k block's looked-up `[A | B]` masks (2240 B per super-block, with the tile's size unchanged;
   `iq1.grid_masks` is passed to the native packer), and a panel takes two `vextract.64`, a `vsel8` and a `vaddsub8` from

@@ -1228,10 +1228,20 @@ inline __m512i nvfp4_scales(__m512i x) {
   return _mm512_mask_mov_epi8(low, _mm512_movepi8_mask(x), high);
 }
 
-/// NVFP4 (nvfp4.py: IQ4_NL's tile): per super-block a unit: the codes [32-k group i][step s 4][row R] words (byte b of
-/// word (i, s) = codes 8 s + 2 b and 8 s + 2 b + 1 of group i, the lower k in the low nibble), then the scale codes
-/// [16-k group j 16][row] (``kNvScale``). A GGUF block (64 k, 36 B): 4 UE4M3 scales, then per 16-k group 8 code bytes
-/// (Q4_0's order: codes l and l + 8 in byte l).
+/// Code bytes (two nibbles) -> the ranks of their values (``formats.nvfp4``'s module docstring): the signed nibble s of
+/// the value among 0, 1, 2, 3, 4, 6, 8, 12 with its sign, -8 for -12.
+inline __m512i nvfp4_ranks(__m512i x) {
+  const __m512i rank = _mm512_broadcast_i32x4(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 0, 15, 14, 13, 12, 11, 10, 8));
+  const __m512i m = _mm512_set1_epi8(15);
+  const __m512i lo = _mm512_shuffle_epi8(rank, _mm512_and_si512(x, m));
+  const __m512i hi = _mm512_shuffle_epi8(rank, _mm512_and_si512(_mm512_srli_epi16(x, 4), m));
+  return _mm512_or_si512(lo, _mm512_slli_epi16(hi, 4));
+}
+
+/// NVFP4 (nvfp4.py: IQ4_NL's tile geometry): per super-block a unit: the codes' ranks (``nvfp4_ranks``) [32-k group i]
+/// [step s 4][row R] words (byte b of word (i, s) = codes 8 s + 2 b and 8 s + 2 b + 1 of group i, the lower k in the low
+/// nibble), then the scale codes [16-k group j 16][row] (``kNvScale``). A GGUF block (64 k, 36 B): 4 UE4M3 scales, then
+/// per 16-k group 8 code bytes (Q4_0's order: codes l and l + 8 in byte l).
 void tile_nvfp4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   for (int sb = 0; sb < nsb; sb++) {
     const size_t at = 144 * size_t(sb);
@@ -1242,7 +1252,7 @@ void tile_nvfp4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
       const Words c{reinterpret_cast<uint32_t*>(u) + r0, R, g.m};
       prefetch_next(g, at, 144);
       for (int i = 0; i < 8; i++) {  // (its 16 code bytes: steps 0 (low nibbles), 1 (high) | 2, 3)
-        const WordPairs w = nibble_words(lanes(g, at + 36 * (i / 2) + 4 + 16 * (i % 2)));
+        const WordPairs w = nibble_words(each(lanes(g, at + 36 * (i / 2) + 4 + 16 * (i % 2)), nvfp4_ranks));
         c.put(4 * i, 4 * i + 2, w.lo);
         c.put(4 * i + 1, 4 * i + 3, w.hi);
       }

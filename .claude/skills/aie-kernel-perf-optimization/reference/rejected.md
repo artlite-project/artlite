@@ -51,8 +51,8 @@ Cycles per core and half tile, measured in NPU event windows (`tests.decode.mmv.
 
 | idea | result |
 |---|---|
-| Inline (`always_inline`) a format's helpers into its tile kernel (each helper has that single caller) | Q8_0 -10%, Q4_K -1%, Q5_K +1%, Q6_K +4%, NVFP4 +5% (`iq4_w` stays a call). The calls that remain keep the caller's values in callee-saved registers, and the inlined loops lose II (NVFP4's `nv_x`: 14 -> 20) or spill (Q5_K: 21 registers) |
-| ... and inline the shared helpers too (`_sc`, `_sc1`, `iq4_w`, so the tile kernel calls nothing) | Q8_0 -14%, Q4_K -5%, Q6_K -2%, NVFP4 -2.4% at 4 slots but +5% at 8 (`nv_sc` merges into `nv_x`'s exit block: 226 cycles), Q5_K 0% and "ran out of registers" with one more helper inlined. The formats that gain most are DMA-bound in decode, and copying a shared helper into each format costs program memory on full cores |
+| Inline (`always_inline`) a format's helpers into its tile kernel (each helper has that single caller) | Q8_0 -10%, Q4_K -1%, Q5_K +1%, Q6_K +4%, NVFP4 +5%. The calls that remain keep the caller's values in callee-saved registers, and the inlined loops lose II (NVFP4's `nv_x`: 14 -> 20) or spill (Q5_K: 21 registers) |
+| ... and inline the shared helpers too (`_sc`, `_sc1`, `iq4_w`, so the tile kernel calls nothing) | Q8_0 -14%, Q4_K -5%, Q6_K -2%, NVFP4 +5% at 8 slots (`nv_sc` merges into `nv_x`'s exit block: 226 cycles), Q5_K 0% and "ran out of registers" with one more helper inlined. The formats that gain most are DMA-bound in decode, and copying a shared helper into each format costs program memory on full cores |
 
 ## Program memory (decode overlay main core)
 

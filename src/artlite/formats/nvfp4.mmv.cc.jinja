@@ -1,11 +1,31 @@
-{% from "artlite/formats/common.macros.cc.jinja" import table_bases with context %}
 // ---- NVFP4 (formats/nvfp4.py: {{ R4 }} rows, 2 row groups): per super-block a unit [codes [i][s][g][r][4 B] | scale codes
-// [j 16][row] u8]. Core H: super-blocks 2 H, 2 H + 1; per super-block u: its scales (_nv_ss), the weight panels (_iq4_w:
-// mmv/iq4w, MXFP4's value pairs), each x panel against them (_nv_x: the 16-k groups' sums c in place of panels), y +=
+// [j 16][row] u8]. Core H: super-blocks 2 H, 2 H + 1; per super-block u: its scales (_nv_ss), the weight panels (_nv_w),
+// each x panel against them (_nv_x: the 16-k groups' sums c in place of panels), y +=
 // sum_j c_j d_j (_nv_sc).
-// Scratch (``{{ p }}_iq4_s``: mmv/iq4w): w / c [i 8][s 4][g 2][64 B] | sct [j][row 16] bf16 | the table's addresses
+// Their dispatchers' scratch: the weight panels w [i 8][s 4][g 2][64 B], in place of them the sums c, the scales sct [j][row 16]
+{{ region_struct(p ~ "_nvfp4_s", {"w": 0, "c": 0, "sct": 4096, "size": 4608}, c="bfloat16", sct="bfloat16") }}
 
-using {{ p }}_nvfp4_s = {{ p }}_iq4_s;
+// The 64 weight panels of a super-block (codes [i][s][g][32 B], two panels per 64-byte load) -> wp [i][s][g][64 B]: the codes
+// s as int8, their values 2 s - clip(s, 4) + 2 max(s, 6) - 12
+__attribute__((noinline)) void {{ p }}_nv_w(const uint8_t *__restrict codes, uint8_t *__restrict wp)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const v64int8 p4 = broadcast_to_v64int8(4), m4 = broadcast_to_v64int8(-4), p6 = broadcast_to_v64int8(6);
+    const v64int8 one = broadcast_to_v64int8(1), two = broadcast_to_v64int8(2);
+    const v64acc32 base = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(-12));
+    const v128int4 __aie_dm_resource_a *__restrict pi = (const v128int4 __aie_dm_resource_a *)codes;
+    v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int t = 0; t < 32; t++) {  // (II 6: the min / max)
+        const v128int8 s = unpack(*pi++);
+        const v64int8 s0 = extract_v64int8(s, 0), s1 = extract_v64int8(s, 1);
+{% for k in range(2) %}
+        const v64int8 a{{ k }} = max(min(s{{ k }}, p4), m4), b{{ k }} = max(s{{ k }}, p6);
+        pw[{{ k }}] = ssrs(mac_elem_64(b{{ k }}, two, msc_elem_64(a{{ k }}, one, mac_elem_64(s{{ k }}, two, base))), 0);
+{% endfor %}
+        pw += 2;
+    }
+}
 
 // sct [j 16][row 16] = the scale codes' values d (sc: [j][row 16] u8): bf16 of the bits b << 4, times 2^116 (exact)
 __attribute__((noinline)) void {{ p }}_nv_ss(const uint8_t *__restrict sc, bfloat16 *__restrict sct)
@@ -120,14 +140,11 @@ __attribute__((noinline)) void {{ p }}_nvfp4(uint8_t *__restrict a, const al::pa
                                              float *__restrict y, {{ p }}_nvfp4_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
     bfloat16 *sct = scr->sct;
-    // (the table copies' addresses through a volatile word: constants at the call would specialize _iq4_w, and the
-    // gathers' memory operands need pointers)
-    {{ table_bases() | indent(4) }}
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         uint8_t *un = a + {{ 144 * R4 }} * (2 * H + u);
         {{ p }}_nv_ss(un + {{ 128 * R4 }}, sct);
-        {{ p }}_iq4_w(un, tab_ab, tab_cd, scr->w);
+        {{ p }}_nv_w(un, scr->w);
         {{ p }}_nv_x(al::step<32>(xp, u), scr->w, scr->c);
 {% if rg and rg_all %}
         {{ p }}_nv_sc(scr->c, sct, y + u * (ys < 0 ? -2 * ys : ys), ys < 0 ? -ys : 0);  // (B_G8: 2 halves)

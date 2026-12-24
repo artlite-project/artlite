@@ -131,7 +131,7 @@ template <unsigned B>
 // per 4 lanes their 64-bit piece repeated and T16_8x4 (lane 8 k + i = lane 4 i + k), 2 mv ops (rep8_t: 3; zips: 3 - 4
 // shuffles, which cost loops bound by L_RM_PORT, shuffles and a bfp16 stream's pushes / flushes: GemmQ's dequant II 46
 // -> 40 per 8 panels without them). Every op reads v: where v is loaded each iteration of a loop bound by its
-// registers' reuse (the Q6_K and IQ4_NL / NVFP4 GemmQd dequants: II 30 -> 36, 21 -> 23), rep8_t.
+// registers' reuse (the Q6_K and IQ4_NL GemmQd dequants: II 30 -> 36, 21 -> 23), rep8_t.
 [[clang::always_inline]] inline aie::vector<bfloat16, 64> rep8(aie::vector<bfloat16, 32> v, int e)
 {
     using V = aie::vector<bfloat16, 32>;

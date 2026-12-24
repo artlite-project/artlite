@@ -1,0 +1,65 @@
+// NVFP4 (GemmQd, super-block units: formats/nvfp4.py): the weight object is a unit of the pass's {{ tiles }} tiles ({{ UP }} B
+// each: [codes [i][s][g 2][r 8][4 B] | scale codes [j 16][row 16] u8]); MMUL row block t is tile t's 16 rows. Per unit _sb: the
+// scales d as bf16 in the order _dq reads them. Per panel (8 rows x 8 k: 32 code bytes) the codes s as int8, their values
+// v = 2 s - clip(s, 4) + 2 max(s, 6) - 12 summed onto 1.5 2^23 (an fp32's bits: v exact after a subtraction), then w = d v
+// rounded once (bf16 times bf16: exact in fp32)
+
+// A unit's scales of the pass's rows -> ws [k-tile 4][tile t][16-k group 4][row 16]: d, the scale codes' values (bf16 of the
+// bits b << 4, times 2^116: exact)
+void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
+{
+{% if "hdr" in ablate %}
+    return;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const aie::vector<bfloat16, 32> k = aie::broadcast<bfloat16, 32>({{ SCALE_MUL }});
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
+    for (int t = 0; t < {{ tiles }}; t++) {
+        const uint8_t *u = b + {{ UP }} * t + 2048;
+        AIE_LOOP_UNROLL_FULL
+        for (int q = 0; q < 8; q++) {  // (groups 2 q, 2 q + 1)
+            const aie::vector<bfloat16, 32> v = aie::upshift(aie::unpack(aie::load_v<32>(u + 32 * q)), 4).template cast_to<bfloat16>();
+            aie::store_v(ws + {{ 4 * n }} * (q / 2) + 64 * t + 32 * (q % 2), aie::mul(v, k).template to_vector<bfloat16>());
+        }
+    }
+}
+
+// k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
+// half]
+void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
+                int32_t sb, int32_t kt{{ half_arg }})
+{
+{% if "ev_dq" in ablate or "ev_kt" in ablate %}
+    event0();
+{% endif %}
+{% if "dq" in ablate %}
+    return;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const int t0 = {{ "half * %d" % (n_mac // 16) if halves > 1 else "0" }};
+    al::BOut<aie_dm_resource::c> out(stage);
+    const v64int8 p4 = broadcast_to_v64int8(4), m4 = broadcast_to_v64int8(-4), p6 = broadcast_to_v64int8(6);
+    const v64int8 one = broadcast_to_v64int8(1), two = broadcast_to_v64int8(2);
+    // (1.5 2^23's bits, and those - 12)
+    const v64acc32 zero = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(0x4B400000));
+    const v64acc32 base = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(0x4B400000 - 12));
+    // one loop over the panels (tile t, k-step ks, row half): the codes by 32 B, the next tile a unit on; the scales of a
+    // 16-k group's 2 row halves, twice (2 k-steps)
+    const v64int4 __aie_dm_resource_a *__restrict pc = (const v64int4 __aie_dm_resource_a *)(b + {{ UP }} * t0 + 512 * kt);
+    dims_2d_t wc = dims_2d_from_steps(16, 1, {{ UP // 32 }});
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(ws) + {{ 4 * n }} * kt + 64 * t0;
+    dims_3d_t wsc = dims_3d_from_steps(2, 8, 2, 0, 16);
+    for (int it = 0; it < {{ n_mac }}; it++) {  // (post-RA II 6, bound 5; two panels an iteration: II 23, the registers)
+        const v64int8 s = unpack(*pc);
+        const v64int8 c4 = max(min(s, p4), m4), m6 = max(s, p6);
+        const v64acc32 q = mac_elem_64(m6, two, msc_elem_64(c4, one, mac_elem_64(s, two, base)));
+        const aie::accum<accfloat, 64> v(sub((v64accfloat)q, (v64accfloat)zero));
+        const aie::vector<bfloat16, 64> d = al::rep8(aie::load_v<8>(ps));
+        out.push(aie::mul(v.template to_vector<bfloat16>(), d).template to_vector<bfp16ebs8>());
+        pc = add_2d_ptr(pc, wc);
+        ps = add_3d_ptr(ps, wsc);
+    }
+{% if "ev_dq" in ablate %}
+    event1();
+{% endif %}
+}

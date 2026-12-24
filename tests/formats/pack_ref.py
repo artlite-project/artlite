@@ -1,8 +1,8 @@
 """The numpy tile packers, the reference of the C++ packer (``_native.pack_tiles``): per tile format the parts of a tile
 from the GGUF fields (``QTensor.fields``) of R rows x nsb super-blocks (``PACK``), one tile (``pack_tile``), the fields
 of some rows and a K chunk (``slice_fields``). The layouts: ``artlite.formats`` and its slots' docstrings. Each is a
-lossless re-layout of the fields; only fp16 -> bf16 scales change (NVFP4's UE4M3 scales: recoded), BFP16 rounds bf16
-weights once."""
+lossless re-layout of the fields; only fp16 -> bf16 scales change (NVFP4's codes and UE4M3 scales: recoded), BFP16
+rounds bf16 weights once."""
 
 import functools
 from collections.abc import Callable
@@ -398,10 +398,18 @@ def nvfp4_scale_codes() -> np.ndarray:
     return np.where(d > 0, (e - 1 + 11) * 8 + f, 0).astype(np.uint8)
 
 
+def nvfp4_ranks() -> np.ndarray:
+    """(16,) uint8: the tile's nibble of each GGUF code (``formats.nvfp4``'s module docstring)."""
+    from artlite.gguf_model import MXFP4_VALUES as v
+
+    s = np.searchsorted([0, 1, 2, 3, 4, 6, 8, 12], np.abs(v)) * np.sign(v)
+    return (np.where(v == -12, -8, s) & 15).astype(np.uint8)
+
+
 def _nvfp4(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
     assert R % 8 == 0, R
     sc = nvfp4_scale_codes()[f["sc"]].reshape(R, nsb, 16).transpose(1, 2, 0)  # [sb][j][row]
-    units = np.concatenate([iq4_codes(f["q"], R, nsb), np.ascontiguousarray(sc).reshape(nsb, -1)], axis=1)
+    units = np.concatenate([iq4_codes(nvfp4_ranks()[f["q"]], R, nsb), np.ascontiguousarray(sc).reshape(nsb, -1)], axis=1)
     assert units.shape[1] == FORMATS[fmt].unit_bytes(R), (fmt, R, units.shape)
     return [units.reshape(-1)]
 
