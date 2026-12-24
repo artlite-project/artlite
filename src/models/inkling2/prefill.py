@@ -123,10 +123,17 @@ HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 98.6, 111.0, 116.0, 120.0, 123.0)
 STEP_S, STEP_POS_S = (0.0854, 0.1153, 0.1374, 0.1531), 0.55e-6
 
 
-def _written(plan: PG.PhasePlan) -> set[tuple[int, int, int, int]]:
-    """(matrix offset, N, column of the array, output column) of everything a plan's GEMMs write."""
-    return {(g.w_off, g.op.N, c, x) for g in plan.gemms for c, starts in enumerate(g.op.out_cols) for s in starts
-            for x in range(s, s + g.op.geo.n_out)}
+def _written(plan: PG.PhasePlan) -> list[list[int]]:
+    """What a plan's GEMMs write: [matrix offset, N, column of the array, first output column, end] in order, runs that
+    touch joined."""
+    out: list[list[int]] = []
+    for *key, a, b in sorted([g.w_off, g.op.N, c, s, s + g.op.geo.n_out] for g in plan.gemms
+                             for c, starts in enumerate(g.op.out_cols) for s in starts):
+        if out and out[-1][:3] == key and a <= out[-1][4]:
+            out[-1][4] = max(out[-1][4], b)
+        else:
+            out.append([*key, a, b])
+    return out
 
 
 class InklingPrefill(ChunkPrefill):

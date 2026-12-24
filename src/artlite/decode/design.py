@@ -296,9 +296,9 @@ ACT8_PAGED = (0x0800, 0xF980)
 # (8 slots with gather tables: ``l1_8``) the main core's table copies in regions 1 (its workspace after it) and 3, the
 # helper's in regions 0 and 3 (its scratch is in the core south of it)
 TAB8 = ((0x74000, 0x7F780), (0x70400, 0x7F780))
-# (an MoE design of qtails, Inkling's: ``_pins``) the main core's table copies at the start of region 2 and in region 3,
-# its workspace and sum panels between them, its A objects in regions 0 and 1: the DMA writing the next tile meets
-# neither the tables nor the tile the GEMV reads, which with its tables and sum panels takes three regions
+# (an MoE design of qtails, Inkling's: ``_pins``) the main core's A objects in regions 0 and 1, its workspace and sum
+# panels in regions 2 and 3: the DMA writing the next tile meets neither them nor the tile the GEMV reads. The addresses:
+# where a gather table's copies go (region 2's start, region 3; none of Inkling's formats has a table)
 TAB_PIN = ((0x78000, 0x7F780), TAB[1])
 STACK8 = (1536, 1024)  # (8 slots with gather tables) the main and helper cores' stacks (their deepest calls, pages included)
 MT_BYTES = 0x80000  # a memtile's bytes
@@ -1140,8 +1140,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                        f"{P}_hst{c}": L["h_hst"]}
                 pools |= {f"{P}_a{c}__cons0": [L["m_a0"], L["m_a1"]], f"{P}_x{c}__cons0": [L[k] for k in ("m_x0", "m_x1") if k in L],
                           f"{P}_res{c}": [L["h_res"]]}
-        elif self.pin:  # (the main core's A objects in regions 0 and 1 after its stack, the workspace after table copy 0
-            # at region 2's start, the sum panels after it: ``TAB_PIN``)
+        elif self.pin:  # (the main core's A objects in regions 0 and 1 after its stack, the workspace after the place of a
+            # table's copy at region 2's start, the sum panels after it: ``TAB_PIN``)
             a0, a1 = self.stacks[0], 0x4000
             ws_at = TAB_PIN[0][0] - 0x70000 + TAB_BYTES
             assert a0 + self.tile_bytes <= a1 and a1 + self.tile_bytes <= ws_at - TAB_BYTES, (a0, a1, ws_at)

@@ -199,7 +199,8 @@ class GemmQOperator(ArtcOperator):
         gate), each part on its half of A (K columns each: the two regions' inputs side by side, 2 K in all); C = bf16
         act(first part's C tile) times the second's (``act``: the gate / up activation), one C object per pair. ``qt``: a
         ``decode.image.Region.qt`` region's blocks (``geometry.Geometry.qt``: row tiles in groups sharing their last
-        chunk's tile, a pass a group's; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
+        chunk's tile, a pass a group's, or two groups' where a planar pass has twice a group's tiles:
+        ``Geometry.qt_groups``; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
         = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split``: column c's A is the K
         columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
