@@ -162,6 +162,9 @@ class ChunkPrefill:
         # (a prompt's caller's, or None: called with the chunk's size at each synced host step of a ``HALTS`` prefill's
         # chunk; what it raises stops the chunk there, the pieces dispatched ending first)
         self.halt: Callable[[int], None] | None = None
+        # (the positions inside the next chunk where ``run`` leaves what a checkpoint there needs: ``can_save``; a
+        # model that ``saves``' prompt sets them, ``OverlayModel.prompt``)
+        self.save_at: Collection[int] = ()
         self._last_pack: tuple[tuple, Packing] | None = None  # (``pack``'s last request and plan)
         self._items: dict[tuple, list] = {}  # (a program's items, per sequence and copy: ``_program``)
         self._static_s: dict[tuple[int, float], float] = {}  # (``_layer_static`` by layer and sub-chunks)
@@ -431,6 +434,11 @@ class ChunkPrefill:
         if self.pace is None:
             self.pace = PACING.resolve(self) if self.paced else 0
         return self.pace
+
+    def can_save(self, g: int, p0: int, T: int, *, n: int) -> bool:
+        """Whether a chunk of size T at p0 with n valid tokens can leave a checkpoint at position g inside it (else a
+        prompt that wants one there stops at g)."""
+        return False
 
     def fits(self, T: int, p0: int) -> bool:
         """Whether a chunk of size T may start at p0: inside the caches, within the budget (``_fits_budget``)."""

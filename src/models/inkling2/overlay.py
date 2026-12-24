@@ -457,9 +457,14 @@ class InklingOverlay(AttentionOverlay):
         return [(self.raw[v], self.kv_heads * RING) for v in self.layers] + \
             [(self.hist[(v, i)], COLS * self.HIST) for v in self.layers for i in range(2)]
 
-    def snapshot(self, position: int) -> Snapshot:
-        """(and the convs' state: the raw rings, the history windows and their first position)"""
+    def snapshot(self, position: int, conv: list[np.ndarray] | None = None) -> Snapshot:
+        """(and the convs' state: the raw rings, the history windows and their first position; ``conv``: of a position
+        that the device has run past, a prefill chunk's copies of it in ``_conv_regions``' order,
+        ``prefill.InklingPrefill``)"""
         snap = super().snapshot(position)
+        if conv is not None:
+            snap.extra["conv"] = (conv, position - 3)
+            return snap
         kv, parts = self.dev.view("KV"), []
         for o, n in self._conv_regions():
             self.dev.fetch("KV", o, n)

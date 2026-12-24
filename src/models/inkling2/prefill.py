@@ -50,10 +50,18 @@ its mix normed by its ``ctx_norm`` (DXN panels), its ikv GEMMs (DG) and the K / 
 K normed by ``attn_k_ctx_norm``, rotated by the chunk's cos / sin rows FCS; its queries unused: DQS a sink) into the
 layer's cache: the records the drafter's injections would write (a 32K prompt's 8192 injections as decode steps took
 7.8 s). ``last_tap``: the last position's taps (taps + 1, hidden) fp32 (the drafter's next round reads its mix).
+
+A chunk leaves a checkpoint's state at positions inside it too (``save_at`` -> ``saved``; ``can_save``). The caches'
+records of the positions before g are those a chunk ending at g writes, the rings' groups of g's windows are still
+there: only the convs' state (raw K / V rings, history windows) is the chunk's last position's. At each visit's second
+host step (the NPU in the gathered norm: the copies cost it nothing) its raw K / V rows and its attention's post conv
+inputs before g are still in GK, GV and Y, and the previous visit's FFN delta in DL: ``_save_rows`` copies them into the
+layouts of ``InklingOverlay``'s state.
 """
 
 import collections
 import functools
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 
 import numpy as np
@@ -85,7 +93,7 @@ from artlite.prefill.norm import PrefillNormOperator
 
 from .dspark import DSparkOverlay
 from .moe import InkMoE
-from .overlay import HIST_ROWS, KV_PAD, InklingOverlay
+from .overlay import HIST_ROWS, KV_PAD, RING, InklingOverlay
 
 # tokens per sub-chunk: the T of the norms, the messages and the drafter's GEMMs (the router, the q / k / v / o GEMMs and
 # the controllers' downs of a larger chunk run at its T, ``_whole_plans``)
@@ -107,6 +115,7 @@ SMALL = (64, 128)  # chunk sizes with dedicated operators
 SIZES = SMALL + tuple(range(SUB, 1024 + 1, SUB)) + (1536, 2048, 4096, 6144, 8192)
 PREP_T = 512  # tokens of a prep item at most (its chained fills)
 CG = 64  # positions of a cache group (the overlay's ``pg``)
+RAW_ROWS = 8  # rows of a raw K / V ring (position % 8)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
 # chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk a
@@ -160,6 +169,9 @@ class InklingPrefill(ChunkPrefill):
         self.ds = dspark
         self.taps = tuple(dspark.cfg.taps[:-1]) if dspark is not None else ()
         self.last_tap: np.ndarray | None = None  # (the last chunk's: module docstring)
+        # (the last chunk's copies for a checkpoint at each position of ``save_at``: the convs' state,
+        # ``InklingOverlay._conv_regions``' order, and with a drafter the taps of the position before it)
+        self.saved: dict[int, tuple[list[np.ndarray], np.ndarray | None]] = {}
         self.layers = list(ov.layers)  # (the visits: ``ChunkPrefill``'s layers)
         self.kv_layers = list(self.layers)
         self.vis = {v: cfg.visits[v] for v in self.layers}
@@ -786,6 +798,13 @@ class InklingPrefill(ChunkPrefill):
         a = p0 - 3 - self.ov._hbase[self.ov.seq]  # (the conv histories' first row in the windows)
         return out | self.resid[(T, False)].params(n, a) | self.chunk_params(T)
 
+    def can_save(self, g: int, p0: int, T: int, *, n: int) -> bool:
+        """(a checkpoint at g inside the chunk: the raw rings' 8 positions before g are the chunk's, and it writes
+        over no group of a sliding-window ring that the windows of g read, the drafter's too)"""
+        overlays = (self.ov, self.ds) if self.ds is not None else (self.ov,)
+        return RAW_ROWS <= g - p0 <= n and all(max(0, g // k.pg - k.guard) >= -(-(p0 + T) // k.pg) - k.wrap
+                                               for ov in overlays for k in ov.kinds if k.wrap)
+
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
         """(the MoE's two host steps of each visit; the drafter's taps and mixes)"""
         taps = (*(self._starts[T][v] for v in self.taps), self._dmarks[T]) if self.ds is not None else ()
@@ -794,7 +813,8 @@ class InklingPrefill(ChunkPrefill):
     def run(self, e: np.ndarray, p0: int, T: int = 0) -> None:
         """A chunk of size T (default: the smallest that holds e) at p0: e (n, hidden) the tokens' normed embeddings
         (the first visit's input state). Leaves the visits' K / V of the positions in the caches, the raw rings and the
-        history windows the decode continues from, the last visit's output in its state."""
+        history windows the decode continues from, the last visit's output in its state; ``saved``: what checkpoints at
+        the positions of ``save_at`` need besides the overlay's snapshot there."""
         ov, dev = self.ov, self.ov.dev
         n = e.shape[0]
         T = self._size(n, p0, T)
@@ -810,6 +830,11 @@ class InklingPrefill(ChunkPrefill):
         eb[:n], eb[n:] = e.astype(bfloat16), 0
         dev.flush(name, o, 2 * T * H)
         ov.mirror(p0)  # (a ring's window before the chunk across its wrap: the guard)
+        self.saved = {}
+        sizes = [size for _, size in ov._conv_regions()]  # (per position one block, ``_save_rows`` writes all of it)
+        conv = {g: np.split(np.empty(sum(sizes), np.uint8), np.cumsum(sizes)[:-1]) for g in self.save_at}
+        assert all(self.can_save(g, p0, T, n=n) for g in conv), (tuple(conv), p0, T, n)
+        taps: dict[int, np.ndarray] = {}  # (by the chunk's row)
         hooks, ahead = {}, set()  # (ahead: a host step while the piece before it runs)
         for v, i, xf in self._marks.get(T, ()):  # (the MoE's host steps: module docstring)
             kw = {"n": n, "T": T, "dev": dev, "lib": self.lib, "buf": self._buf}
@@ -822,10 +847,17 @@ class InklingPrefill(ChunkPrefill):
                 i = self._starts[T][v]
                 assert i not in hooks, (v, i)
                 hooks[i] = functools.partial(self._tap, self.walk[v].cur, j, n)
-            hooks[self._dmarks[T]] = functools.partial(self._mix_taps, n, T)
+            hooks[self._dmarks[T]] = functools.partial(self._mix_taps, n, T, keep=[g - 1 - p0 for g in conv], out=taps)
             cs = dev.view("FCS")[:4 * T * self.ds.hd].view(np.float32).reshape(T, self.ds.hd)
             cs[:] = PA.cs_rows(self.ds.inv_freq, np.arange(p0, p0 + T))
             dev.flush("FCS", 0, 4 * T * self.ds.hd)
+        if conv:  # (at visit k's second host step, the NPU in its gathered norm: what a checkpoint takes of its buffers)
+            def save(k: int, streams: Callable[[], None]) -> None:
+                streams()
+                self._save_rows(conv, k, p0=p0, T=T)
+
+            for k, (_, i, _) in enumerate(self._marks[T]):
+                hooks[i + 1] = functools.partial(save, k, hooks[i + 1])
         # (a host step reads what the pieces before it wrote: after them, but the MoE's second, which reads nothing of the
         # NPU's and writes what the gathered norm does not read)
         try:
@@ -834,6 +866,9 @@ class InklingPrefill(ChunkPrefill):
         finally:
             self._taps = None  # (the drafter's taps of the chunk, up to 226 MB; a halted chunk's too)
         dev.stale = True  # (the chunk's configurations replaced the attention cores' code pages)
+        if conv:
+            self._save_rows(conv, len(self.layers), p0=p0, T=T)
+            self.saved = {g: (parts, taps.get(g - 1 - p0)) for g, parts in conv.items()}
         ov._hbase[ov.seq] = p0 + n - 3  # (the windows' rows 0 .. 2: the chunk's last 3 valid tokens')
         if self.ds is not None:  # (its caches hold the positions; the open records' rows are the records', ``VRing``)
             self.ds.dev.stale = True
@@ -844,10 +879,49 @@ class InklingPrefill(ChunkPrefill):
         self.ov.dev.fetch(name, 0, 4 * n * self.H)
         self._taps[j] = self.ov.dev.view(name)[:4 * n * self.H].view(np.float32).reshape(n, self.H)
 
-    def _mix_taps(self, n: int, T: int) -> None:
+    def _save_rows(self, conv: dict[int, list[np.ndarray]], k: int, *, p0: int, T: int) -> None:
+        """Into ``conv`` (per position g of the chunk the convs' state that a chunk ending at g would leave,
+        ``InklingOverlay._conv_regions``' order) what the chunk's buffers hold at visit k's second host step, or after
+        the chunk (k: the number of visits): visit k's raw K and V rows of positions g - 8 .. g - 1 (GK, GV) and the
+        inputs of its attention's post conv at g - 3 .. g - 1 (Y), and the inputs of visit k - 1's FFN's post conv
+        there (DL, until visit k's combine). The one place that reads these buffers' layouts besides their operators."""
+        ov, dev, H, n_v = self.ov, self.ov.dev, self.H, len(self.layers)
+        C, hd, heads, o = H // COLS, self.shape.hd, ov.kv_heads, self.sz[self._t(T)]
+
+        def rows(name: str, first: int, count: int, width: int) -> np.ndarray:
+            """(``count`` rows of ``width`` bf16 of a chunk's buffer from row ``first``)"""
+            buf, off = self._buf(name)
+            off += 2 * width * first
+            dev.fetch(buf, off, 2 * width * count)
+            return dev.view(buf)[off:off + 2 * width * count].view(bfloat16).reshape(count, width)
+
+        def history(part: np.ndarray, x: np.ndarray) -> None:
+            """(a history window's part: the 3 rows x (3, columns, C), zeros past them)"""
+            hist = part.view(np.float32).reshape(COLS, HIST_ROWS, C)
+            hist[:, :3] = x.transpose(1, 0, 2)
+            hist[:, 3:] = 0
+
+        for g, parts in conv.items():
+            t = g - p0
+            if k < n_v:
+                L = self.vis[self.layers[k]].layer
+                raw = parts[k].view(np.float32).reshape(heads, RING // 4)
+                raw[:, RAW_ROWS * 2 * hd:] = 0
+                raw = raw[:, :RAW_ROWS * 2 * hd].reshape(heads, RAW_ROWS, 2, hd)  # (per head: [slot][K | V])
+                slots = np.arange(g - RAW_ROWS, g) % RAW_ROWS
+                for half, (name, gemm) in enumerate((("GK", "k"), ("GV", "v"))):
+                    lay = o.plans[(L, gemm)].layout  # (a head's row at its column's pitch)
+                    cols = (np.arange(heads) * lay.pitch)[:, None] + np.arange(hd)
+                    raw[:, slots, half] = rows(name, t - RAW_ROWS, RAW_ROWS, lay.N)[:, cols].transpose(1, 0, 2)
+                y = rows("Y", t - 3, 3, COLS * o.d_pitch).reshape(3, COLS, o.d_pitch)
+                history(parts[n_v + 2 * k], y[:, :, :C])
+            if k:
+                history(parts[n_v + 2 * (k - 1) + 1], rows("DL", t - 3, 3, H).reshape(3, COLS, C))
+
+    def _mix_taps(self, n: int, T: int, *, keep: Sequence[int] = (), out: dict[int, np.ndarray] | None = None) -> None:
         """(a host step) the drafter layers' mixes of the chunk's taps into FMX (bf16; the rows from n to T zero): the
         tap visits' states and the final normed state (XF normed by ``output_norm``), in blocks of 512 rows (in the
-        caches); ``last_tap``."""
+        caches); ``last_tap``; ``out``: the taps of the chunk's rows ``keep``."""
         dev, H, ds, rows = self.ov.dev, self.H, self.ds, 512
         dev.fetch("XF", 0, 2 * n * H)
         xf = dev.view("XF")[:2 * n * H].view(bfloat16).reshape(n, H)
@@ -865,6 +939,8 @@ class InklingPrefill(ChunkPrefill):
                 fmx[i, a:b] = m
             if b == n:
                 self.last_tap = np.concatenate([self._taps[:, n - 1], fin[-1:]])
+            for t in (t for t in keep if a <= t < b):
+                out[t] = np.concatenate([self._taps[:, t], fin[t - a][None]])
         fmx[:, n:T] = 0
         for i in range(len(ds.layers)):
             dev.flush(name, o + i * self.fmx_l, 2 * T * H)

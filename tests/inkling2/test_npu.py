@@ -22,8 +22,9 @@ from artlite.decode.protocol import SLOTS
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import InklingConfig, inkling_gguf
+from artlite.operators.design import COLS
 from models.inkling2.inkling import Inkling, NpuInkling
-from models.inkling2.overlay import InklingOverlay
+from models.inkling2.overlay import HIST_ROWS, RING, InklingOverlay
 from models.sampling import Sampling
 
 from ..common import cached_ref, essay, essays, forced_logits, model_key
@@ -167,6 +168,39 @@ def test_halt() -> None:
     model.restore(300, cp)
     for i, (a, b) in enumerate(zip(want, run(), strict=True)):
         assert np.array_equal(a, b), i
+
+
+def test_save_rows() -> None:
+    """The convs' state a chunk leaves at positions inside itself (``InklingPrefill.save_at``, ``_save_rows``: the one
+    reader of the GEMMs', attention's and experts' buffers besides their operators), chunks of 128 to 8192 tokens.
+    At the chunk's end it is the snapshot's there, and at a position g inside it what a chunk of g valid tokens
+    leaves: the raw rings' rows and the history windows' 3 positions, bit for bit."""
+    path = _path()
+    tokens = llama_tokenize(path, essays())[:8192]
+    model = Inkling(path).load(capacity=8192)
+    pf, ov = model.prefill, model.overlay
+    n_v = len(ov.layers)
+
+    def rows(parts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        """The convs' state's meaningful rows: raw (visits, heads, 8 slots x 2 x 128), history (visits, 2, columns, 3
+        positions, C) fp32."""
+        raw = np.stack([p.reshape(ov.kv_heads, RING)[:, :8 * 1024] for p in parts[:n_v]])
+        hist = np.stack([p.reshape(COLS, HIST_ROWS, -1)[:, :3] for p in parts[n_v:]])
+        return raw.view(np.float32), np.ascontiguousarray(hist).view(np.float32).reshape(n_v, 2, COLS, 3, -1)
+
+    for T, g in ((128, 72), (256, 192), (1024, 640), (4096, 2112), (8192, 4160)):
+        e = model._chunk_inputs(tokens[:T], first=True)[0]
+        model.reset()
+        pf.save_at = (g, T)
+        pf.run(e, 0, T)
+        pf.save_at = ()
+        mid, end = pf.saved[g][0], pf.saved[T][0]
+        for at, got in ((T, end), (g, mid)):
+            if at < T:
+                model.reset()
+                pf.run(e[:at], 0, T)
+            for x, want in zip(rows(got), rows(ov.snapshot(at).extra["conv"][0]), strict=True):
+                assert want.any() and np.array_equal(x, want), (T, at)
 
 
 def test_steps_of_s() -> None:
