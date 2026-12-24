@@ -178,7 +178,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="K precision of the KV cache (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MiniCPM5, "
                           "MOSS), as artlite-cli's --kv-k")
     npu.add_argument("--warmup", action=argparse.BooleanOptionalAction, default=True,
-                     help="run one token after loading (default: on)")
+                     help="run one token after loading, then build the decode steps' programs ahead (default: on)")
     out = p.add_argument_group("logging")
     out.add_argument("-v", "--verbose", action="store_true", help="debug messages and every HTTP request")
     out.add_argument("--log-file", help="also write the log to this file")

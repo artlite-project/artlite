@@ -57,7 +57,8 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
      to `overlay.Streamed`; a cache bounded by a count fills the heap. Build ahead only the steps that a position from
      the prompt's end on asks for (`ModelOverlay.keys`): every variant of a step with every pattern of its sub-steps
      would be 496 on Qwen4 with DFlash2, twice the heap, and those from position 0 on hold none of the 34 that run after
-     a 295K-token prompt.
+     a 295K-token prompt. The server answers before they are built: it builds one at a time while no request runs
+     (`NpuModel.prepare`'s `later`).
    - On XRT, Windows' only backend, a command reaches at most 5 buffers. Allocate an overlay's buffers in groups
      (`Device.alloc_host_buffers`, `vision.images.ImageStore.alloc_group`) and count the XRT buffers one dispatch
      touches (`docs/install.md`, Windows).

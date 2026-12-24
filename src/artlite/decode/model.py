@@ -28,8 +28,10 @@ transaction ``_transaction`` (``_build`` per ``StepKey``) and its patches ``_set
 ``bd_words``; the LM head of a design of 16 slots in row ranges ``_lm_ranges``, ``_lm_meta_writes``, ``_lm_ranged``.
 """
 
+import contextlib
+import functools
 import time
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NamedTuple
 
@@ -119,6 +121,15 @@ class InputRegion:
     staged: bool = False
     x0: int = XB  # (x's offset in the region: after the metadata object; a rotated input's after its partial sums object;
     # a staged x's first cell)
+
+
+def build_ahead(build: Callable[[], None], later: list[Callable[[], None]] | None) -> None:
+    """Run ``build``, one of what a dispatch builds at its first use, now, or leave it to ``later`` (a caller that runs
+    its list's builds one at a time between the dispatches)."""
+    if later is None:
+        build()
+    else:
+        later.append(build)
 
 
 def step_transactions(value: Any) -> list[Transaction]:
@@ -229,6 +240,9 @@ class ModelOverlay:
     # transactions)
     AHEAD: ClassVar[bool] = False
     AHEAD_PREPARED: ClassVar[bool] = True  # (``prepare`` builds both buffers' transactions; else the second at its first use)
+    # what selects a step's transaction besides its slots, LM head and sub-steps (``StepKey.variant``): the attributes that
+    # ``_build`` reads, which are the running step's: its first layer (``_mode``), a model's own after it
+    VARIANT: ClassVar[tuple[str, ...]] = ("start",)
     # the phases whose input the helper norms (a hidden size of part of a K chunk: their inputs' padding k kept zero,
     # ``_clear_pads``)
     NORMED: ClassVar[frozenset[str]] = frozenset()
@@ -718,17 +732,29 @@ class ModelOverlay:
         return StepKey(S, logits, self._variant(), subs, b)
 
     def _transaction(self, key: StepKey) -> Any:
-        """The transaction of a step: built at its first use, and again after the process gave it up for room in the
-        device heap (``overlay.Transactions``; its next run is a first one again: ``once_s``)."""
+        """The transaction of a step: built at its first use, as its key's variant, and again after the process gave it
+        up for room in the device heap (``overlay.Transactions``; its next run is a first one again: ``once_s``)."""
         if key not in self._steps:
             self._ran_keys.discard(key)
-            self._steps[key] = self._build(key.S, key.logits, key.subs, key.b)
+            with self._as(key.variant):
+                self._steps[key] = self._build(key.S, key.logits, key.subs, key.b)
         return self._steps[key]
 
     def _variant(self) -> tuple:
-        """What besides S, logits and the sub-steps selects a step's transaction: its first layer (``_mode``; a model's
-        own variants after it)."""
-        return (self.start,)
+        """The running step's ``VARIANT``."""
+        return tuple([getattr(self, name) for name in self.VARIANT])
+
+    @contextlib.contextmanager
+    def _as(self, variant: tuple) -> Iterator[None]:
+        """The attributes of ``VARIANT`` as another step's than the running one (a step built ahead of its run)."""
+        running = self._variant()
+        try:
+            for name, value in zip(self.VARIANT, variant, strict=True):
+                setattr(self, name, value)
+            yield
+        finally:
+            for name, value in zip(self.VARIANT, running, strict=True):
+                setattr(self, name, value)
 
     def _variant_ahead(self, p: int, S: int) -> tuple:
         """``_variant`` of the step of S slots at p that follows the running one (``AHEAD``)."""
@@ -741,14 +767,22 @@ class ModelOverlay:
         self.start = start
         return start
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
+    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0,
+                later: list[Callable[[], None]] | None = None) -> None:
         """Build the transactions of a step of S slots at the positions from ``position`` on (``keys``; from layer
         ``start`` on) and its metadata ahead (a step builds them at its first use: a step before ``position``, or one
-        whose sub-steps change past the periods, as QSA's do)."""
+        whose sub-steps change past the periods, as QSA's do). ``later``: takes their builds instead (``build_ahead``)."""
         self._mode(start)
-        for key in self.keys(S, logits, position=position):
+        self._prepare_keys(self.keys(S, logits, position=position), later)
+
+    def _prepare_keys(self, keys: Iterable[StepKey], later: list[Callable[[], None]] | None) -> None:
+        for key in keys:
+            build_ahead(functools.partial(self._prepare_key, key), later)
+
+    def _prepare_key(self, key: StepKey) -> None:
+        with self._as(key.variant):
             self._meta_of(key.S)
-            self._transaction(key)
+        self._transaction(key)
 
     def keys(self, S: int, logits: bool = True, *, position: int = 0) -> list[StepKey]:
         """The transactions the steps of S slots at the positions from ``position`` on run (from the layer ``_mode``

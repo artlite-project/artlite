@@ -881,9 +881,13 @@ class Transaction:
     """A transaction in a dedicated instruction buffer: ``words`` is the buffer's uint32 view
     (rewrite BD words there, then ``flush``); ``durations``: its last dispatches' (s). Released (``release``: for room
     in the device heap), its words stay on the host, copied into the device's stream buffer at each run as a
-    ``Streamed``'s (``buffer`` None)."""
+    ``Streamed``'s (``buffer`` None). ``made``: the process's count of them (a time during which one was made is not its
+    dispatches' alone: ``models.speculative``)."""
+
+    made: ClassVar[int] = 0
 
     def __init__(self, dev: OverlayDevice, words: np.ndarray):
+        Transaction.made += 1
         txn.verify_if_enabled(words, queues=False)
         self.dev = dev
         self.buffer: Buffer | None = dev.device.alloc_insts_buffer(words.nbytes)

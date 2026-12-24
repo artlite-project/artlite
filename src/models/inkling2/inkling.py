@@ -22,14 +22,16 @@ in prefill chunks (``prefill.InklingPrefill``; its sliding-window caches a ring 
 (the head's); without the prefill as decode steps. The convs' state holds the last positions only: a sequence goes back
 to a checkpoint (``recurrent``)."""
 
+import functools
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 
 import numpy as np
 
 from artlite import settings
 from artlite.decode.kv import kv_precision
+from artlite.decode.model import build_ahead
 from artlite.decode.protocol import SLOTS
 from artlite.decode.screen import Screened
 from artlite.gguf_model import GGUFFile
@@ -120,18 +122,13 @@ class NpuInkling(OverlayModel):
             self.chain = MarkovChain(d.gguf, d.cfg, d.screen, d.fb)
             self.chain.resident()
 
-    def _prepare_steps(self) -> None:
-        """(and the drafter's: its rounds' transactions)"""
-        super()._prepare_steps()
-        if self.dspark is not None:
-            self.dspark.prepare_rounds()
-
-    @alone
-    def prepare(self, prompt_len: int) -> None:
-        """(and the drafter's hardware context)"""
-        super().prepare(prompt_len)
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
+        """(the drafter's rounds' first)"""
         if self.dspark is not None:
             self.dspark.dev.open()
+            for S in range(SLOTS + 1):
+                build_ahead(functools.partial(self.dspark.prepare_round, S), later)
+        super()._prepare_steps(position, later)
 
     def describe(self) -> str:
         ov, d = self.overlay, self.dspark

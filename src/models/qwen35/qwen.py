@@ -62,6 +62,7 @@ import numpy as np
 from artlite import portable
 from artlite.decode.dflash.core import MAX_CHUNK, MAX_PADDING
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
+from artlite.decode.model import build_ahead
 from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
@@ -269,11 +270,6 @@ class NpuQwen(OverlayModel):
             self.dflash.load()
             self._mask = self._embed([self.dflash.cfg.mask_token])[0]
 
-    def _prepare_steps(self) -> None:
-        """(``prepare`` builds the steps' transactions; several sequences: their shared steps' now)"""
-        if self.overlay.sequences > 1:
-            self.overlay.prepare_joint()
-
     def _open_lanes(self) -> None:
         """(the MTP drafter's bookkeeping: a lane's own)"""
         super()._open_lanes()
@@ -300,21 +296,20 @@ class NpuQwen(OverlayModel):
         """Sibling branches the DFlash2 drafter's rounds ran."""
         return self.flash.siblings if self.flash is not None else 0
 
-    def prepare(self, prompt_len: int) -> None:
-        """(also the generation's step transactions at the positions after the prompt: the model's of 1 token with
-        logits, and with drafts the rounds' of 1 .. DRAFTS + 1 tokens and the drafter's, 0.5 s on the 35B-A3B; without
-        ``prepare``, each is built at its first use, and its tokens wait for it)"""
-        super().prepare(prompt_len)
-        at = self.position + prompt_len
-        for S in range(1, self.DRAFTS + 2 if self.lookup or self._follows else 2):
-            self.overlay.prepare(S, position=at)
-            for logits in (True, False) if self.drafter is not None and self.DRAFTS else ():
-                self.drafter.prepare(S, logits=logits, position=at)
-            if self.dflash is not None:
-                self.dflash.prepare(S)
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
+        """(the generation's alone: a block drafter's, the model's of 1 token with logits, or with drafts the rounds' of
+        1 .. DRAFTS + 1 tokens and an MTP drafter's; several sequences: those they share)"""
+        most = self.DRAFTS + 1 if self.lookup or self._follows else 1
         if self.dflash is not None:
             self.dflash.dev.open()
-            self.dflash.prepare(0)
+            for S in range(most + 1):
+                build_ahead(functools.partial(self.dflash.prepare, S), later)
+        for S in range(1, most + 1):
+            self.overlay.prepare(S, position=position, later=later)
+            for logits in (True, False) if self.drafter is not None and self.DRAFTS else ():
+                self.drafter.prepare(S, logits=logits, position=position, later=later)
+        if self.overlay.sequences > 1:
+            self.overlay.prepare_joint(later)
 
     def stats(self) -> str:
         """(and the rounds' siblings, an expert pool's counters, its MTP drafter's)"""

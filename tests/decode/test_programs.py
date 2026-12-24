@@ -11,6 +11,7 @@ import pytest
 from artlite import planning
 from artlite.decode.attn256_steps import pass_subs
 from artlite.decode.model import StepKey
+from artlite.overlay import Transaction
 
 from ..apps import AppBuild, unbuilt
 from ..txn_dump import fake_npu
@@ -72,6 +73,50 @@ def test_keys(app: str) -> None:
                                 step(S, p, logits=True, branch=(p % 3, 2))
             ov._mode(None)
             assert asked == {k._replace(b=0) for S in range(1, ov.SLOTS + 1) for k in ov.keys(S)}
+
+
+@pytest.mark.parametrize("app", ["gemma-E4B-Q4_0", "qwen-1B-Q4_K_M-np8", "qwen4-35B-A3B-UD-IQ4_XS"])
+def test_prepare_later(app: str) -> None:
+    """The builds that ``prepare`` hands over (``later``) make the transactions and the metadata it builds itself, whichever
+    step ran before them (``VARIANT``), and leave that step's variant; each counts (``Transaction.made``)."""
+    with fake_npu(digests=False) as attach, unbuilt(app) as b:
+        ov = b.overlay
+        attach(ov.op)
+        ov.load()
+
+        def prepare(later: list[Callable[[], None]] | None = None) -> None:
+            ov.prepare(2, later=later)
+            if ov.sequences > 1:
+                ov.prepare_joint(later)
+            if "ple" in ov.VARIANT:  # (Gemma's steps from the prefill's last layer)
+                ov.prepare(1, start=ov.layers[-1], later=later)
+
+        def made() -> tuple[dict, dict]:
+            out = {k: ov._steps[k].tr.words.copy() for k in ov._steps}, dict(ov._meta_bytes)
+            ov._steps.clear()
+            ov._meta_bytes.clear()
+            return out
+
+        prepare()
+        want, metas = made()
+        assert len({k.variant for k in want}) > 1
+        later: list[Callable[[], None]] = []
+        prepare(later)
+        assert len(later) == len(want) and not len(ov._steps)
+        ran = tuple(not x if isinstance(x, bool) else x for x in ov._variant())
+        for name, x in zip(ov.VARIANT, ran, strict=True):
+            setattr(ov, name, x)
+        count = Transaction.made
+        for build in later:
+            build()
+        assert ov._variant() == ran and Transaction.made - count >= len(later)
+        got, got_metas = made()
+        assert got.keys() == want.keys() and got_metas.keys() == metas.keys()
+        for k, words in want.items():
+            np.testing.assert_array_equal(got[k], words, err_msg=repr(k))
+        for k, w in metas.items():
+            for x, y in zip(got_metas[k], w, strict=True):
+                np.testing.assert_array_equal(x, y, err_msg=repr(k))
 
 
 @pytest.mark.parametrize("app", [

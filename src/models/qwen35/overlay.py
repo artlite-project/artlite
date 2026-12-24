@@ -193,6 +193,9 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     POOL_SKIP = True  # (QSA: a step that completes no block makes no pooled key, ``pools``)
     KV_PAD = KV_PAD  # (``decode.dflash.overlay.DFlashTarget``)
     SEQ = ("KV", "GOBJ", "GSTATE", "GHDR")
+    # (a chunkwise GDN core: whether the step's chain ends its block, ``ends``: only then its state panels drain; QSA:
+    # whether its positions complete a block, ``pools``: only then it pools a key; whether its select streams the rows)
+    VARIANT = ("start", "ends", "pools", "longsel")
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
@@ -283,11 +286,11 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         assert not cfg.hc or (cfg.moe and slots in (4, 8) and not self.paro), "hyper-connections: an MoE design of 4 or 8 slots"
         self.hc = HcTransfers(self) if cfg.hc else None  # (``decode.hc``)
         self.cursors = [GdnCursor() for _ in range(sequences)]  # (per sequence, the GDN layers' state: ``cur``)
-        # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
+        # (chunkwise) whether the step's chain ends its block: its state panels drain (``VARIANT``); a step of several
         # sequences: every chain does (``_step_parts``)
         self.ends = True
         # (QSA, set by ``_run`` from the step's positions) whether they complete a block, whose pooled key the step then
-        # makes (``_variant``; a step that completes none would only write the last complete block's record again:
+        # makes (``VARIANT``; a step that completes none would only write the last complete block's record again:
         # ``QsaTransfers.pooled``), and whether the step's select streams the rows (``decode.qsa``'s ``hlong``)
         self.pools = True
         self.longsel = False
@@ -755,6 +758,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             st.patch = self.attn_steps.patch_tables(st)
         if st.panels:
             st.table = PanelTable.of(st.panels.array())
+        if st.chains:
+            self.gdn_steps.chain_table(st)
         return st
 
     def _head(self, seq: Sequence, S: int) -> None:
@@ -766,12 +771,6 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self.weight_run(seq, run)
         self.hc.combine(seq, S, first=True)
 
-    def _variant(self) -> tuple:
-        """(a step of a chunkwise GDN core: whether its chain ends its block, ``ends``: only then its state panels
-        drain; QSA: whether its positions complete a block, ``pools``: only then it pools a key; whether its select
-        streams the rows, ``longsel``)"""
-        return (self.start, self.ends, self.pools, self.longsel)
-
     def _variant_ahead(self, p: int, S: int) -> tuple:
         return (self.start, not self.blocks or p % 8 + S >= 8, self._pools(p, S), self._longsel(p, S))
 
@@ -782,18 +781,6 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     def _longsel(self, p: int, S: int) -> bool:
         """Whether a step of S slots at p selects in the long form (``decode.qsa``'s ``hlong``: past 64K positions)."""
         return self.qsa is not None and self.qsa.selects(p, S) and qsa_module.Shape.of(p, S).long
-
-    def _transaction(self, key: StepKey) -> Step:
-        """(built as the key's variant: ``_build`` reads ``ends``, which is the running step's when the next one's is
-        made ahead; the second buffer's copy gets the first's through here)"""
-        if key.b and key not in self._steps:
-            return super()._transaction(key)
-        ends, pools, longsel = self.ends, self.pools, self.longsel
-        self.ends, self.pools, self.longsel = key.variant[1:]
-        try:
-            return super()._transaction(key)
-        finally:
-            self.ends, self.pools, self.longsel = ends, pools, longsel
 
     def periods(self, position: int) -> tuple[int, ...]:
         """(and one past QSA's dense positions where it follows ``position``: every step there selects, ``decode.qsa``:
@@ -813,15 +800,11 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             out += [k._replace(variant=(self.start, False, *k.variant[2:])) for k in out]
         return out
 
-    def prepare_joint(self) -> None:
-        """(several sequences) Build the transactions of the steps of several parts (``_step_parts``: all the design's
-        slots) and their patch tables: one per number of sequences in the step."""
-        self.ends, self.pools, self.longsel = True, True, False
-        for k in range(2, self.sequences + 1):
-            st = self._transaction(self._key(self.SLOTS, True, pass_subs(k)))
-            self.gdn_steps.chain_table(st)
-            if self.ash is not None and st.patch is None:
-                st.patch = self.attn_steps.patch_tables(st)
+    def prepare_joint(self, later: list[Callable[[], None]] | None = None) -> None:
+        """(several sequences) ``prepare`` of the steps of several parts (``_step_parts``: all the design's slots): one
+        per number of sequences in the step."""
+        self._prepare_keys([StepKey(self.SLOTS, True, (self.start, True, True, False), pass_subs(k), 0)
+                            for k in range(2, self.sequences + 1)], later)
 
     def patch_ahead(self, S: int, p: int) -> None:
         """(a step of a chain; a design of 16 slots: none, its step patches itself: its parts' chain words follow the

@@ -16,12 +16,14 @@ Several sequences (``NpuSpark(sequences=N)``): the device holds the caches of ea
 drafts for every lane: its rings per sequence, a lane's rows of the model's steps kept on the host until the lane's
 next round injects them with its block, ahead of the lanes' joint step (``NpuSpark._rows_at``)."""
 
+import functools
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
 from artlite.decode.head import HeadTable
+from artlite.decode.model import build_ahead
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import SparkConfig, spark_dspark_of
@@ -92,16 +94,12 @@ class NpuSpark(OverlayModel):
             self.chain.resident()
             self._mask = self._embed([self.dspark.cfg.mask_token])[0]
 
-    def _prepare_steps(self) -> None:
-        """(several lanes: the drafter's rounds' transactions too, 0.2 s: a first block's build would count as its
-        time, ``OverlayModel._block_pays``)"""
-        super()._prepare_steps()
-        d = self.dspark
-        if d is not None and self.overlay.sequences > 1:
-            for S in range(d.SLOTS + 1):
-                for block in (False, True):
-                    if S or block:
-                        d._round(S, block, True)
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
+        """(the drafter's rounds' first)"""
+        if self.dspark is not None:
+            for S in range(self.dspark.SLOTS + 1):
+                build_ahead(functools.partial(self.dspark.prepare_round, S), later)
+        super()._prepare_steps(position, later)
 
     def describe(self) -> str:
         ov, d = self.overlay, self.dspark

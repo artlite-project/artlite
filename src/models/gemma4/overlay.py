@@ -107,6 +107,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     CONFIG, IMAGE = GemmaConfig, GemmaImage
     CHAIN = AT.QH
     SEQ = ("KV",)
+    VARIANT = ("start", "ple")
     PACK_THREADS = 8  # (the image and the drafter's: ``NpuGemma`` packs them at load)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
@@ -165,14 +166,12 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
                 "gate_up": F_POST | F_NORM | F_GU, "down": F_VOUT | F_PZERO | F_EMITR, "gate": F_POST | F_PLI,
                 "proj": F_VOUT | F_PZERO | F_EMITR, "lm": F_POST | F_NORM, "ple": 0}[name]
 
-    def _variant(self) -> tuple:
-        return (self.start, self.ple)
-
-    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
+    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0,
+                later: list[Callable[[], None]] | None = None) -> None:
         """(the steps from the first layer: with and without the per-layer projection)"""
         both = start in (None, self.layers[0])
         for self.ple in (True, False) if both else (True,):
-            super().prepare(S, logits, start, position=position)
+            super().prepare(S, logits, start, position=position, later=later)
         self.ple = True
 
     def _scale(self, L: int, name: str) -> float:

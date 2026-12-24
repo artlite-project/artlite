@@ -34,8 +34,10 @@ The KV caches hold K as hi + lo bfp16 blocks by default (``kv_k``; "single": one
 but +0.013 nats a token in teacher-forced text, worse on every one of six essays): per position and layer 4 KV heads x
 432 B, 84.7 KB a position over the 49 layers (the sliding-window layers' caches linear in the positions)."""
 
+import functools
 import itertools
 import os
+from collections.abc import Callable
 from collections.abc import Sequence as Seq
 
 import numpy as np
@@ -43,6 +45,7 @@ import numpy as np
 from artlite.decode.dflash.overlay import DFlashOverlay
 from artlite.decode.head import HeadTable
 from artlite.decode.kv import kv_precision
+from artlite.decode.model import build_ahead
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import FlintConfig, flint_dflash_of
@@ -143,17 +146,13 @@ class NpuFlint(OverlayModel):
         """The drafter's head."""
         return self.dflash.table
 
-    @alone
-    def prepare(self, prompt_len: int) -> None:
-        """(with drafts: the rounds' steps' transactions and the drafter's, else built at their first use)"""
-        super().prepare(prompt_len)
-        for S in range(1, self.DRAFTS + 2) if self.lookup or self._follows else ():
-            self.overlay.prepare(S, position=self.position + prompt_len)
-            if self.dflash is not None:
-                self.dflash.prepare(S)
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
+        """(the drafter's first)"""
         if self.dflash is not None:
             self.dflash.dev.open()
-            self.dflash.prepare(0)
+            for S in range(self.DRAFTS + 2 if self.lookup or self._follows else 1):
+                build_ahead(functools.partial(self.dflash.prepare, S), later)
+        super()._prepare_steps(position, later)
 
     @alone
     def reset(self) -> None:

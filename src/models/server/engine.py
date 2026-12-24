@@ -57,9 +57,11 @@ class Lane:
 
 class Engine:
     """The worker threads that own the model. The first opens and loads it (``load``: the ``Model`` and its
-    ``NpuModel``), runs one token through it (``warmup``; it also builds structured output's vocabulary aside:
-    ``vocab``), then each lane's worker (``lanes``: the model's, ``NpuModel.lanes``) runs jobs one at a time, the
-    queue in arrival order (module docstring). ``npu``, ``cache``, ``cached``: lane 0's (the calls' and a model of one
+    ``NpuModel``), runs one token through it (``warmup``), then each lane's worker (``lanes``: the model's,
+    ``NpuModel.lanes``) runs jobs one at a time, the queue in arrival order (module docstring). While there are none, lane
+    0's builds what the warmup left, one at a time: the decode steps' transactions (Qwen4 with its DFlash2 drafter: 171 in
+    3 s), then structured output's vocabulary (``vocab``: 0.2 - 0.7 s, most of it with Python's lock held: beside a
+    request it would delay the first tokens). ``npu``, ``cache``, ``cached``: lane 0's (the calls' and a model of one
     sequence's).
 
     A lane's prompt cache (``cache.PromptCache``: ``cache_ram`` bytes of host memory - None: ``CACHE_RAM``, at most half
@@ -83,6 +85,7 @@ class Engine:
         self._queue: collections.deque[Job | Call] = collections.deque()
         self._cv = threading.Condition()
         self._stopping = False
+        self._later: list[Callable[[], Any]] = []  # (what the warmup leaves to build: ``_build``)
         self._ready = threading.Event()
         self._ids = itertools.count(1)
         self._done = itertools.count(1)  # (``Lane.used``)
@@ -272,8 +275,8 @@ class Engine:
         return out
 
     def vocab(self) -> structured.Vocab:
-        """The model's tokens for structured output (``Model.vocab``: built once, in the background after the load; a
-        request that comes first waits for it). ValueError: a tokenizer without them."""
+        """The model's tokens for structured output (``Model.vocab``: built once, after the warmup while no request runs, or
+        for the first request that needs them). ValueError: a tokenizer without them."""
         return self.model.vocab()
 
     def waiting(self) -> int:
@@ -343,24 +346,29 @@ class Engine:
         self._ready.set()
         if self._on_ready is not None:
             self._on_ready()
-        if self._warmup and self.npu.causal and self.npu.generates and hasattr(self.model.tokenizer, "vocabulary"):
-            threading.Thread(target=self.vocab, name="artlite-vocab", daemon=True).start()  # (structured output's)
         for lane in lanes[1:]:
             lane.thread = threading.Thread(target=self._serve, args=(lane,), name=f"artlite-npu-{lane.index}")
             lane.thread.start()
         self._serve(lanes[0])
 
     def _serve(self, lane: Lane) -> None:
-        """A lane's worker: the queue's work that goes to it (``_take``), one at a time, until the shutdown."""
+        """A lane's worker: the queue's work that goes to it (``_take``), one at a time, until the shutdown; lane 0's: what
+        is left to build (``_later``) while no work runs or waits."""
         while True:
             with self._cv:
                 while (work := self._take(lane)) is None:
                     if self._stopping:
                         return
+                    if self._later and lane.index == 0 and not self._queue and not any(x.busy for x in self.lanes):
+                        break
                     self._cv.wait()
-                lane.busy = True
+                if work is not None:
+                    lane.busy = True
                 if isinstance(work, Job):
                     lane.current, work.lane, work.waited = work, lane.index, time.perf_counter() - work.arrived
+            if work is None:
+                self._build()
+                continue
             try:
                 if isinstance(work, Call):
                     self._call(work)
@@ -370,6 +378,18 @@ class Engine:
                 with self._cv:
                     lane.busy, lane.current, lane.used = False, None, next(self._done)
                     self._cv.notify_all()
+
+    def _build(self) -> None:
+        """The next of the builds that the warmup left (``_later``), with the device held: work that arrives meanwhile
+        waits for this one alone."""
+        build = self._later.pop(0)
+        try:
+            self.begin()
+            with self.npu.device():
+                build()
+        except Exception:  # (a request builds what it needs itself: the error is its own then)
+            log.exception("building ahead of the requests failed")
+            self._later.clear()
 
     def _take(self, lane: Lane) -> Job | Call | None:
         """(with the lock) The work ``lane`` runs now, taken from the queue: in arrival order each piece goes to a
@@ -437,17 +457,19 @@ class Engine:
 
     def _warm(self) -> None:
         """A short prompt and one step (as llama-server's warmup): the first request's dispatches find their HW
-        contexts and transactions ready (the prompt's tokens through the prefill: a few, Qwen's chunks take 3 at
-        least; ``NpuModel.prepare``: the steps of drafts); a non-causal model's and a readout model's: a readout (they
-        run no steps)."""
+        contexts and the prefill's transactions ready (the prompt's tokens through the prefill: a few, Qwen's chunks
+        take 3 at least); the steps' (``NpuModel.prepare``: those of drafts) follow while no request waits (``_later``),
+        or at their first use. A non-causal model's and a readout model's: a readout (they run no steps)."""
         t0 = time.perf_counter()
         npu = self.npu
         ids = self.model.encode("The quick brown fox jumps over the lazy dog.")
         npu.reset()
         if npu.causal and npu.generates:
-            npu.prepare(len(ids))
+            npu.prepare(len(ids), later=self._later)
             logits = npu.forward(ids)
             npu.top_k(argmax(logits), 1)
+            if hasattr(self.model.tokenizer, "vocabulary"):
+                self._later.append(self.vocab)
         else:
             npu.outputs(ids, [-1])
         npu.reset()

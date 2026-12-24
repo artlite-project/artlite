@@ -76,8 +76,10 @@ class NpuModel:
         another hardware context on the device, an encoder, takes it)."""
         return contextlib.nullcontext()
 
-    def prepare(self, prompt_len: int) -> None:
-        """Compile and open what a prompt of ``prompt_len`` tokens needs (before it is timed)."""
+    def prepare(self, prompt_len: int, *, later: list[Callable[[], None]] | None = None) -> None:
+        """Compile and open what a prompt of ``prompt_len`` tokens and the generation after it need (before they are
+        timed). ``later``: takes the builds of what else a step makes at its first use, a call each, to run on the
+        model's thread between the steps (a server: while no request waits)."""
 
     def describe(self) -> str:
         """What the model holds in memory (weights, caches)."""

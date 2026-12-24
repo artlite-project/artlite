@@ -444,8 +444,9 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   second build (10 ms and more under a running step).
 - **One-time host work must not reach a planner's times**: a transaction's first run (its build and its patch tables),
   timed as part of a drafter's round, tricked the draft planner into disabling a profitable drafter (`models.drafts`).
-  Build the tables with the transaction, subtract `overlay.once_s` from every time that feeds a running average, and
-  compare trees by the drafts taken as well as by tokens per second.
+  Build the tables with the transaction, subtract `overlay.once_s` from every time that feeds a running average,
+  measure no round that made a transaction (`SpeculativeMixin._timed`: a build beside a running dispatch leaves no time
+  to subtract), and compare trees by the drafts taken as well as by tokens per second.
 - **Host work between pieces is on the critical path** when the piece it overlaps is short (an MoE layer's routing under
   its shared expert's ~1.5 ms). Time it in the real run (a pieces timeline: dispatch, hook, wait), not alone (alone it
   ran 2-3x faster). Split it so that each piece's inputs come first and the rest overlaps the next piece (two hooks),

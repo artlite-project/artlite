@@ -116,13 +116,13 @@ class NpuGemma(OverlayModel):
             self.drafter.load()
             self.drafter.gguf.release()
 
-    def _prepare_steps(self) -> None:
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
         """(with drafts every S has logits; a prompt's last token after its chunk: a step from the prefill's last layer)"""
         for S in range(1, BATCH + 1):
-            self.overlay.prepare(S, logits=True)
-            self.overlay.prepare(S, logits=False)
+            self.overlay.prepare(S, logits=True, later=later)
+            self.overlay.prepare(S, logits=False, later=later)
         if self.prefill is not None:
-            self.overlay.prepare(1, logits=True, start=self.prefill.layers[-1])
+            self.overlay.prepare(1, logits=True, start=self.prefill.layers[-1], later=later)
 
     def describe(self) -> str:
         ov = self.overlay

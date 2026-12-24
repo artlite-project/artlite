@@ -319,6 +319,7 @@ def speak(args: argparse.Namespace, options: dict[str, object]) -> None:
         npu = model.load(capacity=args.ctx_size or 4096, prefill=not args.no_prefill)
     except (OSError, ValueError, NotImplementedError) as e:
         fail(e)
+    npu.prepare(64)
     loaded(args, model, npu, t0, "speech")
     st, chunks, first = SpeechStats(), [], None
     t0 = time.perf_counter()
@@ -362,6 +363,7 @@ def voice_reply(args: argparse.Namespace, options: dict[str, object]) -> None:
         npu = model.load(capacity=args.ctx_size or 8192, prefill=not args.no_prefill)
     except (OSError, ValueError, NotImplementedError) as e:
         fail(e)
+    npu.prepare(64)
     loaded(args, model, npu, t0, "a spoken reply")
     st, chunks, dec = SpeechStats(), [], StreamDecoder(model.tokenizer)
     t0, first = time.perf_counter(), None

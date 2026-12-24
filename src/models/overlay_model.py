@@ -98,7 +98,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         "seq", "position", "slot", "carry", "rounds", "_rounds_of", "_round", "_offer", "planner", "t_npu", "t_host",
         "dispatches",
         "drafted", "accepted", "drafted_ctx", "accepted_ctx", "forced", "blocks", "t_draft", "_t_row", "_kept_at",
-        "_chain_at", "_chains")
+        "_chain_at", "_chains", "_made")
 
     def cap(self, logits: np.ndarray | Screened | ScreenedRow) -> np.ndarray:
         """The model's logits (fp32) of the overlay's (bf16 or fp32): the soft cap, if any. A screened head's
@@ -115,10 +115,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
 
     def _open(self) -> None:
         """Load the overlay: its weights pack while the prefill's designs compile, then the drafters'
-        (``_load_drafters``), the steps' transactions (``_prepare_steps``), the prefill's buffers (``bind``: after the
-        overlay's device is loaded) and the wait for the weights' thread (``ready``). Weights that the free memory holds
-        without a cold build beside them (``WeightBuffer.deferred``) wait for the overlay's and the prefill's designs to
-        build."""
+        (``_load_drafters``), the prefill's buffers (``bind``: after the overlay's device is loaded) and the wait for the
+        weights' thread (``ready``). Weights that the free memory holds without a cold build beside them
+        (``WeightBuffer.deferred``) wait for the overlay's and the prefill's designs to build."""
         weights = self.overlay.weights
         if weights is not None and weights.deferred:
             parallel_compile.compile_all([self.overlay.op, *([self.prefill.lib] if self.prefill is not None else [])])
@@ -127,7 +126,6 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             build = pool.submit(self.prefill.compile) if self.prefill is not None else None  # (while the weights are packed)
             self.overlay.load(also=self._also())
             self._load_drafters()
-            self._prepare_steps()
             if build is not None:
                 build.result()  # (its error, if any)
                 self.prefill.bind()
@@ -258,21 +256,24 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     def _load_drafters(self) -> None:
         """The drafters' weights and static objects on the loaded overlay's device."""
 
-    def _prepare_steps(self) -> None:
-        """The steps' transactions before the first prompt: of S = 1 .. ``step_slots`` tokens (a prompt's, its last
-        token's and a generated one's), without and with logits."""
-        for S in range(1, self.step_slots + 1) if self.causal else ():
-            self.overlay.prepare(S, logits=False)
-            self.overlay.prepare(S, logits=True)
-
     @alone
-    def prepare(self, prompt_len: int) -> None:
+    def prepare(self, prompt_len: int, *, later: list[Callable[[], None]] | None = None) -> None:
         """(the overlay's and the prefill's hardware contexts, the prefill's piece BOs, its chunks' items and their
         pieces: else the first prompt of a process pays them, ~50 ms, most of it the first context waking the NPU, and
-        the first two runs of each chunk program up to ~0.15 s, assembling their pieces)"""
+        the first two runs of each chunk program up to ~0.15 s, assembling their pieces; then the steps' transactions,
+        ``_prepare_steps``)"""
         self.overlay.dev.open()
         if self.prefill is not None:
             self.prefill.prepare(self.position, prompt_len)
+        self._prepare_steps(self.position + prompt_len, later)
+
+    def _prepare_steps(self, position: int, later: list[Callable[[], None]] | None) -> None:
+        """(``prepare``) The transactions of the decode steps, a prompt's up to ``position`` and the generation's after it:
+        of S = 1 .. ``step_slots`` tokens, without and with logits. None for a readout model: it runs its prompts in
+        chunks (the few tokens no chunk takes in steps built at their first use)."""
+        for S in range(1, self.step_slots + 1) if self.causal and self.generates else ():
+            self.overlay.prepare(S, logits=False, later=later)
+            self.overlay.prepare(S, logits=True, later=later)
 
     @property
     def step_slots(self) -> int:

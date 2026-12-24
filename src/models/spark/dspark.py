@@ -346,6 +346,14 @@ class DSparkOverlay(SparkOverlay):
             self._rounds[key] = Round(tr, inj, blk)
         return self._rounds[key]
 
+    def prepare_round(self, S: int) -> None:
+        """The transactions of a round's dispatch with an injection of S rows and of that injection alone (0: the block's
+        alone)."""
+        staged = self.sequences > 1
+        self._round(S, True, staged)
+        if S:
+            self._round(S, False, staged)
+
     def _angles(self, p: int, n: int) -> dict[str, np.ndarray]:
         """The F_ATT objects' payload of positions p .. p + n - 1 (bf16 [cos | sin] of all pairs)."""
         return {"swa": cos_sin_rows(self.cfg.rope_theta(np.arange(p, p + n))).astype(bfloat16).view(np.uint8)}

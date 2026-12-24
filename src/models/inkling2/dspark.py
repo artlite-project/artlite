@@ -343,13 +343,12 @@ class DSparkOverlay(AttentionOverlay):
         inj.tr = blk.tr = Transaction(dev, seq.words())
         return inj, blk
 
-    def prepare_rounds(self) -> None:
-        """The transactions of every round's dispatch, the block's alone and the injections' alone (a round builds them
-        at its first use: in the time the drafter's planner measures)."""
-        for S in range(1, SLOTS + 1):
+    def prepare_round(self, S: int) -> None:
+        """The transactions of a round's dispatch with an injection of S rows and of that injection alone (0: the block's
+        alone)."""
+        if S:
             self._round_plans(S)
-            self.prepare(S, logits=False)
-        self.prepare(SLOTS, logits=True)
+        self.prepare(S or SLOTS, logits=not S)
 
     def _fill_loadr(self, seq: Sequence, S: int) -> None:
         """(a block's: its rows as state 0 of the helpers)"""

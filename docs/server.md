@@ -540,11 +540,14 @@ as HTTP Basic authentication: on the `/sdapi/` routes it is accepted as the cred
 ## Requests
 
 With `-m`, the model loads after the server starts and runs one token (`--warmup`); until then the API answers 503
-`Loading model`, which the UI retries, and the log's `ready: the API at http://...` line marks the end. A model's
-requests run one at a time, in arrival order (several at a time with `-np`: [below](#several-requests-at-a-time)); a
-waiting stream gets pings. A client that goes away, the UI's Stop button and the shutdown stop a request at its next
-token or prompt chunk. Ctrl+C (or SIGTERM) shuts the server down that way, once the running request or load has
-stopped; a second Ctrl+C ends it at once.
+`Loading model`, which the UI retries, and the log's `ready: the API at http://...` line marks the end. The programs of
+the decode steps are built after that, while no request runs (under a second for a small model, 5 s for a 27B model with
+a drafter); a request that comes before builds those it needs, and its first tokens are slower.
+
+A model's requests run one at a time, in arrival order (several at a time with `-np`:
+[below](#several-requests-at-a-time)); a waiting stream gets pings. A client that goes away, the UI's Stop button and
+the shutdown stop a request at its next token or prompt chunk. Ctrl+C (or SIGTERM) shuts the server down that way, once
+the running request or load has stopped; a second Ctrl+C ends it at once.
 
 A chat's next turn continues from the KV cache: the server keeps the prefix a prompt shares with the cached tokens,
 rounded down to where a prefill chunk can start, and runs the rest. Other conversations stay in host RAM, as in
@@ -854,7 +857,7 @@ NPU:
 |---|---|
 | `--no-prefill` | run prompts as decode steps |
 | `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MiniCPM5, MOSS), as [artlite-cli](cli.md)'s |
-| `--warmup`, `--no-warmup` | run one token after loading (default on) |
+| `--warmup`, `--no-warmup` | run one token after loading, then build the decode steps' programs ahead (default on) |
 
 Embeddings and rerank ([above](#embeddings-and-rerank)):
 

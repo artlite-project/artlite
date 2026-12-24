@@ -13,6 +13,7 @@ from ml_dtypes import bfloat16
 
 import models
 from artlite.model_config import gemma_gguf, llama_gguf, qwen_gguf
+from artlite.overlay import Transaction
 from models import open_model
 from models.drafts import (
     ALL,
@@ -241,6 +242,49 @@ def test_generate_drafts() -> None:
     assert list(pen.generate(pen.first(P), -1, s, text[:P])) == out
     short = Text(text)
     assert list(short.generate(short.first(P), 7, GREEDY, text[:P])) == out[:7] and short.position <= P + 6
+
+
+def test_rounds_that_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round in which a transaction was made (the first step of a number of tokens, a drafter's first block) measures
+    neither its step nor its drafter: the planner's times are those of the other rounds."""
+    monkeypatch.setattr(Transaction, "made", 0)
+    ran: list[int] = []
+    drafted: list[int] = []
+
+    class Building(Text):
+        def _record(self) -> None:
+            self.planner.ran = lambda S, seconds: ran.append(S)
+            self.planner.drafted = lambda m, tokens, seconds: drafted.append(tokens)
+
+        def steps(self, tokens: list[int], *, logits: bool = True) -> np.ndarray:
+            Transaction.made += len(tokens) not in map(len, self.calls)
+            return super().steps(tokens, logits=logits)
+
+    rng = np.random.default_rng(1)
+    a = rng.integers(1, VOCAB, 24).tolist()
+    text = a + a + rng.integers(1, VOCAB, 8).tolist() + a + [0]
+    m = Building(text)
+    m._record()
+    assert list(m.generate(m.first(len(a)), -1, GREEDY, text[:len(a)])) == text[len(a):]
+    sizes = list(map(len, m.calls))
+    assert ran == [S for i, S in enumerate(sizes) if S in sizes[:i]] and len(ran) < len(sizes)
+
+    class Drafting(Building):
+        drafter, lookup = object(), False
+
+        def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
+            Transaction.made += not self.calls
+            self._row_time(0.01 if self.calls else 9.0)
+            self._chains = (1.0,) * k
+            return self.text[self.position + 1:][:k]
+
+    ran.clear()
+    d = Drafting(text)
+    d._record()
+    assert list(d.generate(d.first(len(a)), -1, GREEDY, text[:len(a)])) == text[len(a):]
+    sizes = list(map(len, d.calls))
+    timed = [S for i, S in enumerate(sizes) if S in sizes[:i]]
+    assert ran == timed and drafted == timed and d._t_row == pytest.approx(0.01)
 
 
 def test_model_options() -> None:

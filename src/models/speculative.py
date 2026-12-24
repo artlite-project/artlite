@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from artlite import _native
+from artlite.overlay import Transaction
 
 from .drafts import EWMA, ONE, Lookup, Planner
 from .sampling import LogitsLike, Mask, Penalties, Probs, Sampling
@@ -54,6 +55,7 @@ class SpeculativeMixin:
     _kept_at: tuple[float, ...] = ()
     _chain_at: tuple[float, ...] = ()
     _chains: tuple[float, ...] = ()  # (the chain probabilities of the drafter's last drafts: ``_calibrate``)
+    _made: int | None = None  # (``Transaction.made`` when the round began: ``_timed``)
     rounds = False  # a generation's rounds are running (a drafter may offer a sibling: ``_sibling``)
     _rounds_of: object = None  # (the running generation's: ``_abandon``)
     carry: tuple[int, ...] = ()  # tokens kept, not run yet: a won sibling, which the next round's step runs before its token
@@ -172,8 +174,16 @@ class SpeculativeMixin:
         self._kept_at, self._chain_at = tuple(k), tuple(c)
 
     def _row_time(self, seconds: float) -> None:
-        """A drafter step of one row took ``seconds``."""
-        self._t_row = seconds if not self._t_row else self._t_row + EWMA * (seconds - self._t_row)
+        """A drafter step of one row (a block drafter's block) took ``seconds``."""
+        if self._timed:
+            self._t_row = seconds if not self._t_row else self._t_row + EWMA * (seconds - self._t_row)
+
+    @property
+    def _timed(self) -> bool:
+        """Whether the round's times so far measure its dispatches: no transaction was made in it. A build (a kind of
+        step's first, where none was made ahead) takes up to half a second, before a dispatch or beside one that ends
+        meanwhile: as the time of a step or a block it would make the planner leave out drafts that pay."""
+        return self._made is None or self._made == Transaction.made
 
     def _begin(self) -> None:
         """A generation's rounds begin (after its prompt's last step)."""
@@ -252,6 +262,7 @@ class SpeculativeMixin:
                 room = most if (b := self.budget) is None else min(most, b - 1)  # (a shared step: its slots at most)
                 k = max(min(room - c, self.capacity - self.position - 1 - c,
                             max_tokens - n - 1 if max_tokens > 0 else room), 0)
+                self._made = Transaction.made
                 plan.place(self.position)
                 plan.crossing = self._crossing()
                 t0, w0 = time.perf_counter(), _native.turn_waited()  # (the planner's times: this process's own work)
@@ -310,7 +321,7 @@ class SpeculativeMixin:
                         won += 1
                 self._kept(p, [*self.carry, token, *d], c + 1 if won else c + len(new), mtp, won)
                 self.carry = tuple(new[:won])
-                once = self._overhead(t2 - t1 - (w2 - w1))  # (None: the step's time is no measure)
+                once = self._overhead(t2 - t1 - (w2 - w1)) if self._timed else None  # (None: the times are no measure)
                 if once is not None:
                     plan.ran(c + len(d) + 1 + len(sib or ()), t2 - t1 - (w2 - w1) - once)
                 self.accepted += len(new) - 1

@@ -7,6 +7,8 @@ browser:
 
 import argparse
 import base64
+import contextlib
+import functools
 import json
 import os
 import signal
@@ -15,6 +17,7 @@ import threading
 import time
 import types
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import numpy as np
@@ -1431,6 +1434,100 @@ if __name__ == "__main__":
     d = args.path or ui.fetch()
     uvicorn.run(app_of(eng, ui=lambda app: ui.mount(app, d), reasoning="on", sse_ping_interval=1.0), port=args.port)
     eng.stop()
+
+
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_builds_while_idle(lanes: int) -> None:
+    """What the warmup leaves of the steps' builds (``NpuModel.prepare``'s ``later``) runs once the server is ready, one at a
+    time while no lane works: a request that arrives during a build comes before the next one, on whichever lane it
+    runs, also while that lane has not taken it yet. A build that fails ends them, not the worker."""
+    model = FakeModel()
+    npu = FakeNpu(model, lanes=lanes)
+    order: list[str] = []
+    started, go = threading.Event(), threading.Event()
+
+    def build(i: int) -> None:
+        order.append(f"build {i}")
+        started.set()
+        assert go.wait(5)
+        if i == 2:
+            raise MemoryError
+
+    def prepare(prompt_len: int, *, later: list) -> None:
+        later += [functools.partial(build, i) for i in range(4)]
+
+    npu.prepare, last = prepare, npu.lanes[-1]
+    engine = engine_of(lambda: (model, npu))
+    ENGINES.append(engine)
+    engine.start()
+    assert wait_ready(engine, 5) and started.wait(5)
+    last.replies, step = [["a", " b", " c"]], last.top_k  # (after the warmup's)
+
+    def look() -> None:  # (the workers look for work)
+        with engine._cv:
+            engine._cv.notify_all()
+
+    def top_k(*a: object, **kw: object) -> object:
+        look()
+        time.sleep(0.02)
+        order.append("step")
+        return step(*a, **kw)
+
+    last.top_k = top_k
+    take, awake = engine._take, threading.Event()
+    engine._take = lambda lane: take(lane) if not lane.index or awake.is_set() else None
+    with TestClient(app_of(engine)) as client, ThreadPoolExecutor(1) as pool:
+        r = pool.submit(client.post, "/completion", json={"prompt": "hi", "n_predict": 3, "id_slot": lanes - 1})
+        while not (engine.waiting() or any(lane.busy for lane in engine.lanes) or r.done()):
+            time.sleep(0.001)
+        go.set()
+        if lanes > 1:  # (the request waits for lane 1's worker, which has not looked yet)
+            time.sleep(0.05)
+            before = order.copy()
+            awake.set()
+            look()
+            assert before == ["build 0"]
+        assert r.result(5).json()["content"] == "a b c"
+        while engine._later:
+            time.sleep(0.001)
+        assert engine.run(lambda: 7).result(5) == 7
+    assert order == ["build 0", "step", "step", "build 1", "build 2"]
+
+
+def test_builds_start_over() -> None:
+    """The builds, each with the device held, go on after a dispatch failed under another lane's work: the next one starts
+    lane 0 over (``NpuModel.failed``, ``recover``), as the lane's next request would. Structured output's vocabulary comes
+    last."""
+    model = FakeModel()
+    npu = FakeNpu(model, lanes=2)
+    order: list[object] = []
+    held: list[bool] = []
+
+    def build(i: int) -> None:
+        assert held
+        order.append(i)
+        npu.failed = i == 0
+
+    @contextlib.contextmanager
+    def device() -> Iterator[None]:
+        assert not npu.failed
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    npu.prepare = lambda prompt_len, *, later: later.extend(functools.partial(build, i) for i in range(3))
+    npu.device, npu.recover = device, lambda: setattr(npu, "failed", False)
+    model.vocab = lambda: order.append("vocabulary")
+    engine = engine_of(lambda: (model, npu))
+    ENGINES.append(engine)
+    engine.start()
+    assert wait_ready(engine, 5)
+    while engine._later:
+        time.sleep(0.001)
+    assert engine.run(lambda: 7).result(5) == 7
+    assert order == [0, 1, 2, "vocabulary"]
 
 
 def test_speech() -> None:
