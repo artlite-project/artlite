@@ -330,7 +330,7 @@ class GroupAttnOperator(ArtcOperator):
         return _ATTN.render(p=self.pfx, w=Attr(self.workspace()), ND=s.nd, KP=s.kp, QP=s.qp, NB=self.nb, TOP=TOP,
                             RAISE=RAISE, BASE=BASE, H=H, S=S, RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)),
                             GATE=s.gp > 0, HGATE=s.gate, SINK=s.sink, HEADS=self.turns.heads, QH=s.qh,
-                            TO=self._p_bytes if self._in_out else 0, DS=step, DV=step - s.rg, V_ROWS=self._v_rows,
+                            TO=self._p_bytes if self._in_out else 0, DS=step, DV=step - s.rg, V_ROWS=self._v_rows, INK=False,
                             STEPS=scores_steps(s.kp, s.qp), tri=f"{mask64(lambda q, k: k > q):016X}", ablate=self.ablate)
 
     @property

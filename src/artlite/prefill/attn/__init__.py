@@ -61,16 +61,18 @@ rest calls and locks), 8.2 with single P, 6.2 without the compute.
 
 The package: ``shape`` (``Shape``, the scratchpad parameters, the cos / sin tables), ``prep`` (``PrepOperator``),
 ``attention`` (``AttnOperator``) with its variants as one validated ``mode.AttnMode``, ``groups``
-(``GroupAttnOperator``), ``layout`` (``AttnOperator``'s L1) and ``ring`` (the ring variant's memory tiles).
+(``GroupAttnOperator``), ``ink_groups`` (``InkGroupAttnOperator``: Inkling's, with its relative bias), ``layout``
+(``AttnOperator``'s L1) and ``ring`` (the ring variant's memory tiles).
 """
 
 from . import mode
 from .attention import AttnOperator
 from .groups import GroupAttnOperator
+from .ink_groups import InkGroupAttnOperator
 from .mode import AttnMode, Kind
 from .prep import PrepOperator
 from .ring import ring_groups
 from .shape import P_CS, Shape, cs_rows, cs_table
 
-__all__ = ["P_CS", "AttnMode", "AttnOperator", "GroupAttnOperator", "Kind", "PrepOperator", "Shape", "cs_rows",
-           "cs_table", "mode", "ring_groups"]
+__all__ = ["P_CS", "AttnMode", "AttnOperator", "GroupAttnOperator", "InkGroupAttnOperator", "Kind", "PrepOperator", "Shape",
+           "cs_rows", "cs_table", "mode", "ring_groups"]
