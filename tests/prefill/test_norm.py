@@ -56,7 +56,8 @@ def test_prefill_norm(T: int, add: bool, E: int, d_pitch: int, cols: int):
         assert torch.equal(to_torch(xb.numpy()).view(T, E), (x.float() + d.float()).bfloat16())
 
 
-@pytest.mark.parametrize(("T", "E", "d_pitch"), [(256, 2048, 264), (256, 2304, -1)], ids=["T256-dp264", "T256-E2304"])
+@pytest.mark.parametrize(("T", "E", "d_pitch"), [(256, 2048, 264), (256, 2304, -1), (1024, 2304, -1)],
+                         ids=["T256-dp264", "T256-E2304", "T1024-E2304"])
 def test_prefill_norm_lo(T: int, E: int, d_pitch: int) -> None:
     """xn as hi + lo panels (``lo``: an MoE router's x; Qwen3.6-35B-A3B's hidden 2048 after a delta, the plain design;
     Inkling's 2304 without one (d_pitch -1), the replay design): per token group [hi | lo] panels; hi + lo within 4e-5 of

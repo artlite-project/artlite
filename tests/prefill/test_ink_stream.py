@@ -12,7 +12,7 @@ from artlite.prefill.ink_stream import InkMixOperator
 from ..numerics import rel, to_panels
 
 H = 2304
-MIX = [(256, 1), (256, 2), (128, 5), (64, 3)]
+MIX = [(256, 1), (256, 2), (128, 5), (64, 3), (1024, 5)]  # (1024: the tokens in two chained fills)
 
 
 def _mix(states: np.ndarray, q: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -99,7 +99,7 @@ def test_ink_resid(T: int, n: int, block: bool, a: int, yp: int, yc: int) -> Non
     assert np.array_equal(wrows, xp[n:n + 3].astype(np.float32)), "the window: the last 3 valid tokens' inputs"
 
 
-@pytest.mark.parametrize("T", [256, 64])
+@pytest.mark.parametrize("T", [256, 64, 1024])  # (1024: the token groups in two chained fills)
 def test_ink_gate(T: int) -> None:
     from artlite.operators import bfp16
     from artlite.operators.design import COLS
