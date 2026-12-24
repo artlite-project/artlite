@@ -74,6 +74,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
@@ -499,13 +500,23 @@ def ledger_of(app: str, b: AppBuild) -> Ledger:
     return _ledger([_parts(app, b)])
 
 
+class _Failure(str):
+    """Why an app's build failed: its error's first line and those that name the assertion, the pass and the function."""
+
+
 def _app_parts(app: str, files: bool) -> tuple[_Parts | str, float]:
-    """``record``'s work for one app: what the ledger needs of its build, or why its builder skipped; its seconds."""
+    """``record``'s work for one app: what the ledger needs of its build, or why its builder skipped or failed
+    (``_Failure``); its seconds."""
     t0 = time.monotonic()
     try:
         return _parts(app, build_app(app, files=files)), time.monotonic() - t0
     except pytest.skip.Exception as e:
         return str(e), time.monotonic() - t0
+    except Exception as e:  # noqa: BLE001  (the other apps go on: one run finds every design a new toolchain refuses)
+        print(f"{app} failed to build:\n{traceback.format_exc()}", file=sys.stderr)
+        head, *rest = f"{type(e).__name__}: {e}".splitlines()
+        why = [line.strip() for line in rest if re.search(r"error:|Assertion|Running pass", line)]
+        return _Failure("\n  ".join(line[:300] for line in (head, *why[:6]))), time.monotonic() - t0
 
 
 def _worker_init(jobs: int) -> None:
@@ -515,7 +526,8 @@ def _worker_init(jobs: int) -> None:
 
 def record(apps: Iterable[str], *, log: bool = True, files: bool = False, workers: int = 1) -> Ledger:
     """The ledger of ``apps``, built by their builders (``apps.py``: cached builds are not rebuilt) from their model
-    files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out.
+    files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out. When
+    builds fail, the others still run, and one error names every app that failed.
     workers: processes that build the apps at once, the slowest of the last run first (``app_seconds.json`` in the
     ledger's cache). Rendering a design (Python and aie.iron, which is not thread-safe) runs in its process's thread,
     so one process renders one design at a time. Any change to the packages' sources makes every design render again
@@ -545,6 +557,9 @@ def record(apps: Iterable[str], *, log: bool = True, files: bool = False, worker
     if log:
         slow = sorted(((sec, app) for app, (_, sec) in got.items()), reverse=True)[:3]
         print("the slowest apps: " + ", ".join(f"{app} {sec:.0f} s" for sec, app in slow), file=sys.stderr)
+    failed = [f"{app}: {got[app][0]}" for app in apps if isinstance(got[app][0], _Failure)]
+    if failed:
+        raise RuntimeError(f"{len(failed)} of {len(apps)} apps failed to build:\n" + "\n".join(failed))
     parts = []
     for app in apps:
         g = got[app][0]

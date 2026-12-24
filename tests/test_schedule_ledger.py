@@ -98,6 +98,25 @@ def test_ledger_rows(tmp_path: object) -> None:
     assert sl.Ledger.load(path) == led
 
 
+def test_record_names_failures(tmp_path: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """A failed build stops no other app's; the error at the end names each app that failed, not the skipped ones."""
+    built = []
+
+    def build_app(app: str, *, files: bool) -> None:
+        built.append(app)
+        if app == "skipped":
+            pytest.skip("no file")
+        raise ValueError(f"command failed for {app}\n" + "a flag\n" * 9 + "4. Running pass 'A Pass' on function '@f'")
+
+    monkeypatch.setattr(sl, "build_app", build_app)
+    monkeypatch.setattr(sl, "_cache", lambda name: f"{tmp_path}/{name}")
+    with pytest.raises(RuntimeError, match="2 of 3 apps") as e:
+        sl.record(["a", "skipped", "b"], log=False)
+    assert sorted(built) == ["a", "b", "skipped"]
+    assert "a: ValueError: command failed for a\n  4. Running pass 'A Pass' on function '@f'" in str(e.value)
+    assert "no file" not in str(e.value) and "a flag" not in str(e.value) and "a flag" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("app", ["llama-1B-Q4_K_M"])
 def test_chunk_weights(app: str) -> None:
     """Every item of a chunk weighted, nothing unknown; the GEMMs' MAC loop the heaviest."""
