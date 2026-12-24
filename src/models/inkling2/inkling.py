@@ -19,8 +19,8 @@ and their helpers, the residual stream's state array in their memory, the attent
 on the attention cores; the head screened (``decode.screen``: the host computes its largest logits exactly). Prompts run
 in prefill chunks (``prefill.InklingPrefill``; its sliding-window caches a ring that its largest chunk fits in,
 ``InklingPrefill.ring``), a prompt's last token as a decode step
-(the head's); without the prefill as decode steps. The convs' state holds the last positions only: a sequence goes back
-to a checkpoint (``recurrent``)."""
+(the head's) where its logits are read; without the prefill as decode steps. The convs' state holds the last positions
+only: a sequence goes back to a checkpoint (``recurrent``)."""
 
 import functools
 import time

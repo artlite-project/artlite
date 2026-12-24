@@ -181,6 +181,26 @@ class Lanes(OverlayModel):
         return out
 
 
+class Parts(Lanes):
+    """``Lanes`` of a prefill without the LM head (``last_step``), whose chunks take any 5 tokens or more."""
+
+    last_step = True
+
+    def __init__(self, texts: list[list[int]]):
+        super().__init__(texts, prefill=True)
+        self.prefill.plan = lambda p0, n, *, steps=True: [16] if n >= 5 and p0 % 8 == 0 else []
+
+
+@pytest.mark.parametrize("logits", [False, True])
+def test_last_step(logits: bool) -> None:
+    """A prefill without the LM head takes every token of a prompt part whose logits nobody reads into its chunks; the
+    last token of one whose logits are read runs as a decode step."""
+    model = Parts([list(range(1, P + 9))])
+    model.prompt(model.text[:P + 4], logits=logits)
+    assert model.position == P + 4 and model.overlay.ran == \
+        [(Part(0, 0, 16),)] * 2 + ([(Part(0, P + 3, 1),)] if logits else [])
+
+
 class Drafting(Lanes):
     """``Lanes`` with a drafter: a round's guesses are a dispatch each on the lane's sequence before its step (the
     lane's next tokens; ``wrong``: from that depth on another token), which a shared step runs where it has room.

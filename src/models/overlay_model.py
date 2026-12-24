@@ -77,7 +77,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     slot = 0  # the slot of the last token whose logits a dispatch returned (a step's last; 0 after a chunk's)
     softcap = 0.0  # the model's logits of the overlay's l: softcap tanh(l / softcap) (0: l)
     seq = 0  # the lane's sequence on the overlay's device
-    last_step = False  # the prompt's last token as a decode step (a prefill without the LM head: no ``_chunk_logits``)
+    last_step = False  # a prefill without the LM head (no ``_chunk_logits``): a last token whose logits are read runs as
+    # a decode step
     # a block drafter's (one dispatch a round whatever number of its drafts find a slot: DSpark, DFlash2): how many
     # times what the block costs the lanes of a shared round its drafts must be kept (``_block_pays``). Measured on
     # Spark-X with two lanes and a block every round, where the two are about equal (1.0 - 1.2): -1.5% (1.7B) to +7%
@@ -558,7 +559,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                              f"{len(tokens)} tokens at position {self.position}")
         steps = readout is None
         out, i, nxt = None, 0, None
-        end = len(tokens) - (1 if steps and self.last_step else 0)  # (the tokens a chunk may take)
+        end = len(tokens) - (1 if logits and self.last_step else 0)  # (the tokens a chunk may take)
         while i < len(tokens):
             T = self._chunk(end - i, steps=steps) if end > i else 0
             if not T:  # (decode steps up to the next position where a chunk can start)
