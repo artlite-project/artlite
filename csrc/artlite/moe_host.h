@@ -153,15 +153,15 @@ struct ExpertStreams {
 void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStreams& e, const CtlOut& o);
 
 /// The combine's streams (``moe.gather.CombineOperator.streams``): column c's are of tokens c T / cols ..; per token,
-/// per output Y (one, or Inkling's two) the rows of its k pairs, 8 a block: pair i's at y + (chunk slot) slot + (row in
-/// it) row bytes for its place pos[t, i] (a token past n: pos[0, 0]).
+/// per output Y (one, or Inkling's two) the rows of its k pairs, 8 a block: pair i's at y + (chunk slot) slot +
+/// (mini-block in chunk) block + (row in mini-block) row bytes for its place pos[t, i] (a token past n: pos[0, 0]).
 struct CombineRows {
   uint64_t y;
-  int64_t slot, row;
+  int64_t slot, block, row;
   int32_t first, later;  // the body of a column's first block, of the later ones
 };
 void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int chunk,
-                         std::span<const CombineRows> ys, const CtlOut& o);
+                         int block, std::span<const CombineRows> ys, const CtlOut& o);
 
 /// The combine's weights (``moe.gather.wt_row``) of T tokens, into DRAM (no flush needed after it): token t's ``width``
 /// floats at out + t pitch (whole cache lines) are its k routed experts' (w: n x k), at ``shared`` (0: none) the shared

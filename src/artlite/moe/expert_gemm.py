@@ -97,6 +97,10 @@ from .plan import CHUNK, Plan
 
 MAC_ROWS, M = 3, 64
 assert CHUNK == MAC_ROWS * M, "a chunk's tokens"
+# tokens per pass-major mini-block of down's Y (2 Y_BLOCK n_c bytes: 1.6-2 KB bursts, whole 128-byte multiples for
+# every format; keeps down's write bursts long while Combine reads a row's passes Y_BLOCK rows apart across ~8 pages
+# instead of CHUNK rows apart across 16-20 pages)
+Y_BLOCK = 8
 N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row groups, from bit 20 PARO's slot items)
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
 BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: 0)
@@ -329,9 +333,11 @@ class ExpertGemmOperator(GemmQdOperator):
             return tuple(TensorAccessPattern((1, 1 << 30), g0 * g + col0 // 8 * 36, [self.passes * self.halves, 1, n, w],
                                              [w, 0, g, 1]) for g0, n in ((0, M // 8), (M // 8, 2 * M // 8)))
         assert col0 == 0
-        obj = CHUNK * self.n_c  # (a C object: its tokens' rows of n_c, the columns past n_out junk)
-        return tuple(TensorAccessPattern((1, 1 << 30), t0 * self.n_c, [self.passes * self.vp, 1, 1, n * self.n_c],
-                                         [obj, 0, 0, 1]) for t0, n in ((0, M), (M, 2 * M)))
+        pv = self.passes * self.vp
+        blk = pv * Y_BLOCK * self.n_c  # (a mini-block of Y_BLOCK tokens across every C object of the chunk)
+        return tuple(TensorAccessPattern((1, 1 << 30), (t0 // Y_BLOCK) * blk,
+                                         [pv, 1, n // Y_BLOCK, Y_BLOCK * self.n_c],
+                                         [Y_BLOCK * self.n_c, 0, blk, 1]) for t0, n in ((0, M), (M, 2 * M)))
 
     @functools.cached_property
     def a_bds(self) -> tuple[tuple[int, ...], tuple[int, ...], bool]:
@@ -427,20 +433,21 @@ class ExpertGemmOperator(GemmQdOperator):
 
     @property
     def y_layout(self) -> tuple[int, int, int, int, int]:
-        """(down) A chunk slot of Y (passes vp CHUNK row values): (passes, vp, tiles, run, row): per pass p and C object
-        v the chunk's tokens' rows of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of
-        the object's slots, ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at
-        ((p vp + v) CHUNK + token) row + t run + r."""
+        """(down) A chunk slot of Y (passes vp CHUNK row values): (passes, vp, tiles, run, row), tiled in mini-blocks of
+        ``Y_BLOCK`` tokens ([CHUNK // Y_BLOCK][passes][vp][Y_BLOCK][row]): per pass p and C object v the mini-block's
+        tokens' rows of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of the object's
+        slots, ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at
+        (((token // Y_BLOCK) passes vp + p vp + v) Y_BLOCK + token % Y_BLOCK) row + t run + r."""
         assert self.kind == "down"
         return self.passes, self.vp, self.tiles, self.slots * self.R, self.n_c
 
     def y_rows(self, y: np.ndarray) -> np.ndarray:
         """(host) Chunk slots of Y (..., c_slot) -> their tokens' outputs in order (..., CHUNK, passes vp tiles run)."""
         passes, vp, tiles, run, row = self.y_layout
-        v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], passes, vp, CHUNK, row)[..., :tiles * run]
-        v = v.reshape(*y.shape[:-1], passes, vp, CHUNK, tiles, run)
+        v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], CHUNK // Y_BLOCK, passes, vp, Y_BLOCK, row)[..., :tiles * run]
+        v = v.reshape(*y.shape[:-1], CHUNK // Y_BLOCK, passes, vp, Y_BLOCK, tiles, run)
         nd = v.ndim
-        order = (*range(nd - 5), nd - 3, nd - 5, nd - 2, nd - 4, nd - 1)
+        order = (*range(nd - 6), nd - 6, nd - 3, nd - 5, nd - 2, nd - 4, nd - 1)
         return v.transpose(order).reshape(*y.shape[:-1], CHUNK, passes * vp * tiles * run)
 
     # ------------------------------------------------------------------

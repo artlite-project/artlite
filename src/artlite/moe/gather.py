@@ -60,7 +60,7 @@ from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i32
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
-from .expert_gemm import N_GROUPS, N_PARAM
+from .expert_gemm import N_GROUPS, N_PARAM, Y_BLOCK
 from .plan import CHUNK, Plan
 
 CHAIN = 8  # rows per block (a token group)
@@ -352,10 +352,11 @@ class CombineOperator(_Gathered):
         return passes * vp * tiles * run
 
     def row_tap(self, layout: tuple[int, int, int, int, int] | None = None) -> TensorAccessPattern:
-        """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a chunk's tokens (rows of
-        ``row`` values) apart (``layout``, an ``ExpertGemmOperator.y_layout``: default the first Y's)."""
+        """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a mini-block's tokens
+        (``Y_BLOCK`` rows of ``row`` values) apart (``layout``, an ``ExpertGemmOperator.y_layout``: default the first
+        Y's)."""
         passes, vp, tiles, run, row = layout or self.y_layout
-        return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, tiles * run], [0, 0, CHUNK * row, 1])
+        return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, tiles * run], [0, 0, Y_BLOCK * row, 1])
 
     @functools.cached_property
     def _templates(self) -> list[ctl.Template]:
@@ -385,10 +386,12 @@ class CombineOperator(_Gathered):
         the argument it wrote (offset, bytes)."""
         layouts = (self.y_layout,) if self.y2 is None else (self.y_layout, self.y2)
         assert len(y) == len(layouts)
-        ys = []  # (per Y its address, a chunk slot's and a row's bytes, its first block and its later ones)
+        ys = []  # (per Y its address, a chunk slot's, mini-block's and row's bytes, its first block and its later ones)
         for i, (address, (passes, vp, _, _, row)) in enumerate(zip(y, layouts)):
-            ys.append((address, 2 * passes * vp * CHUNK * row, 2 * row, *((0, 1) if self.y2 is None else (i, i))))
-        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, ys=ys, out=out, at=at)
+            ys.append((address, 2 * passes * vp * CHUNK * row, 2 * passes * vp * Y_BLOCK * row, 2 * row,
+                       *((0, 1) if self.y2 is None else (i, i))))
+        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, block=Y_BLOCK, ys=ys, out=out,
+                                            at=at)
         return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     @property

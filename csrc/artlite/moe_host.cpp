@@ -649,10 +649,10 @@ void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStre
 }
 
 void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int chunk,
-                         std::span<const CombineRows> ys, const CtlOut& o) {
+                         int block, std::span<const CombineRows> ys, const CtlOut& o) {
   check(b, 0, kChain);
   const int64_t tokens = T / cols, rows = tokens * k;  // (a column's)
-  if (n < 1 || n > T || T % cols || rows % kChain || (ys.size() != 1 && k % kChain))
+  if (n < 1 || n > T || T % cols || rows % kChain || (ys.size() != 1 && k % kChain) || block < 1 || chunk % block)
     throw Error(std::format("combine streams: {} tokens' {} rows", T, k));
   const int64_t run = ys.size() == 1 ? rows : k;  // (the rows in a row of one Y)
   for (int c = 0; c < cols; c++) {
@@ -664,7 +664,8 @@ void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int6
           for (int i = 0; i < kChain; i++) {
             const int64_t at = c * rows + r + i;
             const uint32_t place = uint32_t(pos[at < n * k ? at : 0]);
-            bases[i] = ys[y].y + int64_t(place / chunk) * ys[y].slot + int64_t(place % chunk) * ys[y].row;
+            const int64_t g = place / chunk, j = place % chunk;
+            bases[i] = ys[y].y + g * ys[y].slot + (j / block) * ys[y].block + (j % block) * ys[y].row;
           }
           w.put(r || y ? ys[y].later : ys[y].first, bases, 0, r + kChain == rows && y + 1 == ys.size());
         }

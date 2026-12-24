@@ -239,9 +239,42 @@ def test_combine_streams(K: int, two: bool) -> None:
             for y, (passes, vp, tiles, run, row) in zip(ys, layouts):
                 for q in every[t]:
                     g, j = divmod(int(q), CHUNK)
-                    want.append((y + 2 * (g * passes * vp * CHUNK * row + j * row), passes * vp * tiles * run // 2,
-                                 tiles * run // 2, passes * vp, CHUNK * row // 2))
+                    b, r = divmod(j, EG.Y_BLOCK)
+                    want.append((y + 2 * (g * passes * vp * CHUNK * row + b * passes * vp * EG.Y_BLOCK * row + r * row),
+                                 passes * vp * tiles * run // 2, tiles * run // 2, passes * vp, EG.Y_BLOCK * row // 2))
         assert [(_address(w), w[0], w[3] >> 20, w[4] >> 20 & 0x3FF, (w[4] & 0xFFFFF) + 1) for w in got] == want
+
+
+def test_y_rows() -> None:
+    """A down's mini-block ``drain_taps`` and ``y_rows`` invert each other and match ``CombineOperator.row_tap``."""
+    op = ExpertGemmOperator(cap=1, **GEMMS["down"])
+    passes, vp, tiles, run, row = op.y_layout
+    pv, yb = passes * vp, EG.Y_BLOCK
+    y = np.zeros(op.c_slot, np.int32)
+    want = np.arange(CHUNK * passes * vp * tiles * run, dtype=np.int32).reshape(CHUNK, passes, tiles, vp, run)
+    # (simulate each drain tap writing its C objects in pass-major [p, v] order)
+    for (t0, n), tap in zip(((0, M), (M, 2 * M)), op.drain_taps()):
+        s0, _, s2, s3 = tap.sizes
+        d0, _, d2, _ = tap.strides
+        assert (s0, s2, s3) == (pv, n // yb, yb * row)
+        for p in range(passes):
+            for v in range(vp):
+                obj = np.zeros((n, row), np.int32)
+                obj[:, :tiles * run] = want[t0:t0 + n, p, :, v, :].reshape(n, tiles * run)
+                for b in range(s2):
+                    at = tap.offset + (p * vp + v) * d0 + b * d2
+                    y[at:at + s3] = obj[b * yb:(b + 1) * yb].reshape(-1)
+    assert np.array_equal(op.y_rows(y), want.reshape(CHUNK, -1))
+    # (Combine's row_tap gathers the same runs of a token's row from its mini-block offset)
+    comb = CombineOperator(E=2048, T=256, ds_pitch=256, y_layout=op.y_layout, K=8)
+    rt = comb.row_tap()
+    assert rt.sizes == (1, 1, pv, tiles * run) and rt.strides == (0, 0, yb * row, 1)
+    for tok in (0, 7, 8, 63, 64, 191):
+        b, r = divmod(tok, yb)
+        base = b * pv * yb * row + r * row
+        gathered = np.stack([y[base + i * rt.strides[2]:base + i * rt.strides[2] + rt.sizes[3]] for i in range(pv)])
+        got = gathered.reshape(passes, vp, tiles, run).transpose(0, 2, 1, 3).reshape(-1)
+        assert np.array_equal(got, want[tok].reshape(-1))
 
 
 # expert GEMMs (``ExpertGemmOperator``'s arguments): MiniCPM5's Q4_K gate / up and Q6_K down (26 C objects per chunk and
