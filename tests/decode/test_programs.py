@@ -1,0 +1,73 @@
+"""The transactions of the decode overlays' steps (``ModelOverlay.keys``, ``prepare``), on the fake device
+(``txn_dump.fake_npu``) from the model files' skeletons: no model files, no compile, no NPU."""
+
+import types
+from collections.abc import Callable
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from artlite import planning
+from artlite.decode.model import StepKey
+
+from ..apps import AppBuild, unbuilt
+from ..txn_dump import fake_npu
+
+# host only: nothing for the background compilation's planning run to see (it would run the steps again)
+pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
+
+
+def _steps(b: AppBuild, drafter: bool) -> tuple[object, Callable[..., None]]:
+    """The app's overlay or its MTP block's, and a step of it: (S, p, **keywords)."""
+    ov, rng = b.overlay, np.random.default_rng(0)
+    x, name = rng.standard_normal((16, ov.H)).astype(np.float32), type(ov).__name__
+    if drafter:
+        mtp = b.prefill.dp.d
+        mtp.load()
+        h = rng.standard_normal((16, mtp.h_width)).astype(np.float32)
+        return mtp, lambda S, p, **kw: mtp.step(x[:S], h[:S], p, **kw)
+    if name == "GemmaOverlay":
+        rows = rng.standard_normal((16, len(ov.layers), ov.cfg.per_layer_dim)).astype(np.float32)
+        return ov, lambda S, p, **kw: ov.step(x[:S], rows[:S], p, **kw)
+    if name == "QwenOverlay":
+        eng = ov.hc.eng if ov.hc is not None else None  # (Qwen4's Engram: the slots' gathered rows)
+        rows = None if eng is None else rng.standard_normal((16, ov.image.region(eng, "ekv").K)).astype(np.float32)
+
+        def step(S: int, p: int, branch: tuple[int, int] | None = None, **kw: object) -> None:
+            ov.cur.gnext, ov.cur.committed, ov.cur.accepted = p, True, True  # (from any position)
+            ov.step(x[:S], p, commit=branch is None, branch=branch, engram=None if rows is None else rows[:S], **kw)
+
+        return ov, step
+    return ov, lambda S, p, **kw: ov.step(x[:S], p, **kw)
+
+
+@pytest.mark.parametrize("app", [
+    "llama-1B-Q4_K_M", "gemma-E4B-Q4_0", "lfm3-Q4_K_M", "spark-4B-Q4_K_M", "flint-int4-dflash", "minicpm5-Q4_K_M",
+    "inkling2-UD-Q4_K_M", "qwen-4B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO", "qwen-3.8-27B-Q4_K_M-dflash",
+    "qwen-3.8-27B-Q4_K_M-dspine", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash"])
+def test_keys(app: str) -> None:
+    """``keys`` from a position on are the transactions its steps ask for, the next step's buffers aside: those of every
+    position and slot count, of a branch where a step takes one; of the MTP block's steps too."""
+    with fake_npu(digests=False) as attach, unbuilt(app) as b:
+        attach(b.overlay.op)
+        b.overlay.load()
+        for drafter in (False, True)[:1 + (getattr(b.prefill, "dp", None) is not None)]:
+            ov, step = _steps(b, drafter)
+            asked: set[StepKey] = set()
+
+            def transaction(key: StepKey, asked: set[StepKey] = asked) -> object:
+                asked.add(key._replace(b=0))
+                return types.SimpleNamespace(tr=None, S=key.S, b=key.b)
+
+            patched, none = lambda *a, **kw: True, lambda *a, **kw: None
+            with mock.patch.multiple(ov, create=True, _transaction=transaction, _set_position=patched, _set_parts=patched,
+                                     _logits=none, ready=none), mock.patch.multiple(ov.dev, submit=none, wait=none):
+                for S in range(1, ov.SLOTS + 1):
+                    for at in ov.periods(0):
+                        for p in range(at, at + 2 * ov.period):
+                            step(S, p, logits=True)
+                            if S == 8 and getattr(ov, "can_branch", False) and p % 8 < 4:
+                                step(S, p, logits=True, branch=(p % 3, 2))
+            ov._mode(None)
+            assert asked == {k._replace(b=0) for S in range(1, ov.SLOTS + 1) for k in ov.keys(S)}

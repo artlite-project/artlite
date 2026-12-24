@@ -741,21 +741,25 @@ class ModelOverlay:
         return start
 
     def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
-        """Build the transactions of a step of S slots at the positions from ``position`` on (from layer ``start`` on:
-        one per pattern of sub-steps over the positions, ``period``, from each of ``periods``; an overlay of several
-        sequences: those of their joint steps too, which run with logits) and its metadata ahead (a step builds them at
-        its first use: a step before ``position``, or one whose sub-steps change past the periods, as QSA's do)."""
-        start = self._mode(start)
-        self._meta_of(S)
-        joint = self._joint_subs(S) if self.sequences > 1 and logits else set()
-        for subs in {self.subs(p, S) for p in self._prepared(position, S)} | joint:
-            for b in range(2 if self.AHEAD and self.AHEAD_PREPARED else 1):
-                self._transaction(self._key(S, logits, subs, b))
+        """Build the transactions of a step of S slots at the positions from ``position`` on (``keys``; from layer
+        ``start`` on) and its metadata ahead (a step builds them at its first use: a step before ``position``, or one
+        whose sub-steps change past the periods, as QSA's do)."""
+        self._mode(start)
+        for key in self.keys(S, logits, position=position):
+            self._meta_of(key.S)
+            self._transaction(key)
 
-    def _prepared(self, position: int, S: int) -> list[int]:
-        """The positions of the steps of S slots whose transactions ``prepare`` builds: a period from each of
-        ``periods(position)``, those that fit the caches."""
-        return [a + p for a in self.periods(position) for p in range(self.period) if a + p + S <= self.max_positions]
+    def keys(self, S: int, logits: bool = True, *, position: int = 0) -> list[StepKey]:
+        """The transactions the steps of S slots at the positions from ``position`` on run (from the layer ``_mode``
+        set), in the order of the positions: one per variant and pattern of sub-steps that a position has, over a
+        ``period`` from each of ``periods``, where the step fits the caches; an overlay of several sequences: those of
+        their joint steps too, which run with logits."""
+        at = [(self._variant_ahead(p, S), self.subs(p, S)) for a in self.periods(position)
+              for p in range(a, min(a + self.period, self.max_positions - S + 1))]
+        if self.sequences > 1 and logits:
+            at += [(self._variant(), subs) for subs in self._joint_subs(S)]
+        return [StepKey(S, logits, variant, subs, b) for variant, subs in dict.fromkeys(at)
+                for b in range(2 if self.AHEAD and self.AHEAD_PREPARED else 1)]
 
     def periods(self, position: int) -> tuple[int, ...]:
         """The first positions of the periods whose steps' sub-steps (``subs``) are every step's from ``position`` on."""

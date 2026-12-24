@@ -751,21 +751,15 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         selects = (self.qsa.dense // self.period + 1) * self.period
         return (position, selects) if position < selects else (position,)
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
-        """(chunkwise: the steps that end their block and those that do not; QSA's long select where those positions
-        use it; a design of 16 slots: a step of more than 8 its two parts', all 16 slots, ``_step_parts``)"""
+    def keys(self, S: int, logits: bool = True, *, position: int = 0) -> list[StepKey]:
+        """(a design of 16 slots: a step of more than 8 its two parts', all 16 slots, ``_step_parts``; a step of 8 also as
+        a branch leaves its chain short of the block's end, ``step``'s ``branch``)"""
         if self.SLOTS == 16 and S > 8:
-            self._mode(start)
-            self._meta_of(16)
-            self.ends = self.pools = True
-            self._transaction(self._key(16, logits, pass_subs(2)))
-            return
-        for ends, pools, longsel in itertools.product((True, False) if self.blocks else (True,),
-                                                      (True, False) if self.qsa and self.POOL_SKIP else (True,),
-                                                      sorted({self._longsel(p, S) for p in self._prepared(position, S)})):
-            self.ends, self.pools, self.longsel = ends, pools, longsel
-            super().prepare(S, logits, start, position=position)
-        self.ends, self.pools, self.longsel = True, True, False
+            return [StepKey(16, logits, (self.start, True, True, False), pass_subs(2), 0)]
+        out = super().keys(S, logits, position=position)
+        if S == 8 and self.can_branch:
+            out += [k._replace(variant=(self.start, False, *k.variant[2:])) for k in out]
+        return out
 
     def prepare_joint(self) -> None:
         """(several sequences) Build the transactions of the steps of several parts (``_step_parts``: all the design's
@@ -844,7 +838,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     @property
     def can_branch(self) -> bool:
         """Whether its steps of 8 slots may branch (``step``)."""
-        return self.SLOTS == 8 and self.ash is not None and self.ash.one and self.gsh is not None and self.gsh.slots == 8
+        return (self.SLOTS == 8 and self.sequences == 1 and self.ash is not None and self.ash.one and self.gsh is not None
+                and self.gsh.slots == 8)
 
     def _metas(self, S: int) -> None:
         """(the step words as the metadata objects left them: ``_set_branch`` writes them at the next step)"""

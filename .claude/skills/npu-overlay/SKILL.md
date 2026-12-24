@@ -51,13 +51,13 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
    a test at its edge, not a size the CLI refuses later.
 4. **Memory and the platform**:
    - Programs live in the device heap: 512 MB per process, or 64 MB on Linux before 7.2. Sum the programs a run keeps
-     (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP; Qwen4's decode steps 154 of 1.5 - 1.9 MB). Keep them in
+     (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP; Qwen4's decode steps with DFlash2 154 of 2.1 MB). Keep them in
      `overlay.Transactions`, which gives up the least recently used for room (with `release`, a decode's steps: their
      buffers released, their words streamed) and falls back to `overlay.Streamed`; a cache bounded by a count fills the
      heap, and steps built again at their next use halve a decode's speed once its steps outgrow the heap. Build ahead
-     only the steps the generation reaches next (`DecodeOverlay.prepare(position=)`: from the prompt's end on): every
-     period's from position 0 (Qwen4 with DFlash2: 992 at a capacity past 64K positions, none of them the 34 that run
-     after a 295K-token prompt) took 2 minutes and outgrew the heap.
+     only the steps that a position from the prompt's end on asks for (`ModelOverlay.keys`): every variant of a step with
+     every pattern of its sub-steps would be 496 on Qwen4 with DFlash2, twice the heap, and those from position 0 on hold
+     none of the 34 that run after a 295K-token prompt.
    - On XRT, Windows' only backend, a command reaches at most 5 buffers. Allocate an overlay's buffers in groups
      (`Device.alloc_host_buffers`, `vision.images.ImageStore.alloc_group`) and count the XRT buffers one dispatch
      touches (`docs/install.md`, Windows).

@@ -602,16 +602,15 @@ _native.set_heap_reclaim(_reclaim)
 class Transactions:
     """What an owner keeps to run again, by key (a model's steps: per kind of step the object that holds its
     ``Transaction`` and what patches it): each transaction lies in a separate device-heap buffer, and a model's
-    kinds of steps together take tens to hundreds of MB (Qwen3.6 35B-A3B with its drafter: 52 of 0.9 MB; Qwen4: 154 of
-    1.5 - 1.9 MB, its drafter's 72 of 0.05: S, the sub-steps, block ends, QSA's pools, two buffers ahead). Where the
-    device heap is full and cannot grow (or XRT has no room), the process gives them up one by one, the least recently
-    used of all owners' first (``_reclaim``): a key that is no longer here is built again by its owner; with
-    ``release`` (a key's transactions), the key stays, its transactions' buffers released (``Transaction.release``): a
-    decode step's words cost ~0.1 ms a run to copy into the stream buffer (1.85 MB), against tens of ms to build
-    again (on one heap of 64 MB, Qwen4's decode with drafts at half its speed). Reading a key marks it used. A key
-    kept with ``heap`` False (``keep``: its transactions ``Streamed``; or released) holds no heap: a full heap never
-    gives it up, and without ``release`` the owner keeps at most ``HOST_KEYS`` of them, giving up the least recently
-    used beyond (host memory: a DiT program's words are tens of MB)."""
+    kinds of steps together take tens to hundreds of MB (Qwen4 with its DFlash2 drafter: 154 of 2.1 MB, by S, the
+    sub-steps, block ends, QSA's pooled keys). Where the device heap is full and cannot grow (or XRT has no room), the
+    process gives them up one by one, the least recently used of all owners' first (``_reclaim``): a key that is no
+    longer here is built again by its owner; with ``release`` (a key's transactions), the key stays, its transactions'
+    buffers released (``Transaction.release``): a decode step's words cost ~0.1 ms a run to copy into the stream buffer
+    (1.85 MB), against tens of ms to build again (on one heap of 64 MB, Qwen4's decode with drafts at half its speed).
+    Reading a key marks it used. A key kept with ``heap`` False (``keep``: its transactions ``Streamed``; or released)
+    holds no heap: a full heap never gives it up, and without ``release`` the owner keeps at most ``HOST_KEYS`` of them,
+    giving up the least recently used beyond (host memory: a DiT program's words are tens of MB)."""
 
     all: ClassVar[weakref.WeakSet[Transactions]] = weakref.WeakSet()
     _uses: ClassVar[Iterator[int]] = itertools.count()
