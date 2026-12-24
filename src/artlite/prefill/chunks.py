@@ -131,7 +131,7 @@ class ChunkPrefill:
     SHARED_KV_RANGE: ClassVar[bool] = False  # the chunk sizes' attention offsets are one runtime parameter
     KV_PAD: ClassVar[int]  # positions the overlay's KV arguments extend past the caches (its ``KV_PAD``)
     PIECES_KEPT: ClassVar[int] = Library.PIECES_KEPT  # bytes of its library's assembled pieces kept
-    HALTS: ClassVar[bool] = False  # a chunk stops at its host steps where ``halt`` raises: its chunks take seconds
+    HALTS: ClassVar[bool] = False  # a chunk stops at its synced host steps where ``halt`` raises: chunks of seconds
     CARRIED: ClassVar[tuple[str, ...]] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
     # copy of each per chunk of a group (``together``)
     CFG_S: ClassVar[float]  # the time model's constants (``_layer_static``): a ConfigureOp,
@@ -159,8 +159,8 @@ class ChunkPrefill:
         self._est: dict[tuple, Any] = {}  # (the planner's estimates by (kind, tokens or size, position); pieces' splits)
         # what a chunk lets in between its pieces (``Library.run``'s: the steps of the model's other sequences), or None
         self.guest: Guest | None = None
-        # (a prompt's caller's, or None: called with the chunk's size at each host step of a ``HALTS`` prefill's chunk;
-        # what it raises stops the chunk there, the pieces dispatched ending first)
+        # (a prompt's caller's, or None: called with the chunk's size at each synced host step of a ``HALTS`` prefill's
+        # chunk; what it raises stops the chunk there, the pieces dispatched ending first)
         self.halt: Callable[[int], None] | None = None
         self._last_pack: tuple[tuple, Packing] | None = None  # (``pack``'s last request and plan)
         self._items: dict[tuple, list] = {}  # (a program's items, per sequence and copy: ``_program``)
@@ -593,8 +593,9 @@ class ChunkPrefill:
         peers = _native.turn_peers() or (self.guest is not None and self.guest.waiting())
         budget = PEER_PIECE_S if peers else PIECE_BUDGET_S
         if self.HALTS and self.halt is not None and hooks:
+            # (at the synced ones alone: an unsynced hook runs while the piece before it does)
             halt = functools.partial(self.halt, T)
-            hooks = {i: functools.partial(_after, halt, f) for i, f in hooks.items()}
+            hooks = {i: functools.partial(_after, halt, f) if i in synced else f for i, f in hooks.items()}
         try:
             self.dispatches = self.lib.run(self._program(T if key is None else key),
                                            splits=[*self._cuts(T, p0, key, budget), *(hooks or {})],

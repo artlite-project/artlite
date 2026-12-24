@@ -171,9 +171,9 @@ def test_plan_steps() -> None:
 
 @pytest.mark.parametrize("halts", [False, True])
 def test_halt(halts: bool) -> None:
-    """A ``HALTS`` prefill's ``halt`` runs before each host step of a chunk with the chunk's size, and what it raises
-    stops the chunk there; halted or not, the overlay's device is left stale and the chunk's cache layers in record
-    mode."""
+    """A ``HALTS`` prefill's ``halt`` runs with the chunk's size before each synced host step of a chunk (not before one
+    that runs while the piece before it does), and what it raises stops the chunk there; halted or not, the overlay's
+    device is left stale and the chunk's cache layers in record mode."""
     ran: list[str] = []
 
     def halt(T: int) -> None:
@@ -193,8 +193,8 @@ def test_halt(halts: bool) -> None:
     pf.ov = SimpleNamespace(ready=lambda: None, dev=SimpleNamespace(stale=False),
                             vring=SimpleNamespace(from_prefill=set()))
     pf._program, pf._cuts, pf._buffers = lambda key: [], lambda *a: [], dict
-    hooks = {i: lambda i=i: ran.append(f"step {i}") for i in (2, 5)}
+    hooks = {i: lambda i=i: ran.append(f"step {i}") for i in (2, 3, 5)}  # (3: not synced)
     with pytest.raises(KeyboardInterrupt) if halts else contextlib.nullcontext():
-        pf._launch(256, 0, {}, hooks)
-    assert ran == (["halt", "step 2", "halt"] if halts else ["step 2", "step 5"])
+        pf._launch(256, 0, {}, hooks, synced=(2, 5))
+    assert ran == (["halt", "step 2", "step 3", "halt"] if halts else ["step 2", "step 3", "step 5"])
     assert pf.ov.dev.stale and pf.ov.vring.from_prefill == {3}

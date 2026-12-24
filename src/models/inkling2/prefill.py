@@ -31,8 +31,9 @@ o's weights then resident in the memtile where that is faster):
   (``InkGateOperator``), o -> Y;
 - the post conv and the residual (``InkResidOperator``: the chunk's rows at once, the visit's history window 0);
 - the FFN: the FFN mix (its states and cur after the attention; a loop visit's controller of the stream "ffn") -> XM0
-  (XC0), its norm -> XR (hi + lo panels: the router's x), the MoE (``moe.InkMoE``: the router, then a piece from the
-  gathered norm on, the host's routing before it) -> DL, the FFN's post conv into cur (history window 1).
+  (XC0), its norm -> XR (hi + lo panels: the router's x), the MoE (``moe.InkMoE``: the router, then a piece with the
+  gathered norm, the host's routing before it, and one from the experts on, whose host step runs while the gathered norm
+  does) -> DL, the FFN's post conv into cur (history window 1).
 
 With a DSpark drafter (``dspark``: ``dspark.DSparkOverlay``) the chunk also writes the drafter's records of its
 positions into the drafter's caches (DKV), from its GEMMs on the drafter's image (DW). Its taps (the visits whose input
@@ -539,8 +540,8 @@ class InklingPrefill(ChunkPrefill):
 
     def _ffn(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, S: int, tok: object, v: int,
              T: int) -> tuple[int, int, str]:
-        """Visit v's FFN (module docstring) after its attention's residual; returns its host step's mark (the visit,
-        the item it precedes, the FFN input's rows)."""
+        """Visit v's FFN (module docstring) after its attention's residual; returns its host steps' mark (the visit, the
+        gathered norm's item, which the first one precedes and the second one follows, the FFN input's rows)."""
         x, w, sl = self.vis[v], self.walk[v], self._sl
         L, t = x.layer, self._t(T)
         cur = w.new if x.block else w.cur  # (cur after the attention)
@@ -727,9 +728,9 @@ class InklingPrefill(ChunkPrefill):
         return out | self.resid[(T, False)].params(n, a) | self.chunk_params(T)
 
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
-        """(the routes; the drafter's taps and mixes)"""
+        """(the MoE's two host steps of each visit; the drafter's taps and mixes)"""
         taps = (*(self._starts[T][v] for v in self.taps), self._dmarks[T]) if self.ds is not None else ()
-        return (*(i for _, i, _ in self._marks.get(T, ())), *taps)
+        return (*(i + k for _, i, _ in self._marks.get(T, ()) for k in (0, 1)), *taps)
 
     def run(self, e: np.ndarray, p0: int, T: int = 0) -> None:
         """A chunk of size T (default: the smallest that holds e) at p0: e (n, hidden) the tokens' normed embeddings
@@ -750,8 +751,12 @@ class InklingPrefill(ChunkPrefill):
         eb[:n], eb[n:] = e.astype(bfloat16), 0
         dev.flush(name, o, 2 * T * H)
         ov.mirror(p0)  # (a ring's window before the chunk across its wrap: the guard)
-        hooks = {i: functools.partial(self.moe.host_route, self.vis[v].layer, n=n, T=T, t=self._t(T), xf=xf, dev=dev,
-                                      lib=self.lib, buf=self._buf) for v, i, xf in self._marks.get(T, ())}
+        hooks, ahead = {}, set()  # (ahead: a host step while the piece before it runs)
+        for v, i, xf in self._marks.get(T, ()):  # (the MoE's host steps: module docstring)
+            kw = {"n": n, "T": T, "dev": dev, "lib": self.lib, "buf": self._buf}
+            hooks[i] = functools.partial(self.moe.host_route, self.vis[v].layer, t=self._t(T), xf=xf, **kw)
+            hooks[i + 1] = functools.partial(self.moe.host_streams, self.vis[v].layer, **kw)
+            ahead.add(i + 1)
         if self.ds is not None:  # (cur when a tap visit starts: after the piece before it; the mixes after XF's)
             self._taps = np.empty((len(self.taps), n, H), np.float32)
             for j, v in enumerate(self.taps):
@@ -762,9 +767,10 @@ class InklingPrefill(ChunkPrefill):
             cs = dev.view("FCS")[:4 * T * self.ds.hd].view(np.float32).reshape(T, self.ds.hd)
             cs[:] = PA.cs_rows(self.ds.inv_freq, np.arange(p0, p0 + T))
             dev.flush("FCS", 0, 4 * T * self.ds.hd)
-        # (the host's routing reads the router's logits: after the piece that ends with the router)
+        # (a host step reads what the pieces before it wrote: after them, but the MoE's second, which reads nothing of the
+        # NPU's and writes what the gathered norm does not read)
         try:
-            self._launch(T, p0, self.params(T, p0, n), hooks or None, synced=tuple(hooks))
+            self._launch(T, p0, self.params(T, p0, n), hooks or None, synced=tuple(i for i in hooks if i not in ahead))
         finally:
             self._taps = None  # (the drafter's taps of the chunk, up to 226 MB; a halted chunk's too)
         dev.stale = True  # (the chunk's configurations replaced the attention cores' code pages)

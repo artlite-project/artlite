@@ -8,9 +8,11 @@ panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
    steps) — a piece of the program ends there;
 2. the host's routing (``host_route``): the top 8 of sigmoid(l) + exp_probs_b (ties: the lower id), the weights
    sigmoid(l) / (their sum + 1e-20) times ``expert_weights_scale`` and the expert's down scale
-   (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``); the control streams of the gathered
-   norm (CBG; its row groups' gate / up scales, GS: the experts' NVFP4 tensor scales, which the decode applies in its GEMVs), of the units' GEMMs (CBU0,
-   CBU1, CBU2, CBD01, CBD2) and of the combine (CBC), the weights (DS), the columns' chunk counts;
+   (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``) and what the gathered norm reads: its
+   control streams (CBG), its row groups' gate / up scales (GS: the experts' NVFP4 tensor scales, which the decode
+   applies in its GEMVs), the columns' chunk counts; while the NPU runs the gathered norm, the host writes the rest
+   (``host_streams``): the control streams of the units' GEMMs (CBU0, CBU1, CBU2, CBD01, CBD2) and of the combine
+   (CBC), the weights (DS);
 3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale), the units' gate / up (H01: units 0 and 1,
    one design, into columns 0 and 512, a unit of Q8_0's 8-row tiles in two parts of 256 columns: a chunk's drains within
    its lock's range; H2: unit 2; UD-Q4_K_M's Q5_K units end in zero windows: H01 of 1040 columns, H2 of 144, which the
@@ -185,37 +187,52 @@ class InkMoE:
 
     def host_route(self, L: int, *, n: int, T: int, t: int, xf: str, dev: object, lib: object,
                    buf: Callable[[str], tuple[str, int]] | None = None) -> None:
-        """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write the block's work (module
-        docstring's step 2): the gathered norm reads XF's rows (``xf``: its buffer). ``buf``: a buffer name's device
-        buffer and offset (the prefill's pooled buffers)."""
+        """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs
+        (module docstring's step 2): the plan, its control streams (the gathered norm reads XF's rows, ``xf``: its
+        buffer), the row groups' scales and the chunk counts; ``host_streams`` writes the rest. ``buf``: a buffer name's
+        device buffer and offset (the prefill's pooled buffers)."""
         bias, dsc, gsc = self.tab[L]
         (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
         ids, wts = top_k_bias(hi, self.K, bias, dsc, lo=lo, out=self._routing, **lay)
         plan = MP.Plan.of(ids, cap=self.cap, E=self.E, out=self._plan)
-
-        @functools.cache
-        def addr(name: str) -> int:
-            b, o = buf(name) if buf is not None else (name, 0)
-            return txn.device_address(dev.buffers[b], o, lib._ctx)
-
-        def write(name: str, op: object, work: object, **kw: object) -> None:  # (its streams, their bytes flushed: the
-            out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)  # buffers hold the largest
-            for offset, nbytes in op.streams(work, out=out, at=addr(name), **kw):  # chunk's)
-                dev.flush(name, offset, nbytes)
-
         g = self.gnorm
-        write("CBG", g, plan, x=addr(xf), pitch=2 * self.H, xp=addr("XP"))
+        addr = functools.partial(self._addr, dev=dev, lib=lib, buf=buf)
+        self._write("CBG", g, plan, dev=dev, at=addr("CBG"), x=addr(xf), pitch=2 * self.H, xp=addr("XP"))
         gs = g.group_scales(plan, gsc)
         dev.view("GS")[:gs.nbytes] = gs.view(np.uint8).reshape(-1)
         dev.flush("GS", 0, gs.nbytes)
-        u, uo = self.units[L][1], self.unit_offsets[L]
-        for name, op, slab, col0, a, c in self.gemm_items[L]:
-            write(name, u[op], plan, slab=addr("W") + slab, half_bytes=uo[1], stride=uo[3], col0=col0, a=addr(a), c=addr(c))
-        write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, y=(addr("Y01"), addr("Y2")))
-        row = 2 * ds_row(0, self.K)
-        _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
         counts = plan.counts | g.groups(plan) << N_GROUPS
         lib.set_params({f"{N_PARAM}{c}": int(v) for c, v in enumerate(counts)})
+        self._routed = (L, n, plan, wts)
+
+    def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object,
+                     buf: Callable[[str], tuple[str, int]] | None = None) -> None:
+        """The rest of layer L's routed work (after ``host_route``): the control streams of the units' GEMMs and of the
+        combine, the weights into DS."""
+        L_, n_, plan, wts = self._routed
+        assert (L_, n_) == (L, n), (L_, L)
+        addr = functools.partial(self._addr, dev=dev, lib=lib, buf=buf)
+        u, uo = self.units[L][1], self.unit_offsets[L]
+        for name, op, slab, col0, a, c in self.gemm_items[L]:
+            self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, half_bytes=uo[1], stride=uo[3],
+                        col0=col0, a=addr(a), c=addr(c))
+        self._write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, dev=dev, at=addr("CBC"),
+                    y=(addr("Y01"), addr("Y2")))
+        row = 2 * ds_row(0, self.K)
+        _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
+
+    def _write(self, name: str, op: object, work: object, *, dev: object, at: int, **kw: object) -> None:
+        """An operator's control streams (``op.streams`` of ``work``, the plan or its rows) into its buffer ``name`` (at
+        device address ``at``), their bytes flushed (the buffers hold the largest chunk's)."""
+        out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)
+        for offset, nbytes in op.streams(work, out=out, at=at, **kw):
+            dev.flush(name, offset, nbytes)
+
+    @staticmethod
+    def _addr(name: str, *, dev: object, lib: object, buf: Callable[[str], tuple[str, int]] | None) -> int:
+        """A buffer's device address (``buf``: a name's device buffer and offset)."""
+        b, o = buf(name) if buf is not None else (name, 0)
+        return txn.device_address(dev.buffers[b], o, lib._ctx)
 
 
 __all__ = ["InkMoE"]
