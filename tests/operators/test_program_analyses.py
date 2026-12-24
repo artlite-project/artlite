@@ -88,20 +88,16 @@ def test_quiet_early() -> None:
     assert quiet.early({(0, 1): west})
 
 
-class NoRun:
-    ops = ()
-
-
 def test_quiet_far() -> None:
     """A memory tile BD that acquires or releases a neighbour memory tile's lock (ids 0-63, 128-191)."""
     reg = MEM_TILE.bd_register
     own = 1 << 31 | 1 << 15 | 70
-    assert not quiet.far({(0, 1): {reg(3, 7): own}}, NoRun())
-    assert quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 1 << 15 | 10}}, NoRun())  # (acquire of the west's)
-    assert quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 1 << 24 | 130 << 16}}, NoRun())  # (release of the east's)
-    assert not quiet.far({(0, 1): {reg(3, 7): 1 << 24 | 130 << 16}}, NoRun())  # (not a valid BD)
-    assert not quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 130 << 16 | 70}}, NoRun())  # (no release value: no release)
-    assert not quiet.far({(0, 2): {reg(3, 7): 1 << 31 | 1 << 15 | 10}}, NoRun())  # (a core tile's: other registers)
+    assert not quiet.far({(0, 1): {reg(3, 7): own}})
+    assert quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 1 << 15 | 10}})  # (acquire of the west's)
+    assert quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 1 << 24 | 130 << 16}})  # (release of the east's)
+    assert not quiet.far({(0, 1): {reg(3, 7): 1 << 24 | 130 << 16}})  # (not a valid BD)
+    assert not quiet.far({(0, 1): {reg(3, 7): 1 << 31 | 130 << 16 | 70}})  # (no release value: no release)
+    assert not quiet.far({(0, 2): {reg(3, 7): 1 << 31 | 1 << 15 | 10}})  # (a core tile's: other registers)
     # the BD of a RunOp's blockwrite
     run = txn.Txn()
     run.blockwrite(txn.tile_address(0, 1, reg(2, 0)), [0] * 7 + [1 << 31 | 1 << 15 | 10])
@@ -168,6 +164,26 @@ def test_far_designs(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [b.design for b in asm.blocks] == [0, 0, 2, 3, 4]
     assert [asm._quiet(p, e, {}) for p, e in ((0, 2), (1, 2), (2, 1), (2, 3), (3, 4), (4, 2))] == \
         [False, False, False, True, False, False]
+
+
+def test_shared_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Entries with one configuration share its arrays, with the array reset and without; every array's packet BDs point
+    at its packets in the placed buffer, and a program's PDI loads alternate."""
+    monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
+    run = txn.Txn()
+    run.write32(core(CORE_TILE.locks[0]), 1)
+    asm = program.Assembler(library(*((two_cores(c), run) for c in (1, 2, 1))), [], [])
+    a, b, c = asm.blocks
+    assert a.config is c.config and a.packets is c.packets and a.quiet is c.quiet and a.config is not b.config
+    view, address = np.zeros(asm.packet_bytes // 4, np.uint32), 0x1_0000_0000
+    asm.place(view, address)
+    for held in (x for blk in asm.blocks for x in (blk, blk.quiet)):
+        assert held.packets
+        for w, p in held.packets:
+            at = (int(held.config[w]) | int(held.config[w + 1]) << 32) - address >> 2
+            assert np.array_equal(view[at:at + len(p)], p)
+    words = asm.assemble([(e, []) for e in range(3)])
+    assert [int(words[4 + p + 1]) for p, op in txn.op_offsets(words[4:]) if op == txn.OP_LOAD_PDI] == [0, 1, 0, 1]
 
 
 def test_piece_cache() -> None:

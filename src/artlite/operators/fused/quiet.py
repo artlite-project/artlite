@@ -17,12 +17,13 @@ from .prune import prune
 
 @dataclass(eq=False)
 class Quiet:
-    """An entry's configuration on the array its predecessor left running, without the array reset (words 0 .. 3: a
+    """A configuration on the array its predecessor left running, without the array reset (words 0 .. 3: room for a
     PDI load, the one loaded last when assembled: ``ctrlpkt.Loader(reused=True)``), its operation count and packets
     (``Block.packets``'s form), and what ``Assembler._quiet`` checks: its tiles with packets and cores, its port
     configurations (``ports``), whether a channel it starts can send before any lock release (``early``: the previous
-    design's routes would take the data), whether a memory tile DMA of it acquires a neighbour's lock (``far``: that
-    acquire would stay pending after it), and per core tile the locks its DMA BDs take."""
+    design's routes would take the data), whether a memory tile DMA of it takes a neighbour's lock (``far``: its
+    acquire would stay pending after the design, or be granted by the lock's flush before it), and per core tile the
+    locks its DMA BDs take."""
 
     config: np.ndarray
     n_config: int
@@ -86,14 +87,14 @@ def early(vals: dict[tuple[int, int], dict[int, int]]) -> bool:
     return False
 
 
-def far(vals: dict[tuple[int, int], dict[int, int]], run: Run) -> bool:
-    """Whether a memory tile BD (of the configuration or its RunOp) acquires or releases a neighbour memory tile's lock
-    (ids 0-63 west, 128-191 east)."""
+def far(vals: dict[tuple[int, int], dict[int, int]], run: Run | None = None) -> bool:
+    """Whether a memory tile BD (of the configuration that leaves ``vals``, of the RunOp ``run``) acquires or releases a
+    neighbour memory tile's lock (ids 0-63 west, 128-191 east)."""
     t, word = MEM_TILE, MEM_TILE.lock_word.word
     stride = BD_STRIDE
     words = [w for (_, r), v in vals.items() if r == 1
              for a, w in v.items() if t.bds[0] <= a < t.bds[1] and (a - t.bds[0]) % stride == 4 * word]
-    for p, op in run.ops:
+    for p, op in run.ops if run is not None else ():
         reg = int(run.words[p + 2]) if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE) else 0
         if txn.address_row(reg) == 1 and t.bds[0] <= reg & 0xFFFFF < t.bds[1]:
             n = int(run.words[p + 3]) // 4 - 4 if op == txn.OP_BLOCKWRITE else 1
@@ -118,14 +119,14 @@ def dma_locks(vals: dict[tuple[int, int], dict[int, int]]) -> dict[tuple[int, in
     return out
 
 
-def quiet(load: np.ndarray, without: np.ndarray, moved: ctrlpkt.Loader, run: Run) -> Quiet:
-    """An entry's ``Quiet`` (``without``: ``ctrlpkt.split`` of its configuration, ``moved``: the loader of the writes
-    it moved)."""
+def quiet(without: np.ndarray, moved: ctrlpkt.Loader) -> Quiet:
+    """A configuration's ``Quiet`` (``without``: ``ctrlpkt.split`` of it, ``moved``: the loader of the writes it
+    moved)."""
     loader, pm = moved.reuse(), moved.writes
     rest, left = prune(without, loader.ports())
     pre, _, at = loader.prelude(left + loader.slots(rest))
     rest = np.concatenate([pre, rest])
     vals = {t: values(w, t[1]) for t, w in pm.items()}
-    return Quiet(np.concatenate([load, rest]), 1 + len(txn.op_offsets(rest)), [(4 + w, p) for w, p in at],
-                 frozenset(pm), frozenset(t for t in pm if t[1] >= 2), ports(rest), early(vals), far(vals, run),
-                 dma_locks(vals))
+    return Quiet(np.concatenate([np.zeros(4, np.uint32), rest]), 1 + len(txn.op_offsets(rest)),
+                 [(4 + w, p) for w, p in at], frozenset(pm), frozenset(t for t in pm if t[1] >= 2), ports(rest),
+                 early(vals), far(vals), dma_locks(vals))
