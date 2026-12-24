@@ -12,7 +12,7 @@ import contextlib
 import multiprocessing
 import os
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from unittest import mock
 
@@ -28,8 +28,8 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import minicpm5_gguf
 from models.minicpm5.overlay import MiniCPM5Overlay
 
-from .. import apps, skeletons
-from ..apps import APPS
+from .. import skeletons
+from ..apps import APPS, AppBuild, unbuilt
 from ..txn_dump import fake_npu
 from .protocol_model import Memory, Streams, check, checked, stream_tasks
 
@@ -39,23 +39,6 @@ pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
 # (apps also on an expert pool of 128 slots a layer, "-pool": the designs of 4 and 8 slots, an MTP block's steps)
 POOLED = ["qwen-35B-A3B-Q4_K_M-mtp", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash"]
 DECODE = [app for app, (path, _) in APPS.items() if path] + [f"{app}-pool" for app in POOLED]
-
-
-@contextlib.contextmanager
-def _pooled() -> Iterator[None]:
-    """Within: every ``QwenImage`` holds an expert pool, and its steps are submitted without the host's answers."""
-    from artlite.moe.mailbox import Mailbox
-    from models.qwen35.image import QwenImage
-
-    init = QwenImage.__init__
-    with mock.patch.object(QwenImage, "__init__", lambda self, *a, **kw: init(self, *a, **kw | {"pool": 128})), \
-            mock.patch.object(Mailbox, "_run", lambda self, tr: self.dev.submit(tr) or True):
-        yield
-
-
-def _unbuilt(designs: list[object], prefill: object, overlay: object) -> apps.AppBuild:
-    """(``apps._built`` without the compile: the fake device runs no program)"""
-    return apps.AppBuild(designs, prefill, overlay, [])
 
 
 def _model_step(ov: object, rng: np.random.Generator) -> Callable[[int, int], None]:
@@ -81,7 +64,7 @@ def _model_step(ov: object, rng: np.random.Generator) -> Callable[[int, int], No
     return lambda S, p: ov.step(x(S), p, logits=True)
 
 
-def _drafter(b: apps.AppBuild, attach: Callable[[object], object]) -> tuple[Callable[[int, int], None] | None, object]:
+def _drafter(b: AppBuild, attach: Callable[[object], object]) -> tuple[Callable[[int, int], None] | None, object]:
     """The app's drafter loaded on the fake device: its step after a model's step of S slots at p (None: no drafter;
     its positions follow the model's from 0, as the apps run it) and its design's operator."""
     ov, pf, rng = b.overlay, b.prefill, np.random.default_rng(1)
@@ -114,11 +97,8 @@ def _drafter(b: apps.AppBuild, attach: Callable[[object], object]) -> tuple[Call
 
 def _check(app: str) -> list[Exception]:
     """The app's steps checked: the errors."""
-    path, build = APPS[app.removesuffix("-pool")]
     log: list[Exception] = []
-    with fake_npu(digests=False) as attach, mock.patch.object(apps, "_built", _unbuilt), \
-            _pooled() if app.endswith("-pool") else contextlib.nullcontext():
-        b = build(skeletons.path(path))
+    with fake_npu(digests=False) as attach, unbuilt(app) as b:
         ov = b.overlay
         attach(ov.op)
         ov.load()

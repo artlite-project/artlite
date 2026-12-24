@@ -15,9 +15,11 @@ the media encoders' design), the DiT overlay (MOSS-Image's; these two read no mo
 ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons
 (``skeletons.path``), or from the files."""
 
+import contextlib
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
+from unittest import mock
 
 import pytest
 
@@ -54,6 +56,8 @@ from artlite.operators import paging
 from artlite.operators.base import ArtcOperator
 from artlite.operators.fused.elf import FusedElf
 
+from . import skeletons
+
 
 class AppBuild(NamedTuple):
     """An app's compiled designs, its prefill (the chunks' runlists; None without one), its decode overlay (None: the
@@ -70,6 +74,25 @@ def _built(designs: list[ArtcOperator | FusedElf], prefill: Any, overlay: Any) -
     parallel_compile.compile_all(designs)
     stores = [getattr(d, "page_store", lambda: None)() or () for d in designs]
     return AppBuild(designs, prefill, overlay, [[pg for store in s for pg in store.pagers] for s in stores])
+
+
+@contextlib.contextmanager
+def unbuilt(app: str) -> Iterator[AppBuild]:
+    """Within: what the app of ``APPS`` builds from its file's skeleton, no design compiled (for the fake device of
+    ``txn_dump``); ``<app>-pool``: an MoE model on an expert pool of 128 slots a layer, whose steps run without the host's
+    answers (``artlite.moe.mailbox``)."""
+    path, build = APPS[app.removesuffix("-pool")]
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch(f"{__name__}._built", lambda ds, pf, ov: AppBuild(ds, pf, ov, [])))
+        if app.endswith("-pool"):
+            from artlite.moe.mailbox import Mailbox
+            from models.qwen35.image import QwenImage
+
+            init = QwenImage.__init__
+            stack.enter_context(mock.patch.object(QwenImage, "__init__",
+                                                  lambda self, *a, **kw: init(self, *a, **kw | {"pool": 128})))
+            stack.enter_context(mock.patch.object(Mailbox, "_run", lambda self, tr: self.dev.submit(tr) or True))
+        yield build(skeletons.path(path) if path else path)
 
 
 def _llama(path: str, kv_k: str, *, readout: bool = False) -> tuple[str, Callable[[str], AppBuild]]:

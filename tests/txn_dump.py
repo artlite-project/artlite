@@ -74,6 +74,7 @@ from artlite.model_config import (
     moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
+    qwen4_gguf,
     qwen_dflash_of,
     qwen_dspine_of,
     qwen_gguf,
@@ -501,6 +502,13 @@ def _spark(path: str) -> Callable[[Callable[[object], _Log]], None]:
     return run
 
 
+def _qwen_step(ov: object, rng: np.random.Generator, S: int, p: int, **kw: object) -> None:
+    """A step of S random rows (Qwen4's: and of the Engram's gathered rows)."""
+    eng = ov.hc.eng if ov.hc is not None else None
+    rows = None if eng is None else _x(rng, S, ov.image.region(eng, "ekv").K)
+    ov.step(_x(rng, S, ov.H), p, engram=rows, **kw)
+
+
 def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
     """A qwen35 overlay's main steps: committing steps, lazy steps accepting some of their tokens, a reset between rounds;
     then a prompt's hand-off (the conv states in GHDR, the rings from the prefill's caches, a snapshot restored) and,
@@ -513,13 +521,13 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
             S = min(S, ov.SLOTS)
             n = min(n, S)
             log.label = f"round {rnd} S={S} p={p} commit={commit} accept={n}"
-            ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
+            _qwen_step(ov, rng, S, p, logits=True, commit=commit)
             ov.accept(S if commit else n)
             p += S if commit else n
         while rnd == 0 and p + 4 <= 600:  # (then committing steps of 4, logits every 16th)
             S = min(4, ov.SLOTS)
             log.label = f"round {rnd} S={S} p={p} commit=True accept={S}"
-            ov.step(_x(rng, S, ov.H), p, logits=p % 64 == 0, commit=True)
+            _qwen_step(ov, rng, S, p, logits=p % 64 == 0, commit=True)
             ov.accept(S)
             p += S
         ov.reset()
@@ -538,7 +546,7 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
             S = min(S, ov.SLOTS)
             n = min(n, S)
             log.label = f"prompt {p0} S={S} p={p} commit={commit} accept={n}"
-            ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
+            _qwen_step(ov, rng, S, p, logits=True, commit=commit)
             ov.accept(S if commit else n)
             p += S if commit else n
             if i == 1:
@@ -553,16 +561,16 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
             S = min(S, ov.SLOTS)
             n = min(n, S)
             log.label = f"restored {digest.hexdigest()[:8]} S={S} p={p} commit={commit} accept={n}"
-            ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
+            _qwen_step(ov, rng, S, p, logits=True, commit=commit)
             ov.accept(S if commit else n)
             p += S if commit else n
         while p % 8 or ov.cur.nrep:  # (a prefill continues from a block's start: the states fully accepted)
-            ov.step(_x(rng, 1, ov.H), p, logits=False, commit=True)
+            _qwen_step(ov, rng, 1, p, logits=False, commit=True)
             ov.accept(1)
             p += 1
         ov.conv.for_prefill()
         log.label = f"after a prompt chunk p={p}"
-        ov.step(_x(rng, min(4, ov.SLOTS), ov.H), p, logits=True, commit=True)
+        _qwen_step(ov, rng, min(4, ov.SLOTS), p, logits=True, commit=True)
         ov.accept(min(4, ov.SLOTS))
         ov.reset()
     if getattr(ov, "can_branch", False):  # (steps of 8: chains and trees of two branches inside the slots' 8 positions)
@@ -572,7 +580,7 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
                            if p % 8 + c + L <= 7), None) if i % 5 != 4 else None
             n = (5, 3, 6, 2, 7, 1)[i % 6]
             log.label = f"branch S=8 p={p} branch={branch} accept={n}"
-            ov.step(_x(rng, 8, ov.H), p, logits=True, commit=False, branch=branch)
+            _qwen_step(ov, rng, 8, p, logits=True, commit=False, branch=branch)
             ov.accept(n)
             p += n
         ov.reset()
@@ -635,6 +643,23 @@ def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None, spi
     return run
 
 
+def _qwen4(app: str) -> Callable[[Callable[[object], _Log]], None]:
+    """Qwen4's run with its MTP block or its DFlash2 drafter, as ``apps.unbuilt`` gives the app (the drafter's steps follow
+    the model's)."""
+    def run(attach: Callable[[object], _Log]) -> None:
+        with _apps()[0].unbuilt(app) as b:
+            ov, pf, rng = b.overlay, b.prefill, np.random.default_rng(2)
+            log = attach(ov.op)
+            ov.load()
+            drafter = pf.fp.d if pf.fp is not None else pf.dp.d
+            if pf.fp is not None:
+                attach(drafter.op)
+            drafter.load()
+            (_qwen_dflash if pf.fp is not None else _qwen_mtp)(ov, drafter, log, rng)
+
+    return run
+
+
 def _qwen_mtp(ov: object, drafter: object, log: _Log, rng: np.random.Generator) -> None:
     """The MTP drafter's steps (its rows: [token embedding | the model's hidden state before]), between the model's: a
     step of every slot count, with and without logits, then the main steps."""
@@ -644,17 +669,17 @@ def _qwen_mtp(ov: object, drafter: object, log: _Log, rng: np.random.Generator) 
                       (2, True), (1, True), (4, False)):
             S = min(S, ov.SLOTS)
             log.label = f"draft round {rnd} S={S} p={p} logits={lg}"
-            drafter.step(_x(rng, S, ov.H), _x(rng, S, ov.H), p, logits=lg)
+            drafter.step(_x(rng, S, ov.H), _x(rng, S, drafter.h_width), p, logits=lg)
             p += S
         p = 0
         for S, n in ((1, 1), (4, 3), (ov.SLOTS, 5), (2, 2), (4, 1)):
             S, n = min(S, ov.SLOTS), min(n, S)
             log.label = f"model round {rnd} S={S} p={p}"
-            ov.step(_x(rng, S, ov.H), p, logits=True, commit=S == 1)
+            _qwen_step(ov, rng, S, p, logits=True, commit=S == 1)
             ov.accept(S if S == 1 else n)
             p += n
             log.label = f"draft after round {rnd} S={n} p={p - n}"
-            drafter.step(_x(rng, n, ov.H), _x(rng, n, ov.H), p - n, logits=True)
+            drafter.step(_x(rng, n, ov.H), _x(rng, n, drafter.h_width), p - n, logits=True)
         drafter.reset()
         ov.reset()
     _qwen_steps(ov, log, rng)
@@ -681,7 +706,7 @@ def _qwen_dflash(ov: object, drafter: object, log: _Log, rng: np.random.Generato
         rounds += [(8, 8, True, None)] * (14 if rnd else 20)
         for S, keep, block, src in rounds:
             log.label = f"model step S={S} p={p} accept={keep}"
-            ov.step(_x(rng, S, H), p, logits=False, commit=S == 1)
+            _qwen_step(ov, rng, S, p, logits=False, commit=S == 1)
             ov.accept(keep)
             if src is not None:
                 fd = DFlashDrafting(SimpleNamespace(overlay=ov, dflash=drafter, cfg=ov.cfg))
@@ -708,7 +733,7 @@ def _qwen_dspine(ov: object, drafter: object, log: _Log, rng: np.random.Generato
     rounds += [(16, 16, True)] * 12
     for i, (S, keep, block) in enumerate(rounds):
         log.label = f"model step S={S} p={p} accept={keep}"
-        ov.step(_x(rng, S, H), p, logits=False, commit=S == 1)
+        _qwen_step(ov, rng, S, p, logits=False, commit=S == 1)
         ov.accept(keep)
         log.label = f"dspine S={S} keep={keep} q={p} block={block} p={p + keep}"
         drafter.step(S, keep, p, _x(rng, 16, H) if block else None, p + keep, anchor=1000 + i)
@@ -846,6 +871,8 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "qwen-3.8-27B-dflash": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dflash_of(p))),
     "qwen-3.8-27B-dspine": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dspine_of(p), spine=True)),
     "qwen-3.8-27B-UD-IQ4_XS-dflash": (unsloth_qwen_gguf("UD-IQ4_XS"), lambda p: _qwen(p, dflash=qwen_dflash_of(p))),
+    **{app: (qwen4_gguf(), lambda _, app=app: _qwen4(app))
+       for app in ("qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-dflash-pool")},
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),
     "lfm3-Q4_K_M": (lfm3_gguf("Q4_K_M"), _lfm),
     "lfm3-QAD-Q4_0-sequences": (lfm3_gguf("QAD-Q4_0"), _lfm_sequences),
@@ -916,9 +943,11 @@ LATER = 16384  # the later position of a key's second program (the last a chunk 
 
 
 def _apps() -> tuple[ModuleType, ModuleType]:
-    """``apps`` and ``skeletons`` (this script's directory comes first on sys.path; as ``tests.txn_dump``: its package)."""
-    pkg = f"{__package__}." if __package__ else ""
-    return importlib.import_module(f"{pkg}apps"), importlib.import_module(f"{pkg}skeletons")
+    """``tests.apps`` and ``tests.skeletons`` (this file run as a script: its directory is on sys.path, the package's not)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    return importlib.import_module("tests.apps"), importlib.import_module("tests.skeletons")
 
 
 def _digest(*parts: object) -> str:
@@ -994,11 +1023,11 @@ def _library(app: str) -> dict[str, object] | None:
     compiled), loaded on a fake device, its blocks and programs."""
     from artlite import parallel_compile
 
-    apps, skeletons = _apps()
-    path, builder = apps.APPS[app]
-    with mock.patch.object(apps, "_built", lambda designs, prefill, overlay: apps.AppBuild(designs, prefill, overlay,
-                                                                                         [])):
-        pf = builder(skeletons.path(path)).prefill if path else None
+    apps, _ = _apps()
+    if not apps.APPS[app][0]:  # (no model file: the vision and the DiT overlay)
+        return None
+    with apps.unbuilt(app) as b:
+        pf = b.prefill
     if pf is None:
         return None
     parallel_compile.compile_all([pf.lib])
