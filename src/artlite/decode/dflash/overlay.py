@@ -369,6 +369,7 @@ class DFlashOverlay(ModelOverlay):
         dev.adopt("MW", dev0.buffers["W"])
         dev.adopt("MACT", dev0.buffers["ACT"])
         self._load()
+        dev.flush("NORM")
         dev.flush("ACT")
         self.op.load_pages(dev)
         self.gguf.release()
