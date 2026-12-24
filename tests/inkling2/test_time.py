@@ -11,7 +11,7 @@ def test_valid_seconds() -> None:
     """A chunk's estimate by its valid tokens is its terms' sum, and keeps nothing per valid tokens."""
     with unbuilt("inkling2-UD-Q4_K_XL") as b:
         pf = b.prefill
-        for T, n in ((64, 16), (1536, 1030), (8192, 8192), (8192, 4100)):
+        for T, n in ((64, 16), (1536, 1030), (4096, 4096), (4096, 2100)):
             want = sum(c * TIME[name] for name, c in pf.chunk_terms(T, 1024, n).items())
             assert pf.valid_seconds(T, 1024, n) == pytest.approx(want, rel=1e-12), (T, n)
         kept = len(pf._est)
