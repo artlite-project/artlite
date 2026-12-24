@@ -10,13 +10,17 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <format>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <thread>
 #include <vector>
 
 #include "artlite/error.h"
 #include "artlite/memory.h"
+#include "artlite/pack_run.h"
 #include "platform.h"
 
 namespace artlite {
@@ -326,14 +330,31 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
   return true;
 }
 
-// fn(t0, t1) over n tokens: in threads of at least `least` tokens (at most half the hardware threads), else at once
+// fn(t0, t1) over n tokens: on the kept workers in slices of at least `least` tokens (at most half the hardware
+// threads), else at once
 template <class F>
 void in_threads(int64_t n, int64_t least, const F& fn) {
   const int64_t nt = std::min<int64_t>(n / least, std::max(1u, std::thread::hardware_concurrency() / 2));
   if (nt <= 1) return fn(0, n);
-  std::vector<std::thread> ts;
-  for (int64_t t = 0; t < nt; t++) ts.emplace_back(platform::unpinned(fn), n * t / nt, n * (t + 1) / nt);
-  for (auto& t : ts) t.join();
+  std::atomic<int64_t> next{0};
+  std::mutex err_m;
+  std::exception_ptr error;
+  const std::function<void()> work = [&] {
+    const int64_t t = next++;
+    try {
+      fn(n * t / nt, n * (t + 1) / nt);
+    } catch (...) {
+      std::lock_guard lock(err_m);
+      if (!error) error = std::current_exception();
+    }
+  };
+  if (!pack::run_kept(static_cast<unsigned>(nt), work)) {
+    std::vector<std::thread> ts;
+    for (int64_t t = 1; t < nt; t++) ts.emplace_back(platform::unpinned(work));
+    work();
+    for (auto& t : ts) t.join();
+  }
+  if (error) std::rethrow_exception(error);
 }
 
 void route_rows(const float* logits, int64_t t0, int64_t t1, int64_t row, int per_col, int64_t pitch, int E, int k,
@@ -349,8 +370,9 @@ void route_rows(const float* logits, int64_t t0, int64_t t1, int64_t row, int pe
 void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t pitch, int E, int k, bool sigmoid,
                int32_t* ids, float* weights) {
   if (k < 1 || k > E || E % per_col) throw Error(std::format("moe_route: k {} of E {} ({} per column)", k, E, per_col));
-  // (threads of 4096 tokens at least: the vector path takes ~0.16 us per token, a thread's start ~0.1 ms)
-  in_threads(n, 4096, [&](int64_t t0, int64_t t1) {
+  // (slices of 512 tokens at least on the kept workers: ~0.16 us per token unthrottled, ~0.50 us under NPU load; a
+  // kept worker wakes in ~10 us)
+  in_threads(n, 512, [&](int64_t t0, int64_t t1) {
     route_rows(logits, t0, t1, row, per_col, pitch, E, k, sigmoid, ids, weights);
   });
 }
@@ -367,8 +389,8 @@ void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row
                     : quads  ? route_bias_rows<Rows::kQuads, W>
                              : route_bias_rows<Rows::kAny, W>;
   std::atomic<bool> nan = false;
-  // (a token takes ~0.12 us, a thread's start on a sleeping core ~0.2 ms)
-  in_threads(n, 4096, [&](int64_t t0, int64_t t1) {
+  // (slices of 512 tokens at least on the kept workers)
+  in_threads(n, 512, [&](int64_t t0, int64_t t1) {
     if (!rows(logits, lo, t0, t1, row, per_col, pitch, offsets, E, k, bias, dscale, clamp, ids, weights)) nan = true;
   });
   if (nan) throw Error("moe_route_bias: a NaN logit");
