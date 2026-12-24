@@ -78,8 +78,8 @@ class InkPrepOperator(ArtcOperator):
     Parameters ``params``. ``full``: a full-attention layer (tap deltas, tau, the conv's 1 / 3); ``kv0``: bytes of a KV
     head's cache before its group 0 (a sliding-window cache's guard); ``wrap``: the cache a ring of that many groups."""
 
-    STACK = 1024
-    Q_STACK = 1536  # (the Q core's: the q kernel's frame and the clip's)
+    STACK = 1536  # (the K / V cores': the kernel's frame and pass 2's)
+    Q_STACK = 1536  # (the Q core's)
     pfx = kernel_prefix("pik")
 
     def __init__(self, *, T: int, shape: Shape, lq: Layout, lk: Layout, lv: Layout, full: bool, kv_bytes: int,
@@ -110,10 +110,10 @@ class InkPrepOperator(ArtcOperator):
 
     def workspaces(self) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
         hd = self.shape.hd
-        q = regions([("row", 4 * hd), ("stage", 32 * hd), ("rst", 512)])
-        k = regions([("row", 4 * hd), ("stage", 32 * hd), ("taps", 8 * hd), ("hist", 32 * hd), ("st", 64)])
-        v = regions([("row", 4 * hd), ("vb", 16 * hd), ("taps", 8 * hd), ("hist", 32 * hd), ("st", 64)])
-        return q, k, v
+        q = regions([("stage", 32 * hd)])
+        kv = [("stage", 32 * hd), ("w", 16 * hd)] + ([("dw", 512)] if self.full else [])
+        kv = regions(kv + [("hist", 32 * hd), ("st", 64)])
+        return q, kv, kv
 
     def get_kernel_src(self) -> str:
         s = self.shape
