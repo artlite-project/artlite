@@ -315,8 +315,9 @@ class Library(FusedElf):
         ``synced``: after the previous piece ended, its outputs read). Returns the dispatches.
 
         Each piece is dispatched as soon as it is assembled and its hook ran, then the next one is assembled (a piece
-        not assembled before, ~1 ms of host time, hides behind two pieces; behind a short one alone, such as an MoE
-        layer's router before its host step, the NPU would wait for it), then the previous one is waited for: the
+        not assembled before, ~1 ms of host time a MB, hides behind two pieces; behind a short one alone, such as an MoE
+        layer's router before its host step, the NPU would wait for it; and with it the one after it where that one's
+        hook runs beside a short piece), then the previous one is waited for: the
         firmware starts the piece at the previous one's end (a boundary waited for first: ~35 us more of idle NPU, the
         wait's wake-up and the submit), unless another process uses the NPU (``_native.turn_peers``): then the previous
         one ends first, and if that process waits for the NPU's turn (``overlay.npu_turn``) its dispatches run before
@@ -407,7 +408,11 @@ class Library(FusedElf):
                 submit = time.perf_counter()
                 kern.dispatch_elf_async(bo, refs, piece.nbytes)
             if k + 2 < len(bounds):  # (piece k + 1 assembled behind piece k, while piece k - 1 still runs)
-                self._piece(items, b, bounds[k + 2], asm.parity)
+                c, after = bounds[k + 2], self._piece(items, b, bounds[k + 2], asm.parity)
+                if k + 3 < len(bounds) and hooks and c in hooks and c not in synced:
+                    # (and piece k + 2 where its hook runs beside piece k + 1: a short piece there, such as an MoE layer's
+                    # gathered norm before its experts, hides the hook, not megabytes of control code to assemble too)
+                    self._piece(items, c, bounds[k + 3], after.parity)
             if last is not None:
                 end = wait(last, 1)  # (piece k - 1; piece k runs on from its end)
             last = _Flight(max(submit, end), items, a, b, item_ops)
