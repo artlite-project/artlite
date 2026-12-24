@@ -590,10 +590,18 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             # inputs meanwhile)
             nxt = self._pool.submit(lambda t: self._chunk_inputs(t, first=False),
                                     tokens[i + k:min(i + k + m, end)]) if m else None
-            if later:
-                self._prefill_group([args, *later], group)
-            else:
-                self._prefill_run(args, T, n, sets)
+            self.prefill.halt = self.halt  # (this lane's: it has the device)
+            try:
+                if later:
+                    self._prefill_group([args, *later], group)
+                else:
+                    self._prefill_run(args, T, n, sets)
+            except BaseException:  # (a halt, a failure: the chunk's hardware context ran on the device)
+                for ov in self._overlays():
+                    ov.dev.stale = True
+                raise
+            finally:
+                self.prefill.halt = None
             self.t_host += t1 - t0
             self.t_npu += time.perf_counter() - t1
             self.dispatches += self.prefill.dispatches

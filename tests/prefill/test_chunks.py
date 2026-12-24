@@ -1,6 +1,7 @@
 """``ChunkPrefill.pack`` (the packed chunks' planner) on synthetic estimates, no NPU: a chunk of T tokens costs a fixed
 part (its ConfigureOps, the weights' pass) plus per token, and per token squared (the attention)."""
 
+import contextlib
 import itertools
 import random
 from types import SimpleNamespace
@@ -152,3 +153,32 @@ def test_exhaustive_small() -> None:
         worst = max(worst, plan.seconds / best(list(lengths)))
     print(f"FFD vs the best packed / alone partition: at most {worst:.3f}x")
     assert worst < 1.01
+
+
+@pytest.mark.parametrize("halts", [False, True])
+def test_halt(halts: bool) -> None:
+    """A ``HALTS`` prefill's ``halt`` runs before each host step of a chunk, and what it raises stops the chunk there;
+    halted or not, the overlay's device is left stale and the chunk's cache layers in record mode."""
+    ran: list[str] = []
+
+    def halt() -> None:
+        ran.append("halt")
+        if ran.count("halt") == 2:
+            raise KeyboardInterrupt
+
+    def run(items: list, *, hooks: dict, **kw: object) -> int:
+        for i in sorted(hooks):
+            hooks[i]()
+        return 1
+
+    pf = _Fake(SIZES)
+    pf.HALTS, pf.halt, pf.guest, pf.paced, pf.kv_layers = halts, halt, None, False, [3]
+    pf.lib = SimpleNamespace(set_params=lambda p: None, run=run)
+    pf.ov = SimpleNamespace(ready=lambda: None, dev=SimpleNamespace(stale=False),
+                            vring=SimpleNamespace(from_prefill=set()))
+    pf._program, pf._cuts, pf._buffers = lambda key: [], lambda *a: [], dict
+    hooks = {i: lambda i=i: ran.append(f"step {i}") for i in (2, 5)}
+    with pytest.raises(KeyboardInterrupt) if halts else contextlib.nullcontext():
+        pf._launch(256, 0, {}, hooks)
+    assert ran == (["halt", "step 2", "halt"] if halts else ["step 2", "step 5"])
+    assert pf.ov.dev.stale and pf.ov.vring.from_prefill == {3}

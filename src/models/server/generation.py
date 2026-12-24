@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from .engine import Engine, Lane
 
 log = logging.getLogger("artlite.server")
+# a cancelled job stops inside a prompt's chunk (``NpuModel.halt``) only where that drops at most this many finished
+# positions, those since the last checkpoint: as many as the largest chunk, which a stop at its end would wait for
+HALT_LOSS = 8192
 
 
 class Generation:
@@ -47,6 +50,7 @@ class Generation:
         self.drafted0 = self.accepted0 = self.d0 = 0
         self.logits: Any = None
         self.due: list[int] | None = None  # (the prompt's end, its checkpoint not taken yet: ``_checkpoint``)
+        self.halted = False  # (the job's cancel stopped a chunk: ``_halt``)
         # a forced call: its opener ends the prompt (``early``), or follows the thought where one may come first
         # (``late``)
         self.force: str | None = None
@@ -84,6 +88,7 @@ class Generation:
         self._budget()
         self._forced_call()
         job.state = "prompt"
+        npu.halt = self._halt
         try:
             self._prompt(last)
             d1, t_npu1, t_host1 = npu.dispatches, npu.t_npu, npu.t_host
@@ -91,6 +96,7 @@ class Generation:
             self._filters()
             self._generate()
         finally:
+            npu.halt = None
             self._settle()
         self._report(how, d1, t_npu1, t_host1)
 
@@ -137,6 +143,13 @@ class Generation:
                               "time_ms": (time.perf_counter() - self.t0) * 1e3}
             job.emit("progress", data)
         if job.cancel.is_set():
+            raise Cancelled
+
+    def _halt(self) -> None:
+        """(inside a prompt's chunk, ``NpuModel.halt``) A cancelled job stops there, unless that drops more than
+        ``HALT_LOSS`` positions: then the chunk runs out and ``_progress`` stops at its end, keeping them."""
+        if self.job.cancel.is_set() and self.npu.position - self.cache.resume(self.npu.position) <= HALT_LOSS:
+            self.halted = True
             raise Cancelled
 
     def _forced(self, tokens: list[int]) -> None:
@@ -280,7 +293,11 @@ class Generation:
         return kind
 
     def _settle(self) -> None:
-        """The prompt cache told what the device holds: a step of drafts ran tokens past a stop string or a cancel."""
+        """The prompt cache told what the device holds: a step of drafts ran tokens past a stop string or a cancel; a
+        chunk that the cancel stopped leaves it to go back (``PromptCache.halted``)."""
+        if self.halted:
+            self.cache.halted()
+            return
         npu, ids, gen = self.npu, self.ids, self.gen
         rest: list[int] = []
         while self.it is not None and len(ids) + len(gen) + len(rest) < npu.position:

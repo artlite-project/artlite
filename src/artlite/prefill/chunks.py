@@ -43,6 +43,7 @@ pitch in the designs, are placed at the caches' pitch per run (``ArgSpec.heads``
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
@@ -99,6 +100,11 @@ def norm_blocks(T: int, t: int, sizes: Sequence[int]) -> list[tuple[int, int]]:
     return out
 
 
+def _after(first: Callable[[], None], then: Callable[[], None]) -> None:
+    first()
+    then()
+
+
 @dataclass
 class Packing:
     """A request's inputs as packed chunks (``bins``: per chunk its size and the inputs' indices) and inputs run alone
@@ -123,6 +129,7 @@ class ChunkPrefill:
     SHARED_KV_RANGE: ClassVar[bool] = False  # the chunk sizes' attention offsets are one runtime parameter
     KV_PAD: ClassVar[int]  # positions the overlay's KV arguments extend past the caches (its ``KV_PAD``)
     PIECES_KEPT: ClassVar[int] = Library.PIECES_KEPT  # bytes of its library's assembled pieces kept
+    HALTS: ClassVar[bool] = False  # a chunk stops at its host steps where ``halt`` raises: its chunks take seconds
     CARRIED: ClassVar[tuple[str, ...]] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
     # copy of each per chunk of a group (``together``)
     CFG_S: ClassVar[float]  # the time model's constants (``_layer_static``): a ConfigureOp,
@@ -150,6 +157,9 @@ class ChunkPrefill:
         self._est: dict[tuple, Any] = {}  # (the planner's estimates by (kind, tokens or size, position); pieces' splits)
         # what a chunk lets in between its pieces (``Library.run``'s: the steps of the model's other sequences), or None
         self.guest: Guest | None = None
+        # (a prompt's caller's, or None: called at each host step of a ``HALTS`` prefill's chunk; what it raises stops
+        # the chunk there, the pieces dispatched ending first)
+        self.halt: Callable[[], None] | None = None
         self._last_pack: tuple[tuple, Packing] | None = None  # (``pack``'s last request and plan)
         self._items: dict[tuple, list] = {}  # (a program's items, per sequence and copy: ``_program``)
         self._static_s: dict[tuple[int, float], float] = {}  # (``_layer_static`` by layer and sub-chunks)
@@ -556,18 +566,23 @@ class ChunkPrefill:
         scratchpad ``params``, the pieces of ``_splits`` (and one from each item index of ``hooks`` on, its host
         function called before it); the cache layers' rings then hold no rows of the chunk's last record
         (``kv_layers``: record mode), and the overlay's device is stale (``OverlayDevice.set_prologue``: its cores'
-        code pages come back before its next dispatch, whoever runs it)."""
+        code pages come back before its next dispatch, whoever runs it; also where a hook or ``halt`` stopped the
+        chunk)."""
         self.lib.set_params({**params, PACE: self.pace_ready()} if self.paced else params)
         self.ov.ready()
         # (another process's requests wait less, and so do the model's other sequences' steps: ``guest``)
         peers = _native.turn_peers() or (self.guest is not None and self.guest.waiting())
         budget = PEER_PIECE_S if peers else PIECE_BUDGET_S
-        self.dispatches = self.lib.run(self._program(T if key is None else key),
-                                       splits=[*self._cuts(T, p0, key, budget), *(hooks or {})],
-                                       bufs=list({id(b): b for b in self._buffers().values()}.values()), hooks=hooks,
-                                       synced=synced, guest=self.guest)
-        self.ov.dev.stale = True  # (another hardware context ran: the overlay's code pages again before its next dispatch)
-        self.ov.vring.from_prefill.update(self.kv_layers)
+        if self.HALTS and self.halt is not None and hooks:
+            hooks = {i: functools.partial(_after, self.halt, f) for i, f in hooks.items()}
+        try:
+            self.dispatches = self.lib.run(self._program(T if key is None else key),
+                                           splits=[*self._cuts(T, p0, key, budget), *(hooks or {})],
+                                           bufs=list({id(b): b for b in self._buffers().values()}.values()),
+                                           hooks=hooks, synced=synced, guest=self.guest)
+        finally:
+            self.ov.dev.stale = True  # (another hardware context ran: the overlay's code pages again before its next one)
+            self.ov.vring.from_prefill.update(self.kv_layers)
         self._last_copy = 0
 
     # ------------------------------------------------------------------

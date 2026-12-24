@@ -13,7 +13,7 @@ import socket
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import ClassVar
 from unittest import mock
 
@@ -264,7 +264,8 @@ class FakeNpu(NpuModel):
     keep multiples of it; ``exact``: all positions or none (Qwen: recurrent); ``chunk``: prompt tokens per dispatch;
     ``delay``: seconds per dispatch. A checkpoint is the tokens before its position, the records the tokens of their
     positions: a restore checks that the device holds the checkpoint's tokens. ``lanes``: the sequences it holds, each
-    a separate fake (with its own replies, calls and positions)."""
+    a separate fake (with its own replies, calls and positions). A prompt's chunk calls ``on_piece`` (a test's) and
+    ``halt`` before it runs; one that ``halt`` stopped leaves the device ``torn`` until a restore or a reset."""
 
     def __init__(self, model: FakeModel, *, capacity: int = 512, group: int = 4, exact: bool = False, chunk: int = 8,
                  delay: float = 0.0, drafts: int = 0, lanes: int = 1):
@@ -282,6 +283,8 @@ class FakeNpu(NpuModel):
         self._replies: list[list[str]] = []
         self.calls: list[tuple] = []
         self.fail: Exception | None = None  # what forward raises
+        self.on_piece: Callable[[int], None] | None = None
+        self.torn = False  # (a halted chunk's state: no dispatch may continue it)
         self._next: Iterator[int] = iter(())
 
     @property
@@ -305,7 +308,7 @@ class FakeNpu(NpuModel):
 
     def reset(self) -> None:
         self.calls.append(("reset",))
-        self.position, self.seq = 0, []
+        self.position, self.seq, self.torn = 0, [], False
 
     def rewind(self, n: int) -> int:
         if self.exact:
@@ -331,6 +334,7 @@ class FakeNpu(NpuModel):
         else:
             assert checkpoint.position == position and checkpoint.state == self.seq[:position], \
                 "the caches hold another sequence than the checkpoint's"
+            self.torn = False
         self.position, self.seq = position, self.seq[:position]
 
     record_bytes = 8.0  # (``read_records``' token ids)
@@ -351,6 +355,7 @@ class FakeNpu(NpuModel):
         assert not logits
         self.calls.append(("prompt", len(tokens)))
         for i in range(0, len(tokens), self.chunk):
+            self._piece()
             self._run(tokens[i:i + self.chunk])
             if progress is not None:
                 progress(min(i + self.chunk, len(tokens)))
@@ -373,7 +378,18 @@ class FakeNpu(NpuModel):
         out[token] = 0.0
         return out
 
+    def _piece(self) -> None:
+        if self.on_piece is not None:
+            self.on_piece(self.position)
+        if self.halt is not None:
+            try:
+                self.halt()
+            except BaseException:
+                self.torn = True
+                raise
+
     def _run(self, tokens: list[int]) -> None:
+        assert not self.torn, "a dispatch on a halted chunk's state"
         if self.position + len(tokens) > self.capacity:
             raise ValueError(f"the KV cache holds {self.capacity} positions")
         time.sleep(self.delay)
@@ -386,6 +402,7 @@ class FakeNpu(NpuModel):
         if self.fail is not None:
             raise self.fail
         for i in range(0, len(tokens), self.chunk):
+            self._piece()
             self._run(tokens[i:i + self.chunk])
             if progress is not None:
                 progress(min(i + self.chunk, len(tokens)))

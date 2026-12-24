@@ -22,7 +22,8 @@ client's next sessions share) and at a saved sequence's end. One is also taken w
 (``Model.turn``) when the next prompt may render this answer's opener differently, before the prompt's end: with a
 template that drops the earlier answers' thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off), and with a
 prompt that opens a thought when the client sends the answer back without it (Roo Code, Cline) or the thought was
-empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. The
+empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. A
+prompt that a cancel stopped inside a chunk goes back to the last checkpoint (``halted``). The
 marks inside a prompt (``marks``) run it in parts: the first user message's at the cache group below (the long part
 after it starts where a prefill chunk can; a prompt that starts 11 positions before a group's end runs them as decode
 steps first, ~0.2 s on the 35B-A3B), the last message's at its token (the part after it is the opener's few tokens: a
@@ -301,6 +302,23 @@ class PromptCache:
         if (c := common_prefix(act.tokens, tokens)) < len(act.tokens):
             act.cut(c)
         act.tokens = tokens
+
+    def resume(self, position: int) -> int:
+        """The device's sequence's last checkpoint at or below ``position``, or 0: where it goes back to when its states
+        past it are unknown (``halted``)."""
+        return max((p for p in self.active.checkpoints if p <= position), default=0)
+
+    def halted(self) -> None:
+        """A prompt stopped inside a chunk (``NpuModel.halt``): the states past a checkpoint are the chunk's, half run.
+        The device back to the last one (``resume``), or a new sequence."""
+        npu = self.npu
+        p = self.resume(npu.position)
+        if p:
+            npu.restore(p, self.active.checkpoints[p])
+            self.active.cut(p)
+        else:
+            self.clear()
+            npu.reset()
 
     def clear(self) -> None:
         """The device's state is unknown (a failure): its sequence keeps what RAM holds of it."""

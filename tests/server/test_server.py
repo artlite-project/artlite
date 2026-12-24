@@ -29,8 +29,8 @@ from fastapi.testclient import TestClient
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
 from models.sequence import MEDIA
+from models.server import generation, ui
 from models.server import main as server_main
-from models.server import ui
 from models.server.engine import Engine
 from models.server.jobs import Job
 from models.server.settings import ModelInfo
@@ -1093,8 +1093,10 @@ def test_prompt_cache_exact() -> None:
 # ----------------------------------------------------------------------
 
 
-def run_job(engine: Engine, ids: list[int], *, until: object = None, **kw: object) -> tuple[Job, list]:
-    """A job submitted directly, its events collected; ``until(events)``: set its cancel flag once true."""
+def run_job(engine: Engine, ids: list[int], *, until: object = None, taken: list[Job] | None = None,
+            **kw: object) -> tuple[Job, list]:
+    """A job submitted directly, its events collected; ``until(events)``: set its cancel flag once true; ``taken``:
+    takes the job before it runs."""
     got: list[tuple[str, dict]] = []
     done = threading.Event()
 
@@ -1106,6 +1108,8 @@ def run_job(engine: Engine, ids: list[int], *, until: object = None, **kw: objec
             done.set()
 
     job = Job(ids=ids, emit=emit, sampling=Sampling(temp=0.0), **kw)
+    if taken is not None:
+        taken.append(job)
     engine.submit(job)
     assert done.wait(10)
     return job, got
@@ -1131,6 +1135,39 @@ def test_cancel_between_chunks() -> None:
     _job, got = run_job(engine, ids, until=lambda g: g[-1][0] == "progress" and g[-1][1]["processed"] >= 8,
                        progress=True)
     assert got[-1][0] == "cancelled" and npu.position == 8 and engine.cached == ids[:8]
+
+
+@pytest.mark.parametrize("loss", [1000, 4])
+def test_cancel_inside_a_chunk(loss: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel that comes while a chunk runs stops it there (``NpuModel.halt``), and a recurrent model's sequence goes
+    back to its last checkpoint, the first user message's (none: a new sequence), before anything else runs; where that
+    drops more than ``HALT_LOSS`` positions the chunk runs out and the prompt stops at its end."""
+    monkeypatch.setattr(generation, "HALT_LOSS", loss)
+    model, npu, engine = make(chunk=4, exact=True, turns=("<|assistant|>", "<|user|>"))
+    assert wait_ready(engine, 5)
+    system = model.encode("<|system|>" + "".join(f" s{i}" for i in range(11)))
+    for head, user in ((system, "<|user|>"), ([], "")):
+        ids = head + model.encode(user + "".join(f" w{i}" for i in range(40)))
+        mark = len(head) - len(head) % npu.group
+        jobs: list[Job] = []
+
+        def cancel(position: int, jobs: list[Job] = jobs, at: int = mark + 16) -> None:
+            if position >= at:
+                for job in jobs:
+                    job.cancel.set()
+
+        npu.on_piece, npu.calls = cancel, []
+        _job, got = run_job(engine, ids, taken=jobs, cache_prompt=bool(head))
+        assert got[-1][0] == "cancelled"
+        # (stopped before the chunk at mark + 16 ran: at the last checkpoint; else that chunk ran out)
+        halts = loss >= 16
+        kept = mark if halts else mark + 20
+        assert npu.position == kept and engine.cached == ids[:kept]
+        if halts:
+            assert (("restore", mark, True) if mark else ("reset",)) in npu.calls
+        npu.on_piece = None
+        _, got = run_job(engine, [*ids, 5])
+        assert got[-1][0] == "done" and got[-1][1]["timings"]["cache_n"] == kept
 
 
 def test_cancel_by_conversation(fake: tuple) -> None:

@@ -106,6 +106,7 @@ class InklingPrefill(ChunkPrefill):
     PIECES_KEPT = 128 << 20
     CFG_S = CFG_S
     CHUNKS = SIZES
+    HALTS = True  # (an 8192-token chunk: ~13 s; its host steps come twice a visit at least)
 
     def __init__(self, overlay: InklingOverlay, *, dspark: DSparkOverlay | None = None):
         ov = overlay

@@ -136,6 +136,38 @@ def test_checkpoint() -> None:
     assert np.array_equal(np.asarray(model.step(tokens[37]), np.float32), first[0])
 
 
+def test_halt() -> None:
+    """A prompt chunk that ``halt`` stops at its tenth host step (routing: a visit inside the chunk), then the checkpoint
+    before it restored: the same chunk and 4 steps after it give the logits they gave before, bit for bit."""
+    path = _path()
+    tokens = llama_tokenize(path, essay("founders.txt"))[:1804]
+    model = Inkling(path).load(capacity=4096)
+    model.prompt(tokens[:300])
+    cp = model.checkpoint()
+
+    def run() -> list[np.ndarray]:
+        first = np.asarray(model.prompt(tokens[300:1800], logits=True), np.float32).copy()
+        return [first, *(np.asarray(model.step(t), np.float32).copy() for t in tokens[1800:])]
+
+    want = run()
+    model.restore(300, cp)
+    steps: list[int] = []
+
+    def halt() -> None:
+        steps.append(model.position)
+        if len(steps) == 10:
+            raise KeyboardInterrupt
+
+    model.halt = halt
+    with pytest.raises(KeyboardInterrupt):
+        model.prompt(tokens[300:1800], logits=True)
+    model.halt = None
+    assert model.position == steps[-1] < 1800  # (the stopped chunk's start)
+    model.restore(300, cp)
+    for i, (a, b) in enumerate(zip(want, run(), strict=True)):
+        assert np.array_equal(a, b), i
+
+
 def test_steps_of_s() -> None:
     """Steps of S = 2, 3, 4 tokens give every position the logits steps of one give, bit for bit (positions 0 .. 79:
     across the first cache group, the history windows and the raw rings at every offset)."""
