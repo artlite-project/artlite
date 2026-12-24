@@ -627,25 +627,22 @@ void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStre
 }
 
 void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int chunk,
-                         std::span<const CombineRows> ys, const CtlOut& o) {
+                         uint64_t y, int64_t slot, int64_t row, const CtlOut& o) {
   check(b, 0, kChain);
-  const int64_t tokens = T / cols, rows = tokens * k;  // (a column's)
-  if (n < 1 || n > T || T % cols || rows % kChain || (ys.size() != 1 && k % kChain))
+  const int64_t rows = T / cols * k;  // (a column's)
+  if (n < 1 || n > T || T % cols || rows % kChain)
     throw Error(std::format("combine streams: {} tokens' {} rows", T, k));
-  const int64_t run = ys.size() == 1 ? rows : k;  // (the rows in a row of one Y)
   for (int c = 0; c < cols; c++) {
     CtlWriter w(b, o.out + c * o.words, o.words, o.at + 4 * c * o.words);
-    for (int64_t r0 = 0; r0 < rows; r0 += run)
-      for (size_t y = 0; y < ys.size(); y++)
-        for (int64_t r = r0; r < r0 + run; r += kChain) {
-          uint64_t bases[kChain];
-          for (int i = 0; i < kChain; i++) {
-            const int64_t at = c * rows + r + i;
-            const uint32_t place = uint32_t(pos[at < n * k ? at : 0]);
-            bases[i] = ys[y].y + int64_t(place / chunk) * ys[y].slot + int64_t(place % chunk) * ys[y].row;
-          }
-          w.put(r || y ? ys[y].later : ys[y].first, bases, 0, r + kChain == rows && y + 1 == ys.size());
-        }
+    for (int64_t r = 0; r < rows; r += kChain) {
+      uint64_t bases[kChain];
+      for (int i = 0; i < kChain; i++) {
+        const int64_t at = c * rows + r + i;
+        const uint32_t place = uint32_t(pos[at < n * k ? at : 0]);
+        bases[i] = y + int64_t(place / chunk) * slot + int64_t(place % chunk) * row;
+      }
+      w.put(r ? 1 : 0, bases, 0, r + kChain == rows);
+    }
     o.used[c] = int64_t(w.words());
   }
 }

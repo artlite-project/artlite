@@ -455,7 +455,7 @@ def test_moe_block(model: str, L: int) -> None:
                                "half_bytes": img.region(L, "exp_gu").col_stride}),
             ("CBD", dn, plan, {"slab": a["W"] + img.region(L, "exp_down").offset, "a": a["H"], "c": a["Y"],
                                "half_bytes": img.region(L, "exp_down").col_stride}),
-            ("CBC", comb, plan.pos, {"y": (a["Y"],)})):
+            ("CBC", comb, plan.pos, {"y": a["Y"]})):
         op.streams(work, out=bufs[name]._raw.map().view(np.uint32).reshape(COLS, -1), at=a[name], **kw)
     wt = bufs["DS"]._raw.map().view(np.float32).reshape(sdown.op.M, -1)[:T, COLS * pitch // 2:]  # (a row's weights)
     wt[:, :K] = w
@@ -487,20 +487,20 @@ def test_moe_block(model: str, L: int) -> None:
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
 
 
-@pytest.mark.parametrize(("ds_pitch", "outputs"), [(0, 1), (0, 2), (288, 2)])
-def test_combine(ds_pitch: int, outputs: int) -> None:
-    """The combine alone on one (Inkling's) or two outputs per slot (random bf16; chunk slots at random tokens), against
-    fp64: without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+@pytest.mark.parametrize("ds_pitch", [0, 288])
+def test_combine(ds_pitch: int) -> None:
+    """The combine alone (random bf16 outputs; chunk slots at random tokens) against fp64: without a shared
+    expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
     from artlite.moe.gather import ds_row, wt_row
     from artlite.moe.plan import CHUNK
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
     H, K, T, cap = 2304, 8, 256, 4
-    layouts = ((18, 1, 4, 32, 128), (6, 4, 3, 32, 96))[:outputs]  # (passes, vp, tiles, run, row)
-    kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layouts[0], "K": K, **({"y2": layouts[1]} if outputs == 2 else {})}
+    layout = p, v, tiles, run, row = (18, 1, 4, 32, 128)  # (passes, vp, tiles, run, row)
+    kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layout, "K": K}
     op, other = CombineOperator(T=T, **kw), CombineOperator(T=64, **kw)  # (a library's two)
-    lib = Library(f"t_combine{ds_pitch}_{outputs}", [op, other]).compile().load()
+    lib = Library(f"t_combine{ds_pitch}", [op, other]).compile().load()
     dev = lib.device
     rng = np.random.default_rng(ds_pitch)
     n = T - 3  # (the padding tokens' rows: the first token's first)
@@ -510,7 +510,7 @@ def test_combine(ds_pitch: int, outputs: int) -> None:
     def random(size: int) -> np.ndarray:
         return (rng.standard_normal(size).astype(np.float32) * 0.5).astype(bfloat16)
 
-    ys = [random(COLS * cap * p * v * CHUNK * row) for p, v, _, _, row in layouts]
+    y = random(COLS * cap * p * v * CHUNK * row)
     ds = random(T * dr)
     weights = ds.view(np.float32).reshape(T, -1)[:, COLS * ds_pitch // 2:]
     assert weights.shape[1] == wt_row(K)
@@ -520,10 +520,10 @@ def test_combine(ds_pitch: int, outputs: int) -> None:
     if ds_pitch:
         weights[:, shared_w(K)] = ws
     bufs = [artlite.from_numpy(a, dev) for a in
-            (np.zeros(COLS * op.cb_words * 2, bfloat16), ds, np.zeros(T * H, bfloat16), *ys)]
+            (np.zeros(COLS * op.cb_words * 2, bfloat16), ds, np.zeros(T * H, bfloat16), y)]
     at = [device_address(b, 0, lib._ctx) for b in bufs]
     out = bufs[0]._raw.map().view(np.uint32).reshape(COLS, -1)
-    op.streams(pos, y=tuple(at[3:]), out=out, at=at[0])
+    op.streams(pos, y=at[3], out=out, at=at[0])
     bufs[0]._raw.sync_to_device()
     lib.run([(0, at[:3])], bufs=[b._raw for b in bufs])
     bufs[2].sync_from_device()
@@ -532,12 +532,12 @@ def test_combine(ds_pitch: int, outputs: int) -> None:
     want = np.zeros((T, H))
     if ds_pitch:
         want += ds.reshape(T, dr)[:, :COLS * ds_pitch].astype(np.float64) * ws[:, None]
-    for y, (p, v, tiles, run, row) in zip(ys, layouts):  # (slot, pass, C object, token, tile, run -> pass, tile, object)
-        a = y.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
-        a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
-        want += (a[every] * w[:, :, None]).sum(1)
+    # (slot, pass, C object, token, tile, run -> pass, tile, object)
+    a = y.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
+    a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
+    want += (a[every] * w[:, :, None]).sum(1)
     err = rel_max(got[:n], want[:n])
-    print(f"ds_pitch {ds_pitch}, {outputs} outputs: err max {err:.2e}")
+    print(f"ds_pitch {ds_pitch}: err max {err:.2e}")
     assert err < 8e-3
 
 

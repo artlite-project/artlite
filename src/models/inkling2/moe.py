@@ -213,7 +213,7 @@ class InkMoE:
         u = self.units[L]
         for name, op, slab, where, a, c in self.gemm_items[L]:
             self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, a=addr(a), c=addr(c), **where)
-        self._write("CBC", self.comb[(T, u["dn"].y_layout)], plan.pos, dev=dev, at=addr("CBC"), y=(addr("EY"),))
+        self._write("CBC", self.comb[(T, u["dn"].y_layout)], plan.pos, dev=dev, at=addr("CBC"), y=addr("EY"))
         row = 2 * ds_row(0, self.K)
         _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
 

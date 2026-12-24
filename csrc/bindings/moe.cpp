@@ -180,20 +180,18 @@ void bind_moe(nb::module_& m) {
       "out"_a.noconvert(), "at"_a, "An expert GEMM's streams, column c's into out[c]: artlite::moe_expert_streams.");
   m.def(
       "moe_combine_streams",
-      [](const artlite::CtlBlocks& blocks, Array<const int32_t, 2> pos, int64_t T, int chunk,
-         const std::vector<std::tuple<uint64_t, int64_t, int64_t, int32_t, int32_t>>& ys, Array<uint32_t, 2> out,
-         uint64_t at) {
-        std::vector<artlite::CombineRows> rows;
-        for (const auto& [y, slot, row, first, later] : ys) rows.push_back({y, slot, row, first, later});
-        if (rows.empty() || chunk < 1) throw artlite::Error("moe_combine_streams: outputs");
+      [](const artlite::CtlBlocks& blocks, Array<const int32_t, 2> pos, int64_t T, int chunk, uint64_t y,
+         int64_t slot, int64_t row, Array<uint32_t, 2> out, uint64_t at) {
+        if (chunk < 1) throw artlite::Error("moe_combine_streams: the chunk's tokens");
         return streams(out, at, out.shape(0), [&](const artlite::CtlOut& o) {
           artlite::moe_combine_streams(blocks, pos.data(), int64_t(pos.shape(0)), T, int(pos.shape(1)),
-                                       int(out.shape(0)), chunk, rows, o);
+                                       int(out.shape(0)), chunk, y, slot, row, o);
         });
       },
-      "blocks"_a, "pos"_a, nb::kw_only(), "T"_a, "chunk"_a, "ys"_a, "out"_a.noconvert(), "at"_a,
-      "The combine's streams, column c's into out[c]; ys: per output (its address, a chunk slot's bytes, a row's, the "
-      "body of a column's first block, of the later ones): artlite::moe_combine_streams.");
+      "blocks"_a, "pos"_a, nb::kw_only(), "T"_a, "chunk"_a, "y"_a, "slot"_a, "row"_a,
+      "out"_a.noconvert(), "at"_a,
+      "The combine's streams, column c's into out[c]; y: the outputs' address, slot, row: a chunk slot's bytes, a row's: "
+      "artlite::moe_combine_streams.");
   m.def(
       "moe_weights",
       [](Array<const float, 2> w, int64_t T, Array<float> out, int64_t pitch, int width, int shared,

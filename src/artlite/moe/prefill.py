@@ -229,7 +229,7 @@ class MoEPrefill:
             # (an expert pool: each expert's run, from the image's first byte; the region's place in a run)
             slab = region.offset if runs is None else region.offset - first.offset
             write(name, op, plan, slab=addr("W", slab), half_bytes=region.col_stride, a=addr(a), c=addr(c), runs=runs)
-        write("CBC", self.comb[T, dn.y_layout], plan.pos, y=(addr("Y"),))
+        write("CBC", self.comb[T, dn.y_layout], plan.pos, y=addr("Y"))
         if self.srot is not None:
             write("CBR", self.srot, plan, h=addr("H"))
         row = self.rows()["DS"]

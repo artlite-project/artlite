@@ -17,13 +17,9 @@ straight into the column's core, one 4 KB row an object).
   weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. Without a
   shared expert (``ds_pitch`` 0: Inkling's) a token's DS row is its weights alone and the sum starts from zero. A row of Y
   is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``), through the
-  column's memtile, which sends it on in output order. ``y2``: a second down's outputs per slot (Inkling's unit 2, which
-  has a separate Y and layout with the same row length), summed with the same weight: per token a block of the first Y's
-  rows, then one of the second's (each block rewriting its row BDs whole); the first layout in output order as it
-  arrives, the second's runs (pass, C object, tile; of 32 or 16 values) added at their output offsets by the core. A
-  token's ds row ends in its weights (``wt_row(K)`` fp32 [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes
-  for up to 8 experts, 128 for up to 16, dedicated cache lines past the GEMM's outputs, which the host writes per
-  layer): a column's input is one strided transfer.
+  column's memtile, which sends it on in output order. A token's ds row ends in its weights (``wt_row(K)`` fp32
+  [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes for up to 8 experts, 128 for up to 16, dedicated cache
+  lines past the GEMM's outputs, which the host writes per layer): a column's input is one strided transfer.
 
 Both read their per-layer lists from the host (``plan``): the gather norm the column's row groups (``groups``: bits 8 ..
 of the scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
@@ -71,7 +67,6 @@ DRAIN_BDS, LOCKS = (4, 8), (2, 3)  # (the gather norm's per-chunk drains: two se
 DRAIN_WORDS = 2 * 6 + 3  # (a chunk's drain BD and push)
 
 _SRC = templating.load("artlite/moe/gather.cc.jinja")
-_Y2 = templating.load("artlite/moe/combine_y2.cc.jinja")
 
 
 def shared_w(K: int) -> int:
@@ -331,76 +326,42 @@ class CombineOperator(_Gathered):
     (``item_params``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int,
-                 y2: tuple[int, int, int, int, int] | None = None, t_param: str = "", t_unit: int = 0):
+                 t_param: str = "", t_unit: int = 0):
         assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= 16
         self.T, self.y_layout, self.K = T, tuple(y_layout), K
-        self.y2 = tuple(y2) if y2 is not None else None
         self.t_param, self.t_unit = t_param, t_unit
         self.shared = ds_pitch > 0
         passes, vp, tiles, run, row = self.y_layout
         assert passes * vp * tiles * run >= E and run % 2 == 0 and row >= tiles * run
-        if self.y2 is not None:  # (the first in output order; the second's runs of 32: the kernel's vectors)
-            p2, v2, t2, r2, _ = self.y2
-            assert (vp == 1 or tiles == 1) and K == CHAIN and r2 in (16, 32) and p2 * v2 * t2 * r2 == self.row_n, self.y2
         super().__init__(E=E, ds_pitch=ds_pitch)
-
-    def get_kernel_src(self) -> str:
-        src = super().get_kernel_src()
-        if self.y2 is None:
-            return src
-        p2, v2, t2, r2, _ = self.y2
-        return src + "\n" + _Y2.render(p=self.p, P=p2, V=v2, TL=t2, RUN=r2)
 
     @property
     def row_n(self) -> int:
         passes, vp, tiles, run, _ = self.y_layout
         return passes * vp * tiles * run
 
-    def row_tap(self, layout: tuple[int, int, int, int, int] | None = None) -> TensorAccessPattern:
+    def row_tap(self) -> TensorAccessPattern:
         """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a chunk's tokens (rows of
-        ``row`` values) apart (``layout``, an ``ExpertGemmOperator.y_layout``: default the first Y's)."""
-        passes, vp, tiles, run, row = layout or self.y_layout
+        ``row`` values) apart."""
+        passes, vp, tiles, run, row = self.y_layout
         return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, tiles * run], [0, 0, CHUNK * row, 1])
-
-    @functools.cached_property
-    def _templates(self) -> list[ctl.Template]:
-        """(``y2``: per Y a block that writes the chain's row BDs whole, the rows its layout's, and pushes it)"""
-        if self.y2 is None:
-            return super()._templates
-        out = []
-        for lay in (self.y_layout, self.y2):
-            words: list[int] = []
-            slots = []
-            for j in range(CHAIN):
-                slots.append((len(words) + 3, len(words) + 4, j, 0))
-                words += ctl.bd_packets(ROW_BDS[j], ctl.bd_words(0, self.row_tap(lay), packet=ctl.XID,
-                                                                  next_bd=ROW_BDS[j + 1] if j + 1 < CHAIN else None))
-            words += ctl.push(txn.MM2S, 1, ROW_BDS[0])
-            out.append(ctl.template(words, slots))
-        return out
 
     @functools.cached_property
     def _blocks(self) -> _native.CtlBlocks:
         return ctl.blocks(self._templates, b0_words=self.b0_words, bds=BLOCK_BDS)
 
-    def streams(self, pos: np.ndarray, *, y: tuple[int, ...], out: np.ndarray, at: int) -> list[tuple[int, int]]:
+    def streams(self, pos: np.ndarray, *, y: int, out: np.ndarray, at: int) -> list[tuple[int, int]]:
         """The control streams that gather the rows ``pos`` (``plan.Plan.pos``: (n, K), n <= T tokens; the others read
-        the first token's first row, weighted zero) of Y (``y``: its device address; ``y2``: both), column c's into
-        out[c] (uint32, (COLS, ``cb_words``): the first argument, at device address ``at``). Returns the byte ranges of
-        the argument it wrote (offset, bytes)."""
-        layouts = (self.y_layout,) if self.y2 is None else (self.y_layout, self.y2)
-        assert len(y) == len(layouts)
-        ys = []  # (per Y its address, a chunk slot's and a row's bytes, its first block and its later ones)
-        for i, (address, (passes, vp, _, _, row)) in enumerate(zip(y, layouts)):
-            ys.append((address, 2 * passes * vp * CHUNK * row, 2 * row, *((0, 1) if self.y2 is None else (i, i))))
-        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, ys=ys, out=out, at=at)
+        the first token's first row, weighted zero) of Y (``y``: its device address), column c's into out[c]
+        (uint32, (COLS, ``cb_words``): the first argument, at device address ``at``). Returns the byte ranges of the
+        argument it wrote (offset, bytes)."""
+        passes, vp, _, _, row = self.y_layout
+        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, y=y, slot=2 * passes * vp * CHUNK * row,
+                                            row=2 * row, out=out, at=at)
         return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     @property
     def cb_words(self) -> int:
-        if self.y2 is not None:  # (whole blocks)
-            n = 2 * self.T // COLS
-            return -(-(self.b0_words + n * (len(self._templates[0][0]) + ctl.NEXT_WORDS)) // 16) * 16
         return -(-(self.b0_words + self.stream_words(self.T // COLS * self.K)) // 16) * 16
 
     def item_params(self) -> dict[str, int]:
@@ -422,7 +383,6 @@ class CombineOperator(_Gathered):
         acc_ty = np.ndarray[(E,), np.dtype[np.float32]]
         k_cs = Kernel(f"{p}_cs", "kernel.o", [obj_ty, acc_ty])
         k_cy = Kernel(f"{p}_cy", "kernel.o", [row_ty, obj_ty, acc_ty, np.int32])
-        k_cy2 = Kernel(f"{p}_cy2", "kernel.o", [row_ty, obj_ty, acc_ty, np.int32]) if self.y2 else None
         out_ty = np.ndarray[(E,), bf]
         k_co = Kernel(f"{p}_co", "kernel.o", [acc_ty, out_ty])
         # (Y's rows: shim -> memtile -> the core in output order: per pass, tile and C object its run)
@@ -439,7 +399,7 @@ class CombineOperator(_Gathered):
         if p_t is not None:
             assert (unit % COLS == 0) if unit >= COLS else (COLS % unit == 0), (unit, COLS)
 
-        def core(y_f, d_f, o_f, cs, cy, co, acc, t_p, *cy2):
+        def core(y_f, d_f, o_f, cs, cy, co, acc, t_p):
             if t_p is not None:
                 n = t_p.read()
                 trips = (times_i32(n, unit // COLS) if unit > COLS else n) if unit >= COLS else \
@@ -449,18 +409,17 @@ class CombineOperator(_Gathered):
             for _ in (range32(trips) if trips is not None else range_(tpc)):
                 d = d_f.acquire(1)
                 cs(d, acc)
-                for k_y in (cy, *cy2):  # (the first Y's rows, then the second's)
-                    for i in range_(self.K):
-                        y = y_f.acquire(1)
-                        k_y(y, d, acc, i)
-                        y_f.release(1)
+                for i in range_(self.K):
+                    y = y_f.acquire(1)
+                    cy(y, d, acc, i)
+                    y_f.release(1)
                 d_f.release(1)
                 o = o_f.acquire(1)
                 co(acc, o)
                 o_f.release(1)
 
         workers = [Worker(core, [yf[c].cons(), df[c].cons(), of[c].prod(), k_cs, k_cy, k_co,
-                                 Buffer(acc_ty, name=f"mc_acc{c}"), p_t, *([k_cy2] if k_cy2 else [])],
+                                 Buffer(acc_ty, name=f"mc_acc{c}"), p_t],
                           tile=Tile(c, 2), stack_size=1024, while_true=False, dynamic_objfifo_lowering=True)
                    for c in range(COLS)]
         n_cb, n_ds, n_o = COLS * self.cb_words * 2, T * dr, T * E

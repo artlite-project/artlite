@@ -214,19 +214,18 @@ def test_gather_streams(scales: bool) -> None:
         assert next(it, None) is None
 
 
-@pytest.mark.parametrize(("K", "two"), [(8, False), (16, False), (6, False), (8, True)])
-def test_combine_streams(K: int, two: bool) -> None:
+@pytest.mark.parametrize(("K", "shared"), [(8, True), (16, True), (6, True), (8, False)])
+def test_combine_streams(K: int, shared: bool) -> None:
     """The combine: the rows of Y that its blocks' chains push arrive token by token, slot 0 .. K - 1 (the core weighs a
-    token's i-th row with its i-th weight), each in its layout's runs; ``two`` (Inkling's): per token its rows of Y, then
-    of Y2; the tokens past the chunk's: the first token's first row."""
-    layouts = [(18, 1, 4, 32, 128), (6, 4, 3, 32, 96)] if two else [(8, 2, 4, 32, 128)]  # (passes, vp, tiles, run, row)
-    op = CombineOperator(E=2304 if two else 2048, T=256, ds_pitch=0 if two else 256, y_layout=layouts[0], K=K,
-                         **({"y2": layouts[1]} if two else {}))
+    token's i-th row with its i-th weight), each in its layout's runs (not ``shared``: Inkling's, without a shared
+    expert); the tokens past the chunk's: the first token's first row."""
+    layout = passes, vp, tiles, run, row = (8, 2, 4, 32, 128) if shared else (18, 1, 4, 32, 128)
+    op = CombineOperator(E=2048 if shared else 2304, T=256, ds_pitch=256 if shared else 0, y_layout=layout, K=K)
     n = 250
     pos = np.random.default_rng(K).permutation(40 * CHUNK)[:n * K].astype(np.int32).reshape(n, K)
-    ys = (0x7F00_0000_0000, 0x7F20_0000_0000)[:len(layouts)]
+    y = 0x7F00_0000_0000
     every = np.concatenate([pos, np.full((op.T - n, K), pos[0, 0])])
-    for c, blocks in enumerate(_columns(op, 0x7E01_2345_6000, MGA.BLOCK_BDS, pos, y=ys)):
+    for c, blocks in enumerate(_columns(op, 0x7E01_2345_6000, MGA.BLOCK_BDS, pos, y=y)):
         got = []
         for b in blocks:
             ((channel, bd, repeat, token),) = b.tasks
@@ -236,11 +235,10 @@ def test_combine_streams(K: int, two: bool) -> None:
             got += chain
         want = []  # (address, words, a run's words, the runs, the words between their starts)
         for t in range(c * op.T // COLS, (c + 1) * op.T // COLS):
-            for y, (passes, vp, tiles, run, row) in zip(ys, layouts):
-                for q in every[t]:
-                    g, j = divmod(int(q), CHUNK)
-                    want.append((y + 2 * (g * passes * vp * CHUNK * row + j * row), passes * vp * tiles * run // 2,
-                                 tiles * run // 2, passes * vp, CHUNK * row // 2))
+            for q in every[t]:
+                g, j = divmod(int(q), CHUNK)
+                want.append((y + 2 * (g * passes * vp * CHUNK * row + j * row), passes * vp * tiles * run // 2,
+                             tiles * run // 2, passes * vp, CHUNK * row // 2))
         assert [(_address(w), w[0], w[3] >> 20, w[4] >> 20 & 0x3FF, (w[4] & 0xFFFFF) + 1) for w in got] == want
 
 
