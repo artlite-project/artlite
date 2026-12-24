@@ -958,14 +958,18 @@ def _digest(*parts: object) -> str:
 
 
 def _block(blk: object) -> dict[str, object]:
-    """A library block's parts (``program.Block``), each as a digest."""
+    """A library block's parts (``program.Block``), each as a digest: its configurations without their first four words,
+    the PDI load that ``Assembler.assemble`` writes."""
     run, reg, q = blk.run, blk.regions, blk.quiet
-    return {"load": _digest(blk.config[:4]), "config": _digest(blk.config[4:], blk.n_config),
+    return {"config": _digest(blk.config[4:], blk.n_config),
             "run": _digest(run.words, run.n_ops), "bd_words": _digest(run.bd_words), "params": _digest(run.params),
             "bd_arg": _digest(blk.bd_arg), "bd_rel": _digest(blk.bd_rel), "design": blk.design,
             "packets": _digest(*(x for w, p in blk.packets for x in (w, p))), "ports": _digest(sorted(
                 (t, sorted(r.items())) for t, r in blk.ports.items())),
-            "quiet": None if q is None else _digest(q.config, *(x for w, p in q.packets for x in (w, p))),
+            "quiet": None if q is None else _digest(
+                q.config[4:], q.n_config, *(x for w, p in q.packets for x in (w, p)), sorted(q.tiles), sorted(q.cores),
+                sorted((t, sorted(r.items())) for t, r in q.ports.items()), q.early, q.far,
+                sorted((t, sorted(k)) for t, k in q.dma_locks.items())),
             "regions": None if reg is None else _digest(reg.run.words, reg.run.n_ops, reg.run.bd_words, reg.run.params,
                                                         reg.bd_arg, reg.bd_rel, reg.spans, reg.ops)}
 
