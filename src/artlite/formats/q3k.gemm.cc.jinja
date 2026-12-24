@@ -72,7 +72,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
         const aie::vector<int8, 64> m7 = aie::broadcast<int8, 64>(7), m8 = aie::broadcast<int8, 64>(8);
         const aie::vector<int8, 64> m16 = aie::broadcast<int8, 64>(16), m32 = aie::broadcast<int8, 64>(32);
         int cw = 0, cs = 0;
-        // (II 28, the mv slot's bound; the default SWP-aware register rewrite: 34)
+        // (II 24, its bound; the default SWP-aware register rewrite: 28-29)
         AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_REG_REWRITE_BASIC
         for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, quad qq) = (it / 2, it % 2)
 {% for h in range(2) %}
@@ -96,18 +96,18 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
         }
     }
     const {{ p }}_cq __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(cb);  // (the codes)
-    const {{ p }}_cq __aie_dm_resource_b *__restrict pv = al::bank<aie_dm_resource::b>(cb);  // (the scales)
+    const bfloat16 __aie_dm_resource_b *__restrict pv = al::bank<aie_dm_resource::b>(cb->s[0]);  // (the scales)
     al::BOut<aie_dm_resource::c> out(stage);
     const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43);
     const aie::vector<bfloat16, 64> k132 = aie::broadcast<bfloat16, 64>(-132.0f);
     const aie::vector<bfloat16, 64> k20 = aie::broadcast<bfloat16, 64>(-20.0f);
     const aie::vector<bfloat16, 64> k8 = aie::broadcast<bfloat16, 64>(0.125f);
-    // (no pragma: II 34 per 8 panels, with AIE_PREPARE_FOR_POSTPIPELINING 35; the 8 pushes' chain: RecMII 21-24)
+    // (no pragma: II 33 per 8 panels, with AIE_PREPARE_FOR_POSTPIPELINING 34; the 8 pushes' chain: RecMII 21-24)
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {
 {% for t in range(4) %}
 {% for h in range(2) %}
         {
-            const aie::vector<bfloat16, 64> S = aie::load_v<64>(pv->s[{{ 2 * (t // 2) + h }}]);
+            const aie::vector<bfloat16, 64> S = aie::load_v<64>(pv + {{ 64 * (2 * (t // 2) + h) }});
 {% if t < 3 %}
             out.push(aie::mac(aie::mul(S, k132), al::zip_b16(aie::load_v<64>(pc->q[{{ t }}][{{ h }}]), c43), S).template to_vector<bfp16ebs8>());
 {% else %}
@@ -118,7 +118,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% endfor %}
 {% endfor %}
         pc++;
-        pv++;
+        pv += sizeof({{ p }}_cq) / sizeof(bfloat16);
     }
 {% if "ev_dq" in ablate %}
     event1();

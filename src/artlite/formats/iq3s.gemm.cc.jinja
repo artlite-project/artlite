@@ -22,7 +22,7 @@ __attribute__((noinline)) void {{ p }}_sbs(const uint8_t *__restrict scw, const 
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4301);
     const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
     const aie::accum<accfloat, 32> k128(aie::broadcast<float, 32>(-128.0f));
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int B = 0; B < {{ n // 16 }}; B++) {
         aie::vector<bfloat16, 64> D0, D1;
         al::rep8x2(aie::load_v<16>(dc + 16 * B), D0, D1);
@@ -107,8 +107,8 @@ void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16
 // at 48 ks + UP t - 40 t from the k-tile's 64-byte aligned records) has a constant block and shift
 __attribute__((noinline)) void {{ p }}_prepl(const uint8_t *__restrict b, uint8_t *__restrict pl)
 {
-    const v16int32 *__restrict pb = (const v16int32 *)b;
-    AIE_LOOP_NO_UNROLL
+    const v16int32 *__restrict pb = (const v16int32 *)b + 1;  // (an iteration's block -1 is the previous one's block 2)
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int j = 0; j < 2; j++) {
 {% for k4 in range(4) %}
 {% for c in range(0, n, 32) %}
@@ -116,7 +116,7 @@ __attribute__((noinline)) void {{ p }}_prepl(const uint8_t *__restrict b, uint8_
         {   // (list 4 j + {{ k4 }}, rows {{ c }} .. {{ c + nq - 1 }})
 {% for t, lo, hi in seg(c, c + nq) %}
 {% set K = 48 * k4 + UP * t - 40 * t + 2 * c %}
-{% set lw = "(v64int8)shift_bytes(pb[%d], pb[%d], %d)" % (K // 64, K // 64 + 1, K % 64) if K % 64 else "(v64int8)pb[%d]" % (K // 64) %}
+{% set lw = "(v64int8)shift_bytes(pb[%d], pb[%d], %d)" % (K // 64 - 1, K // 64, K % 64) if K % 64 else "(v64int8)pb[%d]" % (K // 64 - 1) %}
 {% if loop.first %}
             aie::vector<int8, 64> v({{ lw }});
 {% else %}
@@ -135,7 +135,7 @@ __attribute__((noinline)) void {{ p }}_prepl(const uint8_t *__restrict b, uint8_
 __attribute__((noinline)) void {{ p }}_preph(const uint8_t *__restrict b, uint8_t *__restrict ph)
 {
     const v64uint8 k128 = broadcast_to_v64uint8((unsigned char)128), z = broadcast_zero_to_v64uint8();
-    const uint8_t *__restrict pb = b;
+    const uint8_t *__restrict pb = b + 40;
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < 2; j++) {
 {% for k4 in range(4) %}
@@ -144,7 +144,7 @@ __attribute__((noinline)) void {{ p }}_preph(const uint8_t *__restrict b, uint8_
         {   // (list 4 j + {{ k4 }}, rows {{ c }} .. {{ c + nq - 1 }})
 {% for t, lo, hi in seg(c, c + nq) %}
 {% set d = 2 * c - 40 * t %}
-            const v64uint8 h{{ t }} = ::sel(z, k128, *(const uint64_t *)(pb + {{ 48 * k4 + UP * t + 40 }}));
+            const v64uint8 h{{ t }} = ::sel(z, k128, *(const uint64_t *)(pb + {{ 48 * k4 + UP * t }}));
 {% set hw = ("(v64int8)shift_bytes(h%d, z, %d)" % (t, d) if d > 0 else "(v64int8)h%d" % t) if d >= 0 else "(v64int8)shift_bytes(z, h%d, %d)" % (t, 64 + d) %}
 {% if loop.first %}
             aie::vector<int8, 64> w({{ hw }});

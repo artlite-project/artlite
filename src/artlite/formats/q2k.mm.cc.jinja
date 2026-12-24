@@ -11,13 +11,23 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp
     N2.exponent = al::e8(0x85);
     A0.exponent = A1.exponent = A2.exponent = A3.exponent = al::e8(0x85);
     B0.exponent = B1.exponent = B2.exponent = B3.exponent = al::e8(0x83);
+{% if R == 32 %}
+    const v16int32 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>((const v16int32 *)w);
+{% else %}
     uintptr_t o = (uintptr_t)w;
+{% endif %}
     bfloat16 *__restrict pc = c;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int s = 0; s < {{ ns }}; s++) {
         const v64bfp16ebs8 x0 = xs.pop(), x1 = xs.pop();
+{% if R == 32 %}
+        const v16int32 lo = pw[0], hi = pw[1];  // (a word of 32 rows: two aligned blocks)
+        pw += 2;
+{% else %}
         v16int32 lo, hi;
         {{ p }}_k23w2(o, {{ 4 * R }}, lo, hi);
+        o += {{ 4 * R }};
+{% endif %}
         const v64accfloat Z = mac_8x8_8x8T(x1, 1, N2, 1, mul_8x8_8x8T(x0, 1, N2, 1));
 {% for g in range(4) %}
         {
@@ -27,7 +37,6 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp
             aie::store_v(pc + {{ pitch * g }}, {{ p }}_{{ fin }}(mac_8x8_8x8T(x1, 1, B{{ g }}, 0, mac_8x8_8x8T(x0, 1, A{{ g }}, 0, Z))));
         }
 {% endfor %}
-        o += {{ 4 * R }};
         pc += {{ 4 * pitch }};
     }
 }

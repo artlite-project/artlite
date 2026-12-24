@@ -15,7 +15,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
     uint8_t *__restrict d = scr;
     AIE_PREPARE_FOR_POSTPIPELINING
 {% if "Q5_K" in compact %}
-    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact: one block, 192 B less)
+    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact: one block, 192 B less, 64 cycles more)
 {% endif %}
     for (int j = 0; j < 4; j++) {
         v16int32 o0, o1, o2, o3, u0, u1, u2, u3;
@@ -32,7 +32,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
     uint8_t *__restrict dh = scr + 64;
 {% if "Q5_K" in compact or "Q5_K.qh" in compact %}
     AIE_PREPARE_FOR_POSTPIPELINING
-    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact, or its qh masks alone: one block, 144 B less, ~6 cycles more)
+    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact, or its qh masks alone: one block, 160 B less, 9 cycles more)
 {% else %}
     AIE_LOOP_NO_UNROLL
 {% endif %}

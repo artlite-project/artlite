@@ -12,7 +12,7 @@ __attribute__((noinline)) void {{ p }}_iqs(const uint8_t *__restrict u, const bf
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
     const aie::vector<bfloat16, 64> k192 = aie::broadcast<bfloat16, 64>(-192.0f);
     dims_3d_t wsc = dims_3d_from_steps(2, {{ NS }}, 2, {{ 2 * NS }}, 16);  // (h, then i'', then the next block)
-    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_REG_REWRITE_BASIC  // (II 14; 18 without the rewrite)
     for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (16-row block, i'', h) = (it / 4, it / 2 % 2, it % 2)
         aie::vector<bfloat16, 64> S0, S1;
         al::rep8x2(aie::load_v<16>(ps), S0, S1);

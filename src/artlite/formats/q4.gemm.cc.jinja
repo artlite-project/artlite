@@ -6,14 +6,14 @@
 // ws [part][w'][tile][h][row 16] as Q4_1's (w' = 4 sb + kt': groups 8 sb + 2 kt' + h, both of pair kt')
 void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t plane, int32_t kt)
 {
-    const uint32_t *__restrict src = (const uint32_t *)b;
+    const uint32_t *__restrict src = (const uint32_t *)b + 8;
     bfloat16 *__restrict dst = ws + {{ 512 * tq }} * (kt & 1) + {{ 128 * tq }} * (kt >> 1);
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tq }}; t++) {
 {% for hw in range(2) %}
 {% for j in range(2) %}
         {
-            const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw + 8 }};
+            const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw }};
             const aie::vector<bfloat16, 32> v = al::zip8_halves(aie::load_v<8>(w), aie::load_v<8>(w + 32));  // [h 2][row 16]
             const aie::vector<bfloat16, 16> e = v.template extract<16>(0), o = v.template extract<16>(1);
             aie::store_v(dst + {{ (8 * hw + 2 * j) * 32 * tq }}, e);
@@ -38,7 +38,7 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 // = 8 sb + 2 kt' + h of super-block sb and k-tile kt')
 void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t plane, int32_t kt)
 {
-    const uint32_t *__restrict src = (const uint32_t *)b;
+    const uint32_t *__restrict src = (const uint32_t *)b{{ " + 8" if parts == 1 else "" }};
     bfloat16 *__restrict dst = ws + {{ 64 * tq }} * kt;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tq }}; t++) {
@@ -46,7 +46,7 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 {% for hw in range(2) %}
 {% for j in range(2) %}
         {
-            const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw + (8 * part if parts == 2 else 8) }};
+            const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw + 8 * part }};
             const aie::vector<bfloat16, 32> d = al::zip8_halves(aie::load_v<8>(w), aie::load_v<8>(w + 32));  // [h 2][row 16]
             aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq }}, d.template extract<16>(0));
             aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq + 16 }}, d.template extract<16>(1));

@@ -56,8 +56,7 @@ Cycles per core and half tile, measured in NPU event windows (`tests.decode.mmv.
 
 | idea | result |
 |---|---|
-| Roll or pipeline the Q3_K header group loop (any loop hint) | saves 160-240 B, but raises cycles per super-block from 95 to 176-318 (the tile is already at its DMA time) |
-| The header's halves as a rolled loop around one group body | clang crashes with most hints; with the outer loop unrolled: 191 cycles, +656 B |
+| Roll or pipeline the Q3_K header's group loop, or its halves around one group body | saves nothing: +96..+112 B and 64-75 cycles a super-block against 56; the halves +32..+544 B and 130-145 cycles |
 | Move SiLU's Newton steps or `mulff` out of line (noinline helper, rolled loop) | -96..+368 B at 1.0-1.4x the cycles; a single 64-lane pass won instead (352 cycles, +384 B) |
 | `minsize` on a decode main core's per-tile wrappers and `resid` | 0 B saved, and one wrapper grows by 96 B |
 | The tile dispatch as one noinline function per format, tail-called | +0..+16 B |

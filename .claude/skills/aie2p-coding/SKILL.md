@@ -190,11 +190,9 @@ chooses itself. The hard limits:
 Crashes:
 - **`MachineBlockPlacement` "Not a current successor!"**: caused by a flag test inside certain loops (`if (flags & F)`
   in a loop body). Choose between two functions outside the loop, or always do the work.
-- **PreLegalizerCombiner segfault**: caused by a rolled loop around bfp16 operands whose exponent or mask depends on the
-  iteration (`e8(h ? a : b)`, `broadcast(h ? 12 : 3)`); unroll that loop.
-- **`AIE_LOOP_UNROLL` in an always_inline helper inlined into a loop** makes llvm-aie emit a debug location in the
-  wrong subprogram. This shows up as "Broken module found" (`!dbg attachment points at wrong subprogram`) only with
-  line tables, so measure_ii's compile fails while the plain build works. Write the unrolled body out by hand.
+- **'AIE Inner Loop Pointer Optimizer' assertion (`isUIntN(BitWidth, val)`)**: caused by a single-block loop that never
+  accesses its pointer's own address and accesses one below it plus the step (`p[2]`, `p[34]`, then `p += 32`: the pass
+  would start at `p + 32` with a negative offset). Start the pointer at the loop's first access (`p[0]`, `p[32]`).
 - Peano cannot lower inline `asm` or `__builtin_return_address` ("cannot select ... llvm.returnaddress").
 
 Code generation:
@@ -231,20 +229,11 @@ Silent wrong results:
   the load. `aie::load_v<N>(uint4*)` + `.unpack()` yields linear nibble
   order (lane `2i` = low nibble of byte `i`); a 1024-bit `load_v<256>(uint4*)` + unpack + `to_float<bfloat16>` is
   bit-exact.
-- `alignas()` does not work for `bfloat16` on AIE: use `__attribute__((aligned(64)))` (see NPU pitfalls in
-  `docs/development.md`: 64-byte alignment of 128-byte loads).
 - `AIE_LOOP_IGNORE_MEM_DEPS` also drops the compiler's spill / reload ordering, so a spilling loop computes garbage.
 - **`acquire_greater_equal(lock, n)` with n = 0 is `acquire_equal(lock, 0)`** (it passes `-n`, and -0 is the
   acquire-equal encoding): the core waits until the lock is empty, which a counting lock whose DMA keeps filling never
   is (a hang). Where a count can be 0, use the conditional forms `acquire_greater_equal(lock, n, cond)` /
   `release(lock, n, cond)` (the DiT's `_ktn`).
-- **An indirect tail call whose target lands in p6 or p7** (a call through a function pointer in tail position whose
-  pointer arguments fill p0 .. p5, or keep p5 busy) jumps to the caller's saved pointer: the epilogue restores the
-  callee-saved p6 / p7 from the stack over the target before `j p6` reads it (llvm-aie issue #1607, PR #1608, not in
-  the pinned wheel). The core runs whatever that pointer addresses (a stale code page) and its stack pointer drifts by
-  the frame. Every build refuses the code pattern (`checks.restored_jumps`: `j pN` after `lda pN, [sp, ...]`). Make
-  the call a call, not a tail call: read an argument after it through a volatile pointer
-  (`decode/design.helper.cc.jinja`).
 - **A lock acquire before a call can land in the call's delay slots** (`jl p0` with `acq` in slot 4): the core then
   fetches the callee before the acquire completes. This is fatal when the wait is for that very code (pages written by
   control packets): the core runs stale code, and its fetch then blocks the writes. Put

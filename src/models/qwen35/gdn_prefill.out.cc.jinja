@@ -26,6 +26,7 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
     const bfloat16 *__restrict po = o;
     bfloat16 *__restrict pv = ivt;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(90)  // (II 35; not pipelined without a target)
     for (int th = 0; th < 16; th++) {
         aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
         AIE_LOOP_UNROLL_FULL
@@ -75,8 +76,7 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
 }
 
 // 8 tokens of a pair of v heads: u = [o | z] ([8][2 x 128] each) -> rms(o) ssm_norm silu(z) as 32 bfp16 panels (8
-// tokens x 8 dims) (4565 cycles: the rows' 1 / rms first, then one pipelined loop, II 14 per 32; per-row loops,
-// unpipelined: 7713)
+// tokens x 8 dims) (2900 cycles: the rows' 1 / rms first, then one loop, II 10 per 32; loops per row do not pipeline)
 void {{ p }}_pair(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
     const bfloat16 *__restrict o = u;

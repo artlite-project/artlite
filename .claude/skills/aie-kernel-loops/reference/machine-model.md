@@ -60,7 +60,10 @@ mv slot counts only 30. With broadcast + transpose expansions instead (`vextbcst
 the port), it runs at II 40 (aie-kernel-perf-optimization `restructurings.md` R7).
 
 The cycle at which an op uses a port is fixed: a gather takes `QEY_RS` at issue and `QEY_WB` six cycles later,
-`vunpack` takes both in the same cycle, and a `vst` takes `QEY_RS`. A gather loop of 4x16 entries (per 4 panels: 16
+`vunpack` takes both in the same cycle, and a `vst` takes `QEY_RS`. The vector stores share the write port `P_DMV_WRS`
+at different cycles after issue (`vst`, `vst.conv.bf16.fp32` 0, a plain `vst.flush` / `vst.push` 1, `vst.srs` 2, the
+converting pushes and flushes 3), so a loop that mixes kinds cannot always issue one per cycle: a `vst` and a
+`vst.flush` take II 3, not 2. A gather loop of 4x16 entries (per 4 panels: 16
 gathers, 4 unpacks, 4 stores, giving `QEY_RS` 24 and `QEY_WB` 21) settles at II 29-31; when two or three ports are near
 saturation, no target II below that will schedule (`restructurings.md` R14).
 

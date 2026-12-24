@@ -134,22 +134,21 @@ Generic code lowers to these instructions unevenly (mv-slot ops of one call, fro
 - `aie::filter_even` three times on 64 fp32 lanes: 4 shuffles.
 - `aie::shuffle_up_fill` / `shuffle_down_fill(v, zeros, k)`: a zero `vbcst` + `vshift` (down: `shift_bytes(any, v, 64 +
   bytes)` needs no zeros); `aie::reverse`: 2 shuffles for bf16, 1 for fp32; `filter_even(shuffle_down(v, s))`: 2.
-- `aie::concat` of 128-bit pieces: a `vshift` per piece; 8 rows into 64 lanes 8 `vshift` + 2 `vmov` (`al::concat`:
-  6 shuffles).
-- `aie::neg` of a bf16 vector does not compile (the legalizer has no `G_FNEG` of `<32 x s16>`): multiply by -1.
+- `aie::concat` of 128-bit pieces: of two, one `vshuffle` (unless a piece is the low part of a wider register: two
+  `vshift`); of more, a `vshift` per piece: 8 rows into 64 lanes 8 `vshift` (`al::concat`: 6 shuffles).
 
 ## Shorter forms (`shuffles.h`)
 
 Op counts are mv-slot ops per call; where a loop is bound by its registers' reuse, a form that reads its source once
-can win over a shorter one (`rep8` vs `rep8_t`; ParoQuant's 16-token `u0`: II 33 with `rep8_t`, 35 with `rep8`), and
-a form that holds more registers can spill (`bcst128` in IQ1's scale prep: 231 -> 242 cycles; `rep4` in AWQ's decode
-scales: stack 128 -> 256 B, no cycles gained), so measure each site. The 8x8 transpose of `rep4(v16)` (v's even lanes
-repeated 4 times, then its odd ones) takes 3 ops: `T16_2x32_lo` of `(x, x)`, then `T16_16x4_lo / hi` (zips and
-`aie::transpose`: 5); AWQ's scale tables measured no faster with it.
+can win over a shorter one (`rep8` vs `rep8_t`; ParoQuant's 16-token `u0`: II 29 with `rep8_t`, 30 with `rep8`; on bf16
+blocks 24 against 46), and a form that holds more registers can spill (`bcst128` in IQ1's scale prep: 231 -> 242
+cycles; `rep4` in AWQ's decode scales: stack 128 -> 256 B, no cycles gained), so measure each site. The 8x8 transpose
+of `rep4(v16)` (v's even lanes repeated 4 times, then its odd ones) takes 3 ops: `T16_2x32_lo` of `(x, x)`, then
+`T16_16x4_lo / hi` (zips and `aie::transpose`: 5); AWQ's scale tables measured no faster with it.
 
 | helper | replaces | ops |
 |---|---|---|
-| `concat`, `load_rows` (128-bit pieces) | `aie::concat` | 6 vs 8 + 2 per 64 lanes |
+| `concat`, `load_rows` (128-bit pieces) | `aie::concat` | 6 vs 8 per 64 lanes |
 | `bcst128<N>(v, e)` | `v.extract<P>(e).grow_replicate<N>()` | 1 vs 2 - 3 |
 | `rep8(v8)` (bf16), `rep8(v, e)` | transpose of `grow_replicate<64>`, zips | 2 vs 3 - 4 |
 | `rep8(v8)` (fp32, into x registers) | `rep8_t`: `vextbcst.128` + `T32_8x4_lo / hi` per 32 lanes | 4 vs 6 |

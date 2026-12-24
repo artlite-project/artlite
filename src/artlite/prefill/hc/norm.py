@@ -109,7 +109,7 @@ class HcNormOperator(ArtcOperator):
         k_gam = Kernel(f"{p}_gam", "kernel.o", [chunk_ty, gam_ty])
         k_w = Kernel(f"{p}_w", "kernel.o", [chunk_ty, ws_ty, np.int32])
         k_a = (Kernel(f"{p}_a0", "kernel.o", [chunk_ty, grp_ty, st_ty, np.int32]) if init or norm else
-               Kernel(f"{p}_a", "kernel.o", [chunk_ty, chunk_ty, grp_ty, st_ty, ws_ty, np.int32]))
+               Kernel(f"{p}_a", "kernel.o", [chunk_ty, chunk_ty, ws_ty, grp_ty, st_ty, np.int32]))
         k_b = Kernel(f"{p}_b", "kernel.o", [grp_ty, gam_ty, st_ty, pan_ty, np.int32])
         walk = stream_walk(8 * H, [(nk, CH), (8, H), (CH, 1)])  # (a stream's block as chunks)
 
@@ -157,7 +157,7 @@ class HcNormOperator(ArtcOperator):
                                 ka(x, g, st, kc)
                             else:
                                 o = o_f.acquire(1)
-                                ka(x, o, g, st, ws, kc)
+                                ka(x, o, ws, g, st, kc)
                                 o_f.release(1)
                             x_f.release(1)
                         for kc in range_(nk):

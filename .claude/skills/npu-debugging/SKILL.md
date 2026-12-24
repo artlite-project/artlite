@@ -95,9 +95,7 @@ Reading it:
    X, not page Y" means the state word and the code disagree (a page written while the core fetched, or a stale page
    after a configuration: `docs/paging.md`).
 6. The stack: "SP OUTSIDE its stack" is an overflow (aie2p-coding section 10: the parity signature in a neighbour's
-   buffer) or a miscompiled frame or call. SP above where the frames put it after an indirect call, by a frame's size,
-   is the indirect tail-call clobber (aie2p-coding section 9); every build refuses its code pattern
-   (`checks.restored_jumps`).
+   buffer) or a miscompiled frame or call.
 7. Bisect the dispatch: each command alone, then pairs (npu-overlay section 5).
 
 A dispatch that hangs only after a pause: the idle NPU powered down (on Linux 5 s after its last job with

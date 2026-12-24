@@ -41,12 +41,12 @@ namespace {
 
 // v (n fp32) times min(1, thr / |v|) mul (Inkling's L2 clip, then tau and the score constant): the factor through
 // vector lanes (the scalar unit has no floating point). n a template parameter: one block (16) is straight-line code
-// and the HD loops have a trip count (16: 120 cycles, 128: 426; 141 and 519 with n a run-time argument)
+// and the HD loops have a trip count (16: 120 cycles, 128: 371; a fifth more with n a run-time argument)
 template <int n>
 __attribute__((noinline)) void {{ p }}_clip(float *__restrict v, float thr, float mul)
 {
     aie::accum<accfloat, 16> ss = aie::zeros<accfloat, 16>();
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_LOOP_REG_REWRITE_SWPAWARE
     for (int i = 0; i < n; i += 16) {
         aie::vector<bfloat16, 16> h, l;
         al::split2<16>(aie::load_v<16>(v + i), h, l);
@@ -134,10 +134,10 @@ void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }
         al::encode_hilo<{{ ND }}, false>(st, uo->q[h]);
         al::encode_hilo<2, false>(rs, uo->r[h]);
     }
-    const {{ p }}_qrow *__restrict xs = x->rows;
-    for (int r = 0; r < 8; r++, xs++) {  // (the sinks: fp32 as bf16 pairs)
+    const float *__restrict xs = x->rows[0].f + {{ OFF_S // 2 }};
+    for (int r = 0; r < 8; r++, xs += {{ NQ // 2 }}) {  // (the sinks: fp32 as bf16 pairs)
         aie::vector<float, 16> s = aie::zeros<float, 16>();
-        s.insert(0, aie::load_v<4>(xs->f + {{ OFF_S // 2 }}));
+        s.insert(0, aie::load_v<4>(xs));
         const aie::vector<float, 16> l = al::log2e<16>(s);
         for (int h = 0; h < 3; h++)
             sk[8 * h + r] = l[h];

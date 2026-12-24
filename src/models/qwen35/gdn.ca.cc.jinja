@@ -32,7 +32,7 @@ namespace {
 {% set GL = gm.softplus.lanes %}
 {# (a vector of 16 lanes as an argument of gm's functions: GL lanes, those past 16 don't care) #}
 {% macro gw(v) %}{% if GL == 16 %}{{ v }}{% else %}({{ v }}).template grow<{{ GL }}>(){% endif %}{% endmacro %}
-{% set silu = km.act(km.SILU, f32=True, table_arg=True, small=True) %}
+{% set silu = km.act(km.SILU, f32=True, table_arg=True) %}
 {{ silu.src }}
 
 // 512 SiLUs: t scratch, y fp32 (the table's addresses run-time values: llvm-aie's gathers want pointers)

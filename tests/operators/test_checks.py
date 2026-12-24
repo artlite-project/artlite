@@ -74,8 +74,8 @@ def test_parse() -> None:
 
 
 def test_restored_jumps() -> None:
-    """llvm-aie's indirect tail call through p6 restored from the stack is flagged (its disassembly); a jump table's
-    target, loaded from the table, and a target written after the restore are not."""
+    """An indirect tail call through a p6 restored from the stack is flagged; a jump table's target, loaded from the
+    table, and a target written after the restore are not."""
     text = """
 00000000 <call6>:
        0:      	nopa	;		paddxm	 [sp], #0x40

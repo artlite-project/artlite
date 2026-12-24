@@ -53,7 +53,8 @@ __attribute__((noinline)) void {{ p }}_iq3_w(const uint8_t *__restrict ix, const
     const v16int32 __aie_dm_resource_b *__restrict pm = (const v16int32 __aie_dm_resource_b *)mk;
     v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
     int cw = 0;
-    for (int t = 0; t < 16; t++) {  // (pre-RA: II 39; post-RA 44)
+    AIE_PREPARE_FOR_POSTPIPELINING  // (II 36; pre-RA 39)
+    for (int t = 0; t < 16; t++) {
         const v16int32 m = *pm++;  // ([l' 2][g 4][r 8])
         const v32acc32 q0 = ups_to_v32acc32(pi[0], 3, 0), q1 = ups_to_v32acc32(pi[1], 3, 0), q2 = ups_to_v32acc32(pi[2], 3, 0);
         pi += 3;

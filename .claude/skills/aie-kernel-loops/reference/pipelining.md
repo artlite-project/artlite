@@ -7,10 +7,10 @@ or spills.
 - **Two pipeliners.** Pre-RA (MachinePipeliner) plans an II that register allocation may then break with spills and
   moves; post-RA schedules real registers. `AIE_PREPARE_FOR_POSTPIPELINING` skips pre-RA. Try with and without it, and
   in two statement orders (the same values gave II 11 vs. 13; one GEMM MAC loop got II 41 without it and 60 with it).
-- **The post-pipeliner searches II only up to 60** (`-aie-postpipeliner-maxii`, a flag for the whole file). No pragma
-  or loop hint widens the window: a body whose II would be above 60 stays unpipelined
-  (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it so). Split such a body (fission) or give it
-  fewer operations per iteration; the pre-RA pipeliner skips every loop whose MII exceeds 27. Where neither is
+- **The search windows.** The post-pipeliner tries IIs up to 60 (`-aie-postpipeliner-maxii`, a flag for the whole
+  file), and the pre-RA pipeliner skips a loop whose MII exceeds 27, unless the loop has an II target
+  (`AIE_TRY_INITIATION_INTERVAL(N)`: it searches up to N; the residual norm's update of 4 deltas runs at II 80 with a
+  target of 95). Split a body that neither takes (fission), or give it fewer operations per iteration. Where that is not
   possible, `AIE_PREPARE_FOR_POSTPIPELINING` still pays: `gemm_q`'s pack of 11-row tiles in 4 slots (mv bound 70)
   kept 2 spills instead of 9 and took 13% fewer cycles a call.
 - **Post-RA register rules.** Every value must be consumed within II cycles of its definition; the pipeliner never
@@ -25,6 +25,15 @@ or spills.
   aie-kernel-perf-optimization R7). Then look for a loop-carried value, a pointer used at both ends of the iteration,
   or an unprovable memory dependence. Only then blame the register file (`machine-model.md` "Worked example": II
   42 -> 32).
+- **A store that may alias the next iteration's load makes the whole body a recurrence**, and neither pipeliner takes
+  the loop. It hides in accumulators read and written through one workspace pointer, or in a temporary and an input
+  that derive from the same one. Local `__restrict` pointers and different bank qualifiers do not separate them;
+  distinct `__restrict` parameters of an `always_inline` function do, also when both get the same pointer (true only
+  where no iteration touches another's elements). The norms' pass A (`prefill/norm/pass_a.cc.jinja`) takes 140 cycles
+  this way and 341 through one pointer, the residual norm's panels, split at a temporary, 948 against 1615. A later
+  loop that reads what such a function wrote takes a plain pointer: through a `__restrict` one its loads may move above
+  the stores. The debug build prints both bounds per loop (`-mllvm -debug-only=pipeliner`: `MII = ... (rec=R, res=S)`);
+  `rec` far above `res` is usually such an alias.
 - **Pop constant bfp16 operands instead of assembling them.** A panel built in the loop from a mantissa load and a
   constant exponent (`b.mantissa = load; b.exponent = e8(0x85)`) pins its `ex` register pair, and the next
   iteration's loads into the same `x` register wait for the MMUL that reads it (RecMII 33). The same panels stored as
@@ -46,7 +55,8 @@ or spills.
   that unrolling does not amortize (`machine-model.md`). That gives one panel per 2 cycles, so a loop whose MMULs
   each pop an operand is bound at 2 cycles per MMUL; reuse every popped panel for two or more MMULs (R13). Output
   streams behave the same way: the push / flush chain of one `BOut` bounds a loop that pushes two panels per
-  iteration at II ~16-17 (slot bound 7), and two `BOut`s spilled their state (II 22).
+  iteration at II ~16-17 (slot bound 7), and two `BOut`s share the one store FIFO, whose state is spilled around every
+  push (II 22; the router norm's hi and lo panels are not pipelined at all: 62 cycles, bound 14).
 - **Pop each panel right before its first use.** The order of the statements decides how many popped panels live at a
   time: a loop of four chains over both planes of Q and of K (12 pops, 24 MACs) spilled with its pops ahead of the MACs
   (II 34-50) and reaches its bound of 24 with each pop ahead of the first MAC that reads it (the group attention's
@@ -61,8 +71,8 @@ or spills.
   register budget spills instead (a row maximum folded into Q K^T's epilogue).
 - **`AIE_LOOP_IGNORE_MEM_DEPS` also drops the ordering of spills and reloads**: a spilling loop computed garbage with
   it. Use distinct `__restrict` parameters instead.
-- **`AIE_TRY_INITIATION_INTERVAL(N)`** runs an exact search at N. It finds schedules the heuristics miss (`gemm_q`
-  header copies II 9 -> 6, gather loops 40 -> 29 and 28 -> 21: `loop-hints.md`) and is useless below the bound.
+- **`AIE_TRY_INITIATION_INTERVAL(N)`** finds schedules that the default search misses (`gemm_q` header copies II 9 ->
+  6, gather loops 40 -> 29 and 28 -> 21): try it on every loop above its bound (`loop-hints.md` "Which hint to try").
 - **Short trips**: a pipelined loop peels NS - 1 iterations into its prologue and epilogue, so for a few iterations
   the ramp can cost as much as the steady state.
 - **Global flags** (`-aie-postpipeliner-maxii` etc.) apply to every loop in the kernel file. Tune per loop instead

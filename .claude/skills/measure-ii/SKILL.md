@@ -234,8 +234,7 @@ mmvh_q5k_mm loop 1/1: for.body @kernel.cc:261, depth 1 (in base); ranked by cycl
 
 ## When a report looks wrong
 
-- **Compilation fails**: `report.returncode`, `report.diagnostics`. The compile writes line tables, which break it in a
-  few cases where the plain build works (aie2p-coding section 9).
+- **Compilation fails**: `report.returncode`, `report.diagnostics` (compiler crashes: aie2p-coding section 9).
 - **`@?`, or "the compiler's remark matches no loop"**: the loop's schedule is right, but it has no source line. Look up
   its asm label and the `.loc` lines in `<src>.annotated.s`; the matching is in `measure_ii/match.py`.
 - **It disagrees with the assembly or the compiler's remarks**: do not just note it; fix `src/artlite/measure_ii/` so

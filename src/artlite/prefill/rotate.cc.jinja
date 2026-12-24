@@ -38,9 +38,8 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ act_t }}<{{ TOK * 128 }}>(x, y, {{ act_a }});
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 95, rep8: 108)
+    for (int kb = 0; kb < 16; kb++) {  // (73 cycles a k block, not pipelined)
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (rep8: 88)
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -68,9 +67,8 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ act_t }}<{{ TOK // 8 * 1024 }}>(x, y, {{ act_a }});
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 64, rep8: 69)
+    for (int kb = 0; kb < 16; kb++) {  // (II 30; the post-RA pipeliner finds no schedule)
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -102,9 +100,9 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
                                           float *__restrict u)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_TRY_INITIATION_INTERVAL(110)  // (II {{ "24; 46 with wt by rep8" if TOK == 16 else "43; 44 with wt by rep8" }})
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -129,10 +127,10 @@ __attribute__((noinline)) void {{ p }}_u0(const al::panel *__restrict x, const u
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV I = al::eye();
-    AIE_PREPARE_FOR_POSTPIPELINING
+    {{ "AIE_LOOP_NO_PRESCHEDULER" if TOK == 16 else "AIE_PREPARE_FOR_POSTPIPELINING" }}  // (II 29 at 16 tokens, post-RA 33)
     for (int kb = 0; kb < 16; kb++) {
 {% if TOK == 16 %}
-        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 33, rep8: 35)
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);
 {% else %}
         const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
 {% endif %}

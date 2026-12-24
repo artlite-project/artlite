@@ -1,7 +1,8 @@
 
 // workspace (bytes): wp [E] bf16 | w1 [E] bf16 | ss [64] fp32 | a hi, lo [64] bf16 | iv hi, lo [64] bf16 | s hi, lo [64] bf16
+// | xw [8 CH] bf16 (modes post, add)
 {{ region_struct(p ~ "_ws", w, wp="bfloat16", w1="bfloat16", ss="float", ah="bfloat16", al="bfloat16", ih="bfloat16", il="bfloat16",
-                 sh="bfloat16", sl="bfloat16") }}
+                 sh="bfloat16", sl="bfloat16", xw="bfloat16") }}
 {% set PT = "bfloat16" if bf16 else "al::panel" %}
 
 namespace {
@@ -105,7 +106,7 @@ void {{ p }}_ss(const {{ "float" if mode == "in" else "bfloat16" }} *__restrict 
     }
 {% else %}
     const bfloat16 *__restrict pd = v;
-    AIE_PREPARE_FOR_POSTPIPELINING
+    {{ "AIE_PREPARE_FOR_POSTPIPELINING" if deltas == 1 else "AIE_TRY_INITIATION_INTERVAL(40)" }}
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if deltas > 1 %}
         aie::accum<accfloat, 64> s(al::load_rows<8, 8>(pd, {{ CH }}));
@@ -149,8 +150,13 @@ void {{ p }}_upd(const float *__restrict x, const bfloat16 *__restrict d, {{ p }
     const bfloat16 *__restrict pw = ws->wp + {{ CH }} * kc;
 {% endif %}
     AIE_LOOP_NO_UNROLL
-{% if mode in ("plain", "add") and deltas == 1 %}
-    AIE_LOOP_NO_PRESCHEDULER  // (plain: II 37, unpipelined after the pre-RA scheduler, 58 cycles; add: II 19 against 23)
+{% if mode != "add" %}
+    AIE_TRY_INITIATION_INTERVAL(95)  // (II 28 to 80 before register allocation; the post-RA pipeliner drops the loop)
+{% if (mode == "post" and deltas == 1 and not scale) or deltas == 4 %}
+    AIE_LOOP_SUBTREE_PRESSURE  // (II 34 against 42, 80 against 91; the other forms are slower with it)
+{% elif mode == "plain" and deltas == 1 %}
+    AIE_LOOP_NO_PRESCHEDULER  // (II 28 against 32)
+{% endif %}
 {% endif %}
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if mode == "add" %}
@@ -185,8 +191,49 @@ void {{ p }}_upd(const float *__restrict x, const bfloat16 *__restrict d, {{ p }
 {% endif %}
 
 {% if mode != "plain" %}
-// pass C, chunk kc: the panels of bf16(x') w1 / rms(x'){{ " (x' recomputed: pass B's arithmetic)" if mode in ("post", "add") }}
-void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " if mode in ("post", "add") }}{{ p }}_ws *__restrict ws,
+{% if mode != "in" %}
+// pass C's first loop, chunk kc: bf16(x') w1 -> t (64 per panel), x' recomputed (pass B's arithmetic). A function of its
+// own for its pointers: the parameters and t are one workspace, and a store that may alias the loads costs the pipelining
+[[clang::always_inline]] inline void {{ p }}_xw(const float *__restrict px, const bfloat16 *__restrict d,
+{% if mode == "post" %}
+                                               const bfloat16 *__restrict pw, aie::vector<bfloat16, 64> ah,
+                                               aie::vector<bfloat16, 64> al_, aie::vector<bfloat16, 64> sh,
+                                               aie::vector<bfloat16, 64> sl,
+{% endif %}
+                                               const bfloat16 *__restrict p1, bfloat16 *__restrict t)
+{
+    AIE_LOOP_NO_UNROLL
+{% if mode == "post" %}
+    AIE_TRY_INITIATION_INTERVAL(90)  // (II 31 to 43 before register allocation; the post-RA pipeliner drops the loop)
+{% if not scale %}
+    AIE_LOOP_SUBTREE_PRESSURE  // (II 31 against 38; with the scale 46 against 39)
+{% endif %}
+{% elif deltas == 1 %}
+    AIE_PREPARE_FOR_POSTPIPELINING  // (II 14 against 19)
+{% endif %}
+    for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
+{% if mode == "add" %}
+        const aie::vector<float, 64> xp = {{ p }}_xa(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }})
+{%- for i in range(1, deltas) %}, al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
+{% else %}
+        const aie::vector<float, 64> xp = {{ p }}_xp(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }}),
+{% for i in range(1, deltas) %}
+                                                    al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
+{% endfor %}
+                                                    aie::load_v<8>(pw).template grow_replicate<64>(), ah, al_, sh, sl);
+        pw += 8;
+{% endif %}
+        aie::store_v(t, aie::mul(aie::accum<accfloat, 64>(xp).template to_vector<bfloat16>(),
+                                 aie::load_v<8>(p1).template grow_replicate<64>()).template to_vector<bfloat16>());
+        px += 8;
+        p1 += 8;
+        t += 64;
+    }
+}
+
+{% endif %}
+// pass C, chunk kc: the panels of bf16(x') w1 / rms(x')
+void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " if mode != "in" }}{{ p }}_ws *__restrict ws,
                  {{ PT }} *__restrict pan, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -195,13 +242,14 @@ void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " 
         {{ p }}_inv(ws->ss, one, aie::zeros<bfloat16, 64>(), ws->ih, ws->il);
     }
     const aie::vector<bfloat16, 64> ih = aie::load_v<64>(ws->ih), il = aie::load_v<64>(ws->il);
-{% if mode == "post" %}
-    const aie::vector<bfloat16, 64> sh = aie::load_v<64>(ws->sh), sl = aie::load_v<64>(ws->sl);
-    const aie::vector<bfloat16, 64> ah = aie::load_v<64>(ws->ah), al_ = aie::load_v<64>(ws->al);
-    const bfloat16 *__restrict pw = ws->wp + {{ CH }} * kc;
-{% endif %}
-    const bfloat16 *__restrict p1 = ws->w1 + {{ CH }} * kc;
+{% if mode == "in" %}
     const float *__restrict px = x;
+    const bfloat16 *__restrict p1 = ws->w1 + {{ CH }} * kc;
+{% else %}
+    {{ p }}_xw(x, d, {% if mode == "post" %}ws->wp + {{ CH }} * kc, aie::load_v<64>(ws->ah), aie::load_v<64>(ws->al), aie::load_v<64>(ws->sh),
+              aie::load_v<64>(ws->sl), {% endif %}ws->w1 + {{ CH }} * kc, ws->xw);
+    const bfloat16 *pt = ws->xw;
+{% endif %}
 {% if bf16 %}
     bfloat16 *__restrict o = pan;
 {% else %}
@@ -209,29 +257,21 @@ void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " 
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
-{% if mode == "add" %}
-        const aie::vector<float, 64> xp = {{ p }}_xa(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }})
-{%- for i in range(1, deltas) %}, al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
-{% elif mode == "post" %}
-        const aie::vector<float, 64> xp = {{ p }}_xp(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }}),
-{% for i in range(1, deltas) %}
-                                                    al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
-{% endfor %}
-                                                    aie::load_v<8>(pw).template grow_replicate<64>(), ah, al_, sh, sl);
-        pw += 8;
-{% else %}
-        const aie::vector<float, 64> xp = al::load_rows<8, 8>(px, {{ CH }});
-{% endif %}
-        const aie::vector<bfloat16, 64> xw = aie::mul(aie::accum<accfloat, 64>(xp).template to_vector<bfloat16>(),
+{% if mode == "in" %}
+        const aie::vector<bfloat16, 64> xw = aie::mul(aie::accum<accfloat, 64>(al::load_rows<8, 8>(px, {{ CH }})).template to_vector<bfloat16>(),
                                                       aie::load_v<8>(p1).template grow_replicate<64>()).template to_vector<bfloat16>();
+        px += 8;
+        p1 += 8;
+{% else %}
+        const aie::vector<bfloat16, 64> xw = aie::load_v<64>(pt);
+        pt += 64;
+{% endif %}
 {% if bf16 %}
         aie::store_v(o, aie::mac(aie::mul(xw, ih), xw, il).template to_vector<bfloat16>());
         o += 64;
 {% else %}
         o.push(aie::mac(aie::mul(xw, ih), xw, il).template to_vector<bfp16ebs8>());
 {% endif %}
-        px += 8;
-        p1 += 8;
     }
 }
 {% endif %}

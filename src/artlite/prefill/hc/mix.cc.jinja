@@ -66,7 +66,7 @@ void {{ p }}_o(const float *__restrict acc, al::panel *__restrict out)
 {% if rows %}
     bfloat16 *__restrict pr = reinterpret_cast<bfloat16 *>(out + {{ panels * R // 8 }});
 {% endif %}
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < {{ R // 8 }}; kb++) {
         const aie::accum<accfloat, 64> v(aie::load_v<64>(pa));
         pa += 64;

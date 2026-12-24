@@ -133,15 +133,11 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         // the phase's first 16-k sums)
         const int u = cmd[{{ C_HC }}] > 0;
         {{ mp }}_pg_need<1>({{ hcs_page }} + u, scr->g);
-        if (u) {
+        if (u)
             {{ mp }}_pg_entry<void(const int32_t *, al::panel *, float *, float *, const int8_t *)>()(cmd, xp, scr->t, hres, oh);
-        } else {
+        else
             {{ mp }}_pg_entry<void(const int32_t *, float *, al::panel *, float *, float *, const int8_t *)>()(cmd, sq, xp, scr->t,
                                                                                                          hres, oh);
-            // (a call, not a tail call: with its six pointers in p0 .. p5, Peano's tail call jumps through p6, which the
-            // epilogue restores before the jump reads it; the volatile read keeps the call out of the tail position)
-            (void)*static_cast<const volatile int32_t *>(cmd);
-        }
 {% else %}
         {{ p }}_hsstrip(cmd, sq, xp, scr->t);
 {% endif %}

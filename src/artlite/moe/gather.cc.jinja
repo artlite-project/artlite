@@ -124,6 +124,7 @@ void {{ p }}_b(const bfloat16 *__restrict g, {{ ("const " ~ p ~ "_wt *__restrict
     const bfloat16 *__restrict pg = g + {{ C }} * kc;
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE  // (II {{ "10; post-RA 11" if plain else "12; post-RA 19" }})
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
         aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ E }});
 {% if plain %}

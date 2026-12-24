@@ -26,8 +26,9 @@ alignas(64) static const uint32_t {{ name }}_cd[{{ words | length }}] __attribut
     const bfloat16 __aie_dm_resource_a *__restrict pt = al::bank<aie_dm_resource::a>(t_);
     const bfloat16 __aie_dm_resource_c *__restrict pt2 = al::bank<aie_dm_resource::c>(t2_);
     {{ T }} __aie_dm_resource_b *__restrict py = ({{ T }} __aie_dm_resource_b *)y;
-    // (a full table's pass post-RA only: II 12, pipelined first 27; the others' II 14, post-RA only 21)
-    {{ "AIE_PREPARE_FOR_POSTPIPELINING " if post }}AIE_LOOP_REG_REWRITE_SWPAWARE
+    // (a full table's pass post-RA only: II 11, pipelined first 27; the others' II 12-14, post-RA only up to 27; 26 at
+    // N = 64; with one table copy not pipelined: 49 cycles)
+    {{ "AIE_PREPARE_FOR_POSTPIPELINING " if full }}AIE_LOOP_REG_REWRITE_SWPAWARE
     for (int j = 0; j < {{ n or "N" }} / 32; j++) {
         const aie::vector<bfloat16, 32> t = aie::load_v<32>(pt);
         const aie::vector<bfloat16, 32> t2 = aie::load_v<32>(pt2);

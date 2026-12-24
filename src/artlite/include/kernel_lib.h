@@ -255,20 +255,11 @@ template <unsigned N>
     return aie::ge(aie::broadcast<uint32, N>(uint32(c.k) | 0x80000000u), detail::ubits(x));
 }
 
-// -|x| (the sign bit set): min(b, b - INT_MIN) as signed integers, two ops. (b | INT_MIN folds to fneg(fabs(x)), which
-// Peano cannot select for vectors, and b - INT_MIN to an emulated xor: vsub_lt keeps the subtraction.)
+// -|x|: the sign bit set, one op
 template <unsigned N>
 [[clang::always_inline]] inline aie::vector<float, N> fnabs(aie::vector<float, N> x)
 {
-    if constexpr (N < 16) {
-        return fnabs<16>(x.template grow<16>()).template extract<N>(0);
-    } else if constexpr (N > 16) {
-        return aie::concat(fnabs<N / 2>(x.template extract<N / 2>(0)), fnabs<N / 2>(x.template extract<N / 2>(1)));
-    } else {
-        const v16int32 b = (v16int32)detail::ibits(x);
-        unsigned int cmp;
-        return aie::vector<int32, 16>(::min(b, ::sub_lt(b, ::broadcast_s32(int(0x80000000u)), cmp))).template cast_to<float>();
-    }
+    return aie::bit_or(detail::ibits(x), aie::broadcast<int32, N>(int(0x80000000u))).template cast_to<float>();
 }
 
 // x 2^K: K added to the exponent bits (one integer add), exact while x and x 2^K are normal (aie::mul by a power of two
@@ -352,9 +343,20 @@ template <unsigned N>
     return aie::mac(aie::mac(aie::mul(a_hi, b_hi), a_hi, b_lo), a_lo, b_hi).template to_vector<float>();
 }
 
+// ... of a b that a loop keeps, split (split2) before it: the compiler repeats an invariant operand's conversions in the
+// loop (gemma4's o / l: II 14, here 8)
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> mulff(aie::vector<float, N> a, aie::vector<bfloat16, N> b_hi,
+                                                            aie::vector<bfloat16, N> b_lo)
+{
+    aie::vector<bfloat16, N> a_hi, a_lo;
+    split2<N>(a, a_hi, a_lo);
+    return aie::mac(aie::mac(aie::mul(a_hi, b_hi), a_hi, b_lo), a_lo, b_hi).template to_vector<float>();
+}
+
 // out = in a for N vectors of L fp32 (mulff), walked. in and out may be one buffer (each vector is read before it is
-// written): as distinct parameters a store and the next iteration's load are independent (the attention rescale's
-// o in place through one pointer: II 31, here 14)
+// written): as distinct parameters a store and the next iteration's load are independent (II 8, the bound; through one
+// pointer the store holds back the next load)
 template <int N, unsigned L>
 [[clang::always_inline]] inline void scale(const float *__restrict in, float *__restrict out, aie::vector<float, L> a)
 {

@@ -1,0 +1,49 @@
+{# A norm's pass A, chunk kc of a group's G tokens (C columns each): per token v = ``v`` of its rows' vectors of 32 -> the
+   rows ``outs``, and ss[t][32 lanes] += v^2 (kc 0 starts the sums). ``ins``: the kernel's inputs; ``rows``: (pointer, memory
+   bank or "", token t's first element) of what ``v`` reads; ``outs``: (parameter, token t's first element); ``decl``: lines
+   per token. The loop of tokens is a function of its own for its two pointers to the sums: no token touches another's, but
+   through one pointer each store may alias the next token's load, which leaves the loop unpipelined (8 tokens x 256
+   columns copied to g: 341 cycles against 140). #}
+{% macro pass_a(name, ins, rows, v, outs=(), decl="", G=8) %}
+{% set params %}{% for a in ins %}const bfloat16 *__restrict {{ a }}, {% endfor %}{% for a, _ in outs %}bfloat16 *__restrict {{ a }}, {% endfor %}{% endset %}
+[[clang::always_inline]] inline void {{ p }}_{{ name }}t({{ params }}const float *__restrict sr, float *__restrict sw,
+                                                 int32_t kc)
+{
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int t = 0; t < {{ G }}; t++) {
+{% for q, bank, at in rows %}
+        const bfloat16 {{ "__aie_dm_resource_%s " % bank if bank }}*__restrict {{ q }} = {{ "al::bank<aie_dm_resource::%s>(%s)" % (bank, at) if bank else at }};
+{% endfor %}
+{% for a, at in outs %}
+        bfloat16 *__restrict p{{ a }} = {{ at }};
+{% endfor %}
+{% if decl %}
+        {{ decl }}
+{% endif %}
+        aie::accum<accfloat, 32> acc(aie::load_v<32>(sr));
+        if (kc == 0)
+            acc = aie::zeros<accfloat, 32>();
+        AIE_LOOP_UNROLL_FULL
+        for (int j = 0; j < {{ C // 32 }}; j++) {
+            const aie::vector<bfloat16, 32> v = {{ v }};
+{% for q, _, _ in rows %}
+            {{ q }} += 32;
+{% endfor %}
+{% for a, _ in outs %}
+            aie::store_v(p{{ a }}, v);
+            p{{ a }} += 32;
+{% endfor %}
+            acc = aie::mac_square(acc, v);
+        }
+        aie::store_v(sw, acc.template to_vector<float>());
+        sr += 32;
+        sw += 32;
+    }
+}
+
+void {{ p }}_{{ name }}({{ params }}al::norm_state<{{ G }}> *__restrict st, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_{{ name }}t({% for a in ins %}{{ a }}, {% endfor %}{% for a, _ in outs %}{{ a }}, {% endfor %}st->ss, st->ss, kc);
+}
+{% endmacro %}

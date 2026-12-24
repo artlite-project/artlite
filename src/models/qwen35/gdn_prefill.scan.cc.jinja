@@ -70,7 +70,7 @@ __attribute__((noinline)) void {{ p }}_conv8(const bfloat16 *__restrict r, const
     }
     const bfloat16 *__restrict pr = r;
     bfloat16 *__restrict py = y;
-    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_LOOP_GPR_REALLOC
     for (int t = 0; t < 8; t++) {
         aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
 {% if PACK %}

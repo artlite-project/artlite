@@ -35,6 +35,8 @@
 
 // The pre-RA scheduler skips this single-block loop (the pipeliners still run)
 #define AIE_LOOP_NO_PRESCHEDULER        AIE_LOOP_HINT(aie-disable-prescheduler, 1)
+// The pre-RA scheduler finishes one operand chain before it starts the next (fewer registers live)
+#define AIE_LOOP_SUBTREE_PRESSURE       AIE_LOOP_HINT(aie-premisched-subtree-pressure, 1)
 
 // Loop-aware inter-block scheduling: ignore memory deps for this loop
 #define AIE_LOOP_IGNORE_MEM_DEPS        AIE_LOOP_HINT(aie-safe-to-ignore-memory-deps, 1)

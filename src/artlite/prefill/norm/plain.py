@@ -34,7 +34,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     E = EMB
     k_w = Kernel(f"{p}_w", "kernel.o", [chunk_ty, w_ty])
     k_a = (Kernel(f"{p}_a", "kernel.o", [chunk_ty, chunk_ty, grp_ty, st_ty, np.int32]) if add else
-           Kernel(f"{p}_a0p", "kernel.o", [chunk_ty, grp_ty, w_ty, st_ty, np.int32]) if op.pre else
+           Kernel(f"{p}_a0p", "kernel.o", [chunk_ty, w_ty, grp_ty, st_ty, np.int32]) if op.pre else
            Kernel(f"{p}_a0", "kernel.o", [chunk_ty, grp_ty, st_ty, np.int32]))
     k_b = Kernel(f"{p}_bl" if op.lo else f"{p}_b", "kernel.o", [grp_ty, w_ty, st_ty, pan_ty, np.int32])
     pre, P, col = op.pre, op.out_pitch, op.out_col
@@ -70,7 +70,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
                         ka(x, d, g, st, kc)
                         d_f.release(1)
                     elif pre:
-                        ka(x, g, w1, st, kc)
+                        ka(x, w1, g, st, kc)
                     else:
                         ka(x, g, st, kc)
                     x_f.release(1)

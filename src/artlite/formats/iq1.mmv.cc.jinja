@@ -153,6 +153,7 @@ __attribute__((noinline)) void {{ p }}_iq1_g(const uint16_t *__restrict off, con
     const v16uint16 __aie_dm_resource_a *__restrict po = (const v16uint16 __aie_dm_resource_a *)off;
     v64int8 __aie_dm_resource_c *__restrict pk = (v64int8 __aie_dm_resource_c *)mk;
     AIE_LOOP_NO_UNROLL
+    AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_GPR_REALLOC  // (II 25; 30 without the reallocation)
     for (int m = 0; m < 16; m++) {  // (word m: panels 4 m .. 4 m + 3, two pairs)
         const unsigned w = hw[m];
         const unsigned dw = F == 1 ? hw[32 + m] : 0u;
@@ -211,7 +212,7 @@ __attribute__((noinline)) void {{ p }}_iq1_x(const al::panel *__restrict xp, con
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
     W.exponent = al::e8(F ? 0x82 : 0x85);
-    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_TRY_INITIATION_INTERVAL(12)
     for (int n = 0; n < 8; n++) {  // (n = 2 i' + h: panels l = 2 h, 2 h + 1 of group i')
         v64accfloat C0, C1, C2, C3;
         AIE_LOOP_UNROLL_FULL

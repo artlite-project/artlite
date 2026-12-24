@@ -20,7 +20,7 @@ namespace {
     const aie::vector<float, 16> rk = al::inv_rms<{{ H }}, 8>(kk, {{ eps }}f), rx = al::inv_rms<{{ H }}, 8>(xx, {{ eps }}f);
     const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(dot, rk), rx),
                                                    aie::broadcast<float, 16>({{ (1.0 / H) ** 0.5 }}f));
-    const aie::vector<float, 16> a = aie::max(aie::abs(s), aie::broadcast<float, 16>(1e-6f));
+    const aie::vector<float, 16> a = al::fmax<16>(aie::abs(s), al::fconst(1e-6f));
     const aie::vector<float, 16> sq = al::mulff<16>(a, al::inv_rms<1, 8>(a, 0.0f));  // (sqrt |s|)
     const aie::vector<float, 16> g = {{ sig }}(aie::select(sq, aie::neg(sq), aie::lt(s, aie::zeros<float, 16>())));
     const aie::vector<float, 16> ng = al::mulff<16>(g, al::inv_rms<{{ H }}, 8>(al::mulff<16>(al::mulff<16>(g, g), vv),
@@ -69,8 +69,7 @@ namespace {
 // (a ring row)
 [[gnu::noinline]] void {{ p }}_copy(const float *__restrict s, float *__restrict d)
 {
-    for (int i = 0; i < {{ C }}; i += 32)
-        aie::store_v(d + i, aie::load_v<32>(s + i));
+    al::copy<{{ C }}, 32>(d, s);
 }
 }  // namespace
 
@@ -81,9 +80,7 @@ extern "C" {
 // slot
 void {{ p }}_w(const bfloat16 *__restrict in, float *__restrict w, int32_t *__restrict st, int32_t T)
 {
-    const float *__restrict s = reinterpret_cast<const float *>(in);
-    for (int i = 0; i < {{ (TAPS + 1) * C }}; i += 32)
-        aie::store_v(w + i, aie::load_v<32>(s + i));
+    al::copy<{{ (TAPS + 1) * C }}, 32>(w, reinterpret_cast<const float *>(in));
     const int32_t n = reinterpret_cast<const int32_t *>(in)[{{ EN_AT }}];
     st[0] = 0;
     st[1] = (n < T ? n : T) - 1;
@@ -95,9 +92,7 @@ void {{ p }}_w(const bfloat16 *__restrict in, float *__restrict w, int32_t *__re
 // row i at slot i)
 void {{ p }}_h(const bfloat16 *__restrict in, float *__restrict ring)
 {
-    const float *__restrict s = reinterpret_cast<const float *>(in);
-    for (int i = 0; i < {{ HIST * C }}; i += 32)
-        aie::store_v(ring + i, aie::load_v<32>(s + i));
+    al::copy<{{ HIST * C }}, 32>(ring, reinterpret_cast<const float *>(in));
 }
 
 // 8 tokens: a [x [8][{{ C }}] | value [8][{{ C }}] bf16 | sums [column 8][32] fp32] -> o (x' [8][{{ C }}] bf16); the

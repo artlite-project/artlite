@@ -8,8 +8,7 @@
 
 // Super-block u's scales u - 32 of the 16 sub-blocks: I against the low nibbles, the crumbs (j < 8: & 3 at 16, j >= 8:
 // & 12 at 4) and a -32 panel ([s][r]) -> sct [g][j][r]; d -> dg; yu = 0 (both halves per call: their exponents and masks
-// constants, a runtime choice around the loop crashes Peano's PreLegalizerCombiner; the groups unrolled, the d pick a
-// shuffle by u: no branch)
+// constants; the groups unrolled, the d pick a shuffle by u: no branch)
 __attribute__((noinline)) void {{ p }}_q3k_tab(const uint8_t *__restrict hw, bfloat16 *__restrict sct, float *__restrict yu,
                                                bfloat16 *__restrict dg, int H, int u)
 {

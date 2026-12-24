@@ -40,11 +40,11 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
      and NPU time (`--npu`).
    - For a loop far above its slot bound, don't try fixes one at a time. Generate the cross product in one
      `variant_search --variants FILE.py` run (dozens of variants compile in parallel): statement orders (e.g.
-     interleaving accumulator chains), operand templates, the `operators.h` loop hints (`AIE_LOOP_REG_REWRITE_*`,
-     `*_REALLOC`, `AIE_LOOP_NO_PRESCHEDULER`), outer-loop unrolls, pragmas, and `__restrict` on each pointer (Peano is
-     finicky about it). Rank by cycles per call. One such sweep took the Q3_K decode loops from II 27 to 14 after
-     single attempts had failed. Of the hints, `AIE_LOOP_REG_REWRITE_BASIC` helps when applied to individual loops,
-     never file-wide (`loop-hints.md`).
+     interleaving accumulator chains), operand templates, the `operators.h` loop hints (`AIE_TRY_INITIATION_INTERVAL`,
+     `AIE_LOOP_SUBTREE_PRESSURE`, `AIE_LOOP_REG_REWRITE_*`, `*_REALLOC`, `AIE_LOOP_NO_PRESCHEDULER`), outer-loop
+     unrolls, pragmas, and `__restrict` on each pointer (Peano is finicky about it). Rank by cycles per call. One such
+     sweep took the Q3_K decode loops from II 27 to 14 after single attempts had failed. Of the hints, try an II target
+     first, alone; the others per loop, never file-wide (`loop-hints.md`, "Which hint to try").
 4. **Verify**: bit-exact against the previous kernel when the arithmetic order is unchanged (otherwise the tolerance
    test plus a model-level metric such as KL), then the region's cycles per window on the NPU
    (aie-kernel-perf-optimization `reference/measuring.md`).
@@ -63,7 +63,7 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   parameter or workspace (`ws + a`, `ws + b`, `ps = buf; po = buf;`) are not noalias even as `__restrict` locals: the
   pipeliner sees a loop-carried store -> load dependence (RecMII = the whole chain). GdnOut's loop over its tables and
   `y` in one workspace had RecMII equal to its 48-bundle body; as an `always_inline` helper with distinct parameters it
-  reached II 14 (7713 -> 4565 cycles per call). An in-place pass got II 23 vs. 5. An in-place pass may take the same
+  reached II 10 per 32 lanes (2900 cycles per call). An in-place pass got II 23 vs. 5. An in-place pass may take the same
   buffer twice if every element's store depends on its load, and it should step two pointers: through one pointer
   variable the load and the store share a register, and its update after the store feeds the next iteration's load
   (HcMix's accumulator pass: II 27 with one pointer, 18 with `pl` and `ps`). A store that does not (zeros after the read) may be
@@ -75,9 +75,10 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   pointee type (`template <typename T> f(const T *p)`, as in `al::copy`), or hand the plain pointer to a block stream
   templated on the resource.
 - **Width**: use 512-bit vectors or wider, and stores of at least 32 bits (sub-word stores are read-modify-write).
-- **Nothing that splits the body**: no division or modulo (`__divsi3`, which signed power-of-two divides also call; use
-  unsigned operands, shifts or `al::div_small`), no branches, no calls, and no scalar float math (soft-float calls).
-  Use selects and loop fission instead. Keep fp32 values in vectors and extract a lane at the end.
+- **Nothing that splits the body**: no division or modulo (`__divsi3`, `__modsi3`; a divide by a power of two compiles
+  to shifts, a signed modulo by one still calls: use unsigned operands, a mask or `al::div_small`), no branches, no
+  calls, and no scalar float math (soft-float calls). Use selects and loop fission instead. Keep fp32 values in vectors
+  and extract a lane at the end.
 - **Compile-time lane indices**: `extract<8>(j)`, `insert(j, ...)` or a shuffle with a runtime `j` compiles to a switch
   over all cases, and the loop stops pipelining. Unroll such loops fully (`AIE_LOOP_UNROLL_FULL`) or render the index.
   A Q extraction loop went from 2.83 to 1.29 ms with the same arithmetic, and a V-record builder's rolled
@@ -95,9 +96,9 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   constant (e.g. a MAC's init value) also takes a `dm`, so prefer a `vector` constant with `aie::mac(acc, v, c)` where
   you can. A 64-lane bf16 vector takes two of the 12 `x` registers: an elementwise loop with four replicated coefficient
   vectors spilled at 64 lanes per step (II 26-30 per 64) and runs at II 8 per 32 lanes instead (sd15's GroupNorm rows).
-- **Short conversion chains**: convert directly (`aie::to_float`, `accum<accfloat>(v).to_vector<bfloat16>()`), fold
-  power-of-two scales into the SRS shift (`to_vector<T>(shift)`), and reduce in the native type before converting the
-  scalar result.
+- **Short conversion chains**: convert directly (`aie::to_float`, `accum<accfloat>(v).to_vector<bfloat16>()`), fold a
+  power-of-two divide into the SRS shift of a narrowing conversion (`to_vector<T>(shift)`), and reduce in the native
+  type before converting the scalar result.
 - **Tables as worker `Buffer`s**: pass a LUT's coefficients as `Buffer(initial_value=...)` (`km.act(table_arg=True)`),
   and scratch space likewise (`docs/development.md`'s NPU pitfalls: no kernel statics). A static array also collides
   with L1 buffers pinned at fixed addresses (`pin_l1_buffers`), and a code page carries no data. A gather table needs

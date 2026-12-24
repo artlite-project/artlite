@@ -9,7 +9,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
 {% endif %}
     const uint8_t *__restrict pb = b + 2048;
     bfloat16 *__restrict pw = ws;
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < {{ T8 }}; t++) {
         const aie::vector<bfloat16, 64> dd = aie::transpose(aie::load_v<64>((const bfloat16 *)pb), 8, 8);  // [i][r]
 {% for i in range(8) %}

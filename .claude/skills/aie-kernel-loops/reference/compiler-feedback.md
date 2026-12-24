@@ -56,7 +56,7 @@ runs one).
   `NS > 4` usually means spills too. Restructure (fewer live accumulators, `restructurings.md` R1) or switch
   to the other pipeliner.
 - **Frame size**: `paddxm [sp], #N` in the prologue. A stack overflow silently corrupts the neighbouring buffer, often in
-  an alternating-buffer (parity) pattern (`aie2p-coding` section 9).
+  an alternating-buffer (parity) pattern (`aie2p-coding` section 10).
 - **Calls**: `jl` to `__divsi3`, `__mulsf3`, `__gtsf2`, ... in a hot function means that division or scalar float math
   survived (`llvm-nm X.o | grep __` lists them).
 - **Switches**: a jump table or a chain of compares and branches in a loop body usually comes from a runtime lane index
@@ -74,7 +74,7 @@ runs one).
 | alu-bound loop (`lshl`, `and`, `or`) | indices decoded from a flat loop counter | use `add_2d_ptr` / `add_3d_ptr` walks (`restructurings.md` R8) |
 | a copy or other 1-D loop far above its slot counts, a `lshl` + `add` per pointer | the pointers share one index | walk each pointer (`restructurings.md` R8) |
 | an unpipelined outer loop around a short pipelined inner loop | the inner prologue and epilogue run on every outer iteration | flatten the nest into one walked loop (`restructurings.md` R8) |
-| "Minimal Initiation Interval too large" / RecMII = the whole chain | loads and stores through pointers into one buffer (no noalias scopes) | move the loop into a separate function with distinct `__restrict` parameters (`SKILL.md` section 2) |
+| "Minimal Initiation Interval too large" / RecMII = the whole chain | loads and stores through pointers into one buffer (no noalias scopes) | move the loop into a separate function with distinct `__restrict` parameters (`pipelining.md` "A store that may alias") |
 | gathers (`vldb.4x64`) in a loop that does not pipeline: RecMII runs through the next iteration's loads | the gathers carry no memory operand, so each one is ordered against every load and store; llvm-aie gives them one only when each base in the address vector is a separate global or pointer parameter (not one pointer plus an offset, not one pointer used twice) | use static tables, or pass each table copy as a parameter (`km.table_pass(table_arg=True)`: II 49 -> 22) |
 | not pipelined, "Not a single basic block" | a branch, a switch (runtime lane index), or a call in the body | use a select instead of an if; unroll lane loops; hoist the branch; split the loop (fission) |
 | not pipelined, or `NS=1` above the bound: "no minimum trip count known" (the pre-RA remark: "The loop structure is not supported") | a runtime trip count: both pipeliners assume a single iteration | `AIE_LOOP_MIN_ITERATION_COUNT(n)`, or a constant trip count (Jinja) and a masked tail |

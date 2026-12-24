@@ -37,7 +37,7 @@ __attribute__((noinline)) void {{ p }}_nv_x(const al::panel *__restrict xp, cons
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
     W.exponent = al::e8(0x85);
-    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_TRY_INITIATION_INTERVAL(12)
     for (int i = 0; i < 8; i++) {
         v64accfloat C0, C1, C2, C3;  // (h 0: g 0, 1; h 1: g 0, 1)
         const v64bfp16ebs8 X0 = xs.pop();

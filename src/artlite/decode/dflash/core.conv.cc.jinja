@@ -110,6 +110,7 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float
     al::split2<64>(aie::load_v<64>(ir), ih, il);
     const int k0 = 16 * e;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(100) AIE_LOOP_NO_PRESCHEDULER  // (II 63-65; not pipelined without a target)
     for (int k = 0; k < 16; k++) {
         const int g = (k0 + k) >> 1;
         const aie::vector<bfloat16, 64> xb = aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>();

@@ -227,6 +227,7 @@ __attribute__((noinline)) aie::vector<float, 32> {{ p }}_hcombk(const float *__r
         xo += 32;
     }
     aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
+    AIE_LOOP_REG_REWRITE_SWPAWARE
     for (int kb = 0; kb < {{ H8 // 8 }}; kb++) {
         const aie::vector<float, 32> x = aie::load_v<32>(xn);
         aie::vector<bfloat16, 32> h, l;
@@ -410,9 +411,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hengs(const float *__restrict ps
     const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(t, al::inv_rms<{{ H }}, {{ hc }}>(kk, {{ eps }}f)),
                                                                  al::inv_rms<{{ H }}, {{ hc }}>(xx, {{ eps }}f)),
                                                    aie::broadcast<float, 16>({{ H ** -0.5 }}f));
-    const aie::vector<float, 16> m = aie::sub(z0, al::fmin<16>(al::fnabs<16>(s), al::fconst(-1e-6f)));  // (max(|s|, 1e-6))
+    const aie::vector<float, 16> m = al::fmax<16>(aie::abs(s), al::fconst(1e-6f));
     const aie::vector<float, 16> q = al::mulff<16>(m, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(m), 0.0f));
-    aie::store_v(w + 16, aie::select(aie::select(q, aie::sub(z0, q), aie::lt(s, z0)), z0, aie::eq(s, z0)));
+    aie::store_v(w + 16, aie::select(aie::select(q, aie::neg(q), al::flt(s, 0.0f)), z0, aie::eq(s, z0)));
     w[8] = t.get(8);
 }
 

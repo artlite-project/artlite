@@ -1,3 +1,4 @@
+{% from "artlite/prefill/norm/pass_a.cc.jinja" import pass_a with context %}
 {# (bf16: xn as bf16 blocks of 64 [8 tokens][8 columns], else bfp16 panels) #}
 {% macro out_decl() %}{% if bf16 %}bfloat16 *__restrict o = out;{% else %}al::BOut<aie_dm_resource::c> o(out);{% endif %}{% endmacro %}
 {% set OT = "bfloat16" if bf16 else "al::panel" %}
@@ -37,83 +38,19 @@ void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict w)
     al::copy<{{ E }}, 32>(w, in);
 }
 
-// pass A, chunk kc of a group: g[t][256 kc + j] = x (+ d), ss[t][32 lanes] += squares
-void {{ p }}_a(const bfloat16 *__restrict x, const bfloat16 *__restrict d, bfloat16 *__restrict g,
-                 al::norm_state<8> *__restrict st, int32_t kc)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    for (int t = 0; t < 8; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
-        const bfloat16 __aie_dm_resource_b *__restrict pd = al::bank<aie_dm_resource::b>(d + {{ C }} * t);
-        bfloat16 *__restrict pg = g + {{ E }} * t + {{ C }} * kc;
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
-        if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
-        AIE_PREPARE_FOR_POSTPIPELINING
-        for (int j = 0; j < {{ C // 32 }}; j++) {
-            aie::vector<bfloat16, 32> v = aie::add(aie::load_v<32>(px), aie::load_v<32>(pd));
-            px += 32;
-            pd += 32;
-            aie::store_v(pg, v);
-            pg += 32;
-            acc = aie::mac_square(acc, v);
-        }
-        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
-    }
-}
-
-// the same without the residual add
+{% set row = "%s + {} * t".format(C) %}
+{% set px, pd, pw = ("px", "a", row % "x"), ("pd", "b", row % "d"), ("pw", "b", "w1 + %d * kc" % C) %}
+{% set g = ("g", "g + %d * t + %d * kc" % (E, C)) %}
+{% set vx, vd, vw = "aie::load_v<32>(px)", "aie::load_v<32>(pd)", "aie::load_v<32>(pw)" %}
+{% set xd, xw = "aie::add(%s, %s)" % (vx, vd), "aie::mul(%s, %s).template to_vector<bfloat16>()" % (vx, vw) %}
+// pass A, chunk kc of a group: g[t][{{ C }} kc + j] = x (+ d), ss[t][32 lanes] += squares
+{{ pass_a("a", ("x", "d"), (px, pd), xd, (g,)) }}
 {% if pre %}
-// pass A without a delta, its rms over x w1 (``pre``): g[t][256 kc + j] = x w1 (bf16), ss[t][32 lanes] += its squares
-void {{ p }}_a0p(const bfloat16 *__restrict x, bfloat16 *__restrict g, const bfloat16 *__restrict w1, al::norm_state<8> *__restrict st,
-                 int32_t kc)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    for (int t = 0; t < 8; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
-        const bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w1 + {{ C }} * kc);
-        bfloat16 *__restrict pg = g + {{ E }} * t + {{ C }} * kc;
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
-        if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
-        AIE_PREPARE_FOR_POSTPIPELINING
-        for (int j = 0; j < {{ C // 32 }}; j++) {
-            const aie::vector<bfloat16, 32> v = aie::mul(aie::load_v<32>(px), aie::load_v<32>(pw)).template to_vector<bfloat16>();
-            px += 32;
-            pw += 32;
-            aie::store_v(pg, v);
-            pg += 32;
-            acc = aie::mac_square(acc, v);
-        }
-        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
-    }
-}
-
+// pass A without a delta, its rms over x w1 (``pre``): g[t][{{ C }} kc + j] = x w1 (bf16), ss[t][32 lanes] += its squares
+{{ pass_a("a0p", ("x", "w1"), (px, pw), xw, (g,)) }}
 {% endif %}
-void {{ p }}_a0(const bfloat16 *__restrict x, bfloat16 *__restrict g, al::norm_state<8> *__restrict st, int32_t kc)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    for (int t = 0; t < 8; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
-        bfloat16 *__restrict pg = g + {{ E }} * t + {{ C }} * kc;
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
-        if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
-        AIE_PREPARE_FOR_POSTPIPELINING
-{% if C >= 256 %}
-        AIE_LOOP_UNROLL_FULL  // (8 vectors: 32 B, 22 cycles less; 4: 48 B more)
-{% endif %}
-        for (int j = 0; j < {{ C // 32 }}; j++) {
-            aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
-            px += 32;
-            aie::store_v(pg, v);
-            pg += 32;
-            acc = aie::mac_square(acc, v);
-        }
-        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
-    }
-}
-
+// the same without the residual add
+{{ pass_a("a0", ("x",), (px,), vx, (g,)) }}
 {% if replay %}
 }  // extern "C"
 
@@ -135,48 +72,15 @@ void {{ p }}_wc(const bfloat16 *__restrict in, bfloat16 *__restrict w, int32_t k
 
 {% for nd, sfx in ((1, ""), (0, "0"), (2, "2")) %}
 // replay mode, pass A, chunk kc of a group: ss[t][32 lanes] += squares of x{{ " + d" if nd == 1 }}{{ " + d + d2 (summed in fp32, rounded once)" if nd == 2 }}
-void {{ p }}_ra{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__restrict d, " if nd }}al::norm_state<8> *__restrict st, int32_t kc)
-{
 {% if nd == 2 %}
-    const bfloat16 *__restrict d2 = d + {{ 8 * C }};  // (the chunk object holds both deltas' chunks)
-{% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-{% if nd %}
-    AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0  // (the next token's first loads under this one's loop: -8 to -10%)
-{% endif %}
-    for (int t = 0; t < 8; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
-{% if nd %}
-        const bfloat16 __aie_dm_resource_b *__restrict pd = al::bank<aie_dm_resource::b>(d + {{ C }} * t);
-{% endif %}
-{% if nd == 2 %}
-        const bfloat16 *__restrict pd2 = d2 + {{ C }} * t;
-{% endif %}
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
-        if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
-        AIE_PREPARE_FOR_POSTPIPELINING
-{% if nd != 1 and C >= 256 %}
-        AIE_LOOP_UNROLL_FULL  // (48-128 B, 48-158 cycles less; with one delta 176 B less, 42 cycles more)
-{% endif %}
-        for (int j = 0; j < {{ C // 32 }}; j++) {
-{% if nd == 2 %}
-            const aie::vector<bfloat16, 32> v = {{ p }}_add2(aie::load_v<32>(px), aie::load_v<32>(pd), aie::load_v<32>(pd2));
-            pd += 32;
-            pd2 += 32;
+{# (the chunk object holds both deltas' chunks) #}
+{{ pass_a("ra2", ("x", "d"), (px, pd, ("pd2", "", "%s + %d" % (row % "d", 8 * C))),
+          "%s_add2(%s, %s, aie::load_v<32>(pd2))" % (p, vx, vd)) }}
 {% elif nd %}
-            aie::vector<bfloat16, 32> v = aie::add(aie::load_v<32>(px), aie::load_v<32>(pd));
-            pd += 32;
+{{ pass_a("ra", ("x", "d"), (px, pd), xd) }}
 {% else %}
-            aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
+{{ pass_a("ra0", ("x",), (px,), vx) }}
 {% endif %}
-            px += 32;
-            acc = aie::mac_square(acc, v);
-        }
-        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
-    }
-}
-
 // replay mode, pass B, chunk kc: v = x{{ " + d" if nd == 1 }}{{ " + d + d2" if nd == 2 }}{{ " -> xo (x_out)" if nd }}, 32 panels of v * w * (1 / rms) -> out
 void {{ p }}_rb{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__restrict d, " if nd }}const bfloat16 *__restrict w,
                 al::norm_state<8> *__restrict st, {{ OT }} *__restrict out, {{ "bfloat16 *__restrict xo, " if nd }}int32_t kc)
@@ -190,50 +94,36 @@ void {{ p }}_rb{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
         {{ p }}_inv(st);
     const aie::vector<bfloat16, 64> vh = aie::load_v<64>(ih);
     const aie::vector<bfloat16, 64> vl = aie::load_v<64>(il);
-{% if nd == 2 %}
-    {  // (x + d + d2 first, into xo: the panels read it)
-        const bfloat16 *__restrict qx = x, *__restrict qd = d, *__restrict qd2 = d2;
+{% if nd %}
+    {  // (the sum first, into xo: the panels read it)
+        const bfloat16 *__restrict qx = x, *__restrict qd = d{{ ", *__restrict qd2 = d2" if nd == 2 }};
         bfloat16 *__restrict qo = xo;
         for (int i = 0; i < {{ 8 * C // 32 }}; i++) {
+{% if nd == 2 %}
             aie::store_v(qo, {{ p }}_add2(aie::load_v<32>(qx), aie::load_v<32>(qd), aie::load_v<32>(qd2)));
+            qd2 += 32;
+{% else %}
+            aie::store_v(qo, aie::add(aie::load_v<32>(qx), aie::load_v<32>(qd)));
+{% endif %}
             qx += 32;
             qd += 32;
-            qd2 += 32;
             qo += 32;
         }
     }
 {% endif %}
     {{ out_decl() }}
-    const bfloat16 *__restrict px = {{ "xo" if nd == 2 else "x" }};
-{% if nd == 1 %}
-    const bfloat16 *__restrict pd = d;
-{% endif %}
+    const bfloat16 *{{ "px = xo" if nd else "__restrict px = x" }};
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE  // (II 12 against the post-RA pipeliner's 19)
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
         aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(px, {{ C }});
-{% if nd == 1 %}
-        xp = aie::add(xp, al::load_rows<8, 8>(pd, {{ C }}));
-        pd += 8;
-{% endif %}
         aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())
                                            .template to_vector<bfloat16>();
         {{ push("aie::mac(aie::mul(xw, vh), xw, vl)") }}
         px += 8;
         pw += 8;
     }
-{% if nd == 1 %}
-    {  // (walked pointers: II 1 instead of an index shared by three streams)
-        const bfloat16 *__restrict qx = x, *__restrict qd = d;
-        bfloat16 *__restrict qo = xo;
-        for (int i = 0; i < {{ 8 * C // 32 }}; i++) {
-            aie::store_v(qo, aie::add(aie::load_v<32>(qx), aie::load_v<32>(qd)));
-            qx += 32;
-            qd += 32;
-            qo += 32;
-        }
-    }
-{% endif %}
 }
 {% endfor %}
 {% if lo %}
@@ -273,29 +163,7 @@ void {{ p }}_rb0l(const bfloat16 *__restrict x, const bfloat16 *__restrict w, al
 {% if pre %}
 
 // replay mode, pass A without a delta, its rms over x w1 (``pre``): ss[t][32 lanes] += squares of bf16(x w1)
-void {{ p }}_ra0p(const bfloat16 *__restrict x, const bfloat16 *__restrict w1, al::norm_state<8> *__restrict st, int32_t kc)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    for (int t = 0; t < 8; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
-        const bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w1 + {{ C }} * kc);
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
-        if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
-        AIE_PREPARE_FOR_POSTPIPELINING
-{% if C >= 256 %}
-        AIE_LOOP_UNROLL_FULL
-{% endif %}
-        for (int j = 0; j < {{ C // 32 }}; j++) {
-            const aie::vector<bfloat16, 32> v = aie::mul(aie::load_v<32>(px), aie::load_v<32>(pw)).template to_vector<bfloat16>();
-            px += 32;
-            pw += 32;
-            acc = aie::mac_square(acc, v);
-        }
-        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
-    }
-}
-
+{{ pass_a("ra0p", ("x", "w1"), (px, pw), xw) }}
 // replay mode, pass B without a delta (``pre``), chunk kc: 32 panels of bf16(x w1) * w * (1 / rms) -> out
 void {{ p }}_rb0p(const bfloat16 *__restrict x, const bfloat16 *__restrict w1, const bfloat16 *__restrict w,
                   al::norm_state<8> *__restrict st, {{ OT }} *__restrict out, int32_t kc)
@@ -311,6 +179,7 @@ void {{ p }}_rb0p(const bfloat16 *__restrict x, const bfloat16 *__restrict w1, c
     const bfloat16 *__restrict pw1 = w1 + {{ C }} * kc;
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_REG_REWRITE_SWPAWARE  // (II 21; without the rewrite 23, post-RA 28)
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
         const aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(px, {{ C }});
         const aie::vector<bfloat16, 64> g = aie::mul(xp, aie::load_v<8>(pw1).template grow_replicate<64>())
@@ -340,6 +209,7 @@ void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict w, al::n
     const bfloat16 *__restrict pg = g + {{ C }} * kc;
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE  // (II 12 against the post-RA pipeliner's 19)
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
         aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ E }});
         aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())

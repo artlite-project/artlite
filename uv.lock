@@ -108,10 +108,10 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "llguidance", specifier = ">=1.9.1" },
-    { name = "llvm-aie", specifier = "==22.0.0.2026121001+ec00ccf6" },
+    { name = "llvm-aie", specifier = "==23.0.0.2026122301+a4c2bbf4" },
     { name = "miniaudio", specifier = ">=1.71" },
     { name = "ml-dtypes", specifier = ">=0.4" },
-    { name = "mlir-aie", specifier = "==1.5.1.dev71+gfdd9578" },
+    { name = "mlir-aie", specifier = "==1.5.1.dev82+g242d498" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=11.0" },
     { name = "pydantic", specifier = ">=2" },
@@ -647,11 +647,11 @@ wheels = [
 
 [[package]]
 name = "llvm-aie"
-version = "22.0.0.2026121001+ec00ccf6"
+version = "23.0.0.2026122301+a4c2bbf4"
 source = { registry = "https://github.com/Xilinx/llvm-aie/releases/expanded_assets/nightly" }
 wheels = [
-    { url = "https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-22.0.0.2026121001+ec00ccf6-py3-none-win_amd64.whl" },
-    { url = "https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-22.0.0.2026121001+ec00ccf6-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-23.0.0.2026122301+a4c2bbf4-py3-none-win_amd64.whl" },
+    { url = "https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-23.0.0.2026122301+a4c2bbf4-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
 ]
 
 [[package]]
@@ -800,7 +800,7 @@ wheels = [
 
 [[package]]
 name = "mlir-aie"
-version = "1.5.1.dev71+gfdd9578"
+version = "1.5.1.dev82+g242d498"
 source = { registry = "https://github.com/Xilinx/mlir-aie/releases/expanded_assets/latest-wheels-5" }
 dependencies = [
     { name = "cloudpickle" },
@@ -808,12 +808,12 @@ dependencies = [
     { name = "numpy" },
 ]
 wheels = [
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp312-cp312-manylinux_2_35_x86_64.whl" },
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp312-cp312-win_amd64.whl" },
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp313-cp313-manylinux_2_35_x86_64.whl" },
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp313-cp313-win_amd64.whl" },
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp314-cp314-manylinux_2_35_x86_64.whl" },
-    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev71+gfdd9578-cp314-cp314-win_amd64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp312-cp312-manylinux_2_35_x86_64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp312-cp312-win_amd64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp313-cp313-manylinux_2_35_x86_64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp313-cp313-win_amd64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp314-cp314-manylinux_2_35_x86_64.whl" },
+    { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev82+g242d498-cp314-cp314-win_amd64.whl" },
 ]
 
 [[package]]

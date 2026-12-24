@@ -4,8 +4,8 @@
 // [q][bit][word 12] the indices' bits 8, 9 | D [row] bf16]. Core H: super-blocks 2 H, 2 H + 1; per super-block u the signs
 // as masks and the scales (_iq2_ss), then per half q (groups 4 q .. 4 q + 3, k blocks 16 q ..): the gather offsets
 // (_iq2_off), the weight panels (_iq2_w; IQ2_XXS _iq2_wv), the MMUL (_iq2_x: per 16-k half h of a group c), y += hilo(sum c
-// S) D (_iq2_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l 4][g 3][64 B] (c (i', h, g): {{ L }} bf16 at 384 i' + {{ L }}
-// (3 h + g)) | mk [i][l 4][g 4][r 8] (vectors v, bytes b) | sct [i][h 2][g 4][r 8] bf16 | off [i' 4][h 2][64] u16 | dg [g
+// S) D (_iq2_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l 4][g 3][64 B] (c (n = 2 i' + h, g): {{ L }} bf16 at {{ L }}
+// (3 n + g)) | mk [i][l 4][g 4][r 8] (vectors v, bytes b) | sct [i][h 2][g 4][r 8] bf16 | off [i' 4][h 2][64] u16 | dg [g
 // 4][r 8] bf16 | (8 slots) 64 fp32 zeros zy | the tables' addresses ta
 {{ region_struct(p ~ "_iq2_s", {"w": 0, "c": 0, "mk": 3072, "sct": 4096, "off": 5120, "dg": 7168, "zy": 7424, "ta": 8000,
                                 "size": 8064}, c="bfloat16", mk={"v": "v16int32", "b": "uint8_t"}, sct="bfloat16",
@@ -24,7 +24,6 @@ __attribute__((noinline)) void {{ p }}_iq2_ss(const uint8_t *__restrict u, v16in
         v64bfp16ebs8 LW, LX;
         {{ p }}_iq3_panels(LW, LX);
         bfloat16 *__restrict ps = sct;
-        AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < 8; i++) {
             v64int8 ma, mb;
             v8int32 sa, sb;
@@ -43,7 +42,6 @@ __attribute__((noinline)) void {{ p }}_iq2_ss(const uint8_t *__restrict u, v16in
             ps += 64;
         }
     } else {
-        AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < 8; i++) {
             const v64int8 ma = ::shuffle((v64int8)pv[0], (v64int8)pv[0], T8_16x4);  // ([l 4][r 16])
             const v64int8 mb = ::shuffle((v64int8)pv[1], (v64int8)pv[1], T8_16x4);
@@ -186,7 +184,7 @@ __attribute__((noinline)) void {{ p }}_iq2_w(const uint16_t *__restrict off, con
 }
 
 // Half q's 4 groups against their 16 x panels (each popped once): per 16-k half h and row group g, c = bf16(C[hi rows] +
-// C[lo rows]) of its two panels (8 slots: bf16(C)), in place of the group's panels: c (i', h, g) at 384 i' + {{ L }} (3 h + g)
+// C[lo rows]) of its two panels (8 slots: bf16(C)), in place of the group's panels: c (n = 2 i' + h, g) at {{ L }} (3 n + g)
 __attribute__((noinline)) void {{ p }}_iq2_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
@@ -197,30 +195,28 @@ __attribute__((noinline)) void {{ p }}_iq2_x(const al::panel *__restrict xp, con
     v64bfp16ebs8 W;
     W.exponent = al::e8(0x85);
     AIE_PREPARE_FOR_POSTPIPELINING
-    for (int i = 0; i < 4; i++) {
+    AIE_LOOP_REG_REWRITE_SWPAWARE
+    for (int n = 0; n < 8; n++) {  // (n = 2 i' + h: panels l = 2 h, 2 h + 1 of group i')
+        v64accfloat C0, C1, C2;
         AIE_LOOP_UNROLL_FULL
-        for (int h = 0; h < 2; h++) {
-            v64accfloat C0, C1, C2;
-            AIE_LOOP_UNROLL_FULL
-            for (int l = 0; l < 2; l++) {
-                const v64bfp16ebs8 X = xs.pop();
-                const int o = 192 * (2 * h + l);
-                W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o);
-                C0 = l ? mac_8x8_8x8T(X, 1, W, 1, C0) : mul_8x8_8x8T(X, 1, W, 1);
-                W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o + 64);
-                C1 = l ? mac_8x8_8x8T(X, 1, W, 1, C1) : mul_8x8_8x8T(X, 1, W, 1);
-                W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o + 128);
-                C2 = l ? mac_8x8_8x8T(X, 1, W, 1, C2) : mul_8x8_8x8T(X, 1, W, 1);
-            }
-            {{ store_chain(3, L, pc="pc + " ~ 3 * L ~ " * h") | indent(12) }}
+        for (int l = 0; l < 2; l++) {
+            const v64bfp16ebs8 X = xs.pop();
+            const int o = 192 * l;
+            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o);
+            C0 = l ? mac_8x8_8x8T(X, 1, W, 1, C0) : mul_8x8_8x8T(X, 1, W, 1);
+            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o + 64);
+            C1 = l ? mac_8x8_8x8T(X, 1, W, 1, C1) : mul_8x8_8x8T(X, 1, W, 1);
+            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + o + 128);
+            C2 = l ? mac_8x8_8x8T(X, 1, W, 1, C2) : mul_8x8_8x8T(X, 1, W, 1);
         }
-        pw += 768;
-        pc += 384;
+        {{ store_chain(3, L) | indent(8) }}
+        pw += 384;
+        pc += {{ 3 * L }};
     }
 }
 
 {% if slots != 8 %}
-// y[g] += hilo(sum over the half's (i', h) of c (i', h, g) sct[i'][h][g][r]) dg[g] for the 3 row groups (y [g][slot][r])
+// y[g] += hilo(sum over the half's n = 2 i' + h of c (n, g) sct[i'][h][g][r]) dg[g] for the 3 row groups (y [g][slot][r])
 __attribute__((noinline)) void {{ p }}_iq2_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
                                               const bfloat16 *__restrict dg, float *__restrict y)
 {
@@ -230,8 +226,8 @@ __attribute__((noinline)) void {{ p }}_iq2_sc(const bfloat16 *__restrict c, cons
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL
-    for (int n = 0; n < 8; n++) {  // (n = 2 i' + h)
-        const bfloat16 __aie_dm_resource_a *cc = pc + 384 * (n / 2) + {{ 3 * L }} * (n % 2);
+    for (int n = 0; n < 8; n++) {
+        const bfloat16 __aie_dm_resource_a *cc = pc + {{ 3 * L }} * n;
         const bfloat16 __aie_dm_resource_b *ss = ps + 32 * n;
         Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(cc), aie::load_v<8>(ss).template grow_replicate<{{ L }}>());
         Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(cc + {{ L }}), aie::load_v<8>(ss + 8).template grow_replicate<{{ L }}>());

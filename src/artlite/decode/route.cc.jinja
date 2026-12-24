@@ -94,8 +94,8 @@ __attribute__((noinline)) void {{ p }}_rtopk(const float *__restrict l, int32_t 
         const aie::vector<int32_t, 16> v = aie::load_v<16>(k + 16 * c);
 {% else %}
         const aie::vector<int32_t, 16> b = aie::vector_cast<int32_t>(aie::load_v<16>(l + 16 * c));
-        const aie::vector<int32_t, 16> v = aie::select(b, aie::bit_xor(b, aie::broadcast<int32_t, 16>(0x7FFFFFFF)),
-                                                       aie::lt(b, 0));
+        const aie::vector<int32_t, 16> v = aie::select(b, aie::sub(aie::broadcast<int32_t, 16>(0x7FFFFFFF), b),
+                                                       aie::lt(b, 0));  // (b ^ 0x7FFFFFFF where b < 0)
         aie::store_v(k + 16 * c, v);
 {% endif %}
         cm[c] = aie::reduce_max(v);

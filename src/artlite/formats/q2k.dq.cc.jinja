@@ -27,8 +27,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     const aie::vector<bfloat16, 64> k96 = aie::broadcast<bfloat16, 64>(96.0f);
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
     int cw = 0, cs = 0;
-    AIE_PREPARE_FOR_POSTPIPELINING
-    AIE_LOOP_REG_REWRITE_SWPAWARE  // (II 29 per 4 panels)
+    // (no pragma: post-RA II 28 per 4 panels; post-RA only: 30-33)
     for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (16-row block, sub-block jj) = (it / 4, it % 4)
         const aie::vector<uint8, 128> v = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)pw));
         const aie::vector<uint8, 128> q0 = aie::bit_and(v, m3), q1 = aie::bit_and(v, m12);

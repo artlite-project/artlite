@@ -114,12 +114,12 @@ __attribute__((noinline)) void {{ p }}_iq1m(const uint8_t *__restrict b, int kt,
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ n_mac // 32 }}; t++) {
         const v16int32 __aie_dm_resource_a *__restrict pk = (const v16int32 __aie_dm_resource_a *)(b + {{ UP }} * t + {{ MKO }} + 512 * kt);
-        const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd + 32 * t);
+        const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd + 32 * t + 1);
         v64int8 __aie_dm_resource_c *__restrict pu = (v64int8 __aie_dm_resource_c *)(u + 2048 * t);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int ks = 0; ks < 8; ks++) {
             const v16int32 s = *pk++;  // ([j 2][A 16 | B 16])
-            const v16int32 e = (v16int32)::sel(z, km1, (unsigned long long)pw[1] | (unsigned long long)pw[17] << 16);
+            const v16int32 e = (v16int32)::sel(z, km1, (unsigned long long)pw[0] | (unsigned long long)pw[16] << 16);
             pw += 2;
             pu[0] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 0)),
                                              __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 0)), ext_v2int32(s, 2));

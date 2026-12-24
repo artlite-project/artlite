@@ -963,6 +963,7 @@ __attribute__((noinline)) void {{ p }}_abf(const float *__restrict sp, const bfl
 
 // padded keys: A += the mask (bf16 [64]: 0, or -2^16 for a key past the sequence)
 __attribute__((noinline)) void {{ p }}_amask(bfloat16 *__restrict a, const bfloat16 *__restrict mask) {
+  AIE_PREPARE_FOR_POSTPIPELINING
   for (int i = 0; i < 8; i++) {
     const aie::accum<accfloat, 64> m({{ p }}_rep(mask + 8 * i));
     aie::store_v(a, aie::add(m, aie::load_v<64>(a)).template to_vector<bfloat16>());
@@ -1476,6 +1477,7 @@ __attribute__((noinline)) void {{ p }}_cv_res(float *__restrict c, const al::pan
   al::BIn<> in(a);
   const al::BV I = {{ p }}_eye();
   for (int i = 0; i < 4; i++)
+    AIE_TRY_INITIATION_INTERVAL(50)  // (II 34; not pipelined without a target)
     for (int kap = 0; kap < 12; kap++)
 #pragma unroll
       for (int hf = 0; hf < 2; hf++) {
@@ -1653,6 +1655,7 @@ __attribute__((noinline)) void {{ p }}_gn_diag(const float *__restrict gam, al::
   aie::set_rounding(aie::rounding_mode::conv_even);
   const aie::mask<64> d = aie::mask<64>::from_uint32(0x08040201u, 0x80402010u);  // (lanes 9 t: row t, column t)
   const al::BV I = {{ p }}_eye();
+  AIE_PREPARE_FOR_POSTPIPELINING
   for (int k = 0; k < 12; k++) {
     const aie::vector<float, 64> av = aie::select(aie::zeros<float, 64>(), aie::load_v<8>(gam + 8 * k).template grow_replicate<64>(), d);
     const al::BV hi = aie::accum<accfloat, 64>(av).template to_vector<bfp16ebs8>();

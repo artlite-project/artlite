@@ -32,16 +32,18 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   it falls below `2^-126` (`km.sigmoid`'s error increases below `x = -79`).
 - **Float literals passed to `aie::broadcast<bfloat16>`** are rounded at compile time if they are not exact bf16
   values; write the exact bf16 value instead.
-- **fp32 compares, max / min, negation** are emulated: a compare is an accfloat subtraction rounded to bf16 and a bf16
+- **fp32 compares and max / min** are emulated: a compare is an accfloat subtraction rounded to bf16 and a bf16
   compare (a difference below the normals compares as 0), max / min add a select (~10 cycles per 16 lanes; a 64-lane
   clamp costs ~25 cycles and spills registers), `0 - x` goes through an accumulator. Exact from the bits instead
   (`kernel_lib.h`): `al::fmax(a, b)` of two vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both
   are negative); against a constant c one op, the signed order for c >= 0 and the unsigned one reversed for c < 0
   (`al::fmax(x, c)`, `al::fmin`, `al::flt`, `al::fgt`, `al::fge`: c an `al::fconst`, whose consteval constructor makes
-  a run-time value, which would branch on its sign, a compile error); `al::fclamp(x, c)` (any c >= 0) and `al::fnabs`
-  (-|x|) in two.
-  The sign bit set by an or folds to `fneg(fabs(x))`, which Peano cannot select for vectors (`G_FNEG`), and an add of
-  INT_MIN to an emulated xor (`al::fnabs`: `vsub_lt` and a min).
+  a run-time value, which would branch on its sign, a compile error); `al::fclamp(x, c)` (any c >= 0) in two.
+- **Signs and XOR**: `aie::abs` (16 lanes or more) and `al::fnabs` (-|x|) are one op. `aie::neg` is one where a store, a
+  conversion, a select or a MAC takes 512 bits or more of the result (the sign bit added), and three (an XOR) in front
+  of an fp32 add, or of fewer bits; the unary `-v` of a native fp32 vector takes three in front of a select too. AIE2P
+  has no vector XOR: `a ^ b` on the native vectors is three ops (or, and, subtract), `aie::bit_xor` five; b ^ 0x7FFFFFFF
+  where b < 0 is one subtraction (`0x7FFFFFFF - b`: route's keys).
 - **No fp32 multiply**: `aie::mul` on fp32 vectors is emulated. Peano splits each operand into three bf16 parts and
   adds all 9 products one at a time (II 36 per 32 lanes in a pipelined loop, ~2^-23 relative error). The 6 products
   of the triangle (parts `i + j <= 2`) in two accumulator chains are as accurate, within 2 fp32 ULP, at II 19, while
@@ -72,6 +74,8 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 | `al::bf16_hilo` | a scale as bf16 hi + lo for a vector-wide multiply | | |
 
 - Each split costs 2 conversions and a subtraction. A chain of splits adds 20-30 cycles of latency.
+- Split a factor that a loop keeps before the loop (`al::split2`, then `al::mulff(x, hi, lo)`): Peano does not hoist an
+  invariant operand's conversions out of a loop that converts bf16 to fp32 (Gemma's `o / l`: II 14 -> 8).
 - `x²` for a bf16 `x` is exact in fp32 with a single `aie::mul(x, x)`.
 
 ## LUTs and their errors

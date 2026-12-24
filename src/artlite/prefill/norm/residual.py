@@ -46,7 +46,7 @@ class ResidualNormOperator(ArtcOperator):
     (default E; more: the GEMM's K in whole chunks, the padding panels unwritten); ``bf16``: bf16 blocks of 8 tokens x 8
     columns in the panels' order instead (128 B each: a PARO checkpoint's rotations read them, ``prefill.rotate``)."""
 
-    STACK = 1024
+    STACK = 2048  # (the panel loop with a scale spills 960 B)
     p = kernel_prefix("gn")
 
     def __init__(self, *, T: int, E: int, mode: str, eps: float, d_pitch: int = 0, deltas: int = 1, d_stride: int = 0,
@@ -74,6 +74,8 @@ class ResidualNormOperator(ArtcOperator):
         E = self.E
         sizes = [("wp", 2 * E), ("w1", 2 * E), ("ss", 256), ("ah", 128), ("al", 128), ("ih", 128), ("il", 128),
                  ("sh", 128), ("sl", 128)]
+        if self.mode in ("post", "add"):
+            sizes.append(("xw", 16 * self.ch))  # (pass C's bf16(x') w1 of a chunk)
         return regions(sizes)
 
     def get_kernel_src(self) -> str:

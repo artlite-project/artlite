@@ -1,7 +1,7 @@
 """The disassembly of AIE2P objects (``llvm-objdump``), parsed once per object into what the build-time checks, the code
 pager's check and the neighbour-lock census read: per function its relocations (callees and data), the lock ids it
 acquires, its jumps, whether its code rounds or sets the rounding mode, its stack frame, and its indirect jumps through
-a register it last loaded from the stack (``Function.restored_jumps``: llvm-aie's indirect tail-call miscompile).
+a register it last loaded from the stack (``Function.restored_jumps``: a miscompiled tail call).
 
 Instructions that follow a label starting with "." (a section's) belong to the function before it.
 """
@@ -43,8 +43,7 @@ class Function:
 def _restored_jumps(body: list[str]) -> tuple[str, ...]:
     """The indirect jumps (``j pN``) of a function's lines in order whose register's last write before them is a load
     from the stack (``lda pN, [sp, ...]``): an epilogue that restores a callee-saved register (p6, p7) over the target
-    of an indirect tail call (llvm-aie, the aie2p-coding skill's section 9). A jump table's target is loaded from the
-    table, not from the stack."""
+    of an indirect tail call. A jump table's target is loaded from the table, not from the stack."""
     last: dict[str, str] = {}
     out = []
     for line in body:

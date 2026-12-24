@@ -27,13 +27,18 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
   wheels' directories.
 - `requires-python` in `pyproject.toml` ends below the first Python version without an `mlir_aie` wheel (uv picks the
   newest allowed Python). Raise it when the new wheels add a Python version, then run `uv lock`.
-- Run the survey: `python -m tests.schedule_ledger record` builds every app's designs with the new wheels (~50 minutes
-  cold, spent on the builds) and prints what changed against the committed baseline, worst first: loops that lost
-  pipelining, higher II / NS / spills, function cycles and bytes, and cores with less than 256 B free. Act on each
-  entry: fix a kernel (run `variant_search` on the loop to find a hint the new compiler needs) or a design that the
-  new mlir-aie refuses; `rank APP` tells whether a slower loop carries weight in a prefill chunk. Then run
-  `record --update` and commit the refreshed baseline together with the pins; its diff shows the bump's effect on every
-  shipped kernel. Run benchmarks only for the models whose ranked loops changed.
+- Run the survey: `python -m tests.schedule_ledger record` builds every app's designs with the new wheels (~12 minutes
+  cold with `-j 10`) and prints what changed against the committed baseline, worst first: loops that lost pipelining,
+  higher II / NS / spills, function cycles and bytes, and cores with less than 256 B free. A design that does not build
+  stops no other build, but the run then ends with an error that names each failed app and its cause, and prints and
+  writes no comparison: fix those designs and run again (the finished builds are cached), or name the other apps
+  (`record APP ...`). Act on each entry: fix a kernel (first compile the loop without its pragmas, each alone and all
+  together: a pragma chosen for the old compiler can be what costs cycles with the new one; then run `variant_search`
+  for a hint the new compiler needs) or a design that the new mlir-aie refuses; `rank APP` tells whether a slower loop
+  carries weight in a prefill chunk. In the cores with little room left, weigh every function that grew (the
+  comparison's "bytes up" entries; `python -m tests.program_memory APP --row R` lists what a core row holds, by size)
+  against the cycles it won. Then run `record --update` and commit the refreshed baseline together with the pins; its
+  diff shows the bump's effect on every shipped kernel. Run benchmarks only for the models whose ranked loops changed.
 - Run `pytest tests -m smoke` (one NPU case per component, plus the apps' full designs and ledgers), not the full
   suite unless asked.
 - Refit the build memory model, which admits builds by the free memory when `ARTLITE_COMPILE_JOBS` is unset: run
@@ -69,9 +74,9 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
   the lock and the sync, then restore the GitHub URLs in `pyproject.toml` and `uv.lock` (`uv lock --check` passes).
 - A toolchain bump can change kernel schedules (II) or break compilation of RTC templates. If a test regresses,
   compare against the previous pin (`git diff pyproject.toml`) before debugging the operator.
-- A wheel with an llvm-aie fix that Artlite works around retires the workaround in the same commit: aie2p-coding
-  section 9 names each (the indirect tail-call clobber: PR #1608). Every build keeps checking that fix's code pattern
-  (`checks.restored_jumps`), so a regression shows as a refused build, not as a hang.
+- A wheel with an llvm-aie fix that Artlite works around retires the workaround in the same commit, with its notes (in
+  aie2p-coding section 9, in the skills that give op counts, and in the comment at each site). The notes name no PR:
+  compile a probe of a few lines per note with both wheels to see which still hold.
 - Check that every flag Artlite passes still exists: `toolchain.CORE_LLC_FLAGS`, the designs' `AIECC_FLAGS`, and the
   loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an IR pass;
   they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads

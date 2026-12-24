@@ -147,17 +147,20 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q6_K and IQ4_NL / NVFP4
   dequants: 30 and 21 against 36 and 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
   only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
-- **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, ...)`,
+- **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, v, v)`,
   which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this
   loop is not the bound). A 128-bit piece of a register: `al::bcst128` (shuffles.h).
 - **Build a vector from distinct 128-bit pieces with `al::concat` / `al::load_rows`** (8 bf16 rows of a panel: 6
-  `vshuffle`s) rather than `aie::concat` (a `vshift` per piece, plus `vmov`s joining 256-bit halves) or `insert` (a
-  `vshift` + `vsel` per piece). Per call, this took the residual norm's sums pass from 1114 to 851 cycles, the prefill
-  norm's pass B from 1031 to 848, the prefill attention's V panels from 1109 to 821, and the decode helper's x strip
-  from 1490 to 974. Avoid it on a memory recurrence: GemmQd's pack loads its carry from the C row that the previous
-  iteration stored (which may alias), and the shuffle tree lengthened that circuit (RecMII 30 -> 34, II 35 -> 39).
-  Keeping aie_api's shift chain there and using `al::concat` for the other rows gave II 32.
+  `vshuffle`s) rather than `aie::concat` of all pieces at once (a `vshift` per piece). Per call, this took the residual
+  norm's sums pass from 1114 to 851 cycles, the prefill norm's pass B from 1031 to 848, the prefill attention's V panels
+  from 1109 to 821, and the decode helper's x strip from 1490 to 974. Avoid it on a memory recurrence: GemmQd's pack
+  loads its carry from the C row that the previous iteration stored (which may alias), and the shuffle tree lengthened
+  that circuit (RecMII 30 -> 34, II 35 -> 39). Keeping aie_api's shift chain there and using `al::concat` for the other
+  rows gave II 32. Pieces joined in pairs, then by 256-bit halves (`aie::concat` of two `aie::concat`s, or `insert`s)
+  take a `vshuffle` per pair and a `vmov` per half, fewer shuffles than the tree. As `al::concat`'s form it made 38 of
+  the operators' kernels faster (a V strip 1619 -> 1251 cycles) and 150 slower (up to 61%): a form to try on one site,
+  not a default.
 - **Reduce rows of 8 in the transposed layout** (`al::row8_max`, `al::row8_sum`, `al::row8_inv`, `al::row8_reduce`,
   `al::rep8_t`): rotating a whole register crosses rows, and the maximum or sum then has to be extracted and broadcast
   row by row (a `vextbcst` + `vsel` each). After `T16_4x8` / `T32_4x8` a row lies on the lanes of one residue mod 4,
@@ -217,8 +220,7 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   tile at S 1 and from 5984 to 3626 at S 4, and cut the whole step by 2.4 ms of 44 at S 1, bit-exact. Time a tile's period (from its command
   to the end of its epilogue) against the DMA's time per tile (`measuring.md`), not only the kernel.
 - **For a RecMII-bound loop, process two blocks per iteration**, with two independent chains in one body (a split +
-  MMUL chain of RecMII 11 per block reaches II 12-14 per two blocks). Write the copies out by hand: `AIE_LOOP_UNROLL`
-  in an inlined helper breaks measure_ii's build (aie2p-coding section 9).
+  MMUL chain of RecMII 11 per block reaches II 12-14 per two blocks).
 
 ## R10 Sequential recurrences: chunkwise on the MMUL (`qwen35/gdn_prefill.py`)
 
@@ -374,7 +376,7 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
   - The exp2 runs in two passes over all of a pair's key panels (reduce: II 8 per 32 lanes; poly: II 14 per 64, with its
     two 32-lane halves joined in registers into the bfp16 P panels). This costs 34 cycles per key panel vs. 48 with P
     stored as fp32 for a panel loop; a single loop ran at II 23, and with passes per 4 key panels the ramps ate the gain.
-  - QK uses constant trip counts and its block loop is outer-loop-pipelined (520 -> 252 cycles per pair; unrolling the
+  - QK uses constant trip counts (303 cycles per pair; with its block loop outer-loop-pipelined 347; unrolling the
     d-blocks spills).
   - P V of both pairs runs in one MAC call, alternating block by block between their O buffers in two regions (region
     0's conflicts: 33 -> 1 µs per op).
@@ -470,9 +472,8 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
   transpose and two `vsel8`: 430 -> 171 cycles per 48 panels, despite the halves' bank conflicts (a gather's lanes 0, 2
   and 1, 3 share a region in 3 of 4 gathers).
 - **Re-encode losslessly**: store the 7-bit sign field and its implied parity as the prefix XOR `c` (the 8 signs are
-  `c ^ (c << 1)`), which costs 5 ops per 64 fields instead of a sum of 6 shifts. Write the XOR as `(c | t) - (c & t)`,
-  with the subtraction done as a `vaddsub8` of an all-ones mask: LLVM folds a plain subtraction back into `^`, which
-  AIE2P expands into 5 ops.
+  `c ^ (c << 1)`), which costs 5 ops per 64 fields instead of a sum of 6 shifts. Write the XOR as `^` on the native
+  vectors (3 ops; `aie::bit_xor`: 5).
 - **16-bit entries** (`load_4x16`: 2 B per entry, 4 B per entry and copy; IQ4's value pairs and IQ3_S's grid as
   nibbles, `formats/iq4.py`, `iq3s.py`): an instruction's entries land in halfword 0 of its 64-bit lanes, and
   `shuffle(c0, c1, T16_16x4_lo)` puts those of two concatenated pairs in order (16 entries per shuffle, `mmv/g16`).

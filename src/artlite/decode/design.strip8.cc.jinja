@@ -1,7 +1,7 @@
 {# (designs of 8 and 16 slots) The helper's input strip (``hstrip``: x panels as single bfp16, the slots' 16-k sums
 on the MMUL, the squares) and a super-block's sum panels (``xs_sb``). Part of ``design.cc.jinja``. #}
-// x times no weights (``_hstrip``: x times 1 is x exactly; at SP 8 that loop's II is 8 against 12 without the MACs, and
-// one copy of the loop serves both)
+// x times no weights (``_hstrip``: x times 1 is x exactly, so one copy of the loop serves both; one without the MACs
+// takes 152 cycles instead of 164 at SPM 8, 296 instead of 425 at SPM 0)
 alignas(32) static const bfloat16 {{ p }}_w1[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
 
 // The helper: a strip of {{ OBJ_K // 8 }} k blocks of x ([k block][slot SP][8] bf16, times the norm weights w (bf16 per

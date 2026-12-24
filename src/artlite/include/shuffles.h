@@ -21,10 +21,10 @@ namespace al {
 
 // aie::concat with 128-bit pieces (8 bf16 / int16, 16 int8, 4 fp32 / int32) built by vshuffles: T128_2x4_lo of two
 // pieces (padded to 512 bits) holds [a b] in its low 256 bits and T256_2x2_lo of two such pairs [a b c d], so 2 pieces
-// take 1 vshuffle, 4 take 3 and 8 take 6. aie::concat takes a vshift per piece (aie_api's shift_bytes chain), a
-// vector's inserts of 128-bit pieces vshifts and vsels (Peano's insert), and joining 256-bit results adds moves: 8 rows
-// into 64 lanes cost 8 vshifts + 2 vmovs or 4 vshifts + 4 vsels + 2 vmovs, all move-slot ops (shifts, selects and
-// shuffles also take the rm port). Other pieces go to aie::concat (256-bit pieces are register halves).
+// take 1 vshuffle, 4 take 3 and 8 take 6. aie::concat of 4 or 8 pieces takes a vshift per piece (aie_api's shift_bytes
+// chain); 8 pieces inserted into a vector, or joined as pairs and then as 256-bit halves, 4 vshuffles + 2 vmovs. All are
+// move-slot ops (shifts and shuffles also take the rm port). Other pieces go to aie::concat (256-bit pieces are
+// register halves).
 namespace detail {
 template <typename T, unsigned N>
 [[clang::always_inline]] inline v16int32 pad128(aie::vector<T, N> v)

@@ -31,9 +31,7 @@ extern "C" {
 // the core's gamma object: gamma_q gamma_k of its {{ C }} channels (fp32, then padding) -> g
 void {{ p }}_gam(const bfloat16 *__restrict in, float *__restrict g)
 {
-    const float *__restrict s = reinterpret_cast<const float *>(in);
-    for (int d = 0; d < {{ C }}; d += 32)
-        aie::store_v(g + d, aie::load_v<32>(s + d));
+    al::copy<{{ C }}, 32>(g, reinterpret_cast<const float *>(in));
 }
 
 // a: [x | key | value] of 8 tokens ([token][{{ C }}] bf16 each) -> out [dot 8 | kk 8 | xx 8 | vv 8] fp32

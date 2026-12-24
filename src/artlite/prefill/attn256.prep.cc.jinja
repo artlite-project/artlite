@@ -29,6 +29,7 @@ namespace {
 template <bool Q>
 __attribute__((noinline)) void {{ p }}_rot(const bfloat16 *__restrict x, const {{ "float" if CSF else "bfloat16" }} *__restrict cs, float *__restrict row)
 {
+    AIE_TRY_INITIATION_INTERVAL(50)
     for (int i = 0; i < {{ HD }}; i += 64) {
         const aie::vector<float, 64> xf = aie::accum<accfloat, 64>(aie::load_v<64>(x + i)).template to_vector<float>();
         aie::store_v(row + i, Q ? al::mul_hilo<64, {{ qs[0] }}f, {{ qs[1] }}f>(xf) : xf);

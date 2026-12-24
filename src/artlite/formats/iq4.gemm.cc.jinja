@@ -17,7 +17,7 @@
 {% if fmt == "IQ4_XS" %}
 // A unit's scales of the pass's rows: per tile S [i][16 t + r] = bf16(d (ls - 32)) (ls from the low plane, nibbles [i][row
 // 16], and the high one, nibbles [i' 4][row 16] = crumb i' | crumb i' + 4 << 2; bf16(128 + ls) by its bits: d (128 + ls)
-// - 160 d, exact in fp32, rounded once). (post-RA II 30 a tile; with the groups' stores at offsets of a per-tile pointer
+// - 160 d, exact in fp32, rounded once). (post-RA II 28 a tile; with the groups' stores at offsets of a per-tile pointer
 // and the subtraction as its own rounding: unpipelined, RecMII the whole body, 81 a tile)
 void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
@@ -30,6 +30,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
     const aie::vector<bfloat16, 32> m160 = aie::broadcast<bfloat16, 32>(-160.0f);
     const uint8_t __aie_dm_resource_a *__restrict u = (const uint8_t __aie_dm_resource_a *)(b + 2048);
     bfloat16 *__restrict w = ws;
+    AIE_LOOP_REG_REWRITE_BASIC
     for (int t = 0; t < {{ tiles }}; t++) {
         using U4 = const uint4 __aie_dm_resource_a;
         const aie::vector<uint8, 64> h = aie::unpack(aie::load_v<64>((U4 *)(u + 64)));  // ([i' 4][row 16])
@@ -60,7 +61,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<bfloat16, 32> k = aie::broadcast<bfloat16, 32>({{ SCALE_MUL }});
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < {{ tiles }}; t++) {
         const uint8_t *u = b + {{ UP }} * t + 2048;
         AIE_LOOP_UNROLL_FULL

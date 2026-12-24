@@ -63,6 +63,7 @@ void {{ p }}_v(const bfloat16 *__restrict v, al::panel *__restrict vf, al::panel
     }
     al::BIn<> a(vf);
     al::BOut<> o(out);
+    AIE_PREPARE_FOR_POSTPIPELINING
     for (int db = 0; db < {{ ND }}; db++) {
         o.push(a.pop());
         o.push(al::vpan<{{ HD }}>(v, db));

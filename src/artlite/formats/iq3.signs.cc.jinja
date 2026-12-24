@@ -10,13 +10,12 @@
 }
 
 // The signs and scales of 16 rows' sign / scale words v of a group ([r 16][l 4]): m = the signs [l][r 16]
-// (bit j of byte r: value 8 l + j of row r negative; m = c ^ (c << 1) of the field c, XOR as (c | t) - (c & t): the
-// subtraction a vaddsub (LLVM folds a plain one into an XOR, 5 operations));
+// (bit j of byte r: value 8 l + j of row r negative; m = c ^ (c << 1) of the field c: three operations by the operator,
+// five by aie::bit_xor);
 // s = (2 ls + 1) / 4 [r 16] (an MMUL: the bytes' bit 7 against a panel of -2^l at 2^-8, from 0.25)
 [[clang::always_inline]] inline void {{ p }}_iq3_signs(v64int8 v, v64bfp16ebs8 LX, v64bfp16ebs8 LW,
                                                       v64int8 &m, v8int32 &s)
 {
-    const v2int32 all = (v2int32)~0ULL;  // (vaddsub: subtract in every lane)
     const aie::vector<int8, 64> V(v);
     LX.mantissa = (v64int8)aie::bit_and(V, aie::broadcast<int8, 64>(-128));
     const aie::vector<bfloat16, 64> sv = aie::accum<accfloat, 64>(
@@ -25,7 +24,7 @@
     s = extract_v8int32(::shuffle((v16int32)(v32bfloat16)sv.template extract<32>(0),
                                   (v16int32)(v32bfloat16)sv.template extract<32>(1), T32_8x4_lo), 0);
     const aie::vector<int8, 64> c = aie::bit_and(V, aie::broadcast<int8, 64>(0x7F)), t = aie::add(V, V);
-    const v64int8 m8 = __builtin_aie2p_vaddsub8(aie::bit_or(c, t), aie::bit_and(c, t), all);
+    const v64int8 m8 = (v64int8)c ^ (v64int8)t;
     m = ::shuffle(m8, m8, T8_16x4);
 }
 

@@ -8,8 +8,7 @@ __attribute__((noinline)) void {{ p }}_p1(const float *__restrict sp, const bflo
     const float __aie_dm_resource_a *__restrict ps = al::bank<aie_dm_resource::a>(sp);
     const bfloat16 __aie_dm_resource_b *__restrict pk = al::bank<aie_dm_resource::b>(k);
     const bfloat16 __aie_dm_resource_b *__restrict pq = al::bank<aie_dm_resource::b>(q);
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int b = 0; b < 16; b++) {
+    for (int b = 0; b < 16; b++) {  // (II 13; post-RA only: 16)
         aie::vector<bfloat16, 64> sh, sl;
         al::split2<64>(aie::load_v<64>(ps), sh, sl);
         ps += 64;
