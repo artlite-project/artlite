@@ -181,7 +181,7 @@ def test_items_buffers() -> None:
             return runlist
 
     op = SimpleNamespace(pace=pace_class("qkv", False), mc_param=False, M=256, K=256, N=256, item_params=dict,
-                         get_arg_spec=lambda: [SimpleNamespace(nbytes=n) for n in (1024, 2048, 4096)])
+                         arg_specs=[SimpleNamespace(nbytes=n) for n in (1024, 2048, 4096)])
     pf = SimpleNamespace(sizes=(256,), runlists={256: [(op, "PXN[0:1024]", "W[0:2048]", "G[0:4096]")]},
                          ov=SimpleNamespace(dev=SimpleNamespace(device=Device())), lib=Library(),
                          _buffers=lambda: dict.fromkeys(("W", "KV", "GSTATE", "F", "PXN", "G")))
