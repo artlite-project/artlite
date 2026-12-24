@@ -192,7 +192,7 @@ MLIR = """module {
 def test_design() -> None:
     decls, cores = checks.design(MLIR)
     assert decls == {"k": ["memref<16xi32>", "i32"]}
-    assert cores == [("0,2", 256, {"k"}), ("1,2", checks.DEFAULT_STACK, {"k"})]
+    assert cores == [("main", "0,2", 256, {"k"}), ("main", "1,2", checks.DEFAULT_STACK, {"k"})]
 
 
 def test_analyze(obj: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,

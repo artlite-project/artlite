@@ -56,6 +56,7 @@ class Row:
     pager: paging.Pager | None = None
     page_functions: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     work_dir: str = ""
+    device: str = ""  # the core's device in the build's MLIR (a fused ELF has one per array design)
     detail: str = ""  # the entry's operator's configuration (``kernel_detail``)
 
     @property
@@ -110,7 +111,8 @@ def rows(b: AppBuild) -> list[Row]:
             elf = read_object(os.path.join(prj, d, f"{d}.elf"))
             pg = pagers.get((c, r))
             row = Row(f"{name} ({os.path.basename(work_dir)})", label, r, (c, r), sorted(cols[(label, detail, r)]), end,
-                      _functions(elf, 0, PM_BYTES), pg, work_dir=work_dir, detail=detail)
+                      _functions(elf, 0, PM_BYTES), pg, work_dir=work_dir,
+                      device=d.removeprefix("elfs_").rsplit("_core_", 1)[0], detail=detail)
             if pg is not None:
                 c0, r0 = pg.cores[0]
                 for n in pg.pages:
@@ -122,10 +124,10 @@ def rows(b: AppBuild) -> list[Row]:
 
 
 @functools.cache
-def _cores(work_dir: str) -> list[tuple[str, int, set[str]]]:
-    """A build's cores: (tile "col,row", stack_size, the kernels it calls) (``checks.design``)."""
+def _cores(work_dir: str) -> dict[tuple[str, str], checks.Core]:
+    """A build's cores by device and tile "col,row" (``checks.design``)."""
     with open(os.path.join(work_dir, "design.mlir")) as f:
-        return checks.design(f.read())[1]
+        return {(c.device, c.tile): c for c in checks.design(f.read())[1]}
 
 
 def stack(row: Row) -> tuple[int, int, list[tuple[str, int]]] | None:
@@ -134,19 +136,17 @@ def stack(row: Row) -> tuple[int, int, list[tuple[str, int]]] | None:
     obj, su = os.path.join(row.work_dir, "kernel.o"), os.path.join(row.work_dir, "kernel.su")
     if not (os.path.exists(obj) and os.path.exists(su) and os.path.exists(os.path.join(row.work_dir, "design.mlir"))):
         return None
-    cores = _cores(row.work_dir)
     where = f"{row.core[0]},{row.core[1]}"
-    core = next((x for x in cores if x[0] == where), None)
+    core = _cores(row.work_dir).get((row.device, where))
     if core is None:
         return None
-    _, size, callees = core
     calls = {c: set(es) for c, es in row.pager.calls.items()} if row.pager else None
     usage = checks.stack_usage(obj, su, calls=calls)
-    root = max(sorted(callees), key=lambda c: usage.get(c, 0), default=None)
+    root = max(sorted(core.callees), key=lambda c: usage.get(c, 0), default=None)
     frame = checks.core_frames(row.work_dir).get(where, checks.CORE_FRAME) + checks.MAIN_INIT_FRAME
     if root is None:
-        return size, frame, []
-    return size, usage.get(root, 0) + frame, checks.stack_chain(obj, su, root, calls=calls)
+        return core.stack, frame, []
+    return core.stack, usage.get(root, 0) + frame, checks.stack_chain(obj, su, root, calls=calls)
 
 
 def _fns(fs: list[tuple[int, str]], n: int) -> str:

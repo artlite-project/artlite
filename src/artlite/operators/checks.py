@@ -32,6 +32,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable
+from typing import NamedTuple
 
 from .. import settings
 from . import kernel_source, objdump
@@ -166,15 +167,25 @@ def library_arithmetic(obj_path: str) -> dict[str, set[str]]:
     return out
 
 
-def design(mlir_text: str) -> tuple[dict[str, list[str]], list[tuple[str, int, set[str]]]]:
-    """(kernel declarations: name -> arg types, cores: (tile "col,row", stack_size, called kernels))."""
+class Core(NamedTuple):
+    """A core of a design: its device (a fused design has several), its tile "col,row", its stack_size, the kernels it
+    calls."""
+
+    device: str
+    tile: str
+    stack: int
+    callees: set[str]
+
+
+def design(mlir_text: str) -> tuple[dict[str, list[str]], list[Core]]:
+    """(kernel declarations: name -> arg types, the cores)."""
     from aie import ir
     from aie.extras.context import mlir_mod_ctx
 
     from .mlir_util import walk
 
     decls: dict[str, list[str]] = {}
-    cores: list[tuple[str, int, set[str]]] = []
+    cores: list[Core] = []
     with mlir_mod_ctx() as ctx:
         module = ir.Module.parse(mlir_text, ctx.context)
         for op in walk(module.operation):
@@ -190,7 +201,10 @@ def design(mlir_text: str) -> tuple[dict[str, list[str]], list[tuple[str, int, s
                          if "col" in tile and "row" in tile else "unplaced")
                 callees = {ir.FlatSymbolRefAttr(o.attributes["callee"]).value
                            for o in walk(op) if o.name == "func.call"}
-                cores.append((where, stack, callees))
+                device = op.parent
+                while device.name != "aie.device":
+                    device = device.parent
+                cores.append(Core(ir.StringAttr(device.attributes["sym_name"]).value, where, stack, callees))
     return decls, cores
 
 
@@ -268,14 +282,14 @@ def analyze(*, source: str | None, mlir_text: str, obj_path: str | None,
     if obj_path and os.path.exists(obj_path) and su and os.path.exists(su):
         usage = stack_usage(obj_path, su, indirect=indirect)
         frames = core_frames(os.path.dirname(obj_path))
-        for tile, stack, callees in cores:
-            own = frames.get(tile, CORE_FRAME) + MAIN_INIT_FRAME
-            need = max((usage.get(c, 0) for c in callees), default=0) + own
-            if need > stack:
-                deep = max(callees, key=lambda c: usage.get(c, 0))
-                errors.append(f"core ({tile}): {deep} and the core's own frame ({own} B) need {need} B of stack, "
-                              f"the core has stack_size {stack}")
-        called = set().union(*(c for _, _, c in cores)) if cores else set()
+        for core in cores:
+            own = frames.get(core.tile, CORE_FRAME) + MAIN_INIT_FRAME
+            need = max((usage.get(c, 0) for c in core.callees), default=0) + own
+            if need > core.stack:
+                deep = max(core.callees, key=lambda c: usage.get(c, 0))
+                errors.append(f"core ({core.tile}): {deep} and the core's own frame ({own} B) need {need} B of stack, "
+                              f"the core has stack_size {core.stack}")
+        called = set().union(*(core.callees for core in cores))
         lax = unset_rounding(obj_path, called)
         if lax:
             warnings.append("kernels that round without setting the rounding mode: "
