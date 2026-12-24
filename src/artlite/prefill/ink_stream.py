@@ -24,6 +24,11 @@ H, token-major).
   out = 2 sigmoid(a) cur + (2 sigmoid(b) - 1) msg (tanh x = 2 sigmoid(2 x) - 1; the sigmoids of fp32 arguments through
   their table (``kmath.act_vec``), doubled (minus 1 for G) in fp32, as bf16 hi + lo against cur and msg on the
   accumulator: one rounding).
+- ``InkScoreOperator``, ``InkCoefOperator``, ``InkMessageOperator``: the messages of the loop visits, depth mixes of the bank's
+  two states with four queries a layer (q, k, v, ffn). The bank does not change within a pass, so its norms, the 48 scores a
+  token and from them each mix's two coefficients and its 1 / rms (from the states' mean squares and product: |w_0 n_0 +
+  w_1 n_1|^2 = w_0^2 |n_0|^2 + w_1^2 |n_1|^2 + 2 w_0 w_1 n_0 . n_1) are made once a pass; a visit reads the bank once and
+  writes its four messages as bf16 rows and, normed, as the down GEMMs' panels, each rounded once from the fp32 sums.
 """
 
 import numpy as np
@@ -59,6 +64,9 @@ CH = 288  # channels of a chunk (fp32: 576 bf16 elements, a shim BD row)
 HIDDEN = COLS * CH  # Inkling's hidden size
 HEADS, HD, RANK = 3, 128, 64  # a column's attention heads, their dim; a controller's rank
 P_HA = "is_ha"  # bf16 offset of the conv history's first row in a column's window (the decode's window rows a .. a + 2)
+QG = 16  # queries of a score core: 4 layers' 4 message queries
+CF_ROW = 3 * 3 * QG  # fp32 of a token's coefficients: [query group 3][state 0's, state 1's, 1 / rms][query 16]
+PS_BLOCK = 4 * 256  # fp32 of a column's partial sums of 8 tokens (``InkScoreOperator``)
 TB = 4  # tokens of a resid block (L1: its inputs and cur' in pairs)
 
 
@@ -488,4 +496,223 @@ class InkBlendOperator(ArtcOperator):
         return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
-__all__ = ["CH", "P_HA", "TB", "InkBlendOperator", "InkGateOperator", "InkMixOperator", "InkResidOperator"]
+def coef_offset(i: int, t: int = 0) -> int:
+    """Byte offset in the coefficients (``InkCoefOperator``'s CF) of token t's of the core's layer i: ``InkMessageOperator``'s
+    argument (its 4 streams' three coefficients ``QG`` fp32 apart)."""
+    return 4 * (t * CF_ROW + i // 4 * 3 * QG + i % 4 * 4)
+
+
+class InkScoreOperator(ArtcOperator):
+    """The messages' scores of T tokens, once a pass: per column its channels' part of the dots of the bank's two states with
+    every message query, and of the states' squares and product (``InkCoefOperator`` sums the columns). Runtime sequence: M,
+    X (the states, (T, H) fp32 as bf16 pairs), Q (rows of H fp32, ``q_rows`` a layer, its 4 message queries first; 12 layers),
+    PS (out: [column 8][block][core 4][256] fp32). A column's channels go to its 4 cores in blocks of 8 tokens; cores 0 .. 2:
+    16 queries each (4 layers'), hi + lo panels resident, their dots on the MMUL (three products); core 3 the squares."""
+
+    STACK = 1536
+    p = kernel_prefix("isc")
+
+    def __init__(self, *, T: int, q_rows: int = 8):
+        assert T % 8 == 0 and T // 8 <= MAX_BD_ITER, T
+        self.T, self.q_rows, self.C, self.H = T, q_rows, CH, HIDDEN
+        super().__init__()
+
+    def workspace(self) -> dict[str, int]:
+        return regions([("qp", 72 * 4 * self.C // 8), ("sp", 72 * 2 * self.C // 8)])
+
+    def get_kernel_src(self) -> str:
+        return _SRC.render(op="score", p=self.p, w=Attr(self.workspace()), C=self.C)
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        T, H = self.T, self.H
+        return [ArgSpec("in", (2 * T * H,), bfloat16), ArgSpec("in", (2 * T * H,), bfloat16),
+                ArgSpec("in", (2 * 12 * self.q_rows * H,), bfloat16), ArgSpec("out", (2 * COLS * T // 8 * PS_BLOCK,), bfloat16)]
+
+    def get_mlir_artifact(self) -> Module:
+        p, T, H, C = self.p, self.T, self.H, self.C
+        bf = np.dtype[bfloat16]
+        nb = T // 8
+        x_ty = np.ndarray[(2 * QG * C,), bf]  # 8 tokens of both states, or 16 queries (the column's channels, fp32)
+        o_ty = np.ndarray[(PS_BLOCK // 2,), bf]
+        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
+        k_q = Kernel(f"{p}_q", "kernel.o", [x_ty, ws_ty, np.int32, np.int32])
+        k_run = Kernel(f"{p}_run", "kernel.o", [x_ty, ws_ty, o_ty, np.int32])
+        x3 = [ObjectFifo(x_ty, name=f"sc_x{c}", depth=2) for c in range(COLS)]
+        x1 = [x3[c].cons().forward(tile=Tile(c, 1), obj_type=x_ty, depth=2, name=f"sc_xm{c}") for c in range(COLS)]
+        o3 = [ObjectFifo(np.ndarray[(2 * PS_BLOCK,), bf], name=f"sc_o{c}", depth=2) for c in range(COLS)]
+        o1 = [o3[c].prod().join([r * PS_BLOCK // 2 for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[o_ty] * 4,
+                                names=[f"sc_o{c}_{r}" for r in range(4)]) for c in range(COLS)]
+
+        def core(x_h, o_h, fq, frun, ws, r):
+            for _ in forever_():
+                for i in range_(3):
+                    x = x_h.acquire(1)
+                    fq(x, ws, i, r)
+                    x_h.release(1)
+                for _ in range_(nb):
+                    x = x_h.acquire(1)
+                    o = o_h.acquire(1)
+                    frun(x, ws, o, r)
+                    o_h.release(1)
+                    x_h.release(1)
+
+        workers = [Worker(core, [x1[c].cons(), o1[c][r].prod(), k_q, k_run, Buffer(ws_ty, name=f"sc_ws{c}_{r}"), r],
+                          tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                   for c in range(COLS) for r in range(4)]
+        qr, n_q, n_ps = 2 * self.q_rows * H, 2 * 12 * self.q_rows * H, 2 * COLS * nb * PS_BLOCK
+
+        def seq(M, X, Q, PS, xh, oh):
+            tg = TaskGroup()
+            for c in range(COLS):
+                xh[c].fill(Q, TensorAccessPattern((n_q,), 2 * C * c, [3, 4, 4, 2 * C], [4 * qr, qr, 2 * H, 1]), group=tg)
+                rows = [nb, 1, 8, 2 * C], [16 * H, 0, 2 * H, 1]
+                chained_fill(xh[c], M, [ChainPart(s, TensorAccessPattern((2 * T * H,), 2 * C * c, *rows)) for s in (M, X)], tg)
+                oh[c].drain(PS, TensorAccessPattern((n_ps,), 2 * PS_BLOCK * nb * c, [1, nb, 2, PS_BLOCK],
+                                                    [0, 2 * PS_BLOCK, PS_BLOCK, 1]), group=tg, wait=True)
+            tg.finish()
+
+        rt = Runtime(seq, [np.ndarray[(2 * T * H,), bf], np.ndarray[(2 * T * H,), bf], np.ndarray[(n_q,), bf],
+                           np.ndarray[(n_ps,), bf], [f.prod(tile=Tile(c, 0)) for c, f in enumerate(x3)],
+                           [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
+        return Program(NPU2(), rt, workers=workers).resolve_program()
+
+
+class InkCoefOperator(ArtcOperator):
+    """The messages' coefficients of T tokens, once a pass, from ``InkScoreOperator``'s partial sums: for states s_0, s_1 of the
+    bank and message query q, r_b = rms(s_b) (eps ``eps``), w = softmax_b(q . s_b / r_b / sqrt(H)): w_b / r_b and 1 / rms(sum_b
+    w_b s_b / r_b). Runtime sequence: PS, CF (out: (T, ``CF_ROW``) fp32, ``coef_offset``). Block b of 8 tokens on the core of
+    column b % 8."""
+
+    STACK = 2560
+    p = kernel_prefix("icf")
+
+    def __init__(self, *, T: int, eps: float = InklingConfig.MIX_EPS):
+        assert T % (8 * COLS) == 0 and T // (8 * COLS) <= MAX_BD_ITER, T
+        self.T, self.eps, self.H = T, eps, HIDDEN
+        super().__init__()
+
+    def get_kernel_src(self) -> str:
+        return _SRC.render(op="coef", p=self.p, H=self.H, eps=repr(self.eps),
+                           SC=repr(float(np.float32(1 / np.log(2) / np.sqrt(self.H)))))
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        return [ArgSpec("in", (2 * COLS * self.T // 8 * PS_BLOCK,), bfloat16), ArgSpec("out", (2 * self.T * CF_ROW,), bfloat16)]
+
+    def get_mlir_artifact(self) -> Module:
+        p, T = self.p, self.T
+        bf = np.dtype[bfloat16]
+        nb, n = T // 8, T // (8 * COLS)
+        x_ty, o_ty = np.ndarray[(2 * PS_BLOCK,), bf], np.ndarray[(2 * 8 * CF_ROW,), bf]
+        acc_ty = np.ndarray[(PS_BLOCK,), np.dtype[np.float32]]
+        k_add = Kernel(f"{p}_add", "kernel.o", [x_ty, acc_ty, np.int32])
+        k_run = Kernel(f"{p}_run", "kernel.o", [acc_ty, o_ty])
+        xf = [ObjectFifo(x_ty, name=f"cf_x{c}", depth=2) for c in range(COLS)]
+        of = [ObjectFifo(o_ty, name=f"cf_o{c}", depth=2) for c in range(COLS)]
+
+        def core(x_h, o_h, fadd, frun, acc):
+            for _ in forever_():
+                for _ in range_(n):
+                    for i in range_(COLS):
+                        x = x_h.acquire(1)
+                        fadd(x, acc, i)
+                        x_h.release(1)
+                    o = o_h.acquire(1)
+                    frun(acc, o)
+                    o_h.release(1)
+
+        workers = [Worker(core, [xf[c].cons(), of[c].prod(), k_add, k_run, Buffer(acc_ty, name=f"cf_acc{c}")], tile=Tile(c, 2),
+                          stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False) for c in range(COLS)]
+        n_ps, row = 2 * COLS * nb * PS_BLOCK, 2 * 8 * CF_ROW
+
+        def seq(PS, CF, xh, oh):
+            tg = TaskGroup()
+            for c in range(COLS):  # (per block the columns' parts)
+                xh[c].fill(PS, TensorAccessPattern((n_ps,), 2 * PS_BLOCK * c, [n, COLS, 2, PS_BLOCK],
+                                                   [2 * PS_BLOCK * COLS, 2 * PS_BLOCK * nb, PS_BLOCK, 1]), group=tg)
+                oh[c].drain(CF, TensorAccessPattern((nb * row,), row * c, [1, n, 2, row // 2], [0, COLS * row, row // 2, 1]),
+                            group=tg, wait=True)
+            tg.finish()
+
+        rt = Runtime(seq, [np.ndarray[(n_ps,), bf], np.ndarray[(nb * row,), bf], [f.prod(tile=Tile(c, 0)) for c, f in enumerate(xf)],
+                           [f.cons(tile=Tile(c, 0)) for c, f in enumerate(of)]])
+        return Program(NPU2(), rt, workers=workers).resolve_program()
+
+
+class InkMessageOperator(ArtcOperator):
+    """The four messages of a loop visit of T tokens from one read of the bank: msg_s = c0_s M + c1_s X as bf16 rows, and
+    msg_s / rms(msg_s) as bfp16 panels (the inputs of the controllers' message halves), the coefficients given
+    (``InkCoefOperator``). Runtime sequence: M, X (the bank's states, (T, H) fp32 as bf16 pairs), CF (from the visit's first
+    coefficient on, ``coef_offset``), the four streams' rows (out: (T, H) bf16 each), their panels (out: (T, H) bfp16 each).
+    Column c its slice of the hidden, core r stream r, in blocks of 8 tokens."""
+
+    STACK = 1536
+    p = kernel_prefix("ims")
+
+    def __init__(self, *, T: int):
+        assert T % 8 == 0 and T // 8 <= MAX_BD_ITER, T  # (a chain of 8 BDs a column, one repeat a block)
+        self.T, self.C, self.H = T, CH, HIDDEN
+        super().__init__()
+
+    def get_kernel_src(self) -> str:
+        return _SRC.render(op="msg", p=self.p, C=self.C)
+
+    @property
+    def n_cf(self) -> int:
+        """bf16 units of a visit's coefficients: from its first to its last (rows of ``CF_ROW`` fp32)."""
+        return 2 * ((self.T - 1) * CF_ROW + 2 * QG + 4)
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        T, H = self.T, self.H
+        return [ArgSpec("in", (2 * T * H,), bfloat16), ArgSpec("in", (2 * T * H,), bfloat16),
+                ArgSpec("in", (self.n_cf,), bfloat16)] + [
+                    ArgSpec("out", (n,), bfloat16) for n in (T * H, T * H * 9 // 16) for _ in range(4)]
+
+    def get_mlir_artifact(self) -> Module:
+        p, T, H, C = self.p, self.T, self.H, self.C
+        bf = np.dtype[bfloat16]
+        nb, pan, cw, cp = T // 8, C // 8 * 36, 2 * 12, 2 * CF_ROW
+        x_ty = np.ndarray[(8 * cw + 2 * 8 * 2 * C,), bf]
+        part = 8 * C + pan
+        o_ty = np.ndarray[(part,), bf]
+        k_run = Kernel(f"{p}_run", "kernel.o", [x_ty, o_ty, np.int32])
+        x3 = [ObjectFifo(x_ty, name=f"ms_x{c}", depth=2) for c in range(COLS)]
+        x1 = [x3[c].cons().forward(tile=Tile(c, 1), obj_type=x_ty, depth=2, name=f"ms_xm{c}") for c in range(COLS)]
+        o3 = [ObjectFifo(np.ndarray[(4 * part,), bf], name=f"ms_o{c}", depth=2) for c in range(COLS)]
+        o1 = [o3[c].prod().join([r * part for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[o_ty] * 4,
+                                names=[f"ms_o{c}_{r}" for r in range(4)]) for c in range(COLS)]
+
+        def core(x_h, o_h, frun, r):
+            for _ in forever_():
+                for _ in range_(nb):
+                    x = x_h.acquire(1)
+                    o = o_h.acquire(1)
+                    frun(x, o, r)
+                    o_h.release(1)
+                    x_h.release(1)
+
+        workers = [Worker(core, [x1[c].cons(), o1[c][r].prod(), k_run, r], tile=Tile(c, 2 + r), stack_size=self.STACK,
+                          dynamic_objfifo_lowering=True, while_true=False) for c in range(COLS) for r in range(4)]
+
+        def seq(M, X, CF, m0, m1, m2, m3, p0, p1, p2, p3, xh, oh):
+            tg = TaskGroup()
+            for c in range(COLS):
+                rows = [nb, 1, 8, 2 * C], [16 * H, 0, 2 * H, 1]
+                chained_fill(xh[c], M, [
+                    ChainPart(CF, TensorAccessPattern((self.n_cf,), 0, [nb, 8, 3, 8], [8 * cp, cp, 2 * QG, 1])),
+                    ChainPart(M, TensorAccessPattern((2 * T * H,), 2 * C * c, *rows)),
+                    ChainPart(X, TensorAccessPattern((2 * T * H,), 2 * C * c, *rows))], tg)
+                chained_fill(oh[c], m0, [q for m, d in ((m0, p0), (m1, p1), (m2, p2), (m3, p3)) for q in (
+                    ChainPart(m, TensorAccessPattern((T * H,), c * C, [nb, 1, 8, C], [8 * H, 0, H, 1])),
+                    ChainPart(d, TensorAccessPattern((nb * COLS * pan,), c * pan, [nb, 1, 1, pan],
+                                                     [COLS * pan, 0, 0, 1])))], tg, wait=True)
+            tg.finish()
+
+        rt = Runtime(seq, [np.ndarray[(2 * T * H,), bf], np.ndarray[(2 * T * H,), bf], np.ndarray[(self.n_cf,), bf],
+                           *[np.ndarray[(T * H,), bf]] * 4, *[np.ndarray[(nb * COLS * pan,), bf]] * 4,
+                           [f.prod(tile=Tile(c, 0)) for c, f in enumerate(x3)],
+                           [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
+        return Program(NPU2(), rt, workers=workers).resolve_program()
+
+
+__all__ = ["CF_ROW", "CH", "PS_BLOCK", "P_HA", "TB", "InkBlendOperator", "InkCoefOperator", "InkGateOperator",
+           "InkMessageOperator", "InkMixOperator", "InkResidOperator", "InkScoreOperator", "coef_offset"]

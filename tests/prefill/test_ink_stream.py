@@ -165,3 +165,59 @@ def test_ink_blend(T: int) -> None:
     err = rel(got, want)
     print(f"blend {err:.2e} (bf16 rounding {floor:.2e})")
     assert err < 1.2 * floor
+
+
+@pytest.mark.parametrize("T", [256, 64])
+def test_ink_messages(T: int) -> None:
+    """The bank's scores and coefficients, then a visit's four messages and their normed panels, against fp64."""
+    from artlite.operators import bfp16
+    from artlite.prefill.ink_stream import (
+        CF_ROW,
+        QG,
+        InkCoefOperator,
+        InkMessageOperator,
+        InkScoreOperator,
+        coef_offset,
+    )
+
+    layer, n_cf = 6, 4 * T * CF_ROW + 256  # (a message's argument may end past the last row's coefficients)
+    sc, cf, mg = InkScoreOperator(T=T), InkCoefOperator(T=T), InkMessageOperator(T=T)
+    o, ms, dp = coef_offset(layer), [f"MS{i}" for i in range(4)], [f"DP{i}" for i in range(4)]
+    fused = FusedOperator(name="ink_message_test", input_args=["M", "X", "Q"], output_args=["CF", *ms, *dp],
+                          runlist=[(sc, "M", "X", "Q", "PS"), (cf, "PS", f"CF[0:{4 * T * CF_ROW}]"),
+                                   (mg, "M", "X", f"CF[{o}:{o + 2 * mg.n_cf}]", *ms, *dp)],
+                          buffer_sizes={"CF": n_cf}).compile()
+    gen = torch.Generator().manual_seed(T + 2)
+    st = np.stack([torch.randn(T, H, generator=gen).numpy() * (0.5 + 2 * i) for i in range(2)]).astype(np.float32)
+    st[1, 1::2] -= 4.5 * st[0, 1::2]  # (every other token: states that nearly cancel)
+    Q = (torch.randn(12, 8, H, generator=gen) * 1.5).numpy().astype(np.float32)
+    s, q = st.astype(np.float64), Q[:, :4].reshape(48, H).astype(np.float64)
+    ir = 1 / np.sqrt((s * s).mean(-1, keepdims=True) + 1e-6)
+    w = np.einsum("nth,qh->tqn", s * ir, q) / np.sqrt(H)
+    w = np.exp(w - w.max(-1, keepdims=True))
+    w /= w.sum(-1, keepdims=True)
+    msg = np.einsum("tqn,nth->qth", w[:, 4 * layer:4 * layer + 4], s * ir)
+    c = (s[0] * s[1]).mean(-1) * ir[0, :, 0] * ir[1, :, 0]
+    nn = (s * s).mean(-1) * ir[:, :, 0] ** 2
+    inv = 1 / np.sqrt(w[..., 0] ** 2 * nn[0][:, None] + w[..., 1] ** 2 * nn[1][:, None]
+                      + 2 * w[..., 0] * w[..., 1] * c[:, None] + 1e-6)
+    want_cf = np.stack([w[..., 0] * ir[0], w[..., 1] * ir[1], inv], 1).reshape(T, 3, 3, QG).transpose(0, 2, 1, 3)
+    for name, x in (("M", st[0]), ("X", st[1]), ("Q", Q)):
+        fused.get_buffer(name).view(np.float32)[:] = x.reshape(-1)
+    fused.sync_inputs()
+    fused()
+    fused.sync_outputs()
+    got_cf = fused.get_buffer("CF").view(np.float32)[:T * CF_ROW].reshape(T, 3, 3, QG).astype(np.float64)
+    big = want_cf[:, :, :2].max(2, keepdims=True)  # (a coefficient's error against the token's larger one)
+    e = [np.abs(got_cf[:, :, :2] - want_cf[:, :, :2]) / big, np.abs(got_cf[:, :, 2] / want_cf[:, :, 2] - 1)]
+    print(f"coefficients: max error {e[0].max():.1e}, 1 / rms {e[1].max():.1e}")
+    assert e[0].max() < 2e-3 and e[1].max() < 2e-3
+    for i in range(4):
+        iv = inv[:, 4 * layer + i, None]
+        m16 = msg[i].astype(np.float32).astype(bfloat16).astype(np.float64)
+        f0 = rel(m16, msg[i])
+        f1 = rel(bfp16.values((m16 * iv).astype(np.float32)).astype(np.float64), msg[i] * iv)
+        got = fused.get_buffer(ms[i]).astype(np.float64).reshape(T, H)
+        e0, e1 = rel(got, msg[i]), rel(bfp16.from_panels(fused.get_buffer(dp[i]), T, H).astype(np.float64), msg[i] * iv)
+        print(f"message {i} {e0:.2e} (bf16 rounding {f0:.2e}), panels {e1:.2e} (bfp16 rounding of them {f1:.2e})")
+        assert e0 < 1.05 * f0 and e1 < 1.05 * f1

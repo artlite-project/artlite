@@ -22,10 +22,12 @@ multiples; the q / k / v / o projections of a chunk of several sub-chunks: one i
 o's weights then resident in the memtile where that is faster):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
-  (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: per stream s
-  (q, k, v) its message (the mix of the bank with the message query s) MS, the controller's down halves (the norms
-  without weights: the input's -> XN0 panels, once where the three streams share it, the message's -> DP panels; the
-  GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``) -> XC rows;
+  (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: its four
+  messages (the mixes of the bank with the message queries of q, k, v, ffn; ``InkMessageOperator``) -> MS rows and, over
+  their rms, MP panels; per stream s (q, k, v) the controller's down halves (the mix's norm without weights -> XN0
+  panels, once where the three streams share it, the GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``)
+  -> XC rows. The bank does not change within a pass: the messages' coefficients CF of every visit are made once, before
+  the pass's first visit (``InkScoreOperator``, ``InkCoefOperator``);
 - the norms (the layer's attention norms; ``PrefillNormOperator``) -> XN panels, the q / k / v GEMMs -> GQ / GK / GV;
 - the prep (``prefill.attn.ink.InkPrepOperator``: QS, the visit's records, its raw ring; in parts of up to 512 tokens), the
   attention (``prefill.attn.InkGroupAttnOperator``: the chunk in one item, after every prep part) -> A, the gate
@@ -65,7 +67,18 @@ from artlite.prefill import gemm as PG
 from artlite.prefill.attn.ink import RING_BYTES, InkPrepOperator, ink_shape
 from artlite.prefill.attn.shape import P_CS
 from artlite.prefill.chunks import CHUNK_T, ChunkPrefill, heads_ref, positions_bound
-from artlite.prefill.ink_stream import InkBlendOperator, InkGateOperator, InkMixOperator, InkResidOperator
+from artlite.prefill.ink_stream import (
+    CF_ROW,
+    PS_BLOCK,
+    InkBlendOperator,
+    InkCoefOperator,
+    InkGateOperator,
+    InkMessageOperator,
+    InkMixOperator,
+    InkResidOperator,
+    InkScoreOperator,
+    coef_offset,
+)
 from artlite.prefill.norm import PrefillNormOperator
 
 from .dspark import DSparkOverlay
@@ -82,9 +95,9 @@ ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks o
 O_RES = 1.1
 # (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's)
 POOLS = (("Y01", "Y2"),
-         ("EB", "XM0", "XM1", "XM2", "MS", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "DP", "GA", "GB", "GQ", "GK", "GV",
-          "A", "Y", "XR"),
-         ("FMX", "DXN", "DG", "DQS"))
+         ("EB", "XM0", "XM1", "XM2", "MS", "MP", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "GA", "GB", "GQ", "GK",
+          "GV", "A", "Y", "XR"),
+         ("FMX", "DXN", "DG", "DQS"), ("PS",))
 SMALL = (64, 128)  # chunk sizes with dedicated operators
 # chunk sizes (the experts' weights once per chunk: a chunk of 8192 tokens moves 0.61 of a 2048-token one's expert chunks
 # per token, its experts' rows 82% valid)
@@ -273,7 +286,9 @@ class InklingPrefill(ChunkPrefill):
             plans=plans, whole=self._whole_plans(t, plans, dp), d_pitch=dp,
             norm=PrefillNormOperator(T=t, add=False, E=self.H, eps=eps, cols=cols),
             norm1=PrefillNormOperator(T=t, add=False, E=self.H, eps=InklingConfig.MIX_EPS, cols=cols),
-            blend=InkBlendOperator(T=t, d_pitch=dl.pitch, w_stride=img.region(self._loop_layer(), "ctl_q").col_stride // 2)
+            score=InkScoreOperator(T=t) if dl is not None else None, coef=InkCoefOperator(T=t) if dl is not None else None,
+            message=InkMessageOperator(T=t) if dl is not None else None,
+            blend=InkBlendOperator(T=t, d_pitch=dl.pitch, w_stride=img.region(self._loop_layers()[0], "ctl_q").col_stride // 2)
             if dl is not None else None)
 
     def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dp: int
@@ -324,8 +339,9 @@ class InklingPrefill(ChunkPrefill):
         """A loop visit's controlled streams."""
         return (*CTL, "ffn")
 
-    def _loop_layer(self) -> int:
-        return next(self.vis[v].layer for v in self.layers if self.vis[v].messages)
+    def _loop_layers(self) -> list[int]:
+        """The physical layers of the visits with messages (next to each other in QR)."""
+        return sorted({self.vis[v].layer for v in self.layers if self.vis[v].messages})
 
     def _drafter_ops(self, t: int) -> SimpleNamespace:
         """The drafter's operators of sub-chunks of t tokens (module docstring): the norm of its layers' mixes, per layer
@@ -362,13 +378,14 @@ class InklingPrefill(ChunkPrefill):
         lk = max((p.layout for (_, n), p in o.plans.items() if n == "k"), key=lambda lay: lay.N)
         lv = max((p.layout for (_, n), p in o.plans.items() if n == "v"), key=lambda lay: lay.N)
         self.rb = {s: 4 * H for s in {n for w in self.walk.values() for n in (w.cur, w.new) if n}}  # (the states)
-        self.rb |= {"EB": 2 * H, "XM0": 2 * H, "XM1": 2 * H, "XM2": 2 * H, "MS": 2 * H, "XC0": 2 * H, "XC1": 2 * H,
-                    "XC2": 2 * H, "XN0": 9 * H // 8, "XN1": 9 * H // 8, "XN2": 9 * H // 8, "DP": 9 * H // 8,
+        self.rb |= {"EB": 2 * H, "XM0": 2 * H, "XM1": 2 * H, "XM2": 2 * H, "MS": 2 * H, "MP": 9 * H // 8,
+                    "XC0": 2 * H, "XC1": 2 * H, "XC2": 2 * H,
+                    "XN0": 9 * H // 8, "XN1": 9 * H // 8, "XN2": 9 * H // 8,
                     "GQ": 2 * lq.N, "GK": 2 * lk.N, "GV": 2 * lv.N, "A": 9 * COLS * 3 * 128 // 8,
                     "Y": 2 * COLS * o.d_pitch, "QS": COLS * self.shape.tgu // 8}
         dl = next((p.layout for (_, n), p in o.plans.items() if n == "dqa"), None)
         if dl is not None:
-            self.rb |= {"GA": 2 * dl.N, "GB": 2 * dl.N}
+            self.rb |= {"GA": 2 * dl.N, "GB": 2 * dl.N, "PS": COLS * 4 * PS_BLOCK // 8, "CF": 4 * CF_ROW}
         self.rb |= self.moe.rows(t)
         if self.taps:
             self.rb["XF"] = 2 * H
@@ -394,6 +411,7 @@ class InklingPrefill(ChunkPrefill):
         """The pooled buffers' offsets in TMP (``pool``; module docstring): each group of ``POOLS`` from TMP's start, a
         buffer 4 KB aligned at its largest (a token buffer: ``n_rows`` rows)."""
         size = {name: self.n_rows * r for name, r in self.rb.items()} | self.moe.fixed()
+        size |= {name: 4 * size[name] for name in ("MS", "MP")}  # (the four streams' messages: [stream][token])
         if self.ds is not None:
             size |= {"FMX": len(self.ds.layers) * self.fmx_l,
                      "DQS": max(arg_bytes(pr, 2) for d in self.dsz.values() for pr in d.prep.values())}
@@ -459,10 +477,19 @@ class InklingPrefill(ChunkPrefill):
 
         rl: list[tuple] = []
         starts, marks = [], []
+        bank = None
         for v in self.layers:
             starts.append(len(rl))
             x, w = self.vis[v], self.walk[v]
             L = x.layer
+            if x.messages:
+                if w.bank != bank:  # (a pass's first visit: the coefficients of all its messages)
+                    bank = w.bank
+                    rl += self._bank(o, S, tok, bank)
+                m, c0 = o.message, coef_offset(self._loop_layers().index(L))
+                rl += [(m, tok(bank[0], jj, m, i=0), tok(bank[1], jj, m, i=1), tok("CF", jj, m, i=2, extra=c0),
+                        *(tok(b, jj, m, i=i + k, extra=k * T * self.rb[b]) for i, b in ((3, "MS"), (7, "MP"))
+                          for k in range(4))) for jj in range(S)]
             full = x.kind == "full"
             states = w.blocks + [w.cur]
             inputs = []  # (per stream: its rows' buffer, its norm weight's index)
@@ -475,7 +502,7 @@ class InklingPrefill(ChunkPrefill):
                             r.tok(f"XM{j}", jj, mx, i=len(states) + 1)) for jj in r.items]
                     inputs.append((f"XM{j}", j if full else 0))
             if x.messages:  # (per stream its message, the controller's down halves, the blend)
-                inputs = [(self._control(rl, o, r, S, tok, v, s, inputs[si if full else 0][0], f"XC{si}",
+                inputs = [(self._control(rl, o, T, tok, v, s, inputs[si if full else 0][0], f"XC{si}",
                                          normed=si > 0 and not full), si if full else 0) for si, s in enumerate(CTL)]
             nm = o.norm
             for j, (src, ni) in enumerate(inputs):
@@ -515,28 +542,29 @@ class InklingPrefill(ChunkPrefill):
         self._marks[T] = marks
         return rl
 
-    def _control(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, S: int, tok: object, v: int, s: str,
-                 xs: str, out: str, *, normed: bool = False) -> str:
-        """Visit v's controller of stream s on the rows xs (the bank's message with the stream's query, the down halves
-        on the norms without weights, the blend) into the rows ``out``; returns ``out``. ``normed``: XN0 already holds
+    def _bank(self, o: SimpleNamespace, S: int, tok: object, bank: list[str]) -> list[tuple]:
+        """The coefficients CF of a pass's messages from its bank (module docstring)."""
+        q0 = self.phys[self._loop_layers()[0]] * self.qr_w + 4 * 4 * self.H  # (a layer's message queries: its rows 4 .. 7)
+        q = f"QR[{q0}:{q0 + arg_bytes(o.score, 2)}]"
+        return [(o.score, tok(bank[0], jj, o.score, i=0), tok(bank[1], jj, o.score, i=1), q, tok("PS", jj, o.score, i=3))
+                for jj in range(S)] + [(o.coef, tok("PS", jj, o.coef, i=0), tok("CF", jj, o.coef, i=1)) for jj in range(S)]
+
+    def _control(self, rl: list[tuple], o: SimpleNamespace, T: int, tok: object, v: int, s: str, xs: str, out: str, *,
+                 normed: bool = False) -> str:
+        """Visit v's controller of stream s on the rows xs (the down halves, xs's on its norm without weights, the visit's
+        message's on its panels, then the blend) into the rows ``out``; returns ``out``. ``normed``: XN0 already holds
         xs normed, from the visit's controller before (the streams of a sliding-window visit share their input)."""
-        w, L = self.walk[v], self.vis[v].layer
-        bl, mx2 = o.blend, r.mixes[2]
-        si = self.ctl.index(s)
-        rl += [(mx2, r.tok(w.bank[0], jj, mx2, i=0), r.tok(w.bank[1], jj, mx2, i=1), self._qr(L, 4 + si),
-                r.tok("MS", jj, mx2, i=3)) for jj in r.items]
-        nm = o.norm1
-        # (the input's panels in XN0, which the visit's norms write only after its controllers; the message's in DP)
-        for src, xn in (() if normed else ((xs, "XN0"),)) + (("MS", "DP"),):
-            rl += [(nm, tok(src, jj, nm, i=0), self._np(L, 3), tok(xn, jj, nm, i=2)) for jj in range(S)]
-        for h, xn in (("a", "XN0"), ("b", "DP")):
-            p = o.plans[(L, f"d{s}{h}")]
-            rl += [(g.op, tok(xn, jj, g.op, i=0), self._w(g), tok(f"G{h.upper()}", jj, g.op, i=2))
-                   for g in p.gemms for jj in range(S)]
+        L, bl, nm = self.vis[v].layer, o.blend, o.norm1
+        S, si = T // self._t(T), self.ctl.index(s)
+        if not normed:  # (XN0: the visit's norms write it only after its controllers)
+            rl += [(nm, tok(xs, jj, nm, i=0), self._np(L, 3), tok("XN0", jj, nm, i=2)) for jj in range(S)]
+        for h, src, x0 in (("a", "XN0", 0), ("b", "MP", si * T * self.rb["MP"])):  # (MP, MS: [stream][token])
+            rl += [(g.op, tok(src, jj, g.op, i=0, extra=x0), self._w(g), tok(f"G{h.upper()}", jj, g.op, i=2))
+                   for g in o.plans[(L, f"d{s}{h}")].gemms for jj in range(S)]
         reg = self.img.region(L, f"ctl_{s}")
         wsl = f"W[{reg.offset}:{reg.offset + arg_bytes(bl, 4)}]"
-        rl += [(bl, tok("GA", jj, bl, i=0), tok("GB", jj, bl, i=1), tok(xs, jj, bl, i=2), tok("MS", jj, bl, i=3),
-                wsl, tok(out, jj, bl, i=5)) for jj in range(S)]
+        rl += [(bl, tok("GA", jj, bl, i=0), tok("GB", jj, bl, i=1), tok(xs, jj, bl, i=2),
+                tok("MS", jj, bl, i=3, extra=si * T * self.rb["MS"]), wsl, tok(out, jj, bl, i=5)) for jj in range(S)]
         return out
 
     def _ffn(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, S: int, tok: object, v: int,
@@ -550,7 +578,7 @@ class InklingPrefill(ChunkPrefill):
         mx = r.mixes[len(states)]
         rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(states)), self._qr(L, 3),
                 r.tok("XM0", jj, mx, i=len(states) + 1)) for jj in r.items]
-        xf = self._control(rl, o, r, S, tok, v, "ffn", "XM0", "XC0") if x.messages else "XM0"
+        xf = self._control(rl, o, T, tok, v, "ffn", "XM0", "XC0") if x.messages else "XM0"
         nm = r.norm_lo  # (the router's x as hi + lo panels)
         rl += [(nm, r.tok(xf, jj, nm, i=0), self._np(L, 4), r.tok("XR", jj, nm, i=2)) for jj in r.items]
         rp = self.moe.router(L, t)
@@ -616,7 +644,7 @@ class InklingPrefill(ChunkPrefill):
                 own[name] = max(own[name], self.n_rows * r)
         n = len(self.phys)
         own["NP"] = max(own.get("NP", 0), n * self.np_w)
-        own["QR"] = max(own.get("QR", 0), n * self.qr_w)
+        own["QR"] = max(own.get("QR", 0), n * self.qr_w)  # (``_bank`` reads the rows of 12 loop layers, there or not)
         own["PRM"] = max(own.get("PRM", 0), n * self.prm_w)
         own["ET"] = max(own.get("ET", 0), n * self.e_w)
         own["TP"] = max(own.get("TP", 0), n * self.tp_w)
