@@ -151,8 +151,9 @@ xrt::bo& region::xrt_for(const hw_ctx& ctx) {
   if (!xrt) {
     hold = std::make_unique<xrt::hw_context>(*ctx.m_ctx);
     // (XRT makes a buffer only on a device object with a context: the context's)
-    xrt = std::make_unique<xrt::ext::bo>(ctx.m_device.xrt_device(), host, size);
+    auto pinned = std::make_unique<xrt::ext::bo>(ctx.m_device.xrt_device(), host, size);
     artlite::memory::flush_pinned(host, size);
+    xrt = std::move(pinned);
   }
   return *xrt;
 }
