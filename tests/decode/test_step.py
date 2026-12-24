@@ -8,7 +8,7 @@ import pytest
 
 from artlite.decode.model import AheadStep, HostRecords, ModelOverlay, Snapshot, StepKey, nbytes_of
 from artlite.decode.step import Part, slots_of
-from artlite.decode.vring import PAIR, RingStateError, VRing, substeps
+from artlite.decode.vring import RingStateError, VRing, substeps
 
 
 def test_step_key_and_ahead_state() -> None:
@@ -38,21 +38,24 @@ def test_sequences_need_buffers() -> None:
         ModelOverlay(None, layers=None, vocab=None, weights=None, sequences=2)
 
 
+PG = 16  # (positions of a cache group)
+
+
 def test_joint_patterns() -> None:
     """The sub-step patterns of several sequences' steps of S slots (``ModelOverlay._joint_subs``, built ahead by
     ``prepare``): every way to cut S slots into two or more runs, whatever the sequences' count from two on (a part
-    that crosses a pair of records is two sub-steps, as two parts are); with those of one sequence's steps, every
-    way to cut S slots."""
+    that crosses a cache group is two sub-steps, as two parts are); with those of one sequence's steps, every way to cut S
+    slots."""
 
     class Pairs(ModelOverlay):
         SEQ = ("KV",)
-        period = PAIR
+        period = PG
 
         def __init__(self, sequences: int):
             self.sequences = sequences
 
         def subs(self, p: int, S: int) -> tuple:
-            return tuple(substeps(p, S, PAIR, 4))
+            return tuple(substeps(p, S, PG, 4))
 
         def _join(self, parts: tuple[Part, ...]) -> tuple:
             out, a0 = [], 0
@@ -73,7 +76,7 @@ def test_joint_patterns() -> None:
         for S in range(1, 5):
             joint = ov._joint_subs(S)
             assert joint == {u for u in cuts(S) if len(u) > 1}, (sequences, S)
-            assert joint | {ov.subs(p, S) for p in range(PAIR)} == cuts(S)
+            assert joint | {ov.subs(p, S) for p in range(PG)} == cuts(S)
 
 
 def test_snapshot_bytes() -> None:

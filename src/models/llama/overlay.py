@@ -75,7 +75,6 @@ from artlite.decode.protocol import (
 from artlite.decode.rotated import RotatedOverlay
 from artlite.decode.screen import Screen
 from artlite.decode.step import StepPlan
-from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LlamaConfig
 from artlite.operators.design import COLS
@@ -150,7 +149,7 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
         self.max_positions = groups * self.pg
         self.kinds = (CacheKind(hd=self.hd, pg=self.pg, groups=groups),)
         self.uses = {L: CacheUse(kind=0, source=L, ring=0) for L in self.layers}
-        self.period = PAIR
+        self.period = self.pg  # (the steps' sub-steps repeat with the groups)
         self.inv_freq = cfg.rope_inv_freq()
         if img.screen:
             norm = np.asarray(gguf.tensor("output_norm.weight").raw, np.float32).reshape(-1)

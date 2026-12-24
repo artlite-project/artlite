@@ -27,7 +27,6 @@ from artlite.decode import gemv
 from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import CacheKind, CacheUse
 from artlite.decode.head import HeadView
-from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import FlintConfig
 from artlite.moe.overlay import AttentionMoeOverlay
@@ -91,7 +90,7 @@ class FlintOverlay(AttentionMoeOverlay):
                                 window=cfg.sliding_window, wrap=wrap),
                       CacheKind(hd=self.hd, pg=self.pg, groups=full))
         self.uses = {L: CacheUse(kind=KINDS.index(cfg.kinds[L]), source=L, ring=L) for L in self.layers}
-        self.period = PAIR
+        self.period = self.pg  # (the steps' sub-steps repeat with the groups)
         self.inv_freq = {k: cfg.rope_inv_freq(k) for k in KINDS}
         self._plan()
 

@@ -74,7 +74,6 @@ from artlite.decode.protocol import (
     post_region_bytes,
 )
 from artlite.decode.step import Part, PartBD, StepPlan
-from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LfmConfig
 from artlite.operators.design import COLS
@@ -128,7 +127,7 @@ class LfmOverlay(AttentionOverlay):
                       CacheKind(hd=self.hd, pg=self.pg, groups=full))
         self.uses = {L: CacheUse(kind=KINDS.index(self.kind(L)), source=L, ring=L)
                      for L in self.layers if self.kind(L) != "conv"}
-        self.period = PAIR
+        self.period = self.pg  # (the steps' sub-steps repeat with the groups)
         self.inv_freq = {k: cfg.rope_inv_freq(k) for k in KINDS}
         # (per sequence its conv histories' last step: its first position and slots, ``conv_at``)
         self._convs = [(0, 0)] * sequences

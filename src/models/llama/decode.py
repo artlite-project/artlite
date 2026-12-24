@@ -7,7 +7,7 @@ their GEMV phases on the image's tiles, ``llama.image``) with Llama's options an
 - packed inputs (``packed_slots``: the step's slots only) and token objects (``tok``: the main cores skip an
   attention's cache objects by the count of its token);
 - the attention cores (c, 5) (``decode.attn``): one column per KV head (a chain of 1) with its 3 or 4 query heads, or
-  with 2 KV heads (MiniCPM5 1B, 2B) a chain of 4 with 8 (32 query rows: 4 slots of one pair of records in one sub-step;
+  with 2 KV heads (MiniCPM5 1B, 2B) a chain of 4 with 8 (32 query rows: 4 slots of a cache group in one sub-step;
   their program as code pages), the cache's K as one or two bfp16 blocks per 8 dims (``Attn.kp``:
   ``LlamaOverlay(kv_k=)``), o and the KV records out on D (shim S2MM 1). Row 2 is free.
 

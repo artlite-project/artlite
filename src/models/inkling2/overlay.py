@@ -125,7 +125,7 @@ from artlite.decode.protocol import (
 )
 from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Fill, Part, PartBD, Rec, StepPlan, Tail
-from artlite.decode.vring import PAIR, tails
+from artlite.decode.vring import tails
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import InklingConfig
 from artlite.moe.steps import CP_BYTES, MOE_BLOCKS
@@ -276,7 +276,7 @@ class InklingOverlay(AttentionOverlay):
                                 window=cfg.sliding_window, wrap=wrap),
                       CacheKind(hd=self.hd, pg=self.pg, groups=full))
         self.uses = {v: CacheUse(kind=KINDS.index(x.kind), source=v, ring=v) for v, x in self.vis.items()}
-        self.period = PAIR
+        self.period = self.pg  # (the steps' sub-steps repeat with the groups)
         self.K = img.region(img.layers[0], "q").K_in  # (an attention input's K: the hidden)
         self.h8 = self.H // COLS
         self.HIST = HIST_ROWS * 4 * self.h8  # (a history window's bytes)

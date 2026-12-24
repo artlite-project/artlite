@@ -132,6 +132,33 @@ def test_llama_decode_steps(case: str, kv_k: str) -> None:
     assert all(v < TOL for v in worst.values()), worst
 
 
+@pytest.mark.parametrize(("case", "kv_k"), [("1B_Q4_K_M", "single"), ("3B_Q4_K_M", "hilo"), ("minicpm5_1B", "single")],
+                         ids=lambda v: v)
+def test_llama_decode_offsets(case: str, kv_k: str) -> None:
+    """Steps of 2, 3 and 4 slots at every position across two borders of cache groups (every offset within a pair of
+    records of 16 positions and within a group; a step across a border of pairs is one pass over the cache, one across a
+    border of groups two): every slot's logits and LM-head input are those of a step of one, bit for bit. Each step
+    continues one position after the previous one's (its other slots rejected)."""
+    quant, size, layers = CASES[case]
+    g = _gguf(quant, size)
+    ov = LlamaOverlay(g, layers=layers, vocab=VOCAB, max_positions=384, kv_k=kv_k)
+    ov.load()
+    N = 2 * ov.pg + 24
+    x = np.asarray(g.rows("token_embd.weight", _tokens(N)), np.float32)
+    assert [ov.passes(p, 4) for p in (13, 14, 15, ov.pg - 4, ov.pg - 3, ov.pg - 1)] == [1, 1, 1, 1, 2, 2]
+
+    def step(p: int, n: int) -> list[np.ndarray]:
+        lg = np.asarray(ov.step(x[p:p + n], p)).view(np.uint16)
+        return [np.concatenate([lg[s], ov.hidden(-1, s).view(np.uint32)], dtype=np.int64) for s in range(n)]
+
+    want = [step(p, 1)[0] for p in range(N)]
+    for S in (2, 3, 4):
+        ov.reset()
+        bad = [(p, s) for p in range(N) for s, got in enumerate(step(p, min(S, N - p)))
+               if not np.array_equal(got, want[p + s])]
+        assert not bad, f"steps of {S}: (position, slot) {bad[:8]} of {len(bad)} differ"
+
+
 @pytest.mark.parametrize("pairs", [False, True], ids=["halves", "pairs"])
 def test_llama_decode_tails(pairs: bool) -> None:
     """Qwen3-Embedding-4B's half regions (``llama.image``: inputs of the hidden size 2560) on the design of 4 slots:
@@ -275,7 +302,7 @@ def test_llama_decode_sequences(case: str, kv_k: str) -> None:
     # (a step of the parts' next positions runs as it was patched while the step before ran: patched again only
     # where the parts are others)
     assert fixed - turns >= 8 and patched[mark:].count(False) == turns, (fixed, turns, patched[mark:])
-    assert max(len(u) for u in patterns) == SLOTS, "a step of a sequence per slot"
+    assert max(len(u) for u in patterns) >= NSEQ, "a step of all sequences"
     for s in range(NSEQ):
         assert all(np.array_equal(a, b) for a, b in zip(caches(s), kept[s], strict=True)), f"joint steps: caches of {s}"
 

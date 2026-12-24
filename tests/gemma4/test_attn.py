@@ -10,7 +10,7 @@ from artlite.decode.vring import substeps
 @pytest.mark.parametrize(("pg", "r"), [(16, 4), (16, 2)])
 @pytest.mark.parametrize("S", [1, 2, 3, 4])
 def test_substeps(pg: int, r: int, S: int) -> None:
-    """The sub-steps cover the slots in order, each within one unit of pg positions (a pair of records) and of r slots
+    """The sub-steps cover the slots in order, each within one unit of pg positions (a cache group) and of r slots
     at most, at most U of them."""
     for p in range(2 * pg):
         subs = substeps(p, S, pg, r)

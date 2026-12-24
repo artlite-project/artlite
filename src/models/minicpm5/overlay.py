@@ -23,7 +23,6 @@ from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import CacheKind, CacheUse
 from artlite.decode.model import paged_formats
 from artlite.decode.screen import Screen
-from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import MiniCPM5Config
 from artlite.moe.image import expert_formats, tall_formats
@@ -71,7 +70,7 @@ class MiniCPM5Overlay(AttentionMoeOverlay):
         self.max_positions = -(-max_positions // self.pg) * self.pg
         self.kinds = (CacheKind(hd=self.hd, pg=self.pg, groups=self.max_positions // self.pg),)
         self.uses = {L: CacheUse(kind=0, source=L, ring=L) for L in self.layers}
-        self.period = PAIR
+        self.period = self.pg  # (the steps' sub-steps repeat with the groups)
         self.inv_freq = cfg.rope_inv_freq()
         self._plan()
 

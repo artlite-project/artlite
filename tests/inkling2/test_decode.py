@@ -86,6 +86,33 @@ def test_attention(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
     assert max(errs) < 2e-2, (np.argmax(errs), max(errs), np.median(errs))
 
 
+@pytest.mark.parametrize("v", [0, 5])
+def test_attention_offsets(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
+    """A visit's attention in steps of 2, 3 and 4 slots at every position across two borders of cache groups (every offset
+    within a pair of records of 16 positions and within a group; a step across a border of pairs is one pass over the
+    cache, one across a border of groups two): every slot's o is that of a step of one, bit for bit. Each step continues
+    one position after the previous one's (its other slots rejected)."""
+    g, cfg = ink
+    ov = InklingOverlay(g, visits=[v], max_positions=1024)
+    ov.load()
+    N = 2 * ov.pg + 24
+    toks = np.random.default_rng(7).integers(0, cfg.vocab_size, N)
+    tn = torch.from_numpy(np.asarray(g.tensor("token_embd_norm.weight").dequantize(), np.float32).reshape(-1))
+    x = (rms(torch.from_numpy(g.rows("token_embd.weight", toks)), cfg.rms_norm_eps) * tn).numpy()
+    assert [ov.passes(p, 4) for p in (13, 14, 15, ov.pg - 4, ov.pg - 3, ov.pg - 1)] == [1, 1, 1, 1, 2, 2]
+
+    def step(p: int, n: int) -> np.ndarray:
+        ov.step(np.stack([x[p:p + n]] * (ov.n0 + 1)), p)
+        return np.array(ov.attn_out(v, n), copy=True)
+
+    want = [step(p, 1)[0] for p in range(N)]
+    for S in (2, 3, 4):
+        ov.reset()
+        bad = [(p, s) for p in range(N) for s, got in enumerate(step(p, min(S, N - p)))
+               if not np.array_equal(got, want[p + s])]
+        assert not bad, f"steps of {S}: (position, slot) {bad[:8]} of {len(bad)} differ"
+
+
 def test_ring(ink: tuple[GGUFFile, InklingConfig]) -> None:
     """A sliding-window visit's cache as a ring of 18 groups (``CacheKind.wrap``: 1152 positions, the window's 17 groups
     and one) over 2600 positions, past its window and across two turns of the ring: o of every step against the

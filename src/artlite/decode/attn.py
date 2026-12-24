@@ -27,12 +27,14 @@ with the final running maxima.
 The ``chain`` columns of a KV head (Gemma 4 and MiniCPM5 4: columns 4 h .. 4 h + 3; Llama 1: column h) attend together,
 with all query heads of the KV head (``M_ANH``: Gemma 4, its drafter 2, Llama 3 or 4, Flint 8, MiniCPM5 16, dense 8; a
 set of 4 query rows holds row nh s + h of slot s, head h). A layer's attention runs in sub-steps
-(``decode.vring.substeps``): the slots of one pair of records (16 positions: P V adds records 2 k, 2 k + 1 of a group
-together), at most as many as L1 holds query rows for (``Attn.rows``: 16 up to head_dim 256, 8 at 512, 32 with 8 or 16
-query heads per KV head); the columns' ranges of the cache's groups follow from the slots' group alone
-(``decode.kv.ranges``: even shares, a sliding-window cache from the window's guard on). So a slot's attention - which
-column reads which groups, which partials merge, which records add together in which order - is the same in every step
-it can be part of, and its numbers too: a step of S slots gives each the logits of a step of one. The softmax keeps a
+(``decode.vring.substeps``): the slots of one cache group (``Attn.pg`` positions), at most as many as L1 holds query
+rows for (``Attn.rows``: 16 up to head_dim 256, 8 at 512, 32 with 8 or 16 query heads per KV head); the columns' ranges
+of the cache's groups follow from the slots' group alone (``decode.kv.ranges``: even shares, a sliding-window cache from
+the window's guard on). The records before the sub-step's first one are added for all its slots at once, two at a time
+(P V of records 2 k, 2 k + 1; an odd count's last one with a partner of P 0), the open ones after them per slot: a
+record added with its pair or alone takes the same roundings. So a slot's attention - which column reads which groups,
+which partials merge, in which order the records add - is the same in every step it can be part of, and its numbers
+too: a step of S slots gives each the logits of a step of one. The softmax keeps a
 running maximum per row: masked positions add exactly nothing, and a row's numbers depend only on that row's scores. At
 the end, each column merges its west neighbour's partial (m, l, y) into its own partial (through shared memory, ordered
 by token ObjectFifos), so the chain's last column holds the complete result and emits o = y / l on D into the sub-step's
