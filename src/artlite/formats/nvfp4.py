@@ -37,7 +37,7 @@ _GEMM = templating.source("artlite/formats/nvfp4.gemm.cc.jinja")
 
 
 class Nvfp4Slot(Slot):
-    formats = (TileFormat("NVFP4", 23, 144, 16, 8, 144, 0, planes=4, unit_align=64, dq_row_cycles=9.6, mmv="nvfp4"),)
+    formats = (TileFormat("NVFP4", 23, 144, 16, 8, 144, 0, planes=4, unit_align=64, dq_row_cycles=7.0, mmv="nvfp4"),)
     sources: ClassVar[dict[str, str]] = {"mmv/NVFP4": _MMV, "gemm/NVFP4": _GEMM}
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
