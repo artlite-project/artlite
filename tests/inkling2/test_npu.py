@@ -153,7 +153,7 @@ def test_halt() -> None:
     model.restore(300, cp)
     steps: list[int] = []
 
-    def halt() -> None:
+    def halt(T: int) -> None:
         steps.append(model.position)
         if len(steps) == 10:
             raise KeyboardInterrupt
@@ -163,6 +163,7 @@ def test_halt() -> None:
         model.prompt(tokens[300:1800], logits=True)
     model.halt = None
     assert model.position == steps[-1] < 1800  # (the stopped chunk's start)
+    assert model.prefill._taps is None  # (the drafter's copies of the chunk's rows freed)
     model.restore(300, cp)
     for i, (a, b) in enumerate(zip(want, run(), strict=True)):
         assert np.array_equal(a, b), i

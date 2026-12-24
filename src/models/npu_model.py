@@ -59,9 +59,9 @@ class NpuModel:
     DRAFTS = 0  # draft tokens per step at most (0: steps of one token)
     failed = False  # a dispatch failed and the sequence has not started over (``recover``): the model's calls raise
     # A prompt's caller's, or None: a model whose chunks take seconds (``ChunkPrefill.HALTS``) calls it inside a chunk,
-    # between its dispatches. What it raises stops the prompt there, with ``position`` at the chunk's start and the
-    # states and rings past a checkpoint unknown: the caller restores one, or resets.
-    halt: Callable[[], None] | None = None
+    # between its dispatches, with the chunk's size. What it raises stops the prompt there, with ``position`` at the
+    # chunk's start and the states and rings past a checkpoint unknown: the caller restores one, or resets.
+    halt: Callable[[int], None] | None = None
 
     @property
     def lanes(self) -> "tuple[NpuModel, ...]":

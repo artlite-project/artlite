@@ -546,8 +546,10 @@ a drafter); a request that comes before builds those it needs, and its first tok
 
 A model's requests run one at a time, in arrival order (several at a time with `-np`:
 [below](#several-requests-at-a-time)); a waiting stream gets pings. A client that goes away, the UI's Stop button and
-the shutdown stop a request at its next token or prompt chunk. Ctrl+C (or SIGTERM) shuts the server down that way, once
-the running request or load has stopped; a second Ctrl+C ends it at once.
+the shutdown stop a request at its next token or prompt chunk. A model whose chunks take seconds (Inkling 2) stops
+inside a chunk, between two of its dispatches, unless that drops more finished tokens (those since the conversation's
+last checkpoint) than the chunk holds; the conversation then goes back to that checkpoint. Ctrl+C (or SIGTERM) shuts
+the server down that way, once the running request or load has stopped; a second Ctrl+C ends it at once.
 
 A chat's next turn continues from the KV cache: the server keeps the prefix a prompt shares with the cached tokens,
 rounded down to where a prefill chunk can start, and runs the rest. Other conversations stay in host RAM, as in

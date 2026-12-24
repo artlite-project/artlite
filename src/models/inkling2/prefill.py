@@ -121,7 +121,7 @@ class InklingPrefill(ChunkPrefill):
     # 41.8 s, a 1K prompt 2.29 s with the cache emptied before it)
     PIECES_KEPT = 128 << 20
     CHUNKS = SIZES
-    HALTS = True  # (an 8192-token chunk: ~13 s; its host steps come twice a visit at least)
+    HALTS = True  # (an 8192-token chunk: ~13 s; its host steps come once a visit at least)
 
     def __init__(self, overlay: InklingOverlay, *, dspark: DSparkOverlay | None = None):
         ov = overlay
@@ -778,11 +778,13 @@ class InklingPrefill(ChunkPrefill):
             cs[:] = PA.cs_rows(self.ds.inv_freq, np.arange(p0, p0 + T))
             dev.flush("FCS", 0, 4 * T * self.ds.hd)
         # (the host's routing reads the router's logits: after the piece that ends with the router)
-        self._launch(T, p0, self.params(T, p0, n), hooks or None, synced=tuple(hooks))
+        try:
+            self._launch(T, p0, self.params(T, p0, n), hooks or None, synced=tuple(hooks))
+        finally:
+            self._taps = None  # (the drafter's taps of the chunk, up to 226 MB; a halted chunk's too)
         dev.stale = True  # (the chunk's configurations replaced the attention cores' code pages)
         ov._hbase[ov.seq] = p0 + n - 3  # (the windows' rows 0 .. 2: the chunk's last 3 valid tokens')
         if self.ds is not None:  # (its caches hold the positions; the open records' rows are the records', ``VRing``)
-            self._taps = None
             self.ds.dev.stale = True
             self.ds.vring.from_prefill.update(self.ds.layers)
 
@@ -842,10 +844,13 @@ class InklingPrefill(ChunkPrefill):
         return out
 
     def valid_seconds(self, T: int, p0: int, n: int) -> float:
-        key = ("valid", T, p0, n)
+        """(``chunk_terms``' sum: what n does not move kept per size and position, the experts' chunks and the valid
+        tokens added)"""
+        key = ("valid", T, p0)
         if key not in self._est:
-            self._est[key] = sum(c * TIME[name] for name, c in self.chunk_terms(T, p0, n).items())
-        return self._est[key]
+            self._est[key] = sum(c * TIME[name] for name, c in self.chunk_terms(T, p0, T).items()
+                                 if name not in ("CHUNK_S", "TOK_S"))
+        return self._est[key] + len(self.vis) * (TIME["CHUNK_S"] * self._expert_chunks(n) / COLS + TIME["TOK_S"] * n)
 
     def step_seconds(self, n: int, p0: int) -> float:
         """(steps of ``SLOTS`` tokens, then one of the rest)"""
@@ -855,14 +860,19 @@ class InklingPrefill(ChunkPrefill):
 
     def _visit_terms(self, kind: str, loop: bool, p0: int, T: int, n: int) -> dict[str, float]:
         """A visit of a chunk of size T at p0 with n valid tokens (``loop``: a visit with controllers): the row
-        operators, the dense GEMMs and the attention run over all T; the experts run over the n tokens' pairs, in chunks
-        of CHUNK pairs: a chunk an expert hit (``HIT``) at least, else ~0.62 of them plus one per CHUNK pairs."""
-        S, E = T / SUB, self.cfg.n_experts
-        hit = float(np.interp(np.log2(n), np.log2(HIT_N), HIT)) * E / 128
-        chunks = max(hit, min(hit, 0.62 * E) + n * self.cfg.n_experts_used / CHUNK)
+        operators, the dense GEMMs and the attention run over all T; the experts run over the n tokens' pairs
+        (``_expert_chunks``)."""
+        S = T / SUB
         near, far = self._attn_groups(kind, p0, T)
         return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0, "NEAR_S": near,
-                "FAR_S": far, "CHUNK_S": chunks / COLS, "TOK_S": n, "ROUTE_S": 1}
+                "FAR_S": far, "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n, "ROUTE_S": 1}
+
+    def _expert_chunks(self, n: int) -> float:
+        """The chunks of CHUNK pairs that a visit's experts run for n tokens: one an expert hit (``HIT``) at least,
+        else ~0.62 of them plus one per CHUNK pairs."""
+        E = self.cfg.n_experts
+        hit = float(np.interp(np.log2(n), np.log2(HIT_N), HIT)) * E / 128
+        return max(hit, min(hit, 0.62 * E) + n * self.cfg.n_experts_used / CHUNK)
 
     def _attn_groups(self, kind: str, p0: int, T: float) -> tuple[float, float]:
         """The cache groups that the passes of a visit's attention over T tokens at p0 stream: per pass of 32 queries its

@@ -171,11 +171,13 @@ def test_plan_steps() -> None:
 
 @pytest.mark.parametrize("halts", [False, True])
 def test_halt(halts: bool) -> None:
-    """A ``HALTS`` prefill's ``halt`` runs before each host step of a chunk, and what it raises stops the chunk there;
-    halted or not, the overlay's device is left stale and the chunk's cache layers in record mode."""
+    """A ``HALTS`` prefill's ``halt`` runs before each host step of a chunk with the chunk's size, and what it raises
+    stops the chunk there; halted or not, the overlay's device is left stale and the chunk's cache layers in record
+    mode."""
     ran: list[str] = []
 
-    def halt() -> None:
+    def halt(T: int) -> None:
+        assert T == 256
         ran.append("halt")
         if ran.count("halt") == 2:
             raise KeyboardInterrupt

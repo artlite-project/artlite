@@ -27,9 +27,6 @@ if TYPE_CHECKING:
     from .engine import Engine, Lane
 
 log = logging.getLogger("artlite.server")
-# a cancelled job stops inside a prompt's chunk (``NpuModel.halt``) only where that drops at most this many finished
-# positions, those since the last checkpoint: as many as the largest chunk, which a stop at its end would wait for
-HALT_LOSS = 8192
 
 
 class Generation:
@@ -145,10 +142,11 @@ class Generation:
         if job.cancel.is_set():
             raise Cancelled
 
-    def _halt(self) -> None:
-        """(inside a prompt's chunk, ``NpuModel.halt``) A cancelled job stops there, unless that drops more than
-        ``HALT_LOSS`` positions: then the chunk runs out and ``_progress`` stops at its end, keeping them."""
-        if self.job.cancel.is_set() and self.npu.position - self.cache.resume(self.npu.position) <= HALT_LOSS:
+    def _halt(self, T: int) -> None:
+        """(inside a prompt's chunk of size T, ``NpuModel.halt``) A cancelled job stops there, unless that drops more
+        finished positions (those since the last checkpoint) than the chunk holds: then the chunk, which would take no
+        longer than running them again, runs out and ``_progress`` stops at its end, keeping them."""
+        if self.job.cancel.is_set() and self.npu.position - self.cache.resume(self.npu.position) <= T:
             self.halted = True
             raise Cancelled
 

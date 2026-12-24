@@ -355,7 +355,7 @@ class FakeNpu(NpuModel):
         assert not logits
         self.calls.append(("prompt", len(tokens)))
         for i in range(0, len(tokens), self.chunk):
-            self._piece()
+            self._piece(len(tokens[i:i + self.chunk]))
             self._run(tokens[i:i + self.chunk])
             if progress is not None:
                 progress(min(i + self.chunk, len(tokens)))
@@ -378,12 +378,12 @@ class FakeNpu(NpuModel):
         out[token] = 0.0
         return out
 
-    def _piece(self) -> None:
+    def _piece(self, size: int) -> None:
         if self.on_piece is not None:
             self.on_piece(self.position)
         if self.halt is not None:
             try:
-                self.halt()
+                self.halt(size)
             except BaseException:
                 self.torn = True
                 raise
@@ -402,7 +402,7 @@ class FakeNpu(NpuModel):
         if self.fail is not None:
             raise self.fail
         for i in range(0, len(tokens), self.chunk):
-            self._piece()
+            self._piece(len(tokens[i:i + self.chunk]))
             self._run(tokens[i:i + self.chunk])
             if progress is not None:
                 progress(min(i + self.chunk, len(tokens)))

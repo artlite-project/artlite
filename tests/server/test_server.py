@@ -29,8 +29,8 @@ from fastapi.testclient import TestClient
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
 from models.sequence import MEDIA
-from models.server import generation, ui
 from models.server import main as server_main
+from models.server import ui
 from models.server.engine import Engine
 from models.server.jobs import Job
 from models.server.settings import ModelInfo
@@ -1137,13 +1137,13 @@ def test_cancel_between_chunks() -> None:
     assert got[-1][0] == "cancelled" and npu.position == 8 and engine.cached == ids[:8]
 
 
-@pytest.mark.parametrize("loss", [1000, 4])
-def test_cancel_inside_a_chunk(loss: int, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("chunk, done", [(4, 4), (4, 16), (16, 16)])
+def test_cancel_inside_a_chunk(chunk: int, done: int) -> None:
     """A cancel that comes while a chunk runs stops it there (``NpuModel.halt``), and a recurrent model's sequence goes
     back to its last checkpoint, the first user message's (none: a new sequence), before anything else runs; where that
-    drops more than ``HALT_LOSS`` positions the chunk runs out and the prompt stops at its end."""
-    monkeypatch.setattr(generation, "HALT_LOSS", loss)
-    model, npu, engine = make(chunk=4, exact=True, turns=("<|assistant|>", "<|user|>"))
+    drops more finished positions (``done``: those past the checkpoint) than the chunk holds, the chunk runs out and the
+    prompt stops at its end."""
+    model, npu, engine = make(chunk=chunk, exact=True, turns=("<|assistant|>", "<|user|>"))
     assert wait_ready(engine, 5)
     system = model.encode("<|system|>" + "".join(f" s{i}" for i in range(11)))
     for head, user in ((system, "<|user|>"), ([], "")):
@@ -1151,7 +1151,7 @@ def test_cancel_inside_a_chunk(loss: int, monkeypatch: pytest.MonkeyPatch) -> No
         mark = len(head) - len(head) % npu.group
         jobs: list[Job] = []
 
-        def cancel(position: int, jobs: list[Job] = jobs, at: int = mark + 16) -> None:
+        def cancel(position: int, jobs: list[Job] = jobs, at: int = mark + done) -> None:
             if position >= at:
                 for job in jobs:
                     job.cancel.set()
@@ -1159,9 +1159,9 @@ def test_cancel_inside_a_chunk(loss: int, monkeypatch: pytest.MonkeyPatch) -> No
         npu.on_piece, npu.calls = cancel, []
         _job, got = run_job(engine, ids, taken=jobs, cache_prompt=bool(head))
         assert got[-1][0] == "cancelled"
-        # (stopped before the chunk at mark + 16 ran: at the last checkpoint; else that chunk ran out)
-        halts = loss >= 16
-        kept = mark if halts else mark + 20
+        # (stopped before the chunk at mark + done ran: at the last checkpoint; else that chunk ran out)
+        halts = done <= chunk
+        kept = mark if halts else mark + done + chunk
         assert npu.position == kept and engine.cached == ids[:kept]
         if halts:
             assert (("restore", mark, True) if mark else ("reset",)) in npu.calls
