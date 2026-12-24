@@ -16,8 +16,8 @@ the bind writes once (QS, DS). A pooled buffer's stale rows can hold any bits: t
 row of the chunk's own experts (``moe.InkMoE.host_route``).
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
-tokens where the operator works row by row (the o projection of a chunk of several sub-chunks: one item over the
-chunk, ``_whole_plans``, its weights then resident in the memtile where that is faster):
+tokens where the operator works row by row (the q / k / v / o projections of a chunk of several sub-chunks: one item
+over the chunk each, ``_whole_plans``; o's weights then stay in the memtile where that is faster):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: per stream s
@@ -278,20 +278,21 @@ class InklingPrefill(ChunkPrefill):
 
     def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dp: int
                      ) -> dict[tuple[int, int, str], PG.PhasePlan]:
-        """The o projection of each chunk size T of several sub-chunks of t, planned at T: one item over the chunk
-        (``_gemm_items``), its weights resident where that is faster (``planar.planar_gemm``; per visit at T = 4096
-        2.97 -> 2.14 ms against items of ``SUB`` tokens). Keyed (T, L, projection); each at its sub-chunks' output
-        layout."""
+        """The q / k / v / o projections of each chunk size T of several sub-chunks of t, planned at T: one item over
+        the chunk each (``_gemm_items``), o's weights resident where that is faster (``planar.planar_gemm``: per visit
+        at T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens). Keyed
+        (T, L, projection); each at its sub-chunks' output layout."""
         out: dict[tuple[int, int, str], PG.PhasePlan] = {}
         if t != SUB:
             return out
         img = self.img
         for T in (T for T in self.sizes if T > t):
             for (L, n), p in plans.items():
-                if n != "o":
+                if n not in (*CTL, "o"):
                     continue
-                wp = PG.plan_phase(img, img.region(L, n), T, pitch=dp, ops=self._gemms, layout_T=t, w_res=True,
-                                   res_margin=O_RES, mc_param=CHUNK_T, mc_unit=1)
+                wp = PG.plan_phase(img, img.region(L, n), T, ops=self._gemms, layout=p.layout, layout_T=t,
+                                   pitch=dp if n == "o" else 0, w_res=n == "o", res_margin=O_RES, mc_param=CHUNK_T,
+                                   mc_unit=1)
                 if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
                                                                               for g in p.gemms]:
                     out[(T, L, n)] = wp
@@ -469,8 +470,7 @@ class InklingPrefill(ChunkPrefill):
             for n, g_buf in (("q", "GQ"), ("k", "GK"), ("v", "GV")):
                 xn = f"XN{min('qkv'.index(n), len(inputs) - 1)}"
                 gr[g_buf] = 2 * o.plans[(L, n)].layout.N
-                rl += [(g.op, tok(xn, jj, g.op, i=0), self._w(g), tok(g_buf, jj, g.op, i=2, row=gr[g_buf]))
-                       for g in o.plans[(L, n)].gemms for jj in range(S)]
+                rl += self._gemm_items(T, L, n, tok, xn, g_buf, gr[g_buf])
             ring = f"KV[{ov.raw[v]}:{ov.raw[v] + COLS * RING_BYTES}]"
             for b, prep in enumerate(self.preps[(x.kind, T)]):  # (its parts in order: each reads the ring before it)
                 pt = prep.T
