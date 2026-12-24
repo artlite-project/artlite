@@ -401,13 +401,16 @@ class ChunkPrefill:
         self.pace_ready()
         p, left = p0, n
         for k, T in enumerate(self.plan(p0, n)):
-            key = self._chunk_key(T, p)
-            nbytes = self.lib.assemble(self._program(key), splits=[*self._cuts(T, p, key, PIECE_BUDGET_S),
-                                                                   *self.hook_points(T, p, first=k == 0)])
+            m = self.take(T, p, left)
+            key, hooks = self._prepared(T, p, m, first=k == 0)
+            nbytes = self.lib.assemble(self._program(key), splits=[*self._cuts(T, p, key, PIECE_BUDGET_S), *hooks])
             if nbytes > self.lib.room():  # (the next chunk's, of about as many, would drop them all)
                 break
-            m = self.take(T, p, left)
             p, left = p + m, left - m
+
+    def _prepared(self, T: int, p0: int, n: int, *, first: bool) -> tuple[int | tuple, tuple[int, ...]]:
+        """(``prepare``'s: the program of a chunk of size T at p0 of n valid tokens and the items its hooks start)"""
+        return self._chunk_key(T, p0), self.hook_points(T, p0, first=first)
 
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
         """The program items where a chunk's host functions start pieces (``run``'s hooks, those not in ``_splits``):

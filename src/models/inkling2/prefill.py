@@ -17,6 +17,12 @@ Not the buffers the host writes before or during the chunk (FCS, DS) or reads wh
 buffer's stale rows can hold any bits: the combine's padding tokens read a row of the chunk's own experts
 (``moe.InkMoE.host_streams``).
 
+A chunk of n valid tokens in a larger size: the items that work on some of its rows run only up to R, n rounded up to the
+prep's part (``_program_key``: a program per size and R; an item's rows are its slices', ``_Slice``). The items over the
+whole chunk run over all T rows, the rows from R on holding whatever the buffers did: every operator works row by row
+or looks back only (the post convs, the causal attention), so those rows reach no valid one; no K / V record is written
+for them (the preps that would are not run), and the caches past R keep what they held.
+
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
 tokens where the operator works row by row (the mixes, blends, gates and router norms: in items of ``ROW_T`` in chunks of
 its multiples; the router: one item over the chunk; the q / k / v / o projections and the controllers' downs of a chunk of
@@ -63,8 +69,10 @@ layouts of ``InklingOverlay``'s state.
 
 import collections
 import functools
+import itertools
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
+from typing import Self
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -121,11 +129,12 @@ CG = 64  # positions of a cache group (the overlay's ``pg``)
 RAW_ROWS = 8  # rows of a raw K / V ring (position % 8)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
-# chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk a
-# visit's attention side (its GEMMs, mixes, norms, prep, gate, post convs) and a loop visit's controllers; the attention
-# operator's own estimate (seconds); the experts per expert chunk of the busiest column; per valid token the gathered
-# norm, the combine and the host's routing (and per visit its fixed part)
-TIME = {"CFG_S": 0.12e-3, "SUB_S": 2.1e-3, "CTL_S": 2.6e-3, "ATTN_S": 1.0,
+# chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk of the
+# chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop visit's (its downs); per sub-chunk of
+# its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop visit's (messages, blends, norms);
+# the attention operator's own estimate (seconds); the experts per expert chunk of the busiest column; per valid token
+# the gathered norm, the combine and the host's routing (and per visit its fixed part)
+TIME = {"CFG_S": 0.12e-3, "SUB_S": 1.48e-3, "CTL_S": 0.4e-3, "ROW_S": 0.62e-3, "CTL_ROW_S": 2.2e-3, "ATTN_S": 1.0,
         "CHUNK_S": 1.29e-3, "TOK_S": 3.3e-6, "ROUTE_S": 1.5e-3}
 # the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
 # tokens': llama.cpp's to 8 tokens, the NPU's from 512 on; between them interpolated in log n)
@@ -146,6 +155,18 @@ def _written(plan: PG.PhasePlan) -> list[list[int]]:
         else:
             out.append([*key, a, b])
     return out
+
+
+class _Slice(str):
+    """A buffer slice of a runlist item that starts at row ``first`` of the chunk: an item with one at a row past the
+    chunk's valid ones does no work a token reads (``InklingPrefill._program_key``)."""
+
+    first: int
+
+    def __new__(cls, name: str, first: int) -> Self:
+        out = super().__new__(cls, name)
+        out.first = first
+        return out
 
 
 class InklingPrefill(ChunkPrefill):
@@ -187,8 +208,10 @@ class InklingPrefill(ChunkPrefill):
         assert self.guard == ov.guard and self.shape.pg == ov.pg == CG, (self.guard, self.shape.pg)
         self.walk = self._walk()
         self._gemms: dict = {}
-        self._starts: dict[int, list[int]] = {}
-        self._marks: dict[int, list[tuple[int, int, str]]] = {}  # (per size: (visit, the item its host step precedes, XF))
+        # (per program, ``_program_key``, items of its runlist: ``starts`` its visits' first ones and its end; ``marks`` per
+        # visit (visit, the item its MoE's first host step precedes, XF); ``resids`` per visit its attention's residual;
+        # ``drafter`` the drafter's first one, its host step's)
+        self._at: dict[int | tuple, SimpleNamespace] = {}
         self.moe = InkMoE(self.img, layers=sorted({self.vis[v].layer for v in self.layers}), sizes=self.sizes, sub=SUB,
                           eps=cfg.rms_norm_eps)
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
@@ -203,8 +226,6 @@ class InklingPrefill(ChunkPrefill):
         # (the FFN's: its delta DL as rows)
         self.fresid = {T: InkResidOperator(T=T, block=False, y_pitch=self.H, y_col=self.H // COLS, hist_rows=HIST_ROWS)
                        for T in self.sizes}
-        self._dmarks: dict[int, int] = {}  # (per size: the drafter's first item, its host step's)
-        self._resids: dict[int, dict[int, int]] = {}  # (per size: each visit's attention residual's item)
         if dspark is not None:
             ds = dspark
             # (its preps share the chunk's cache parameters: P_KV, P_KVR)
@@ -277,6 +298,7 @@ class InklingPrefill(ChunkPrefill):
     def _more_runlists(self) -> dict[tuple[str, int], list[tuple]]:
         """Per size the runlist of a chunk at position 0: its attentions stream no cache group before it."""
         swap = {id(self.attn[(k, T, False)]): self.attn[(k, T, True)] for k in self.kinds for T in self.sizes}
+        self._at |= {("first", T): self._at[T] for T in self.sizes}
         return {("first", T): [(swap.get(id(op), op), *bufs) for op, *bufs in self.runlists[T]] for T in self.sizes}
 
     def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int]:
@@ -515,17 +537,17 @@ class InklingPrefill(ChunkPrefill):
         S, o = T // t, self.sz[t]
 
         def tok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0, n: int = t) -> str:
-            return sl(buf, j * n * (row or self.rb[buf]) + extra, op, i=i)
+            return _Slice(sl(buf, j * n * (row or self.rb[buf]) + extra, op, i=i), j * n)
 
         ro = self.row_ops[self._row_t(T)]
         # (the mixes', blends', gates' and router norms' items: their operators, the items jj and their slices)
         r = SimpleNamespace(**vars(ro), items=range(T // ro.T), tok=functools.partial(tok, n=ro.T))
 
         rl: list[tuple] = []
-        starts, marks, resids = [], [], {}
+        pts = self._at[T] = SimpleNamespace(starts=[], marks=[], resids={}, drafter=None)
         bank = None
         for v in self.layers:
-            starts.append(len(rl))
+            pts.starts.append(len(rl))
             x, w = self.vis[v], self.walk[v]
             L = x.layer
             if x.messages:
@@ -566,9 +588,8 @@ class InklingPrefill(ChunkPrefill):
             ring = f"KV[{ov.raw[v]}:{ov.raw[v] + COLS * RING_BYTES}]"
             for b, prep in enumerate(self.preps[(x.kind, T)]):  # (its parts in order: each reads the ring before it)
                 pt = prep.T
-                rl.append((prep, *(tok(b_, 0, prep, i=i, extra=b * pt * gr[b_]) for i, b_ in enumerate(("GQ", "GK", "GV"))),
-                           sl("TAU", 0, prep, i=3), self._prm(L, prep),
-                           tok("QS", 0, prep, i=5, extra=b * pt * self.rb["QS"]), self._kv(v, prep), ring,
+                rl.append((prep, *(tok(b_, b, prep, i=i, row=gr[b_], n=pt) for i, b_ in enumerate(("GQ", "GK", "GV"))),
+                           sl("TAU", 0, prep, i=3), self._prm(L, prep), tok("QS", b, prep, i=5, n=pt), self._kv(v, prep), ring,
                            sl("JUNK", 0, prep, i=8)))
             at = self.attn[(x.kind, T, False)]  # (after every prep part: the chunk's records)
             rl.append((at, sl("QS", 0, at, i=0), self._kv(v, at), sl("A", 0, at, i=2), self._eb(L, at)))
@@ -580,19 +601,17 @@ class InklingPrefill(ChunkPrefill):
             hist = f"KV[{ov.hist[(v, 0)]}:{ov.hist[(v, 0)] + arg_bytes(rs, 2 if rs.block else 3)}]"
             dst = w.new if x.block else w.cur
             args = [sl("Y", 0, rs, i=0)] + ([] if rs.block else [sl(w.cur, 0, rs, i=1)])
-            resids[v] = len(rl)
+            pts.resids[v] = len(rl)
             rl.append((rs, *args, self._tp(L, 0, rs), hist, sl(dst, 0, rs, i=len(args) + 2)))
-            marks.append(self._ffn(rl, o, r, tok, v, T))
+            pts.marks.append(self._ffn(rl, o, r, tok, v, T))
         if self.taps:  # (the final states' mix: the drafter's last tap, normed on the host)
             mx = r.mixes[len(self.final)]
             rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(self.final)), f"QO[0:{4 * self.H}]",
                     r.tok("XF", jj, mx, i=len(self.final) + 1)) for jj in r.items]
         if self.ds is not None:  # (after the host's mixes: ``_mix_taps``)
-            self._dmarks[T] = len(rl)
+            pts.drafter = len(rl)
             rl += self._drafter_items(S, t, tok)
-        self._starts[T] = [*starts, len(rl)]
-        self._marks[T] = marks
-        self._resids[T] = resids
+        pts.starts.append(len(rl))
         return rl
 
     def _bank(self, o: SimpleNamespace, S: int, tok: object, bank: list[str]) -> list[tuple]:
@@ -671,8 +690,28 @@ class InklingPrefill(ChunkPrefill):
         o = ov.kv_off[v] - (self.guard * self.shape.group if full else 0)
         return heads_ref("KV", o, heads=self.shape.kvh, pitch=ov.kv_bytes(v), pad=op.kv_pad)
 
-    def _layer_starts(self, T: int) -> list[int]:
-        return self._starts[T]
+    def _program_key(self, T: int, p0: int, n: int) -> int | tuple:
+        """The program of a chunk of size T at p0 of n valid tokens: its size's (``_chunk_key``), or without the items
+        whose rows start at R or past it (module docstring), made at its first use."""
+        whole, R = self._chunk_key(T, p0), rup(n, self._pt(T))
+        if R >= T:
+            return whole
+        key = ((R, not p0), T)
+        if key not in self.runlists:
+            full, of = self.runlists[whole], self._at[whole]
+            keep = [all(getattr(a, "first", 0) < R for a in item[1:]) for item in full]
+            at = list(itertools.accumulate(keep, initial=0))  # (item i of the size's runlist is this one's item at[i])
+            self._at[key] = SimpleNamespace(
+                starts=[at[i] for i in of.starts], marks=[(v, at[i], xf) for v, i, xf in of.marks],
+                resids={v: at[i] for v, i in of.resids.items()}, drafter=None if of.drafter is None else at[of.drafter])
+            self.runlists[key] = list(itertools.compress(full, keep))
+        return key
+
+    def _split_key(self, T: int, key: int | tuple | None) -> int | tuple:
+        return T if key is None else key
+
+    def _layer_starts(self, T: int | tuple) -> list[int]:
+        return self._at[T].starts
 
     def _external(self) -> set[str]:
         return {"DW", "DKV"} if self.ds is not None else set()
@@ -811,12 +850,13 @@ class InklingPrefill(ChunkPrefill):
         return RAW_ROWS <= g - p0 <= n and all(max(0, g // k.pg - k.guard) >= -(-(p0 + T) // k.pg) - k.wrap
                                                for ov in overlays for k in ov.kinds if k.wrap)
 
-    def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
-        """(the MoE's two host steps of each visit; the drafter's taps, each at its visit and at that visit's residual,
-        and its mixes)"""
-        taps = (*(at[v] for at in (self._starts[T], self._resids[T]) for v in self.taps),
-                self._dmarks[T]) if self.ds is not None else ()
-        return (*(i + k for _, i, _ in self._marks.get(T, ()) for k in (0, 1)), *taps)
+    def _prepared(self, T: int, p0: int, n: int, *, first: bool) -> tuple[int | tuple, tuple[int, ...]]:
+        """(the program of the valid rows; its hooks: the MoE's two host steps of each visit, the drafter's taps, each at
+        its visit and at that visit's residual, and its mixes)"""
+        key = self._program_key(T, p0, n)
+        at = self._at[key]
+        taps = (*(i[v] for i in (at.starts, at.resids) for v in self.taps), at.drafter) if self.ds is not None else ()
+        return key, (*(i + k for _, i, _ in at.marks for k in (0, 1)), *taps)
 
     def run(self, e: np.ndarray, p0: int, T: int = 0) -> None:
         """A chunk of size T (default: the smallest that holds e) at p0: e (n, hidden) the tokens' normed embeddings
@@ -844,7 +884,9 @@ class InklingPrefill(ChunkPrefill):
         assert all(self.can_save(g, p0, T, n=n) for g in conv), (tuple(conv), p0, T, n)
         taps: dict[int, np.ndarray] = {}  # (by the chunk's row)
         hooks, ahead = {}, set()  # (ahead: a host step while the piece before it runs)
-        for v, i, xf in self._marks.get(T, ()):  # (the MoE's host steps: module docstring)
+        key = self._program_key(T, p0, n)
+        at = self._at[key]
+        for v, i, xf in at.marks:  # (the MoE's host steps: module docstring)
             kw = {"n": n, "T": T, "dev": dev, "lib": self.lib, "buf": self._buf}
             hooks[i] = functools.partial(self.moe.host_route, self.vis[v].layer, xf=xf, **kw)
             hooks[i + 1] = functools.partial(self.moe.host_streams, self.vis[v].layer, **kw)
@@ -852,24 +894,24 @@ class InklingPrefill(ChunkPrefill):
         if self.ds is not None:
             self._taps = np.empty((len(self.taps), n, H), np.float32)
             for j, v in enumerate(self.taps):  # (module docstring: the first boundary's step, the chunk's cos / sin rows)
-                at, resid = self._starts[T][v], self._resids[T][v]
-                assert at not in hooks and resid not in hooks, (v, at, resid)
-                hooks[at] = functools.partial(self._cs, p0, T) if not j else lambda: None
+                start, resid = at.starts[v], at.resids[v]
+                assert start not in hooks and resid not in hooks, (v, start, resid)
+                hooks[start] = functools.partial(self._cs, p0, T) if not j else lambda: None
                 hooks[resid] = functools.partial(self._tap, self.walk[v].cur, j, n)
-                ahead |= {at, resid}
-            hooks[self._dmarks[T]] = functools.partial(self._mix_taps, n, T, keep=[g - 1 - p0 for g in conv], out=taps)
+                ahead |= {start, resid}
+            hooks[at.drafter] = functools.partial(self._mix_taps, n, T, keep=[g - 1 - p0 for g in conv], out=taps)
         if conv:  # (at visit k's second host step, the NPU in its gathered norm: what a checkpoint takes of its buffers)
             def save(k: int, streams: Callable[[], None]) -> None:
                 streams()
                 self._save_rows(conv, k, p0=p0, T=T)
 
-            for k, (_, i, _) in enumerate(self._marks[T]):
+            for k, (_, i, _) in enumerate(at.marks):
                 hooks[i + 1] = functools.partial(save, k, hooks[i + 1])
         # (a host step reads what the pieces before it wrote: after them, but those of ``ahead``, which run beside the piece
         # before theirs: the MoE's second reads nothing of the NPU's and writes what the gathered norm does not read; the
         # drafter's read a state that earlier pieces wrote, and FCS is read at the chunk's end)
         try:
-            self._launch(T, p0, self.params(T, p0, n), hooks or None, key=self._chunk_key(T, p0),
+            self._launch(T, p0, self.params(T, p0, n), hooks or None, key=key,
                          synced=tuple(i for i in hooks if i not in ahead))
         finally:
             self._taps = None  # (the drafter's taps of the chunk, up to 226 MB; a halted chunk's too)
@@ -981,13 +1023,16 @@ class InklingPrefill(ChunkPrefill):
         return out
 
     def valid_seconds(self, T: int, p0: int, n: int) -> float:
-        """(``chunk_terms``' sum: what n does not move kept per size and position, the experts' chunks and the valid
-        tokens added)"""
+        """(``chunk_terms``' sum: what n does not move kept per size and position, the row items, the experts' chunks and
+        the valid tokens added)"""
         key = ("valid", T, p0)
         if key not in self._est:
             self._est[key] = sum(c * TIME[name] for name, c in self.chunk_terms(T, p0, T).items()
-                                 if name not in ("CHUNK_S", "TOK_S"))
-        return self._est[key] + len(self.vis) * (TIME["CHUNK_S"] * self._expert_chunks(n) / COLS + TIME["TOK_S"] * n)
+                                 if name not in ("ROW_S", "CTL_ROW_S", "CHUNK_S", "TOK_S"))
+        R = rup(n, self._pt(T)) / SUB
+        loops = sum(bool(x.messages) for x in self.vis.values())
+        return self._est[key] + R * (len(self.vis) * TIME["ROW_S"] + loops * TIME["CTL_ROW_S"]) + \
+            len(self.vis) * (TIME["CHUNK_S"] * self._expert_chunks(n) / COLS + TIME["TOK_S"] * n)
 
     def step_seconds(self, n: int, p0: int) -> float:
         """(steps of ``SLOTS`` tokens, then one of the rest)"""
@@ -996,11 +1041,12 @@ class InklingPrefill(ChunkPrefill):
         return sum(steps) + len(steps) * p0 * STEP_POS_S
 
     def _visit_terms(self, kind: str, loop: bool, p0: int, T: int, n: int) -> dict[str, float]:
-        """A visit of a chunk of size T at p0 with n valid tokens (``loop``: a visit with controllers): the row
-        operators, the dense GEMMs and the attention run over all T; the experts run over the n tokens' pairs
-        (``_expert_chunks``)."""
-        S = T / SUB
-        return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0,
+        """A visit of a chunk of size T at p0 with n valid tokens (``loop``: a visit with controllers): the dense GEMMs,
+        the post convs and the attention run over all T, the row items over R (``_program_key``), the experts over the n
+        tokens' pairs (``_expert_chunks``)."""
+        S, R = T / SUB, rup(n, self._pt(T)) / SUB
+        return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0, "ROW_S": R,
+                "CTL_ROW_S": R if loop else 0,
                 "ATTN_S": self.attn[(kind, T, p0 == 0)].seconds(p0), "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n,
                 "ROUTE_S": 1}
 
