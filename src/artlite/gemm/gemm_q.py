@@ -438,7 +438,7 @@ class GemmQOperator(ArtcOperator):
         # the MAC: B as the dequantized bfp16 panels, or BFP16 tiles
         mac = render_mac(k=KT, split=self.pair)
         if self.c_pairs:
-            mac += render_mac(name=MACF, k=KT, f32=True, c2_bank="d")
+            mac += render_mac(name=MACF, k=KT, f32=True)
         return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.n}>", m=self.m, n=self.n, nd=self.n, halves=1, k=KT, silu=self.silu, act=self.act, situ_lb=self.situ_lb,
                                   fmt=self.fmt,
                                   nsb=self.nsb, dqb=False,

@@ -360,7 +360,7 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
   - **2^f as a square plus a constant**: o / l cancels any constant factor of P, so 2^f for f in [-1/2, 1/2] may be
     c ((f + h)^2 + s^2) (0.19% off at most): no polynomial, two constants in registers. With v = bf16(A) and
     g = A - v + h stored by the scores' epilogue (idle vector slot), 1024 scores become bfp16 P panels in 101 cycles.
-  - **Pops that choose their load slot one by one** (the template's `_in`): `al::BInR` puts every pop of a stream on
+  - **Pops that choose their load slot one by one** (`al::BInP`): `al::BInR` puts every pop of a stream on
     one slot, and accumulators load on slot A only, so P V (an iteration: four accumulators of o loaded, 16 pops of P,
     16 of V, 32 MACs) shares P's pops out over both slots and issues a MAC a cycle.
   - **o read and written once per cache group** (P V over all its records, a pair of row blocks and one of d-blocks at a

@@ -133,14 +133,14 @@ Tools:
   the parity off by one, every k-tile conflicts. Where one object feeds several calls (a conv's rows, in two regions),
   order the calls so that their regions alternate with the B slots (the vision overlay's `ops.conv.ORDER2`, rotated by
   one in odd chunks of 9 taps: 37% fewer memory stalls).
-- **A bank annotation is also a scheduling hint**: on the fp32-C MAC the C loads of the second 8-row panel annotated as
-  bank d instead of the first panel's c (`render_mac(c2_bank=)`; the same addresses, still on slot A: aie-kernel-loops
-  `machine-model.md`) take the loop from II 37-38 to 36, as bank b to 44; on the same loop with another distance
-  between the panels (the DiT's C halves) d leaves it unpipelined. Sweep annotations like pragmas, per caller, and
-  again after a toolchain update.
 - **Move a stream to the other load port when accumulator loads fill one**: the fp32-C MAC's 16 C loads can only use
-  slot A; with A's pops on slot A too it is bound at 34 there, with both panel streams on slot B
-  (`BInR<aie_dm_resource::b>`) the ports carry 16 and 36 and the loop schedules 1-8 cycles shorter (SD 1.5's UNet -7%).
+  slot A. With both panel streams on slot B (`BInR<aie_dm_resource::b>`), B carries 36 loads for 32 MMULs (II 36).
+  With the A pops of k-steps 4 and 5 named bank a one by one (`al::BInP`: one stream, `pop<R>()`) they leave on slot A
+  beside B's: II 32 in the same stages and code. The two panel buffers must lie in different 16 KB regions; where they
+  share one, those cycles stall and the block takes about as long as with every pop on slot B.
+- **A bank annotation is also a scheduling hint**: the same addresses under another bank can change a loop's II by
+  several cycles either way (on the fp32-C MAC, annotating the second 8-row panel's C loads as their own bank helps one
+  port split and hurts another). Sweep annotations like pragmas, per caller, and again after a toolchain update.
 - **The DMAs' region apart from the loops'** (the group attention, `prefill/attn/groups.py` `l1_layout`): two streams of
   two objects each, a group's K in the first ones and its V in the second ones. With a region per stream each loop read
   the object beside the one the DMA was filling (a channel writes 32 B every 4 cycles: a quarter of the loads waited).

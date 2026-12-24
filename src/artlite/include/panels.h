@@ -68,6 +68,45 @@ struct BInR : aie::block_vector_restrict_input_buffer_stream<bfp16ebs8, 64, R> {
     [[clang::always_inline]] BInR(const panel *p)
         : aie::block_vector_restrict_input_buffer_stream<bfp16ebs8, 64, R>(reinterpret_cast<const bfp16ebs8 *>(p)) {}
 };
+// A panel stream whose pops name their bank, and so their load port, one by one (``pop<R>()``). BInR's take one port, and where
+// other loads need it too the loop is bound by it with the other port half idle: accumulators load on port A only, so an
+// fp32 C's loads there and every panel pop on port B are 36 loads for 32 MMULs. Some of one stream's pops on port A go out
+// beside the other stream's on port B, whose panels must then lie in another 16 KB region (or that cycle stalls)
+struct BInP {
+    using P = BV::native_pointer_type;
+    P *__restrict p;
+    fifo_state_t s;
+    unsigned n = 0;  // (pops since the start, a compile-time constant in the loops: a pop fills one 64-byte line, 8 panels are 9)
+    [[clang::always_inline]] explicit BInP(const panel *from) : p((P *)from) { s.pos = 0; }
+    template <aie_dm_resource R>
+    [[clang::always_inline]] BV pop()
+    {
+        using Q = aie::detail::add_memory_bank_t<R, P>;
+        Q *__restrict q = (Q *)p;
+        if (n == 0)
+            fifo_ld_fill(q, s);
+        n = (n + 1) % 8;
+        const BV v = fifo_ld_pop(q, s);
+        p = (P *)q;
+        return v;
+    }
+    // (aie_api's seeks: seek in panels, seek_byte in bytes; to a 64-byte boundary)
+    [[clang::always_inline]] void seek(int panels) { start(byte_incr(p, panels * int(sizeof(panel)))); }
+    [[clang::always_inline]] void seek(dims_2d_t &d)
+    {
+        constexpr int N = sizeof(panel);
+        start(add_2d_byte(p, d.inc2 * N, d.num1, d.count1, d.inc1 * N));
+    }
+    [[clang::always_inline]] void seek_byte(dims_3d_t &d) { start(add_3d_byte(p, d)); }
+
+private:
+    [[clang::always_inline]] void start(P *at)
+    {
+        p = at;
+        n = 0;
+        s.pos = 0;
+    }
+};
 template <aie_dm_resource R = aie_dm_resource::none>
 struct BOut : aie::block_vector_output_buffer_stream<bfp16ebs8, 64, R> {
     [[clang::always_inline]] BOut(panel *p)

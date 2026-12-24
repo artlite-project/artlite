@@ -1008,12 +1008,12 @@ __attribute__((noinline)) int {{ p }}_pp(const bfloat16 *__restrict a, al::panel
 
 // O += P V of a pair (O [row block 2][d-block 16][64] fp32, in place: ol and os one buffer, each tile read before it is
 // written): per d-block pair four accumulators (2 row blocks x 2 d-blocks) over the 8 key panels; P [key panel 8][row
-// block 2] re-read per d-block pair, V [d-block pair 8][key panel 8][d-block 2] once (both streams on one load slot,
-// O's loads on the other)
+// block 2] re-read per d-block pair, V [d-block pair 8][key panel 8][d-block 2] once (both streams on load port b, O's
+// loads on port a, which key panels 2 and 3's P pops share: ``al::BInP``)
 __attribute__((noinline)) void {{ p }}_pv(const al::panel *__restrict pp, const al::panel *__restrict v,
                                       const float __aie_dm_resource_c *__restrict ol,
                                       float __aie_dm_resource_d *__restrict os) {
-  al::BInR<aie_dm_resource::b> ps(pp);
+  al::BInP ps(pp);
   al::BInR<aie_dm_resource::b> vs(v);
   dims_2d_t pat_p(7, -16, 0);
   for (int it = 0; it < 8; it++) {
@@ -1021,14 +1021,19 @@ __attribute__((noinline)) void {{ p }}_pv(const al::panel *__restrict pp, const 
     al::MM8 c01(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 64)));
     al::MM8 c10(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 1024)));
     al::MM8 c11(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 1088)));
-    AIE_LOOP_UNROLL_FULL
-    for (int k = 0; k < 8; k++) {
-      const al::BV P0 = ps.pop(), P1 = ps.pop(), V0 = vs.pop(), V1 = vs.pop();
+    const auto kstep = [&]<aie_dm_resource R>() __attribute__((always_inline)) {
+      const al::BV P0 = ps.pop<R>(), P1 = ps.pop<R>(), V0 = vs.pop(), V1 = vs.pop();
       c00.mac(P0, aie::op_transpose(V0));
       c01.mac(P0, aie::op_transpose(V1));
       c10.mac(P1, aie::op_transpose(V0));
       c11.mac(P1, aie::op_transpose(V1));
-    }
+    };
+    kstep.template operator()<aie_dm_resource::b>();
+    kstep.template operator()<aie_dm_resource::b>();
+    kstep.template operator()<aie_dm_resource::a>();
+    kstep.template operator()<aie_dm_resource::a>();
+    AIE_LOOP_UNROLL_FULL
+    for (int k = 4; k < 8; k++) kstep.template operator()<aie_dm_resource::b>();
     aie::store_v(os, c00.template to_vector<float>());
     aie::store_v(os + 64, c01.template to_vector<float>());
     aie::store_v(os + 1024, c10.template to_vector<float>());

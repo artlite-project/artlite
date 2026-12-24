@@ -43,39 +43,6 @@ namespace {
 using {{ p }}_acc = aie::accum<accfloat, 64>;
 using {{ p }}_vec = aie::vector<bfloat16, 64>;
 
-// A panel stream whose pops choose their bank, and so their load slot, one by one: ``al::BInR``'s take one slot, and
-// where other loads need it too (accumulators load on slot A only) the loop is bound by it with the other slot half idle
-struct {{ p }}_in {
-    using P = al::BV::native_pointer_type;
-    template <aie_dm_resource R> using Q = aie::detail::add_memory_bank_t<R, P>;
-    P *__restrict p;
-    fifo_state_t st;
-    unsigned n = 0;  // (pops since the start: every 8 a line filled ahead)
-    [[clang::always_inline]] explicit {{ p }}_in(const al::panel *from) : p((P *)from) { st.pos = 0; }
-    template <aie_dm_resource R> [[clang::always_inline]] al::BV pop()
-    {
-        Q<R> *__restrict q = (Q<R> *)p;
-        if (n == 0)
-            ::fifo_ld_fill(q, st);
-        const al::BV r = ::fifo_ld_pop(q, st);
-        n = (n + 1) % 8;
-        p = (P *)q;
-        return r;
-    }
-    [[clang::always_inline]] void start(P *at)  // (a 64-byte boundary)
-    {
-        p = at;
-        n = 0;
-        st.pos = 0;
-    }
-    [[clang::always_inline]] void seek(int panels) { start(::byte_incr(p, panels * (int)sizeof(al::panel))); }
-    [[clang::always_inline]] void seek(dims_2d_t &d)  // (in panels)
-    {
-        constexpr int N = sizeof(al::panel);
-        start(::add_2d_byte(p, d.inc2 * N, d.num1, d.count1, d.inc1 * N));
-    }
-};
-
 // A group's n-th batch: its place in pp and its record r
 {% if KP == 2 %}
 // ({{ KR }} of a K object of stream A, then of stream B's)
@@ -262,7 +229,7 @@ __attribute__((always_inline)) inline void {{ p }}_pvg(const al::panel *__restri
     const float __aie_dm_resource_d *__restrict ol1 = al::bank<aie_dm_resource::d>(ol_ + {{ HALF }});
     float __aie_dm_resource_c *__restrict os0 = al::bank<aie_dm_resource::c>(os_);
     float __aie_dm_resource_d *__restrict os1 = al::bank<aie_dm_resource::d>(os_ + {{ HALF }});
-    {{ p }}_in ps(pp);
+    al::BInP ps(pp);
     al::BInR<aie_dm_resource::b> vs(v);
     // (the next pair's P, for the next d-block pair from the first on; a d-block pair's V once per pair)
     dims_2d_t pat_p({{ NB // 2 - 1 }}, -{{ (8 // BR - 1) * PB }}, -{{ 8 // BR * PB }});
