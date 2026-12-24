@@ -130,9 +130,10 @@ void {{ p }}_rb{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
 
 // replay mode, pass B without a delta, with the lo panels (``lo``): chunk kc's 32 panels of v = x * w * (1 / rms) as
 // bfp16(v) -> out, then its 32 of bfp16(v - bfp16(v)) -> out + 32 panels (as the plain design's _bl: x w exact in fp32,
-// split into bf16 hi + lo, v = (hi + lo)(inv hi + inv lo))
+// split into bf16 hi + lo, v = (hi + lo)(inv hi + inv lo)). Two loops, the chunk's v (fp32) between them in ``vs``: one
+// loop with both panels does not pipeline (62 cycles a step against 23 + 9)
 void {{ p }}_rb0l(const bfloat16 *__restrict x, const bfloat16 *__restrict w, al::norm_state<8> *__restrict st,
-                  {{ OT }} *__restrict out, int32_t kc)
+                  {{ OT }} *__restrict out, float *__restrict vs, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const bfloat16 *__restrict ih = st->inv.hi, *__restrict il = st->inv.lo;
@@ -145,18 +146,29 @@ void {{ p }}_rb0l(const bfloat16 *__restrict x, const bfloat16 *__restrict w, al
     al::BOut<aie_dm_resource::c> ol(out + {{ C // 8 }});
     const bfloat16 *__restrict px = x;
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
+    float *__restrict ps = vs;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
         const aie::accum<accfloat, 64> xw = aie::mul(al::load_rows<8, 8>(px, {{ C }}),
                                                      aie::load_v<8>(pw).template grow_replicate<64>());
         aie::vector<bfloat16, 64> wh, wl;
         al::split2(xw, wh, wl);
-        al::BV h, l;
-        al::split_hilo(aie::mac(aie::mac(aie::mac(aie::mul(wh, vh), wh, vl), wl, vh), wl, vl), nI, h, l);
-        o.push(h);
-        ol.push(l);
+        const aie::accum<accfloat, 64> v = aie::mac(aie::mac(aie::mac(aie::mul(wh, vh), wh, vl), wl, vh), wl, vl);
+        o.push(v.template to_vector<bfp16ebs8>());
+        aie::store_v(ps, v.template to_vector<float>());
+        ps += 64;
         px += 8;
         pw += 8;
+    }
+    const float *__restrict qs = vs;
+    AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE
+    for (int kb = 0; kb < {{ C // 8 }}; kb++) {
+        al::BV h, l;
+        al::split_hilo(aie::accum<accfloat, 64>(aie::load_v<64>(qs)), nI, h, l);
+        ol.push(l);
+        qs += 64;
     }
 }
 {% endif %}

@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 
 def replay_design(op: "PrefillNormOperator") -> Module:
     """E > 2048: x (and delta) groups through the memtile, sent twice (pass A, pass B); ``pre``: the weight objects
-    w1, then w2; ``lo`` (no delta): per chunk its hi panels, then its lo panels, into a group's [hi | lo] rows."""
+    w1, then w2; ``lo`` (no delta): per chunk its hi panels, then its lo panels (the chunk's v in a core buffer between
+    the two), into a group's [hi | lo] rows."""
     T, add, E, p, nd, pre = op.T, op.add, op.E, op.p, op.deltas, op.pre
     P, col = op.out_pitch, op.out_col
     n_g = T // (8 * op.cols)
@@ -37,8 +38,10 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     dch = [np.ndarray[(8 * CH * nd,), bf]] if nd else []  # (two deltas: one object of both chunks)
     w1 = [w_ty] if pre else []  # (pre: w1 before the deltas' place)
     k_a = Kernel(f"{p}_ra{sfx}", "kernel.o", [chunk_ty, *dch, *w1, st_ty, np.int32])
+    v_ty = np.ndarray[(8 * CH,), np.dtype[np.float32]]  # (lo: a chunk's v between pass B's two loops)
     k_b = Kernel(f"{p}_rb0l" if op.lo else f"{p}_rb{sfx}", "kernel.o",
-                 [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []), np.int32])
+                 [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []), *([v_ty] if op.lo else []),
+                  np.int32])
     # memtile: a group [8 tokens][E] -> the core as chunks [kc][8 tokens][CH], twice; two deltas: their groups
     # side by side, as chunk pairs [kc][delta][8 tokens][CH] (a core has two input DMA channels, a shim two
     # output channels)
@@ -60,6 +63,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     def core(x_f, p_f, kw, ka, kb, wb, st, t_p, *rest):
         d_f, o_f = rest if add else (None, None)
         wp = list(rest) if pre else []  # (pre: w1's buffer)
+        vs = list(rest) if op.lo else []  # (lo: v's buffer)
         for _ in forever_():
             for wt in [*wp, wb]:  # the weight objects (w in every row), each sent twice
                 for rep in range(2):
@@ -88,7 +92,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                         o_f.release(1)
                         d_f.release(1)
                     else:
-                        kb(x, *wp, wb, st, pn, kc)
+                        kb(x, *wp, wb, st, pn, *vs, kc)
                     p_f.release(1)
                     x_f.release(1)
 
@@ -100,6 +104,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
             args += [df[c][1].cons(), of[c].prod()]
         elif pre:
             args.append(Buffer(w_ty, name=f"pn_w1{c}"))
+        elif op.lo:
+            args.append(Buffer(v_ty, name=f"pn_v{c}"))
         workers.append(Worker(core, args, tile=Tile(c, 2), stack_size=op.STACK, while_true=False))
 
     n = T * E
