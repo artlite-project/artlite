@@ -1,8 +1,8 @@
 """An MoE layer's prefill GEMMs on its decode image (``qwen35.image``'s "moe_in", "sdown" and the expert slabs; GemmQ /
 GemmQd, ``prefill.gemm``), model-independent.
 
-- ``router``: the router's rows (BFP16 hi / lo planes per expert, a gated shared expert's gate planes after them)
-  against x as [hi | lo] panels (``PrefillNormOperator(lo=True)``, a PARO layer's ``PrefillRotOperator(hilo=True)``:
+- ``router``: the router's rows (BFP16 hi / lo planes per expert, a gated shared expert's gate planes after them;
+  Inkling's: an input width with a partial last K chunk, ``decode.image.Region.qt``) against x as [hi | lo] panels (``PrefillNormOperator(lo=True)``, a PARO layer's ``PrefillRotOperator(hilo=True)``:
   each weight k-tile against both planes', ``k_rep``), fp32 C, each expert's [hi, lo] row pair summed (``c_pairs``): per
   token and column c, row width ``router_pitch`` fp32, the column's E / 8 logits from c ``router_pitch`` on, then the
   shared gate's logit (``router_gate``; the rest: the zero rows of the gate's tile and the next region's tiles, never
@@ -58,19 +58,23 @@ CHUNK_PARAM, CHUNK_UNIT = "moe_t", 256  # a whole-chunk GEMM's token chunks (``G
 # tokens / CHUNK_UNIT, the cores' own chunks of fewer tokens scaled from it
 
 
-def router(region: object, T: int, *, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
+def router(region: object, T: int, *, ops: dict | None = None, whole: bool = False, mc_param: str = CHUNK_PARAM,
+           mc_unit: int = CHUNK_UNIT) -> PG.Gemm:
     """The router GEMM of T tokens (module docstring); C in bf16 units: per token COLS router_pitch fp32 values.
-    ``whole``: the token chunks' count a scratchpad parameter (``chunk_param``: one design for any T)."""
+    ``whole``: the cores' token count a scratchpad parameter, ``mc_param`` in units of ``mc_unit`` tokens (one design
+    for any T)."""
     b = region.block("router")
     assert not region.half and b.fmt == "BFP16" and (not gated(region) or region.block("sgate").fmt == "BFP16")
     (tiles, passes), pitch = router_tiles(region), 2 * router_pitch(region)  # (pitch: bf16 units)
-    kw = {"fmt": "BFP16", "rows": b.R, "M": T, "K": region.K, "N": COLS * pitch, "tile_bytes": region.tile_bytes,
+    kw = {"fmt": "BFP16", "rows": b.R, "M": T, "K": region.K_in, "N": COLS * pitch, "tile_bytes": region.tile_bytes,
           "col_bytes": region.col_stride, "passes": passes, "tiles": tiles,
           "out_cols": [[pitch * c + tiles * b.R * p for p in range(passes)] for c in range(COLS)], "kc": region.kc,
           "kc_group": region.kc_group, "blocks": ((region.rt0["router"], passes),),
           "region_rt": min(region.n_rt, region.rt0["router"] + passes * tiles), "k_rep": 2, "c_pairs": True}
+    if region.qt:  # (Inkling's: tail-last groups of row tiles, ``geometry.GemmSpec.qt``)
+        kw.update(qt=PG.region_qt(region), region_rt=region.n_t)
     if whole:
-        kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
+        kw.update(mc_param=mc_param, mc_unit=mc_unit)
     op = PG.gemm_op(kw, T, "qkv", ops)
     assert op.geo.writes(0, pitch), (tiles, passes)
     return PG.Gemm(op, region.offset - op.hdr_skip)

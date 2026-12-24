@@ -205,7 +205,7 @@ def _qt_plan(region: Region, run: list[int]) -> PlanarPlan:
     return PlanarPlan(t, R, tuple(blocks), t * R, tuple(pitches), rt)
 
 
-def _qt(region: Region) -> tuple[tuple[int, int, int], ...]:
+def region_qt(region: Region) -> tuple[tuple[int, int, int], ...]:
     """A ``Region.qt`` region's blocks for ``geometry.GemmSpec.qt``: (first row tile, first tile, row tiles) each."""
     return tuple((region.rt0[b.name], region.t0[b.name], b.tiles) for b in region.blocks) if region.qt else ()
 
@@ -286,7 +286,7 @@ def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[l
     # (the chunk group stride; a run that reads past the region: its last column's extra tiles counted)
     kw["region_rt"] = min(region.n_rt, rt_end)
     if region.qt:  # (the column's tiles: the tail groups' layout, ``geometry.Geometry.qt``)
-        kw.update(qt=_qt(region), region_rt=region.n_t)
+        kw.update(qt=region_qt(region), region_rt=region.n_t)
     if k_part[1]:
         kw["a_cols"] = (k_part[0] * region.kc, region.K_in)
     return kw

@@ -208,7 +208,7 @@ class Dataflow:
         pass's chunks, then the odd one's)."""
         geo = self.geo
         tw, (_, sw) = geo.tile_bytes // 2, geo.fill_units
-        assert geo.us == 1 and geo.hg == 1 and geo.k_rep == 1, "a tail: plain units"
+        assert geo.us == 1 and geo.hg == 1 and (geo.k_rep == 1 or geo.qt), "a tail: plain units"
         base = c * geo.col_bytes // 2
         w_dims = (1, geo.w_bytes // 2)
         step = 2 if geo.ptail or geo.dual else 1  # (passes per iteration)

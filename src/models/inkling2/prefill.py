@@ -19,9 +19,9 @@ buffer's stale rows can hold any bits: the combine's padding tokens read a row o
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
 tokens where the operator works row by row (the mixes, gates and router norms: in items of ``ROW_T`` in chunks of its
-multiples; the q / k / v / o projections and the controllers' downs of a chunk of several sub-chunks: one item over the
-chunk each, ``_whole_plans``, o's weights then resident in the memtile where that is faster, the BFP16 blocks of a few
-heads each, the downs', the sinks' and the taps' deltas', in passes of 32 rows):
+multiples; the router: one item over the chunk; the q / k / v / o projections and the controllers' downs of a chunk of
+several sub-chunks: one item over the chunk each, ``_whole_plans``, o's weights then resident in the memtile where that
+is faster, the BFP16 blocks of a few heads each, the downs', the sinks' and the taps' deltas', in passes of 32 rows):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: its four
@@ -87,8 +87,8 @@ from .dspark import DSparkOverlay
 from .moe import InkMoE
 from .overlay import HIST_ROWS, KV_PAD, InklingOverlay
 
-# tokens per sub-chunk: the T of the norms, the blend and the router's, the controllers' and the drafter's GEMMs (the
-# q / k / v / o GEMMs of a larger chunk run at its T, ``_whole_plans``)
+# tokens per sub-chunk: the T of the norms, the blend, the controllers' and the drafter's GEMMs (the router and the
+# q / k / v / o GEMMs of a larger chunk run at its T)
 SUB = 256
 ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks of its multiples (``_row_t``)
 # (o's GEMM over a chunk keeps its weights resident in the memtile where that form's estimate is below 1.1x the streamed
@@ -388,7 +388,7 @@ class InklingPrefill(ChunkPrefill):
         dl = next((p.layout for (_, n), p in o.plans.items() if n == "dqa"), None)
         if dl is not None:
             self.rb |= {"GA": 2 * dl.N, "GB": 2 * dl.N, "PS": COLS * 4 * PS_BLOCK // 8, "CF": 4 * CF_ROW}
-        self.rb |= self.moe.rows(t)
+        self.rb |= self.moe.rows()
         if self.taps:
             self.rb["XF"] = 2 * H
         # (a token buffer's rows: the largest chunk and the GEMMs' padding rows; a GEMM over a chunk writes whole MAC
@@ -532,7 +532,7 @@ class InklingPrefill(ChunkPrefill):
             dst = w.new if x.block else w.cur
             args = [sl("Y", 0, rs, i=0)] + ([] if rs.block else [sl(w.cur, 0, rs, i=1)])
             rl.append((rs, *args, self._tp(L, 0, rs), hist, sl(dst, 0, rs, i=len(args) + 2)))
-            marks.append(self._ffn(rl, o, r, S, tok, v, T))
+            marks.append(self._ffn(rl, o, r, tok, v, T))
         if self.taps:  # (the final states' mix: the drafter's last tap, normed on the host)
             mx = r.mixes[len(self.final)]
             rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(self.final)), f"QO[0:{4 * self.H}]",
@@ -568,12 +568,12 @@ class InklingPrefill(ChunkPrefill):
                 tok("MS", jj, bl, i=3, extra=si * T * self.rb["MS"]), wsl, tok(out, jj, bl, i=5)) for jj in range(S)]
         return out
 
-    def _ffn(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, S: int, tok: object, v: int,
+    def _ffn(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, tok: object, v: int,
              T: int) -> tuple[int, int, str]:
         """Visit v's FFN (module docstring) after its attention's residual; returns its host steps' mark (the visit, the
         gathered norm's item, which the first one precedes and the second one follows, the FFN input's rows)."""
         x, w, sl = self.vis[v], self.walk[v], self._sl
-        L, t = x.layer, self._t(T)
+        L = x.layer
         cur = w.new if x.block else w.cur  # (cur after the attention)
         states = w.blocks + ([w.cur] if x.block else []) + [cur]
         mx = r.mixes[len(states)]
@@ -582,9 +582,8 @@ class InklingPrefill(ChunkPrefill):
         xf = self._control(rl, o, T, tok, v, "ffn", "XM0", "XC0") if x.messages else "XM0"
         nm = r.norm_lo  # (the router's x as hi + lo panels)
         rl += [(nm, r.tok(xf, jj, nm, i=0), self._np(L, 4), r.tok("XR", jj, nm, i=2)) for jj in r.items]
-        rp = self.moe.router(L, t)
-        rl += [(g.op, tok("XR", jj, g.op, i=0, extra=e), self._w(g), tok(lg, jj, g.op, i=2))
-               for e, lg in ((0, "LG"), (self.moe.lo_off, "LG2")) for g in rp.gemms for jj in range(S)]
+        rp = self.moe.router(L, T)
+        rl.append((rp.op, tok("XR", 0, rp.op, i=0), self._w(rp), tok("LG", 0, rp.op, i=2)))
         mark = (v, len(rl), xf)
         rl += self.moe.items(L, T, sl=lambda b, off, op, i: sl(b, off, op, i=i), norm=self._np(L, 4))
         rs = self.fresid[T]
@@ -781,7 +780,7 @@ class InklingPrefill(ChunkPrefill):
         hooks, ahead = {}, set()  # (ahead: a host step while the piece before it runs)
         for v, i, xf in self._marks.get(T, ()):  # (the MoE's host steps: module docstring)
             kw = {"n": n, "T": T, "dev": dev, "lib": self.lib, "buf": self._buf}
-            hooks[i] = functools.partial(self.moe.host_route, self.vis[v].layer, t=self._t(T), xf=xf, **kw)
+            hooks[i] = functools.partial(self.moe.host_route, self.vis[v].layer, xf=xf, **kw)
             hooks[i + 1] = functools.partial(self.moe.host_streams, self.vis[v].layer, **kw)
             ahead.add(i + 1)
         if self.ds is not None:  # (cur when a tap visit starts: after the piece before it; the mixes after XF's)

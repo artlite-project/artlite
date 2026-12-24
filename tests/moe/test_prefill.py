@@ -24,6 +24,7 @@ from artlite.decode.route import centred_bias, column_experts
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import (
     flint_gguf,
+    inkling_gguf,
     minicpm5_gguf,
     occamy_gguf,
     qwen4_gsq_gguf,
@@ -58,6 +59,8 @@ MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times 
 # MiniCPM5's layer 3 with a shared expert of random weights in a format ("minicpm5:<format>"; its experts zeros)
 RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S", "IQ2_XS",
           "IQ2_XXS", "IQ1_M", "IQ1_S")
+INKLING = "inkling"  # (its router alone: no shared expert, sigmoid gating with a bias per expert)
+MODELS |= {INKLING: (inkling_gguf, (6,))}
 MODELS |= {f"{MINICPM}:{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_shexp\.": q},
                                                       fill=r"^blk\.3\.(.*_shexp|ffn_norm)\."), (3,)) for q in RANDOM}
 FILLED = 4  # ... with that many experts of random weights in a format ("minicpm5:exps-<format>"; the others zeros)
@@ -65,7 +68,8 @@ MODELS |= {f"{MINICPM}:exps-{q}": (lambda q=q: random_gguf(minicpm5_gguf(), type
                                                            fill=r"^blk\.3\..*_exps\.", experts=(32, FILLED)), (3,))
            for q in ("Q8_0", "Q5_K", *RANDOM)}
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
-ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3)]  # (the router's design is a model's)
+# (the router's design is a model's; Inkling 2 Mini's: an input width with a partial last K chunk)
+ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3), (INKLING, 6)]
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
            ("mtp8", 40), *(("gsq-IQ3_S", L) for L in (1, 2, 3, 4, 5)), ("gsq-Q3_K", 1), ("gsq-Q3_K", 37),
            ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5),  # (every expert format once)
@@ -91,6 +95,9 @@ def _image(model: str = "35B-A3B") -> tuple[GGUFFile, object, np.ndarray]:
         elif _family(model) == MINICPM:
             from models.minicpm5.image import MiniCPM5Image
             img = MiniCPM5Image(g, layers=list(layers), vocab=COLS * 64)
+        elif model == INKLING:
+            from models.inkling2.image import InklingImage
+            img = InklingImage(g, layers=list(layers), vocab=COLS * 1024)
         elif model == MTP:
             from models.qwen35.draft import DraftImage, mtp_config
             img = DraftImage(g, mtp_config(g), layers=list(layers))
@@ -113,13 +120,16 @@ def _w_arg(op: object, W: np.ndarray, w_off: int, dev: object) -> object:
 
 def _wn(model: str, g: GGUFFile, L: int) -> np.ndarray:
     """The MoE block's norm weight (fp64)."""
-    name = "ffn_norm" if _family(model) in (FLINT, MINICPM) else "post_attention_norm"
+    name = "ffn_norm" if _family(model) in (FLINT, MINICPM, INKLING) else "post_attention_norm"
     return np.asarray(g.tensor(f"blk.{L}.{name}.weight").dequantize(), np.float64).reshape(-1)
 
 
 def _routing(model: str, g: GGUFFile, L: int, cfg: object) -> dict[str, object]:
     """The routing of a model's layer, ``moe.ref.moe_route``'s and ``plan.route``'s arguments (minicpm5: the layer's
     biases less their smallest, as the prefill and the decode hold them, and the weights' scale)."""
+    if model == INKLING:
+        bias = np.asarray(g.tensor(f"blk.{L}.exp_probs_b.bias").dequantize(), np.float32).reshape(-1)
+        return {"gating": "sigmoid", "bias": bias}
     if _family(model) != MINICPM:
         return {"gating": "sigmoid" if model == FLINT else "softmax"}
     bias = centred_bias(np.asarray(g.tensor(f"blk.{L}.exp_probs_b.bias").dequantize(), np.float32).reshape(-1))
@@ -166,10 +176,10 @@ def test_router(model: str, L: int) -> None:
     g, img, W = _image(model)
     cfg = img.cfg
     T, H, E = 256, cfg.hidden_size, cfg.n_experts
-    region = img.region(L, "moe_in")
+    region = img.region(L, "router" if model == INKLING else "moe_in")
     gm = MG.router(region, T)
     op = _unpaced(gm.op)
-    norm = PrefillNormOperator(T=T, E=H, eps=cfg.rms_norm_eps, lo=True)
+    norm = PrefillNormOperator(T=T, E=H, eps=cfg.rms_norm_eps, lo=True, add=model != INKLING)  # (Inkling's: no delta)
     norm.compile(), op.compile()
     dev = norm.device
     rng = np.random.default_rng(L)
@@ -177,13 +187,16 @@ def test_router(model: str, L: int) -> None:
     wn = _wn(model, g, L)
     xb = artlite.from_numpy(x.reshape(-1), dev)
     xn = artlite.empty((2 * T * H * 9 // 16,), dtype=bfloat16, device=dev)
-    norm.dispatch(xb, artlite.from_numpy(np.zeros(T * H, bfloat16), dev),
-                  artlite.from_numpy(wn.astype(np.float32).astype(bfloat16), dev), xb, xn)
+    wb = artlite.from_numpy(wn.astype(np.float32).astype(bfloat16), dev)
+    if norm.add:
+        norm.dispatch(xb, artlite.from_numpy(np.zeros(T * H, bfloat16), dev), wb, xb, xn)
+    else:
+        norm.dispatch(xb, wb, xn)
     C = artlite.empty((T, op.N), dtype=bfloat16, device=dev)
     op.dispatch(xn, _w_arg(op, W, gm.w_off, dev), C)
     C.sync_from_device()
     c = C.numpy().view(np.float32).reshape(T, COLS, MG.router_pitch(region))
-    got = _logits(c, E)
+    got = c[:, :, :E // COLS].reshape(T, E) if model == INKLING else _logits(c, E)  # (Inkling's columns: runs)
     xd = x.astype(np.float64)
     xr = xd / np.sqrt((xd ** 2).mean(-1, keepdims=True) + cfg.rms_norm_eps) * wn
     want = xr @ _f32(g, f"blk.{L}.ffn_gate_inp.weight").T

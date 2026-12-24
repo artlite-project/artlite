@@ -392,7 +392,8 @@ class Geometry:
         nsb = kc // 256
         # (a K of part of the last chunk, ``decode.image.Region.half``'s: its first tail super-blocks read)
         tail = K % kc // 256
-        assert not tail or ((2 * tail == nsb or spec.qt) and K > kc and spec.k_rep == 1 and groups == 1
+        # (``k_rep`` > 1 with a tail: a ``qt`` region's alone, its planes each K columns)
+        assert not tail or ((2 * tail == nsb or spec.qt) and K > kc and (spec.k_rep == 1 or spec.qt) and groups == 1
                             and spec.kc_group in (0, -(-K // kc))), (K, kc, spec.kc_group)
         # (a ``Region.qt`` region: groups of nsb / tail row tiles share a tail tile; a pass's tiles one group's, its first
         # row tile at a group's start; a tile-major pass may run past its group's row tiles: tiles after them read

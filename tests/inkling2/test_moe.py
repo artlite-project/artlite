@@ -155,7 +155,7 @@ def test_moe_block() -> None:
     dev.fetch("DL", 0, 2 * n * H)
     rows["DL"] = dev.view("DL")[:2 * n * H].view(bfloat16).astype(np.float64).reshape(n, H)
     e_in = rel(rows["XM0"], m.out[("ffn_in", 0)].numpy())
-    lg = pf.moe.logits(0, n=n, t=256, dev=dev)
+    lg = pf.moe.logits(n=n, dev=dev)
     e_lg = rel(lg, m.out[("ffn_moe_logits", 0)].numpy())
     bias, dsc, _ = pf.moe.tab[0]
     ids, wts = top_k_bias(lg, cfg.n_experts_used, bias, dsc)

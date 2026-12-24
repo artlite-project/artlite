@@ -2,10 +2,10 @@
 ``image``'s expert units of 512, 512 and 128 channels of h, NVFP4). Per visit, after its FFN norm (XN: single bfp16
 panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
 
-1. the router (``prefill.gemm.plan_phase``'s "router": its F32 rows as BFP16 planes, each expert's pair summed into
-   fp32 logits) against x hi and x lo (XR: the FFN norm's [hi | lo] panels; LG, LG2, which the host sums: the decode's
-   router takes x hi + lo too; single panels changed 2% of the top-8 sets a visit and 2.6x the prefill's KL to decode
-   steps) — a piece of the program ends there;
+1. the router (``artlite.moe.gemm.router``: its F32 rows as BFP16 planes against x as [hi | lo] panels (XR: the FFN
+   norm's), one item over the chunk that reads each weight k-tile once and sums both planes' products and each
+   expert's pair into fp32 logits, LG; the decode's router takes x hi + lo too: single panels changed 2% of the top-8
+   sets a visit and 2.6x the prefill's KL to decode steps) — a piece of the program ends there;
 2. the host's routing (``host_route``): the top 8 of sigmoid(l) + exp_probs_b (ties: the lower id), the weights
    sigmoid(l) / (their sum + 1e-20) times ``expert_weights_scale`` and the expert's down scale
    (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``) and what the gathered norm reads: its
@@ -30,12 +30,14 @@ import numpy as np
 
 from artlite import _native, txn
 from artlite.decode.route import top_k_bias
+from artlite.moe import gemm as MG
 from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator
 from artlite.moe.gather import CombineOperator, GatherNormOperator, ds_row, wt_row
 from artlite.moe.plan import CHUNK
 from artlite.operators.design import COLS
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import CHUNK_T
 
 from .image import EXPERT_UNITS
 
@@ -72,6 +74,8 @@ class InkMoE:
             self.gemm_items[L] = [(f"CBU{i}", f"gu{row_tiles}", slab, {**run, "col0": col0, "parts": parts}, "XP", "EH")
                                   for i, (row_tiles, slab, col0, parts) in enumerate(gus)] + \
                 [("CBD", "dn", dn.offset, {**run, "third": third.offset - dn.offset}, "EH", "EY")]
+        # (the router's fp32 logits per token and column: the column's experts first)
+        self.router_pitch = MG.router_pitch(image.region(self.layers[0], "router"))
         self.comb = {}
         for u in self.units.values():
             for T in sizes:
@@ -126,21 +130,16 @@ class InkMoE:
     # Operators and buffers
     # ------------------------------------------------------------------
 
-    def router(self, L: int, t: int) -> PG.PhasePlan:
-        """Layer L's router over sub-chunks of t tokens, its A panels [x hi | x lo] (``PrefillNormOperator(lo=True)``):
-        an item per half (``lo_off``), the host sums their logits (``logits``)."""
-        return PG.plan_phase(self.img, self.img.region(L, "router"), t, ops=self._gemms, a_width=2 * self.H)
+    def router(self, L: int, T: int) -> PG.Gemm:
+        """Layer L's router over a chunk of T tokens, its A panels [x hi | x lo] (``PrefillNormOperator(lo=True)``;
+        from a sub-chunk on its cores read T from ``CHUNK_T``)."""
+        return MG.router(self.img.region(L, "router"), T, ops=self._gemms, whole=T >= self.sub, mc_param=CHUNK_T,
+                         mc_unit=1)
 
-    @property
-    def lo_off(self) -> int:
-        """Bytes from a token group's x hi panels to its x lo panels (the router's second item's A)."""
-        return self.H // 8 * 72
-
-    def rows(self, t: int) -> dict[str, int]:
-        """Bytes per token of the per-token buffers (LG: the router's rows at sub-chunks of t; DS: the combine's
-        weights; DL: the delta)."""
-        lg = 2 * self.router(self.layers[0], t).layout.N
-        return {"XR": 2 * self.H * 9 // 8, "LG": lg, "LG2": lg, "DS": 2 * ds_row(0, self.K),
+    def rows(self) -> dict[str, int]:
+        """Bytes per token of the per-token buffers (LG: the router's rows, per column its experts' fp32 logits; DS: the
+        combine's weights; DL: the delta)."""
+        return {"XR": 2 * self.H * 9 // 8, "LG": 4 * COLS * self.router_pitch, "DS": 2 * ds_row(0, self.K),
                 "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:
@@ -173,33 +172,26 @@ class InkMoE:
     # The host step
     # ------------------------------------------------------------------
 
-    def logits(self, L: int, *, n: int, t: int, dev: object) -> np.ndarray:
-        """The n valid tokens' router logits (n, E) fp32: the sums of x hi's (LG) and x lo's (LG2), ``host_route``'s."""
-        (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
-        c0, per = lay["col0"], lay["per_col"]
-        a, b = (r.reshape(n, COLS, lay["pitch"])[:, :, c0:c0 + per] for r in (hi, lo))
-        return (a + b).reshape(n, self.E)
+    def logits(self, *, n: int, dev: object) -> np.ndarray:
+        """The n valid tokens' router logits (n, E) fp32 (``host_route``'s)."""
+        rows = self._router_rows(n=n, dev=dev)
+        return rows.reshape(n, COLS, self.router_pitch)[:, :, :self.E // COLS].reshape(n, self.E)
 
-    def _router_rows(self, L: int, *, n: int, t: int, dev: object) -> tuple[list[np.ndarray], dict[str, int]]:
-        """The n valid tokens' router rows (n, row) fp32 of x hi (LG) and x lo (LG2), and where their logits lie
-        (``decode.route.top_k_bias``' layout: the router's layout at sub-chunks of t)."""
-        lay = self.router(L, t).layout
-        rb = 2 * lay.N
-        rows = []
-        for name in ("LG", "LG2"):
-            dev.fetch(name, 0, n * rb)
-            rows.append(dev.view(name)[:n * rb].view(np.float32).reshape(n, -1))
-        return rows, {"E": self.E, "per_col": self.E // COLS, "pitch": lay.pitch // 2, "col0": lay.off["router"] // 2}
+    def _router_rows(self, *, n: int, dev: object) -> np.ndarray:
+        """The n valid tokens' router rows (n, COLS router_pitch) fp32 (LG)."""
+        rb = 4 * COLS * self.router_pitch
+        dev.fetch("LG", 0, n * rb)
+        return dev.view("LG")[:n * rb].view(np.float32).reshape(n, -1)
 
-    def host_route(self, L: int, *, n: int, T: int, t: int, xf: str, dev: object, lib: object,
+    def host_route(self, L: int, *, n: int, T: int, xf: str, dev: object, lib: object,
                    buf: Callable[[str], tuple[str, int]] | None = None) -> None:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs
         (module docstring's step 2): the plan, its control streams (the gathered norm reads XF's rows, ``xf``: its
         buffer), the row groups' scales and the chunk counts; ``host_streams`` writes the rest. ``buf``: a buffer name's
         device buffer and offset (the prefill's pooled buffers)."""
         bias, dsc, gsc = self.tab[L]
-        (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
-        ids, wts = top_k_bias(hi, self.K, bias, dsc, lo=lo, out=self._routing, **lay)
+        ids, wts = top_k_bias(self._router_rows(n=n, dev=dev), self.K, bias, dsc, E=self.E, per_col=self.E // COLS,
+                              pitch=self.router_pitch, out=self._routing)
         plan = MP.Plan.of(ids, cap=self.cap, E=self.E, out=self._plan)
         g = self.gnorm
         addr = functools.partial(self._addr, dev=dev, lib=lib, buf=buf)
