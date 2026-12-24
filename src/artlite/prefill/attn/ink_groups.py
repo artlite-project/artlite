@@ -75,7 +75,7 @@ HEAD_OBJS = SLOT // 2 * NB + 3  # objects of a pass's head on a stream: the Q un
 RING = 6  # objects of E a core holds
 E_BACK = 4  # of them before a near group's own pair: what the first one's window needs
 HALF_E = OBJ // 2  # bytes of a half of one: 4 entry tiles
-PASS_S, FAR_S = 84e-6, 2.2e-6  # the time of a pass with its near groups, of a far group (``seconds``)
+PASS_S, NEAR_S, FAR_S = 78e-6, 3.2e-6, 2.1e-6  # the time of a pass with ``NEAR`` near groups, of one of them, of a far one
 PASSES_IN_FLIGHT = 2  # passes whose fills are queued at a time
 
 
@@ -140,7 +140,7 @@ class InkGroupAttnOperator(ArtcOperator):
     def seconds(self, p0: int) -> float:
         """The time of an item at p0."""
         none = self.turns * sum(self.skipped(b) for b in range(self.blocks))
-        return PASS_S * self.n_pass + FAR_S * (self.far_groups(p0) - none)
+        return PASS_S * self.n_pass + FAR_S * self.far_groups(p0) - NEAR_S * none
 
     def item_params(self) -> dict[str, int]:
         return {self.t_param: self.T} if self.t_param else {}
