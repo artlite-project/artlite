@@ -93,7 +93,7 @@ def _data(control_scale: float = 1.0, v1_scale: float = 1.0, prochot: float = 0.
     for rnd in (1, 2):
         for name, m in ms.items():
             r = {"variant": name, "round": rnd, "pp1024_ms": [m] * 5, "lookups_ms_per_prompt": 2.0,
-                 "anon_huge_mb": 1100.0, "holds": "0.81 GB of weights, 79 MB of KV cache"}
+                 "huge_mb": 1100.0, "huge_asked_mb": 1120.0, "holds": "0.81 GB of weights, 79 MB of KV cache"}
             if rnd == 1 and name.startswith(("V0", "V1")):
                 r["kinds"] = {"T": 1024, "whole_ms": ref["kinds"]["whole program"], "items": 241,
                               "configurations": 137, "txn_ops": 150000, "control_bytes": 5_650_000,
@@ -124,7 +124,7 @@ def _data(control_scale: float = 1.0, v1_scale: float = 1.0, prochot: float = 0.
     for rnd in (1, 2):
         runs.append({"variant": "V5: V0 at the calibrated paces", "round": rnd,
                      "pp1024_ms": [v0_ms / (2.3 if prochot else 1.0) * 1.3 if prochot else v0_ms] * 5,
-                     "lookups_ms_per_prompt": 2.0, "anon_huge_mb": 1100.0, "holds": "", "pace_word": word})
+                     "lookups_ms_per_prompt": 2.0, "huge_mb": 1100.0, "huge_asked_mb": 1120.0, "holds": "", "pace_word": word})
         tel[f"V5: V0 at the calibrated paces, round {rnd}"] = step(0.0)
     return {"code": {"local_commits": [], "changed_files": [], "stale_install": ""},
             "dma": ref["dma"], "control": control, "model": {"runs": runs, "resident_before": 1.0},
@@ -136,7 +136,7 @@ def test_verdicts() -> None:
     """Strix Halo's own numbers point to no cause; a control path 1.6x slower to H11, its cost on the 1B chunk the
     control code's bytes times the extra ns per byte and the configurations times the extra switch; 4 KB pages faster
     than 2 MB to H2's possibility; PROCHOT for most of the prompts to H12, with the kinds that held it alone, and to H13
-    where a pace level lets the largest kind run unthrottled."""
+    where a pace level lets the largest kind run unthrottled; buffers short of the 2 MB pages they asked for to H9."""
     from models.diagnose import reference, report, verdict
 
     v = {x["cause"][:3]: x for x in verdict.evaluate(_data())}
@@ -153,6 +153,11 @@ def test_verdicts() -> None:
     assert hot["H13"]["verdict"] == "yes" and "fastest at 3" in hot["H13"]["evidence"], hot["H13"]
     assert "calibrated: gu 3" in hot["H13"]["evidence"] and "PROCHOT 0%" in hot["H13"]["evidence"], hot["H13"]
     assert v["H13"]["verdict"] == "no" and "fastest at 0" in v["H13"]["evidence"], v["H13"]
+    for got, asked, want in ((1100.0, 1120.0, "no"), (300.0, 1120.0, "yes"), (0.0, 0.0, "?")):  # (the last: off Linux)
+        d = _data()
+        for r in d["model"]["runs"]:
+            r.update(huge_mb=got, huge_asked_mb=asked)
+        assert next(x["verdict"] for x in verdict.evaluate(d) if x["cause"].startswith("H9")) == want
     d = _data(prochot=0.84)
     d.update(verdicts=verdict.evaluate(d), identity={**d["identity"], "dmi": dict.fromkeys(
         ("sys_vendor", "product_name", "product_version", "board_name", "bios_vendor", "bios_version", "bios_date"), ""),

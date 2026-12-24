@@ -31,9 +31,6 @@ struct properties {
   uint64_t kmhdl;
 };
 
-// Tag of the user-memory constructor.
-struct user_memory {};
-
 // The process's host allocations of a large page or more so far. Windows with ARTLITE_LARGE_PAGES=1: on large pages
 // (MEM_LARGE_PAGES, 2 MB) where the account holds "Lock pages in memory" (SeLockMemoryPrivilege, which no account
 // holds by default) and Windows finds the free 2 MB frames, else 4 KB pages (bo.cpp).
@@ -54,7 +51,7 @@ large_pages_state large_pages();
 // of a region: the buffers allocated together have one of exactly their size (device::alloc_bos), a buffer allocated
 // alone lies in a shared region or, when large, in a dedicated one (device::take).
 struct region {
-  explicit region(size_t size);
+  explicit region(size_t size, bool small_pages = false);
   ~region();
   region(const region&) = delete;
   region& operator=(const region&) = delete;
@@ -79,8 +76,7 @@ struct region {
 struct bo {
   enum class kind { data, instructions };
 
-  bo(device& dev, size_t size, kind k);
-  bo(device& dev, size_t size, user_memory);
+  bo(device& dev, size_t size, kind k, bool small_pages = false);
   // A data buffer at `offset` of `r` (device::alloc_bos).
   bo(device& dev, size_t size, std::shared_ptr<region> r, size_t offset);
   ~bo();

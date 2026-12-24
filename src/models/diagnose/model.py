@@ -88,12 +88,22 @@ def resident(path: str) -> float | None:
         m.close()
 
 
-def anon_huge_kb() -> int:
-    """AnonHugePages of this process (kB): its user BOs' 2 MB pages and any other THP (0 off Linux)."""
+def huge_pages_mb() -> tuple[float, float]:
+    """The memory (MB) for which this process asked the kernel for 2 MB pages, its user BOs but a weight image on 4 KB
+    pages (``overlay.weights_in_small_pages``): (on 2 MB pages, all of it); (0, 0) off Linux."""
     if sys.platform != "linux":
-        return 0
-    with open("/proc/self/smaps_rollup") as f:
-        return next((int(line.split()[1]) for line in f if line.startswith("AnonHugePages:")), 0)
+        return 0.0, 0.0
+    got = asked = huge = rss = 0
+    with open("/proc/self/smaps") as f:
+        for line in f:  # (each mapping's lines, VmFlags the last: hg where MADV_HUGEPAGE asked)
+            key, _, value = line.partition(":")
+            if key == "Rss":
+                rss = int(value.split()[0])
+            elif key == "AnonHugePages":
+                huge = int(value.split()[0])
+            elif key == "VmFlags" and "hg" in value.split():
+                got, asked = got + huge, asked + rss
+    return got / 1024, asked / 1024
 
 
 @contextlib.contextmanager
@@ -271,10 +281,11 @@ def run(path: str, *, step: Callable[[str], None], end: Callable[[str], None], i
             lookups: list[float] = []
             with timed_lookups(lookups), busy_cpu(busy, irq_cpu):
                 samples = measure(npu, Test(path, 1024, 0, 0), tokens, reps=reps, warmup=True, progress=None)
+            huge, asked = huge_pages_mb()
             entry: dict[str, object] = {"variant": name, "round": r + 1, "load_s": load_s,
                                         "pp1024_ms": [s / 1e6 for s in samples],
                                         "lookups_ms_per_prompt": sum(lookups) * 1e3 / (reps + 1),
-                                        "anon_huge_mb": anon_huge_kb() / 1024, "holds": npu.describe(),
+                                        "huge_mb": huge, "huge_asked_mb": asked, "holds": npu.describe(),
                                         "pace_word": npu.prefill.pace}
             end(tag)
             if r == 0 and lines and not busy and not paced:  # (V0 and V1: what the page size moves, per kind)

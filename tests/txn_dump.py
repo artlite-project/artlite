@@ -134,7 +134,7 @@ class _Device:
     def __init__(self):
         self.n = 0
 
-    def _alloc(self, size: int) -> _Buffer:
+    def _alloc(self, size: int, small_pages: bool = False) -> _Buffer:
         self.n += 1
         return _Buffer(size, BASE + self.n * STRIDE)
 

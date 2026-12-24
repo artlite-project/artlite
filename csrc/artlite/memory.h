@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "artlite/platform.h"
 
@@ -21,21 +22,23 @@ void flush_lines(const void* p, size_t len);
 /// The same for the 64-byte lines at the byte offsets ``offsets[0 .. count)`` of ``base``.
 void flush_line_offsets(const void* base, const int64_t* offsets, size_t count);
 
-/// Fresh memory [mem, mem + n) (anonymous or just committed) faulted in, zeroed, by several threads (up to 8, a thread
-/// per 256 MB): the driver's pin would fault the pages in one thread (Linux, 16 GB: ~1.7 s; this: ~0.3 s). In pieces of
-/// 32 MB: a populate holds mmap_lock, which other threads' mmap / brk wait for.
+/// Fresh memory (anonymous or just committed) faulted in, zeroed, by several threads (up to 8, one per 32 MB of all the
+/// ranges): the driver's pin would fault the pages in one thread. In pieces of 8 MB: a populate holds mmap_lock, which
+/// other threads' mmap / brk wait for, and a 2 MB page takes the kernel milliseconds where it first moves other pages
+/// to make room for it (compaction, on a full or fragmented machine).
+void fault_in(std::span<const std::span<char>> ranges);
 void fault_in(void* mem, size_t n);
 
 /// ``flush_lines`` by as many threads, for memory the driver has just pinned: the NPU must not read the DRAM under the
 /// zeroing's dirty lines, nor may they land later over what it wrote. Only after the pin: until then the kernel moves
-/// pages (compaction on a full or fragmented machine), and the lines of a moved page's copy are dirty again.
-void flush_pinned(const void* mem, size_t n);
+/// pages (compaction), and the lines of a moved page's copy are dirty again.
+void flush_pinned(void* mem, size_t n);
 
 #ifndef _WIN32
 /// Advice for memory the driver pins: 2 MB pages where the kernel has them (fewer page walks for the IOMMU and the
-/// CPU), no copy of it in a forked child (pinned pages must not turn copy-on-write). The errno of a refused
-/// MADV_DONTFORK, else 0.
-int advise_pinned(void* mem, size_t n);
+/// CPU) or 4 KB pages, no copy of it in a forked child (pinned pages must not turn copy-on-write). The errno of a
+/// refused MADV_DONTFORK, else 0.
+int advise_pinned(void* mem, size_t n, bool small_pages);
 #endif
 
 /// len (1 .. 63) bytes inside one 64-byte line, through a masked store and CLFLUSH: the line's other bytes may be

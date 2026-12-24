@@ -59,11 +59,12 @@ which LPDDR5 runs as a read-modify-write inside the DRAM, at 4x a write's comman
 writes whole lines (`?`: not measured on that machine).
 
 Each row that sits on a separate page costs the NPU an address translation. Artlite's host buffers have 2 MB pages on
-Linux (transparent huge pages, `madvise` or `always`; the `host buffers` line says so); Windows maps system memory for
-the NPU in 4 KB pages, and there the skewed gather and the write rows run at 14-16 and 5-6 GB/s (Strix Point and a
-Krackan Point laptop on Windows: some 50 million rows a second at most, whatever their size), as on Strix Halo with huge
-pages off (29.3 and 12.2); the prefill's short rows (128-576 B at strides of several KB) pay this, most of its gap on
-Windows. The dispatch round trip through Windows and XRT is 94 us (58 in the `turbo` power mode).
+Linux (transparent huge pages, `madvise` or `always`; the `host buffers` line says so), but for the weights on Strix
+Halo where the memory lacks free 2 MB blocks ([design.md](design.md): they stream as fast from 4 KB ones there); Windows
+maps system memory for the NPU in 4 KB pages, and there the skewed gather and the write rows run at 14-16 and 5-6 GB/s
+(Strix Point and a Krackan Point laptop on Windows: some 50 million rows a second at most, whatever their size), as on
+Strix Halo with huge pages off (29.3 and 12.2); the prefill's short rows (128-576 B at strides of several KB) pay this,
+most of its gap on Windows. The dispatch round trip through Windows and XRT is 94 us (58 in the `turbo` power mode).
 
 The first lines name the machine, the kernel, which `amdxdna` runs (`amdxdna_accel_driver` 0.6 / 0.8 / 0.10 ship with
 Linux 7.0 / 7.1 / 7.2), the NPU firmware, the platform profile and the power adapter, the NPU's power mode, the CPU that
@@ -118,7 +119,8 @@ load). It measures:
   output rows in whole 64-byte lines or not, and with one CPU kept busy; for the first two the chunk's time per operator
   kind (each kind looped alone after an idle pause, with separate telemetry that shows which kinds the platform
   throttles) and a design switch's cost; the largest dense GEMM at each pace level (below), the calibration of the
-  paces, and the prompt at the calibrated paces; the host's embedding lookups; the huge pages the process got;
+  paces, and the prompt at the calibrated paces; the host's embedding lookups; how much of the memory for which it
+  asked for 2 MB pages the process got on them;
 - the power path: the supplies online (a USB-C source's PD contract), the battery's state and charge thresholds,
   Lenovo's battery conservation mode, the platform profiles on offer, the vendor's firmware attributes;
 - `xrt-smi validate` where XRT is installed.

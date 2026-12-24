@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "artlite/memory.h"
@@ -120,27 +121,50 @@ bo::bo(const pdev& pdev, size_t size, shim_xcl_bo_flags flags, amdxdna_bo_type t
   if (m_type == AMDXDNA_BO_SHMEM) artlite::memory::flush_lines(m_aligned, size);
 }
 
-bo::bo(const pdev& p, size_t size, user_memory)
-    : m_pdev(p), m_aligned_size((size + 4095) & ~size_t(4095)), m_size(size), m_type(AMDXDNA_BO_SHARE), m_user(true) {
-  constexpr size_t huge = size_t(2) << 20;
-  if (!size) shim_err(EINVAL, "user BO of 0 bytes");
-  m_parent_size = (m_aligned_size + huge - 1) / huge * huge + huge;  // (room to align to 2 MB)
-  m_parent = ::mmap(nullptr, m_parent_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (m_parent == MAP_FAILED) {
-    m_parent = nullptr;
-    shim_err(errno, "mmap(len={}) failed", m_parent_size);
-  }
-  char* mem = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(m_parent) + huge - 1) & ~(huge - 1));
-  m_aligned = mem;
-  try {
-    // (the advice up to the next 2 MB boundary: the buffer's last part is a 2 MB page as well)
-    const size_t advised = (m_aligned_size + huge - 1) / huge * huge;
-    if (const int err = artlite::memory::advise_pinned(mem, advised)) shim_err(err, "madvise(MADV_DONTFORK) failed");
-    artlite::memory::fault_in(mem, m_aligned_size);
+user_memory::~user_memory() {
+  if (at) ::munmap(at, bytes);
+}
 
+std::vector<user_memory> user_memory::map(std::span<const size_t> sizes, bool small_pages) {
+  constexpr size_t huge = size_t(2) << 20;
+  const auto blocks = [](size_t n) { return (n + huge - 1) / huge * huge; };
+  size_t total = 0;
+  for (const size_t n : sizes) {
+    if (!n) shim_err(EINVAL, "user BO of 0 bytes");
+    total += blocks(n);
+  }
+  std::vector<user_memory> out;
+  std::vector<std::span<char>> ranges;
+  out.reserve(sizes.size()), ranges.reserve(sizes.size());
+  if (!total) return out;
+  // (one mapping, cut to whole blocks: each buffer's part of it is its own to unmap)
+  void* const base =
+      ::mmap(nullptr, total + huge, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (base == MAP_FAILED) shim_err(errno, "mmap(len={}) failed", total + huge);
+  char* const mem = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(base) + huge - 1) & ~(huge - 1));
+  const size_t before = mem - static_cast<char*>(base);
+  if (before) ::munmap(base, before);
+  ::munmap(mem + total, huge - before);
+  char* at = mem;
+  for (const size_t n : sizes) {
+    out.emplace_back(at, blocks(n));
+    ranges.emplace_back(at, (n + 4095) & ~size_t(4095));
+    at += blocks(n);
+  }
+  // (the advice covers whole blocks: a buffer's last part is a 2 MB page as well)
+  if (const int err = artlite::memory::advise_pinned(mem, total, small_pages))
+    shim_err(err, "madvise(MADV_DONTFORK) failed");
+  artlite::memory::fault_in(ranges);
+  return out;
+}
+
+bo::bo(const pdev& p, size_t size, user_memory&& mem)
+    : m_pdev(p), m_parent(std::exchange(mem.at, nullptr)), m_aligned(m_parent), m_parent_size(mem.bytes),
+      m_aligned_size((size + 4095) & ~size_t(4095)), m_size(size), m_type(AMDXDNA_BO_SHARE), m_user(true) {
+  try {
     std::vector<uint8_t> tbl(sizeof(amdxdna_drm_va_tbl) + sizeof(amdxdna_drm_va_entry));
     amdxdna_drm_va_tbl head = {.dmabuf_fd = -1, .num_entries = 1};
-    amdxdna_drm_va_entry entry = {.vaddr = reinterpret_cast<uintptr_t>(mem), .len = m_aligned_size};
+    amdxdna_drm_va_entry entry = {.vaddr = reinterpret_cast<uintptr_t>(m_aligned), .len = m_aligned_size};
     std::memcpy(tbl.data(), &head, sizeof(head));
     std::memcpy(tbl.data() + sizeof(head), &entry, sizeof(entry));
     amdxdna_drm_create_bo cbo = {.vaddr = reinterpret_cast<uintptr_t>(tbl.data()), .size = m_aligned_size,
@@ -151,7 +175,7 @@ bo::bo(const pdev& p, size_t size, user_memory)
                err == ENOMEM || err == EPERM ? pdev::memlock_hint() : "");  // (EPERM: a limit of 0)
     }
     m_handle = cbo.handle;
-    artlite::memory::flush_pinned(mem, m_aligned_size);  // (as a SHMEM BO's clflush at allocation)
+    artlite::memory::flush_pinned(m_aligned, m_aligned_size);  // (as a SHMEM BO's clflush at allocation)
     amdxdna_drm_get_bo_info info = {.handle = m_handle};
     m_pdev.ioctl(DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info);
     m_xdna_addr = info.xdna_addr;

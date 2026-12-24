@@ -299,8 +299,24 @@ std::unique_ptr<bo> device::alloc_bo(size_t size, uint32_t flags) {
   return std::make_unique<bo>(*m_pdev, size, flags);
 }
 
-std::unique_ptr<bo> device::alloc_user_bo(size_t size) {
-  return std::make_unique<bo>(*m_pdev, size, user_memory{});
+std::unique_ptr<bo> device::alloc_user_bo(size_t size, bool small_pages) {
+  return std::make_unique<bo>(*m_pdev, size, std::move(user_memory::map({&size, 1}, small_pages)[0]));
+}
+
+std::vector<std::unique_ptr<bo>> device::alloc_bos(std::span<const size_t> sizes, size_t user_from,
+                                                   std::span<const size_t> small_pages) {
+  std::vector<bool> user(sizes.size());
+  std::vector<size_t> large;
+  for (size_t i = 0; i < sizes.size(); i++) {
+    user[i] = sizes[i] >= user_from && std::ranges::find(small_pages, i) == small_pages.end();
+    if (user[i]) large.push_back(sizes[i]);
+  }
+  std::vector<user_memory> memory = user_memory::map(large, false);
+  std::vector<std::unique_ptr<bo>> out;
+  for (size_t i = 0, k = 0; i < sizes.size(); i++)
+    out.push_back(user[i] ? std::make_unique<bo>(*m_pdev, sizes[i], std::move(memory[k++]))
+                          : alloc_bo(sizes[i], XCL_BO_FLAGS_HOST_ONLY));
+  return out;
 }
 
 clocks device::query_clocks() const {

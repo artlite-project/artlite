@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Mapping
 import numpy as np
 
 from ..operators import paging
-from ..overlay import OverlayDevice
+from ..overlay import OverlayDevice, alloc_weights
 
 
 class ImageStore:
@@ -79,13 +79,14 @@ class ImageStore:
         return self._view(name)
 
     def alloc_group(self, sizes: Mapping[str, int]) -> None:
-        """Images (name -> bytes; those the store lacks) in one buffer of their sum, zeroed: a dispatch that reads many
-        of them lists one buffer (an XRT command lists at most 5 regions, ``artlite.backend``; a model's weights)."""
+        """A model's weights as images (name -> bytes; those the store lacks) in one buffer of their sum
+        (``overlay.alloc_weights``), zeroed: a dispatch that reads many of them lists one buffer (an XRT command lists
+        at most 5 regions, ``artlite.backend``)."""
         sizes = {name: -(-n // 4096) * 4096 for name, n in sizes.items() if name not in self._images}
         if not sizes:
             return
         group = self._fresh("_group")
-        self.dev.alloc(group, sum(sizes.values()))
+        self.dev.adopt(group, alloc_weights(self.dev.device, sum(sizes.values())))
         at = 0
         for name, n in sizes.items():
             self._images[name] = (group, at, n)

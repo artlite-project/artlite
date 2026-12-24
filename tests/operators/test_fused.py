@@ -1,6 +1,7 @@
 """Tests for FusedOperator: compile and dispatch multiple ops as one ELF."""
 
 import os
+import re
 import time
 
 import numpy as np
@@ -573,7 +574,7 @@ class TestFusedLifecycle:
         ub = dev.alloc_user_buffer(4 << 20)
         f = _add_chain("t_user", buffer_sizes={"w": 2048, "t": 2048},
                        external_buffers={"w": (ub, 1 << 20), "t": (ub, 3 << 20)}).compile().load()
-        assert (backend.XRT or ub.paddr % (2 << 20) == 0) and not ub.map().any()  # (amdxdna: 2 MB pages)
+        assert (backend.XRT or ub.paddr % (2 << 20) == 0) and not ub.map().any()  # (amdxdna: whole blocks of 2 MB)
         w_span, t_span = f.span("w"), f.span("t")
         words = f._insts_bo.map().view(np.uint32)
         ext = {"w": (w_span, 1 << 20), "t": (t_span, 3 << 20)}
@@ -658,7 +659,7 @@ class TestFusedLifecycle:
     def test_buffers_together(self, small_pages: tuple[int, ...]):
         """Buffers allocated together (``Device.alloc_host_buffers``; ``small_pages``: those in 4 KB pages) are separate
         zeroed memory, pinned at their size: on XRT ranges of one XRT buffer (device addresses their whole pages apart),
-        not of a shared region of 1 GB that would be pinned whole."""
+        not of a shared region of 1 GB that would be pinned whole. One that is freed leaves the others as they are."""
         f = _add_chain("t_pin_a").compile()
         f.load()._kernel()
         ctx = f.load()._ctx
@@ -673,8 +674,34 @@ class TestFusedLifecycle:
         at = [b.paddr_in(ctx) for b in bufs]  # (XRT: its XRT buffer made, the memory pinned)
         if backend.XRT:
             assert [a - at[0] for a in at] == [0, 4096, 4096 + (3 << 20), 2 * 4096 + (3 << 20)]
+        whole = [-(-n // 4096) * 4096 for n in sizes]
         if linux:
-            assert _vm_pin() - pinned <= sum(-(-n // 4096) * 4096 for n in sizes)
+            assert _vm_pin() - pinned <= sum(whole)
+        del bufs[1]
+        if linux and not backend.XRT:  # (XRT: the region's last buffer frees it)
+            assert _vm_pin() - pinned <= sum(whole) - whole[1]
+        assert [(b.map() == i).all() for b, i in zip(bufs, (1, 3, 4), strict=True)] == [True] * 3
+
+    @pytest.mark.skipif(not os.path.exists("/sys/kernel/mm/transparent_hugepage"), reason="no transparent huge pages")
+    def test_page_sizes(self):
+        """The pages the buffers ask the kernel for (``memory::advise_pinned``): 2 MB ones from 2 MB on, a user buffer
+        with ``small_pages`` (Strix Halo's weight images, ``overlay.weights_in_small_pages``) 4 KB ones."""
+
+        def advice(buf: object) -> set[str]:  # (of the mapping that holds the buffer)
+            at, inside = buf.map().ctypes.data, False
+            with open("/proc/self/smaps") as f:
+                for line in f:
+                    if m := re.match(r"([0-9a-f]+)-([0-9a-f]+) ", line):
+                        inside = int(m[1], 16) <= at < int(m[2], 16)
+                    elif inside and line.startswith("VmFlags:"):
+                        return set(line.split()) & {"hg", "nh"}
+            raise AssertionError("no mapping holds the buffer")
+
+        dev = artlite.Device()
+        for small, flag in ((True, "nh"), (False, "hg")):  # (on XRT: a separate region)
+            assert advice(dev.alloc_user_buffer(256 << 20, small_pages=small)) == {flag}
+        assert advice(dev.alloc_host_buffer(2 << 20)) == {"hg"}
+        assert [advice(b) for b in dev.alloc_host_buffers([2 << 20, 3 << 20])] == [{"hg"}] * 2
 
     def test_scratch_segments(self, monkeypatch):
         """Scratch larger than one sequence argument's 32-bit relocation addends is passed as

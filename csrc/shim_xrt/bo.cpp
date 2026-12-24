@@ -58,12 +58,12 @@ const large_pages_state& large_page_setup() {
   return setup;
 }
 
-// Zeroed memory, faulted in; from a large page on, on large pages where large_page_setup allows and Windows has the
-// free frames (the allocation rounded up to whole large pages).
-void* host_alloc(size_t size) {
+// Zeroed memory, faulted in; from a large page on (and not small_pages), on large pages where large_page_setup allows
+// and Windows has the free frames (the allocation rounded up to whole large pages).
+void* host_alloc(size_t size, bool small_pages) {
   const size_t n = round_up(size), large = large_page_setup().page;
   void* p = nullptr;
-  if (large && n >= large) {
+  if (large && n >= large && !small_pages) {
     const size_t whole = (n + large - 1) / large * large;
     p = ::VirtualAlloc(nullptr, whole, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
     if (p) g_large_bytes += whole;
@@ -80,9 +80,8 @@ void* host_alloc(size_t size) {
 
 void host_free(void* p, size_t) { ::VirtualFree(p, 0, MEM_RELEASE); }
 #else
-// Zeroed anonymous memory at a 2 MB boundary (2 MB pages where the kernel has them: fewer page walks for the IOMMU and
-// the CPU), kept out of forked children (pinned pages must not turn copy-on-write), faulted in.
-void* host_alloc(size_t size) {
+// Zeroed anonymous memory at a 2 MB boundary, faulted in (its pages: memory::advise_pinned).
+void* host_alloc(size_t size, bool small_pages) {
   constexpr size_t huge = size_t(2) << 20;
   const size_t n = round_up(size), span = n + huge;
   void* base = ::mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -91,7 +90,7 @@ void* host_alloc(size_t size) {
   char* const mem = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(lo) + huge - 1) & ~(huge - 1));
   if (mem > lo) ::munmap(lo, mem - lo);
   if (mem + n < lo + span) ::munmap(mem + n, lo + span - (mem + n));
-  if (const int err = artlite::memory::advise_pinned(mem, n)) {
+  if (const int err = artlite::memory::advise_pinned(mem, n, small_pages)) {
     ::munmap(mem, n);
     throw std::system_error(err, std::generic_category(), "madvise(MADV_DONTFORK)");
   }
@@ -132,7 +131,7 @@ large_pages_state large_pages() {
   return s;
 }
 
-region::region(size_t n) : host(host_alloc(n)), size(round_up(n)) {}
+region::region(size_t n, bool small_pages) : host(host_alloc(n, small_pages)), size(round_up(n)) {}
 
 region::~region() {
   device::region_gone();
@@ -158,21 +157,18 @@ xrt::bo& region::xrt_for(const hw_ctx& ctx) {
   return *xrt;
 }
 
-bo::bo(device& dev, size_t size, kind k) : m_device(dev), m_size(size), m_kind(k) {
+bo::bo(device& dev, size_t size, kind k, bool small_pages) : m_device(dev), m_size(size), m_kind(k) {
   if (k == kind::data) {
-    m_region = dev.take(round_up(size), m_offset);
+    m_region = dev.take(round_up(size), m_offset, small_pages);
     m_host = static_cast<char*>(m_region->host) + m_offset;
   } else {
-    m_host = host_alloc(size);
+    m_host = host_alloc(size, false);
     if (const hw_ctx* ctx = device::newest_context(&dev)) {
       std::lock_guard guard(m_lock);
       place(*ctx, ctx->m_kernel->group_id(xrt_abi::kArgInstr), true);
     }
   }
 }
-
-// (every data buffer is pinned host memory here: a user-memory one is placed like the others)
-bo::bo(device& dev, size_t size, user_memory) : bo(dev, size, kind::data) {}
 
 bo::bo(device& dev, size_t size, std::shared_ptr<region> r, size_t offset)
     : m_device(dev), m_host(static_cast<char*>(r->host) + offset), m_size(size), m_kind(kind::data),

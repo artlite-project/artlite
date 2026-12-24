@@ -3,7 +3,9 @@ chunks, own buffers freed when they grow, the buffer that owners share, a layout
 addresses of a transaction found by image and rewritten for other images."""
 
 import numpy as np
+import pytest
 
+from artlite.vision import images
 from artlite.vision.images import ImageStore
 
 
@@ -14,10 +16,14 @@ class FakeDevice:
         self.buffers: dict[str, np.ndarray] = {}
         self.ids: dict[str, int] = {}  # (a buffer's address: its allocation's number)
         self.n = 0
+        self.device = object()
 
     def alloc(self, name: str, nbytes: int) -> None:
+        self.adopt(name, np.zeros(nbytes, np.uint8))
+
+    def adopt(self, name: str, buffer: np.ndarray) -> None:
         assert name not in self.buffers, name
-        self.buffers[name] = np.zeros(nbytes, np.uint8)
+        self.buffers[name] = buffer
         self.ids[name], self.n = self.n, self.n + 1
 
     def free(self, name: str) -> None:
@@ -60,6 +66,25 @@ def test_alloc_and_layout_restore() -> None:
     b.alloc("d", 1000)  # (the restored device goes on in the newest chunk, where the first left off)
     a.alloc("d", 1000)
     assert b.span("d") == a.span("d")
+
+
+def test_weights_in_a_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model's weights lie one after another in one buffer of ``overlay.alloc_weights`` (its pages by their size); an
+    image the store has stays where it is."""
+    dev = FakeDevice()
+    s, asked = Store(dev), []
+
+    def weights(device: object, nbytes: int) -> np.ndarray:
+        asked.append((device, nbytes))
+        return np.zeros(nbytes, np.uint8)
+
+    monkeypatch.setattr(images, "alloc_weights", weights)
+    s.alloc("b", 100)
+    s.alloc_group({"a": 5000, "b": 5000, "c": 4096})
+    s.alloc_group({"a": 5000})  # (nothing new: no buffer)
+    group = s.span("a")[0]
+    assert asked == [(dev.device, 8192 + 4096)] and dev.buffers[group].nbytes == 8192 + 4096
+    assert s.span("a") == (group, 0, 8192) and s.span("c") == (group, 8192, 4096) and s.span("b")[0] != group
 
 
 def test_refs_resolve() -> None:

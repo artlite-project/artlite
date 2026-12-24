@@ -27,6 +27,7 @@ import collections
 import contextlib
 import dataclasses
 import functools
+import glob
 import itertools
 import os
 import threading
@@ -48,9 +49,12 @@ SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shorte
 IDLE_S = 1.0
 # The buffers the decode overlays' phases write their outputs to (DACT: a drafter's on the model's device), in 4 KB
 # pages at any size (``OverlayDevice.alloc_all``; amdxdna backend): writes into a 2 MB page can slow the NPU's other
-# streams down (a step of Llama 3.2 3B by 1 - 2.5%, of the 1B by 0.8%, of the 8B not at all). The weights and a
-# prefill's buffers need the 2 MB pages: rows that each lie on another page.
+# streams down (a step of Llama 3.2 3B by 1 - 2.5%, of the 1B by 0.8%, of the 8B not at all). A prefill's buffers need
+# the 2 MB pages: rows that each lie on another page (the weights: ``weights_in_small_pages``).
 SMALL_PAGES = frozenset({"ACT", "DACT"})
+WEIGHTS = frozenset({"W", "DW"})  # (an overlay's weight image, a drafter's on its device: ``alloc_weights``)
+STRIX_HALO = ("0x1022", "0x17f0", "0x11")  # its NPU's PCI vendor, device, revision (Strix Point 0x10, Krackan 0x20)
+HUGE_SPARE = 4 << 30  # free 2 MB pages that a weight image leaves to the other buffers (``weights_in_small_pages``)
 
 
 @functools.cache
@@ -69,6 +73,35 @@ def irq_cpu() -> int:
     except (OSError, ValueError):
         return -1
     return counts.index(max(counts)) if any(counts) else -1
+
+
+def weights_in_small_pages(nbytes: int, *, accel: str = "/sys/class/accel", buddyinfo: str = "/proc/buddyinfo") -> bool:
+    """Whether a weight image of nbytes lies on 4 KB pages: on Strix Halo under Linux, where the memory lacks the free
+    2 MB blocks for it. Once file cache fills the memory, the kernel moves other pages to make room for each 2 MB page,
+    most of them in vain: 10 - 20 s of a load for 20 GB. Strix Halo's port to the DDR bounds the NPU's streams at the
+    same 57 GB/s on both page sizes. Krackan Point's NPU reads slower over 4 KB pages (a decode's weight streams 72
+    instead of 83 GB/s): it, and Strix Point's (not measured), always ask for 2 MB ones."""
+
+    def read(path: str) -> str:
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    if not any(tuple(read(f"{dev}/{key}") for key in ("vendor", "device", "revision")) == STRIX_HALO
+               for dev in glob.glob(f"{accel}/accel*/device")):
+        return False
+    # (a line per zone, "Node 0, zone Normal" and its free blocks of 4 KB, 8 KB, 16 KB ...: 2 MB from the tenth on)
+    free = sum(int(n) << (12 + order) for line in read(buddyinfo).splitlines()
+               for order, n in enumerate(line.split()[4:]) if order >= 9)
+    return free < nbytes + HUGE_SPARE
+
+
+def alloc_weights(device: Device, nbytes: int) -> Buffer:
+    """A zeroed host buffer for a weight image (``Device.alloc_user_buffer``), its pages by
+    ``weights_in_small_pages``."""
+    return device.alloc_user_buffer(nbytes, small_pages=weights_in_small_pages(nbytes))
 
 
 @contextlib.contextmanager
@@ -585,10 +618,14 @@ class OverlayDevice:
         XRT backend buffers allocated together are one XRT buffer of exactly their size, and a command lists at most 5
         (``backend``): an overlay's buffers and those of its prefill cost a command one, whatever their sizes, where a
         buffer allocated alone lies in a shared 1 GB region that is pinned whole, or in a dedicated one from 256 MB on.
-        Those ``SMALL_PAGES`` names get 4 KB pages."""
+        On the amdxdna backend those ``SMALL_PAGES`` names get 4 KB pages, and a weight image (``WEIGHTS``) a buffer of
+        ``alloc_weights``."""
         new = {name: n for name, n in sizes.items() if name not in self.buffers}
         assert all(n % 4 == 0 for n in new.values()), new
         assert all(self.buffers[name].size >= n for name, n in sizes.items() if name not in new), sizes
+        if not backend.XRT:
+            for name in [name for name in new if name in WEIGHTS]:
+                self.buffers[name] = alloc_weights(self.device, new.pop(name))
         small = [i for i, name in enumerate(new) if name in SMALL_PAGES]
         self.buffers |= zip(new, self.device.alloc_host_buffers(list(new.values()), small))
 
@@ -905,10 +942,9 @@ def streamed(trs: list[Transaction | Streamed]) -> tuple[list[Transaction | Stre
 
 
 class WeightBuffer:
-    """A weight image's buffer (a user-memory BO, ``Device.alloc_user_buffer``), allocated and packed in a thread from
-    construction on: an app starts it first and hands it to its overlay (``weights=``); its tokenizer, prompt, designs
-    and the overlay's other buffers meanwhile (the allocation and the C++ packer release the GIL). ``image``: an
-    ``decode.image.TileImage``.
+    """A weight image's buffer (``alloc_weights``), allocated and packed in a thread from construction on: an app starts
+    it first and hands it to its overlay (``weights=``); its tokenizer, prompt, designs and the overlay's other buffers
+    meanwhile (the allocation and the C++ packer release the GIL). ``image``: an ``decode.image.TileImage``.
     The packer runs on 3/4 of the physical cores: the 27B's pack still ends before the app's main thread, which all 16
     slow down by ~0.1 s.
 
@@ -940,7 +976,7 @@ class WeightBuffer:
         try:
             planning.no_device()  # (planning mode: PlanStop, raised by buffer() and wait())
             dev = Device()
-            buf = dev.alloc_user_buffer(self.image.nbytes)
+            buf = alloc_weights(dev, self.image.nbytes)
             self._out = [dev, buf]
             self._allocated.set()
             self.image.pack(buf.map(), threads=threads)  # (straight into DRAM: no flush)

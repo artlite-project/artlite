@@ -2,6 +2,7 @@
 shim BD iteration, the task sequence. No NPU."""
 
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -380,3 +381,52 @@ def test_process_memory() -> None:
     assert peak2 >= peak and peak2 >= held + (32 << 20) and more <= peak2
     t = overlay.portable.uptime()
     assert overlay.portable.uptime() >= t > 0
+
+
+HALO = ("0x1022", "0x17f0", "0x11")
+
+
+@pytest.mark.parametrize(("ids", "blocks", "small"), [
+    (HALO, (0, 0), True), (HALO, (1023, 3583), True), (HALO, (1024, 3584), False), (HALO, None, True),
+    (("0x1022", "0x17f0", "0x10"), (0, 0), False),  # Strix Point
+    (("0x1022", "0x17f0", "0x20"), (0, 0), False),  # Krackan Point
+    (("0x8086", "0x17f0", "0x11"), (0, 0), False)])
+def test_weights_in_small_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: tuple[str, str, str],
+                                blocks: tuple[int, int] | None, small: bool) -> None:
+    """A weight image asks for 4 KB pages on Strix Halo alone, whichever of the machine's accelerators the NPU is, and
+    there only where the free blocks of 2 MB and more (``blocks``: of 2 MB, of 4 MB) hold less than it (12 GB) and
+    ``HUGE_SPARE``: a ``WeightBuffer``'s and those among an overlay's buffers."""
+    other = ("0x8086", "0x643e", "0x04")  # (another accelerator before the NPU and one after it, in either order)
+    for name, values in (("accel0", other), ("accel1", ids), ("accel2", other)):
+        (tmp_path / name / "device").mkdir(parents=True)
+        for key, value in zip(("vendor", "device", "revision"), values, strict=True):
+            (tmp_path / name / "device" / key).write_text(value + "\n")
+    (tmp_path / "accel3").mkdir()  # (one that tells nothing)
+    if blocks is not None:  # (many free blocks of up to 1 MB: they do not count)
+        (tmp_path / "buddyinfo").write_text(
+            "Node 0, zone      DMA      1      1      1      0      1      0      1      1      0      0      0 \n"
+            f"Node 0, zone   Normal {'9999 ' * 9}{blocks[0]} {blocks[1]} \n")
+    rule = overlay.weights_in_small_pages(12 << 30, accel=str(tmp_path), buddyinfo=str(tmp_path / "buddyinfo"))
+    assert rule == small
+    asked = []
+
+    class Host:
+        def alloc_user_buffer(self, size: int, small_pages: bool) -> types.SimpleNamespace:
+            asked.append((size, small_pages))
+            return types.SimpleNamespace(size=size, map=lambda: np.zeros(size, np.uint8))
+
+        def alloc_host_buffers(self, sizes: list[int], small_pages: list[int]) -> list[types.SimpleNamespace]:
+            asked.append((sizes, small_pages))
+            return [types.SimpleNamespace(size=n) for n in sizes]
+
+    monkeypatch.setattr(overlay, "Device", Host)
+    monkeypatch.setattr(overlay, "weights_in_small_pages", lambda nbytes: rule and nbytes == 4096)
+    overlay.WeightBuffer(types.SimpleNamespace(nbytes=4096, pack=lambda out, threads: None)).wait()
+    assert asked == [(4096, small)]
+    sizes = {"KV": 16, "W": 4096, "ACT": 32, "DW": 8192}
+    for xrt, want in ((False, [(4096, small), (8192, False), ([16, 32], [1])]), (True, [([16, 4096, 32, 8192], [2])])):
+        monkeypatch.setattr(overlay.backend, "XRT", xrt)  # (XRT: one region for all of them)
+        asked.clear()
+        dev = types.SimpleNamespace(buffers={}, device=Host())
+        OverlayDevice.alloc_all(dev, sizes)
+        assert asked == want and {name: b.size for name, b in dev.buffers.items()} == sizes

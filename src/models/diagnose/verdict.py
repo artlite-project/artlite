@@ -223,17 +223,13 @@ def evaluate(data: dict[str, object]) -> list[dict[str, str]]:
                   f"{data['model'].get('resident_before')} before; other processes' CPU load up to {other:.0%}; "
                   f"CPUs {irq.get('groups (max kHz, governor, EPP: CPUs)')}, the NPU's interrupts on CPU "
                   f"{data.get('irq_cpu')}"))
-    huge = {r["variant"][:2]: r["anon_huge_mb"] for r in runs if r["round"] == 1}
+    huge, asked = next(((r["huge_mb"], r["huge_asked_mb"]) for r in runs if r["variant"].startswith(V0)), (0.0, 0.0))
     vm = {k: sum((tel[t].get("vmstat") or {}).get(k, 0) for t in tel) for k in ("thp_fault_fallback", "pswpin",
                                                                                    "pswpout", "compact_stall")}
-    held = next((r.get("holds", "") for r in runs if r["variant"].startswith(V0)), "")
-    m = re.search(r"([\d.]+) GB of weights", held)
-    weights_mb = float(m[1]) * 1000 if m else 0.0
-    no_thp = huge.get(V0, 0) < 0.8 * weights_mb  # (the weight image alone is a user BO of 2 MB pages)
     out.append(_v("H9 memory pressure: no 2 MB pages, swapping, compaction",
-                  "yes" if no_thp or vm["pswpin"] or vm["pswpout"] else "no",
-                  f"huge pages after loading V0 {huge.get(V0, 0):.0f} MB (its weights {weights_mb:.0f} MB, threshold "
-                  f"80%), V1 {huge.get(V1, 0):.0f} MB; {vm}"))
+                  "yes" if huge < 0.8 * asked or vm["pswpin"] or vm["pswpout"] else "no" if asked else "?",
+                  (f"V0's host buffers got {huge:.0f} MB of 2 MB pages of the {asked:.0f} MB they asked for (threshold "
+                   f"80%)" if asked else "V0's host buffers: their pages are known on Linux only") + f"; {vm}"))
     root = data.get("root", {})
     errors = [line for line in root.get("kernel_log", []) if any(w in line for w in ("IO_PAGE_FAULT", "TDR", "rror"))]
     users = root.get("npu_users") or []

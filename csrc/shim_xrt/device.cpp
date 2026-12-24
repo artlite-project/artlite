@@ -28,8 +28,8 @@ void note_region(const std::shared_ptr<region>& r) {
 }
 
 // A dedicated region (its memory is faulted in here, without holding g_mutex).
-std::shared_ptr<region> make_region(size_t bytes) {
-  auto r = std::make_shared<region>(bytes);
+std::shared_ptr<region> make_region(size_t bytes, bool small_pages) {
+  auto r = std::make_shared<region>(bytes, small_pages);
   std::lock_guard lock(g_mutex);
   note_region(r);
   return r;
@@ -86,9 +86,9 @@ device::device(uint32_t device_index) {
 
 device::~device() = default;
 
-std::shared_ptr<region> device::take(size_t bytes, size_t& offset) {
+std::shared_ptr<region> device::take(size_t bytes, size_t& offset, bool small_pages) {
   offset = 0;
-  if (bytes >= kSharedMax) return make_region(bytes);
+  if (bytes >= kSharedMax) return make_region(bytes, small_pages);
   std::lock_guard lock(g_mutex);
   std::shared_ptr<region> shared = g_shared.lock();
   if (!shared || shared->used + bytes > shared->size) {
@@ -106,7 +106,7 @@ std::vector<std::unique_ptr<bo>> device::alloc_bos(std::span<const size_t> sizes
   for (size_t n : sizes) total += pages(n);
   std::vector<std::unique_ptr<bo>> out;
   if (sizes.empty()) return out;
-  std::shared_ptr<region> r = make_region(total);
+  std::shared_ptr<region> r = make_region(total, false);
   size_t offset = 0;
   for (size_t n : sizes) {
     out.push_back(std::make_unique<bo>(*this, n, r, offset));
@@ -135,7 +135,9 @@ std::unique_ptr<bo> device::alloc_bo(size_t size, uint32_t flags) {
   return std::make_unique<bo>(*this, size, (flags & XCL_BO_FLAGS_CACHEABLE) ? bo::kind::instructions : bo::kind::data);
 }
 
-std::unique_ptr<bo> device::alloc_user_bo(size_t size) { return std::make_unique<bo>(*this, size, user_memory{}); }
+std::unique_ptr<bo> device::alloc_user_bo(size_t size, bool small_pages) {
+  return std::make_unique<bo>(*this, size, bo::kind::data, small_pages);
+}
 
 std::unique_ptr<hw_ctx> device::create_hw_context(std::span<const uint8_t> pdi) {
   return std::make_unique<hw_ctx>(*this, pdi);

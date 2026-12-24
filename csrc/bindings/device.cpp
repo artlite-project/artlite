@@ -212,14 +212,14 @@ void bind_device(nb::module_& m) {
           [](shim_xdna::device& self, size_t size) {
             if (size >= user_bo_bytes) {
               nb::gil_scoped_release release;
-              return self.alloc_user_bo(size);
+              return self.alloc_user_bo(size, false);
             }
             return self.alloc_bo(size, static_cast<uint32_t>(XCL_BO_FLAGS_HOST_ONLY));
           },
           "size"_a, nb::keep_alive<0, 1>(),
-          "A zeroed host buffer the NPU reads and writes; from 2 MB on (set_user_bo_bytes) in this process's "
-          "memory, as alloc_user_buffer (the driver's own BOs have 4 KB pages, and DMA rows that each sit on a separate "
-          "page run at a fraction of the rate: on Strix Halo 12 instead of 57 GB/s for 128-byte rows).")
+          "A zeroed host buffer the NPU reads and writes; from 2 MB on (set_user_bo_bytes) in this process's memory, on "
+          "2 MB pages where the kernel has them (the driver's own BOs have 4 KB pages, and DMA rows that each sit on a "
+          "separate page run at a fraction of the rate: on Strix Halo 12 instead of 57 GB/s for 128-byte rows).")
       .def(
           "alloc_host_buffers",
           [](nb::pointer_and_handle<shim_xdna::device> self, const std::vector<size_t>& sizes,
@@ -238,20 +238,22 @@ void bind_device(nb::module_& m) {
             return nb::typed<nb::list, shim_xdna::bo>(out.commit());
           },
           "sizes"_a, "small_pages"_a = std::vector<size_t>(),
-          "Zeroed host buffers of the sizes, each as alloc_host_buffer's, allocated together; those whose indices "
-          "small_pages lists get 4 KB pages at any size (amdxdna backend). On the XRT backend they "
-          "are ranges of one XRT buffer of exactly their size (a command lists at most 5 XRT buffers, and a buffer "
-          "allocated alone lies in a shared 1 GB region that is pinned whole): what knows its buffers beforehand "
-          "allocates them here.")
+          "Zeroed host buffers of the sizes, each as alloc_host_buffer's, allocated together, their memory faulted in "
+          "by several threads; those whose indices small_pages lists get 4 KB pages at any size (amdxdna backend). On "
+          "the XRT backend they are ranges of one XRT buffer of exactly their size (a command lists at most 5 XRT "
+          "buffers, and a buffer allocated alone lies in a shared 1 GB region that is pinned whole): what knows its "
+          "buffers beforehand allocates them here.")
       .def(
           "alloc_user_buffer",
-          [](shim_xdna::device& self, size_t size) {
+          [](shim_xdna::device& self, size_t size, bool small_pages) {
             nb::gil_scoped_release release;
-            return self.alloc_user_bo(size);
+            return self.alloc_user_bo(size, small_pages);
           },
-          "size"_a, nb::keep_alive<0, 1>(),
-          "A zeroed host buffer in this process's memory (2 MB pages faulted in by several threads, pinned by the "
-          "driver): for large buffers (16 GB: ~0.3 s, a driver's BO 1.7 s). Like alloc_host_buffer otherwise.")
+          "size"_a, "small_pages"_a = false, nb::keep_alive<0, 1>(),
+          "A zeroed host buffer of any size in this process's memory, faulted in by several threads (16 GB: ~0.3 s, a "
+          "driver's BO 1.7 s): for a weight image. On 2 MB pages where the kernel has them, or with small_pages on 4 KB "
+          "ones (overlay.weights_in_small_pages; on the XRT backend from 256 MB on, a smaller buffer lies in the shared "
+          "region). Like alloc_host_buffer otherwise.")
       .def(
           "alloc_insts_buffer",
           [](shim_xdna::device& self, size_t size) {

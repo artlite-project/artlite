@@ -61,9 +61,11 @@ def markdown(data: dict[str, object], path: str) -> str:
                     [[k, v, ref["control"].get(k)] for k, v in data["control"].items()])
     lines += ["", "### Llama 3.2 1B, 1024-token prompt (t/s; each run's samples in the JSON)", ""]
     runs = data["model"]["runs"]
-    lines += _table(["variant", "round", "pp1024", "lookups ms/prompt", "huge pages MB", "Strix Halo"],
-                    [[r["variant"], r["round"], _pp(r), r["lookups_ms_per_prompt"], r["anon_huge_mb"],
-                      ref["pp1024"].get(r["variant"])] for r in runs])
+    lines += _table(["variant", "round", "pp1024", "lookups ms/prompt", "2 MB pages (MB, of those asked for)",
+                     "Strix Halo"],
+                    [[r["variant"], r["round"], _pp(r), r["lookups_ms_per_prompt"],
+                      f"{r['huge_mb']:.0f} of {r['huge_asked_mb']:.0f}", ref["pp1024"].get(r["variant"])]
+                     for r in runs])
     k0 = next((r for r in runs if "kinds" in r and r["variant"].startswith("V0")), None)
     k1 = next((r for r in runs if "kinds" in r and r["variant"].startswith("V1")), None)
     if k0:

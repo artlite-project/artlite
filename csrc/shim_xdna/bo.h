@@ -9,7 +9,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include <span>
 #include <string_view>
+#include <vector>
 
 #include "amdxdna_accel.h"
 #include "xrt_mem.h"
@@ -37,8 +39,18 @@ struct properties {
   uint64_t kmhdl;           // kernel mode handle
 };
 
-// Tag of the user-memory constructor.
-struct user_memory {};
+// This process's memory for a user BO: anonymous, at a 2 MB boundary, faulted in, kept out of forked children.
+struct user_memory {
+  void* at;
+  size_t bytes;  // (mapped from there: whole blocks of 2 MB)
+
+  user_memory(void* at, size_t bytes) : at(at), bytes(bytes) {}
+  user_memory(user_memory&& o) noexcept : at(o.at), bytes(o.bytes) { o.at = nullptr; }
+  user_memory(const user_memory&) = delete;
+  ~user_memory();
+  // One for a BO of each of the sizes, their pages (2 MB ones, or 4 KB ones) faulted in together by several threads.
+  static std::vector<user_memory> map(std::span<const size_t> sizes, bool small_pages);
+};
 // Tag of the heap constructor: the CPU address of the heap BO (in its pdev's reservation).
 struct heap_memory {
   void* at;
@@ -64,10 +76,10 @@ struct bo {
   bo(const pdev& p, size_t size, uint32_t flags);
   // A heap BO of the pdev's device heap (pdev::add_heap_bo), unmapped with the pdev's reservation.
   bo(const pdev& p, size_t size, heap_memory);
-  // A host-only BO in this process's memory: anonymous 2 MB pages (MADV_HUGEPAGE, MADV_DONTFORK), faulted in by
-  // several threads, pinned by the driver (a userptr BO, AMDXDNA_BO_SHARE with a VA table), then flushed by them.
-  // A SHMEM BO's pages are allocated and mapped by the driver in one thread (16 GB: 1.7 s; this: ~0.3 s).
-  bo(const pdev& p, size_t size, user_memory);
+  // A host-only BO in this process's memory, which it unmaps at its end: pinned by the driver (a userptr BO,
+  // AMDXDNA_BO_SHARE with a VA table), then flushed by several threads. (A SHMEM BO's pages are 4 KB ones that the
+  // driver allocates and maps in one thread.)
+  bo(const pdev& p, size_t size, user_memory&& mem);
   ~bo();
   // no copying
   bo(const bo&) = delete;

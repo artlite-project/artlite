@@ -102,16 +102,26 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
 - **`bo` (buffer object)** - DRM buffer object with `map()`, `sync()`, and `get_properties()`.
   Two allocation modes: `alloc_bo(size, XCL_BO_FLAGS_HOST_ONLY)` (a data buffer in host memory) and
   `alloc_bo(size, XRT_BO_FLAGS_CACHEABLE)` (an instruction or PDI buffer in the driver's device heap); the CPU caches
-  both, so `sync()` them. `alloc_user_bo(size)` (Python
-  `Device.alloc_user_buffer`) is a host-only BO in the process's own memory: 2 MB pages faulted in by several
-  threads, pinned by the driver (a userptr BO), then flushed by them (not before the pin: until then the kernel moves
-  pages, and a moved page's lines are dirty again); 16 GB in ~0.3 s, where the driver allocates a SHMEM BO's pages in
-  one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a SHMEM BO has 4 KB pages, and the NPU
-  translates each page a DMA row touches (rows on separate pages are written at a fifth of the rate, `docs/probe.md`).
-  The buffer a decode step's phases write their outputs to is a SHMEM BO at any
-  size (`overlay.SMALL_PAGES`): writes into a 2 MB page slow the weights' streams by up to 2.5%. The weight packers
-  write into a BO with MOVDIR64B direct stores (`memory::stream_copy`: the tiles, the slots, and a decode image's data
-  regions through `_native.stream_copy`), so a packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).
+  both, so `sync()` them. `alloc_user_bo` is a host-only BO in the process's own memory: faulted in by several threads,
+  pinned by the driver (a userptr BO), then flushed by them (not before the pin: until then the kernel moves pages, and
+  a moved page's lines are dirty again); 16 GB in ~0.3 s, where the driver allocates a SHMEM BO's pages in one thread
+  (1.7 s). Python uses it for
+  - the host buffers of 2 MB and more (`Device.alloc_host_buffer`, `alloc_host_buffers`), on 2 MB pages: a SHMEM BO has
+    4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a fifth of the
+    rate, `docs/probe.md`; Qwen4's prefill is 3-5% slower with every buffer on 4 KB pages). Where no 2 MB block is free,
+    the kernel moves other pages to make one, milliseconds each, so buffers allocated together are faulted in together,
+    by up to 8 threads.
+  - a weight image (`overlay.alloc_weights`), on 2 MB pages too, but on Strix Halo on 4 KB pages where the memory
+    lacks the free 2 MB blocks for it (`overlay.weights_in_small_pages`). Once file cache fills the memory, as on any
+    machine after some use, 2 MB pages for 20 GB take the kernel 10-20 s, most of them tried in vain. Strix Halo's DDR
+    port bounds the weight streams at the same rate on both (4 KB pages cost the 27B's prefill 0.3% and MOSS-Image's
+    GEMMs 1.8% at 512x512, nothing at 1024x1024; the other language models' prompts and every decode are as fast). On
+    Krackan Point a decode's weight streams read 13% less over 4 KB pages.
+
+  The buffer a decode step's phases write their outputs to is a SHMEM BO at any size (`overlay.SMALL_PAGES`): writes
+  into a 2 MB page slow the weights' streams by up to 2.5%. The weight packers write into a BO with MOVDIR64B direct
+  stores (`memory::stream_copy`: the tiles, the slots, and a decode image's data regions through
+  `_native.stream_copy`), so a packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).
 - **`hw_ctx` (hardware context)** - Bound to one PDI configuration.
   Created via `device::create_hw_context()`.
 
@@ -345,9 +355,7 @@ a clean failure, never while a job may be hung (a mailbox timeout destroys the c
 
 Measured and rejected:
 
-- Weights in 4 KB pages (a SHMEM BO): decode as fast for Llama 3B and 0.8% faster for MiniCPM5, whose prefill gets 0.6%
-  slower, and the allocation takes 1.7 s per 16 GB. Weights in place in the file's page cache (no copy, 2 GB loaded in
-  70 ms instead of 430 ms): decode 0.6% slower. The DMA ceiling is not translation-bound.
+- Weights in place in the file's page cache (no copy, 2 GB loaded in 70 ms instead of 430 ms): decode 0.6% slower.
 - One hardware context for the prefill and decode ELFs: no gain. The ~1.8 ms of the first
   decode step after a prefill is the decode design's reconfiguration, not the context switch.
 - Command chains, queues, fences: every dispatch depends on host results of the previous one;

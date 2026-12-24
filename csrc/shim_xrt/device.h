@@ -42,7 +42,8 @@ struct device {
 
   // flags: XCL_BO_FLAGS_CACHEABLE makes an instruction buffer, any other a data buffer.
   std::unique_ptr<bo> alloc_bo(size_t size, uint32_t flags);
-  std::unique_ptr<bo> alloc_user_bo(size_t size);
+  // A data buffer (every one is this process's memory here), small_pages: on 4 KB pages (take).
+  std::unique_ptr<bo> alloc_user_bo(size_t size, bool small_pages);
   // Data buffers of `sizes` allocated together: ranges (of whole 4 KB pages) of one region of exactly their size, so
   // one XRT buffer that a command lists once, whatever their number and sizes. (user_from, small_pages: the amdxdna
   // shim's.)
@@ -76,11 +77,12 @@ struct device {
   // the owner building its programs, bo.cpp).
   static const hw_ctx* newest_context(const device* preferred);
 
-  // `bytes` (4 KB pages) for a data buffer allocated alone: in the process's current shared region (`offset`), a new
-  // one when it is full, or a dedicated region from kSharedMax on. (A command lists at most xrt_abi::kMaxBuffers XRT
-  // buffers (abi.h): a program's many buffers reach the NPU through a few regions. A shared region is pinned whole,
-  // used or not: what knows its buffers' sizes beforehand allocates them together, alloc_bos.)
-  static std::shared_ptr<region> take(size_t bytes, size_t& offset);
+  // `bytes` (whole 4 KB pages) for a data buffer allocated alone: in the process's current shared region (`offset`), a
+  // new one when it is full, or from kSharedMax on a dedicated region (small_pages: on 4 KB pages). (A command lists at
+  // most xrt_abi::kMaxBuffers XRT buffers (abi.h): a program's many buffers reach the NPU through a few regions. A
+  // shared region is pinned whole, used or not: what knows its buffers' sizes beforehand allocates them together,
+  // alloc_bos.)
+  static std::shared_ptr<region> take(size_t bytes, size_t& offset, bool small_pages);
 
   // The process's regions that have an XRT buffer, the largest first (kernel_xrt.cpp: a command lists as many as it has
   // room for besides the regions of its own buffers).
