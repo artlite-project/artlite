@@ -24,12 +24,12 @@ several sub-chunks: one item over the chunk each, ``_whole_plans``, o's weights 
 is faster, the BFP16 blocks of a few heads each, the downs', the sinks' and the taps' deltas', in passes of 32 rows):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
-  (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: its four
-  messages (the mixes of the bank with the message queries of q, k, v, ffn; ``InkMessageOperator``) -> MS rows and, over
-  their rms, MP panels; per stream s (q, k, v) the controller's down halves (the mix's norm without weights -> XN0
-  panels, once where the three streams share it, the GEMMs d<s>a / d<s>b -> GA / GB), the blend (``InkBlendOperator``)
-  -> XC rows. The bank does not change within a pass: the messages' coefficients CF of every visit are made once, before
-  the pass's first visit (``InkScoreOperator``, ``InkCoefOperator``);
+  (1, a full layer 3: x_q, x_k, x_v, one item that reads the states once; ``InkMixOperator``) -> XM rows; a loop visit
+  after the first pass: its four messages (the mixes of the bank with the message queries of q, k, v, ffn;
+  ``InkMessageOperator``) -> MS rows and, over their rms, MP panels; per stream s (q, k, v) the controller's down halves
+  (the mix's norm without weights -> XN0 panels, once where the three streams share it, the GEMMs d<s>a / d<s>b -> GA /
+  GB), the blend (``InkBlendOperator``) -> XC rows. The bank does not change within a pass: the messages' coefficients CF
+  of every visit are made once, before the pass's first visit (``InkScoreOperator``, ``InkCoefOperator``);
 - the norms (the layer's attention norms; ``PrefillNormOperator``) -> XN panels, the q / k / v GEMMs -> GQ / GK / GV;
 - the prep (``prefill.attn.ink.InkPrepOperator``: QS, the visit's records, its raw ring; in parts of up to 512 tokens), the
   attention (``prefill.attn.InkGroupAttnOperator``: the chunk in one item, after every prep part) -> A, the gate
@@ -325,12 +325,14 @@ class InklingPrefill(ChunkPrefill):
                 for g in gemms for jj in range(S)]
 
     def _row_ops(self, t: int) -> SimpleNamespace:
-        """The mixes (per state count), controllers' blends, gates and router norms of items of t tokens (``T``)."""
+        """The mixes (per state count; ``mixes3``: with a full layer's three queries), controllers' blends, gates and
+        router norms of items of t tokens (``T``)."""
         H, plans = self.H, self.sz[self._t(t)].plans
         lq = plans[(self.vis[self.layers[0]].layer, "q")].layout
         dl = next((p.layout for (_, n), p in plans.items() if n == "dqa"), None)
         return SimpleNamespace(
             T=t, mixes={n: InkMixOperator(T=t, n=n, H=H) for n in range(1, 8)},
+            mixes3={n: InkMixOperator(T=t, n=n, H=H, Q=3) for n in range(2, 6)},
             norm_lo=PrefillNormOperator(T=t, add=False, E=H, eps=self.cfg.rms_norm_eps, cols=4 if t < SUB else COLS,
                                         lo=True),
             gate=InkGateOperator(T=t, lq_pitch=lq.pitch, gate_off=lq.off["gate"]),
@@ -441,9 +443,10 @@ class InklingPrefill(ChunkPrefill):
         o = self.phys[L] * self.np_w + j * 2 * self.H
         return f"NP[{o}:{o + 2 * self.H}]"
 
-    def _qr(self, L: int, j: int) -> str:
+    def _qr(self, L: int, j: int, n: int = 1) -> str:
+        """Layer L's queries j .. j + n - 1 of QR."""
         o = self.phys[L] * self.qr_w + j * 4 * self.H
-        return f"QR[{o}:{o + 4 * self.H}]"
+        return f"QR[{o}:{o + n * 4 * self.H}]"
 
     def _prm(self, L: int, op: InkPrepOperator) -> str:
         o = self.phys[L] * self.prm_w
@@ -498,6 +501,11 @@ class InklingPrefill(ChunkPrefill):
             inputs = []  # (per stream: its rows' buffer, its norm weight's index)
             if not x.queries:  # (layer 0: the normed embedding itself)
                 inputs = [("EB", 0)]
+            elif full and len(states) in r.mixes3:  # (one item for the three queries: the states read once)
+                mx = r.mixes3[len(states)]
+                rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(states)), self._qr(L, 0, 3),
+                        *(r.tok(f"XM{j}", jj, mx, i=len(states) + 1 + j) for j in range(3))) for jj in r.items]
+                inputs = [(f"XM{j}", j) for j in range(3)]
             else:
                 for j in range(3 if full else 1):
                     mx = r.mixes[len(states)]

@@ -12,7 +12,8 @@ from artlite.prefill.ink_stream import InkMixOperator
 from ..numerics import rel, to_panels
 
 H = 2304
-MIX = [(256, 1), (256, 2), (128, 5), (64, 3), (1024, 5)]  # (1024: the tokens in two chained fills)
+# (T, states, queries; 1024 tokens: a column's tokens in two chained fills)
+MIX = [(256, 1, 1), (256, 2, 1), (128, 5, 1), (64, 3, 1), (1024, 5, 1), (256, 5, 3), (64, 2, 3), (1024, 4, 3)]
 
 
 def _mix(states: np.ndarray, q: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -26,28 +27,29 @@ def _mix(states: np.ndarray, q: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     return np.einsum("tn,nth->th", w, sn)
 
 
-@pytest.mark.parametrize(("T", "n"), MIX, ids=[f"T{a}-n{b}" for a, b in MIX])
-def test_ink_mix(T: int, n: int) -> None:
-    op = InkMixOperator(T=T, n=n)
-    names = [f"S{i}" for i in range(n)]
-    fused = FusedOperator(name=f"ink_mix_test_{n}", input_args=[*names, "Q"], output_args=["X"],
-                          runlist=[(op, *names, "Q", "X")]).compile()
+@pytest.mark.parametrize(("T", "n", "nq"), MIX, ids=[f"T{a}-n{b}" + (f"-q{c}" if c > 1 else "") for a, b, c in MIX])
+def test_ink_mix(T: int, n: int, nq: int) -> None:
+    op = InkMixOperator(T=T, n=n, Q=nq)
+    names, outs = [f"S{i}" for i in range(n)], [f"X{j}" for j in range(nq)]
+    fused = FusedOperator(name=f"ink_mix_test_{n}_{nq}", input_args=[*names, "Q"], output_args=outs,
+                          runlist=[(op, *names, "Q", *outs)]).compile()
     gen = torch.Generator().manual_seed(T + n)
     # (states of different scales, as block states and a residual: the mix's norms)
     st = np.stack([torch.randn(T, H, generator=gen).numpy() * (0.5 + 2 * i) for i in range(n)]).astype(np.float32)
-    q = (torch.randn(H, generator=gen) * 0.3).numpy().astype(np.float32)
+    q = (torch.randn(nq, H, generator=gen) * 0.3).numpy().astype(np.float32)
     for i in range(n):
         fused.get_buffer(f"S{i}").view(np.float32)[:] = st[i].reshape(-1)
-    fused.get_buffer("Q").view(np.float32)[:] = q
+    fused.get_buffer("Q").view(np.float32)[:] = q.reshape(-1)
     fused.sync_inputs()
     fused()
     fused.sync_outputs()
-    got = fused.get_buffer("X").astype(np.float32).reshape(T, H)
-    want = _mix(st, q)
-    floor = rel(want.astype(np.float32).astype(bfloat16).astype(np.float64), want)
-    err = rel(got, want)
-    print(f"mix {err:.2e} (bf16 rounding {floor:.2e})")
-    assert err < 1.1 * floor
+    for j in range(nq):
+        got = fused.get_buffer(f"X{j}").astype(np.float32).reshape(T, H)
+        want = _mix(st, q[j])
+        floor = rel(want.astype(np.float32).astype(bfloat16).astype(np.float64), want)
+        err = rel(got, want)
+        print(f"mix {err:.2e} (bf16 rounding {floor:.2e})")
+        assert err < 1.1 * floor
 
 
 # (chunk, valid tokens, a block's restart, the history's first row in the window, the input rows' pitch and column slice)

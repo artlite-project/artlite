@@ -2,7 +2,8 @@
 states (``models.inkling2.prefill``: the normed embedding, the block states, the residual cur; rows of the hidden size
 H, token-major).
 
-- ``InkMixOperator``: a depth mix (``InklingConfig``'s attention residuals) of n states with one query: per token
+- ``InkMixOperator``: a depth mix (``InklingConfig``'s attention residuals) of n states with one query, or with the
+  several queries that read the same states (a full layer's q, k and v: the states read once): per token
   r_b = rms(s_b) (eps ``MIX_EPS``), w = softmax_b(q . s_b / r_b / sqrt(H)), x = sum_b w_b s_b / r_b, as bf16 rows (the
   next norm's input, ``prefill.norm.PrefillNormOperator``). Two passes over the states: the scores, then the sum. Token t
   on column t % 8, core (t / 8) % 4: per column a chained task of a BD a state, each a token's row, repeated over the
@@ -71,42 +72,49 @@ TB = 4  # tokens of a resid block (L1: its inputs and cur' in pairs)
 
 
 class InkMixOperator(ArtcOperator):
-    """A depth mix of T tokens (module docstring): runtime sequence S0 .. S(n - 1) (the states, (T, H) fp32 as bf16 pairs),
-    Q (the query, H fp32), X (out: (T, H) bf16)."""
+    """A depth mix of T tokens (module docstring) with Q queries: runtime sequence S0 .. S(n - 1) (the states, (T, H) fp32
+    as bf16 pairs), Q (the queries, (Q, H) fp32), X0 .. X(Q - 1) (out: (T, H) bf16 each). With several queries the states
+    are read once: a core holds a token's row of every query while it sums, so that the memtile gathers 4 tokens' rows a
+    query at a time."""
 
     STACK = 1536  # (the coefficients' frame and kmath's exp2)
     p = kernel_prefix("imx")
 
-    def __init__(self, *, T: int, n: int, H: int = 2304, eps: float = InklingConfig.MIX_EPS):
+    def __init__(self, *, T: int, n: int, H: int = 2304, eps: float = InklingConfig.MIX_EPS, Q: int = 1):
         assert 1 <= n <= 8 and T % (4 * COLS) == 0 and H % CH == 0 and 2 * H % 576 == 0
-        self.T, self.n, self.H, self.eps = T, n, H, eps
+        # (several queries: their parts, the states and a token's rows must fit L1 and the memtile)
+        assert Q == 1 or (2 <= Q <= 3 and n <= 5 and T // (4 * COLS) <= MAX_BD_ITER), (Q, n, T)
+        self.T, self.n, self.H, self.eps, self.Q = T, n, H, eps, Q
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
-        return regions([("qh", 2 * self.H), ("ql", 2 * self.H), ("acc", 128 * self.n), ("cf", 64)])
+        H, n, Q = self.H, self.n, self.Q
+        if Q == 1:
+            return regions([("qh", 2 * H), ("ql", 2 * H), ("acc", 128 * n), ("cf", 64)])
+        return regions([("qs", 4 * Q * H), ("acc", 64 * (1 + Q) * n), ("cv", 128 * Q * n)])
 
     def get_kernel_src(self) -> str:
         sc = float(np.float32(1 / np.log(2) / np.sqrt(self.H)))
-        return _SRC.render(op="mix", p=self.p, w=Attr(self.workspace()), H=self.H, N=self.n, CH=CH, eps=repr(self.eps),
-                           SC=repr(sc))
+        return _SRC.render(op="mix", p=self.p, w=Attr(self.workspace()), H=self.H, N=self.n, Q=self.Q, CH=CH,
+                           eps=repr(self.eps), SC=repr(sc))
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T, H = self.T, self.H
-        return [*(ArgSpec("in", (2 * T * H,), bfloat16) for _ in range(self.n)), ArgSpec("in", (2 * H,), bfloat16),
-                ArgSpec("out", (T * H,), bfloat16)]
+        return [*(ArgSpec("in", (2 * T * H,), bfloat16) for _ in range(self.n)), ArgSpec("in", (2 * self.Q * H,), bfloat16),
+                *(ArgSpec("out", (T * H,), bfloat16) for _ in range(self.Q))]
 
     def get_mlir_artifact(self) -> Module:
-        p, T, H, n = self.p, self.T, self.H, self.n
+        p, T, H, n, Q = self.p, self.T, self.H, self.n, self.Q
         bf = np.dtype[bfloat16]
         R = 2 * H  # (bf16 elements of an fp32 row)
         x_ty = np.ndarray[(n * 2 * CH,), bf]  # a chunk of a token's states
-        q_ty = np.ndarray[(R,), bf]
+        q_ty = np.ndarray[(R if Q == 1 else 2 * CH,), bf]  # the query, or a chunk of the queries
         row_ty = np.ndarray[(H,), bf]  # a token's output row
         ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_q = Kernel(f"{p}_q", "kernel.o", [q_ty, ws_ty])
+        k_q = Kernel(f"{p}_q", "kernel.o", [q_ty, ws_ty] + ([] if Q == 1 else [np.int32]))
         k_a = Kernel(f"{p}_a", "kernel.o", [x_ty, ws_ty, np.int32])
         k_c = Kernel(f"{p}_c", "kernel.o", [ws_ty])
-        k_b = Kernel(f"{p}_b", "kernel.o", [x_ty, ws_ty, row_ty, np.int32])
+        k_b = Kernel(f"{p}_b", "kernel.o", [x_ty, ws_ty, *[row_ty] * Q, np.int32])
         n_grp = T // (4 * COLS)  # (groups of 4 tokens a column)
         nk = H // CH
 
@@ -120,26 +128,33 @@ class InkMixOperator(ArtcOperator):
               for c in range(COLS)]
         qf = [ObjectFifo(q_ty, name=f"mx_q{c}", depth=1) for c in range(COLS)]
         o3 = [ObjectFifo(np.ndarray[(4 * H,), bf], name=f"mx_o{c}", depth=2) for c in range(COLS)]
-        o1 = [o3[c].prod().join([r * H for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[row_ty] * 4,
+        # (a core's Q rows of a token one after another: the group's 4 rows of query 0, then of query 1, ..)
+        o1 = [o3[c].prod().join([r * H for r in range(4)], tile=Tile(c, 1), depths=[max(2, Q)] * 4, obj_types=[row_ty] * 4,
                                 names=[f"mx_o{c}_{r}" for r in range(4)]) for c in range(COLS)]
 
         def core(a_h, q_h, o_h, fq, fa, fc, fb, ws):
             for _ in forever_():
-                q = q_h.acquire(1)
-                fq(q, ws)
-                q_h.release(1)
+                if Q == 1:
+                    q = q_h.acquire(1)
+                    fq(q, ws)
+                    q_h.release(1)
+                else:
+                    for j in range_(Q * nk):
+                        q = q_h.acquire(1)
+                        fq(q, ws, j)
+                        q_h.release(1)
                 for _ in range_(n_grp):
                     for k in range_(nk):
                         x = a_h.acquire(1)
                         fa(x, ws, k)
                         a_h.release(1)
                     fc(ws)
-                    out = o_h.acquire(1)
+                    out = o_h.acquire(Q)
                     for k in range_(nk):
                         x = a_h.acquire(1)
-                        fb(x, ws, out, k)
+                        fb(x, ws, *([out] if Q == 1 else [out[q] for q in range(Q)]), k)
                         a_h.release(1)
-                    o_h.release(1)
+                    o_h.release(Q)
 
         workers = [Worker(core, [a1[c][r].cons(), qf[c].cons(), o1[c][r].prod(), k_q, k_a, k_c, k_b,
                                  Buffer(ws_ty, name=f"mx_ws{c}_{r}")],
@@ -147,7 +162,8 @@ class InkMixOperator(ArtcOperator):
                    for c in range(COLS) for r in range(4)]
 
         def seq(*args):
-            *S, Q, X, ah, qh, oh = args
+            *S, qs = args[:n + 1]
+            X, (ah, qh, oh) = args[n + 1:-3], args[-3:]
             tg = TaskGroup()
             for c in range(COLS):
                 nt = T // COLS  # (the column's tokens c, c + 8, ..)
@@ -156,14 +172,17 @@ class InkMixOperator(ArtcOperator):
                     chained_fill(ah[c], S[0], [ChainPart(s_, TensorAccessPattern((2 * T * H,), (c + COLS * t0) * R,
                                                                                  [m, 1, R // 576, 576], [COLS * R, 0, 576, 1]))
                                                for s_ in S], tg)
-                qh[c].fill(Q, TensorAccessPattern((R,), 0, [1, 1, R // 576, 576], [0, 0, 576, 1]), group=tg)
-                # (a group's 4 rows: tokens c + 8 (4 j + r))
-                oh[c].drain(X, TensorAccessPattern((T * H,), c * H, [n_grp, 4, 2, H // 2], [4 * COLS * H, COLS * H, H // 2, 1]),
-                            group=tg, wait=True)
+                qh[c].fill(qs, TensorAccessPattern((Q * R,), 0, [1, Q, R // 576, 576], [0, R, 576, 1]), group=tg)
+                # (a group's 4 rows, per query: tokens c + 8 (4 j + r))
+                rows = TensorAccessPattern((T * H,), c * H, [n_grp, 4, 2, H // 2], [4 * COLS * H, COLS * H, H // 2, 1])
+                if Q == 1:
+                    oh[c].drain(X[0], rows, group=tg, wait=True)
+                else:
+                    chained_fill(oh[c], X[0], [ChainPart(x, rows) for x in X], tg, wait=True)
             tg.finish()
 
-        types = [np.ndarray[(2 * T * H,), bf] for _ in range(n)] + [np.ndarray[(R,), bf], np.ndarray[(T * H,), bf]]
-        rt = Runtime(seq, [*types, [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
+        rt = Runtime(seq, [*([np.ndarray[(2 * T * H,), bf]] * n), np.ndarray[(Q * R,), bf],
+                           *([np.ndarray[(T * H,), bf]] * Q), [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(qf)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
         return Program(NPU2(), rt, workers=workers).resolve_program()
