@@ -388,6 +388,38 @@ def test_loop(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
     assert errs[~tie].max() < 3e-2 and np.median(errs) < 1e-2, (errs, tie)
 
 
+def test_logits_of(ink: tuple[GGUFFile, InklingConfig]) -> None:
+    """The output's mix, its norm and the LM head alone (``logits_of``, a prompt's last token after its chunk) on the
+    states that a step leaves (the last visit's slice): the step's top logits, bit for bit where the host computes them
+    (the screened head's), after a step of 3 slots (another layout of the state array); the step again after it: the same
+    logits."""
+    g, cfg = ink
+    ov = InklingOverlay(g, visits=[len(cfg.visits) - 1], max_positions=1024)
+    ov.load()
+    rng = np.random.default_rng(19)
+    tn = torch.from_numpy(np.asarray(g.tensor("token_embd_norm.weight").dequantize(), np.float32).reshape(-1))
+
+    def emb(scale: float) -> np.ndarray:
+        x = rms(torch.from_numpy(g.rows("token_embd.weight", rng.integers(0, cfg.vocab_size, 3))), cfg.rms_norm_eps)
+        return (x * tn).numpy() * scale
+
+    states = np.stack([emb(float(i + 1)) for i in range(ov.n0 + 1)])
+    n = ov.n0 + 1 + int(cfg.visits[-1].block)
+
+    def step(S: int) -> tuple[np.ndarray, np.ndarray]:
+        row = ov.step(states[:, :S], 0, logits=True)[0]
+        vals, ids = row.top(20)
+        return np.asarray(ids), np.asarray(vals)
+
+    ids, vals = step(1)
+    x = ov.states(n, 1)[:, 0].copy()
+    step(3)
+    got_v, got_i = ov.logits_of(x).top(20)
+    assert np.array_equal(got_i, ids) and np.array_equal(got_v, vals), (got_v - vals, got_i, ids)
+    again_i, again_v = step(1)
+    assert np.array_equal(again_i, ids) and np.array_equal(again_v, vals)
+
+
 @pytest.mark.slow
 def test_model(ink: tuple[GGUFFile, InklingConfig]) -> None:
     """The whole model's decode, a token per step (the 48 visits, the output's mix and norm, the screened head),

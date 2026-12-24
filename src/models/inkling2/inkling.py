@@ -18,9 +18,9 @@ A decode dispatch runs up to 4 consecutive tokens through the 48 visits and the 
 and their helpers, the residual stream's state array in their memory, the attention, its KV caches and the K / V convs
 on the attention cores; the head screened (``decode.screen``: the host computes its largest logits exactly). Prompts run
 in prefill chunks (``prefill.InklingPrefill``; its sliding-window caches a ring that its largest chunk fits in,
-``InklingPrefill.ring``), a prompt's last token as a decode step
-(the head's) where its logits are read; without the prefill as decode steps. The convs' state holds the last positions
-only: a sequence goes back to a checkpoint (``recurrent``)."""
+``InklingPrefill.ring``), a prompt's last token's logits from its chunk's final states (the LM head's dispatch alone:
+``InklingOverlay.logits_of``); without the prefill as decode steps. The convs' state holds the last positions only: a
+sequence goes back to a checkpoint (``recurrent``)."""
 
 import functools
 import time
@@ -70,7 +70,6 @@ class NpuInkling(OverlayModel):
     (``dspark.MarkovChain``), the step of the token and the drafts the planner keeps (``SpeculativeMixin``)."""
 
     recurrent = True  # (the K / V convs' rings and the post convs' history windows: the last positions only)
-    last_step = True  # (the prefill has no LM head)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "_tn", "dspark", "chain")
     LANE_OWN = (*OverlayModel.LANE_OWN, "_pend", "_shadow", "_hist", "_round_s", "_catch_up")
     # (the drafter's rows and drafts (``__init__``); the lanes of several sequences, which have no drafter, read these)
@@ -313,6 +312,13 @@ class NpuInkling(OverlayModel):
         if seq.given.any():
             x[seq.given] = seq.rows
         return x
+
+    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
+        """(the output's mix, its norm and the LM head in one dispatch, on the chunk's last row of the states that the
+        output mixes: ``InklingOverlay.logits_of``)"""
+        pf = self.prefill
+        states = np.concatenate([pf.state(name, n - 1, 1) for name in pf.final])
+        return self._dispatch(lambda: self.overlay.logits_of(states))
 
     def _prefill_run(self, args: tuple, T: int, n: int, sets: Sequence[int] | None = None) -> None:
         """(the drafter's waiting rows before the chunk injected; the chunk writes its records of the chunk's positions,

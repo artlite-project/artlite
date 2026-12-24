@@ -1,6 +1,7 @@
 """The prefill of an Inkling 2 model: a prompt chunk of T tokens through the visits on the decode overlay's buffers
 (``overlay.InklingOverlay``: the weight image, the visits' KV caches, raw rings and history windows), so that the decode
-continues from what the chunk leaves; the prompt's last token runs as a decode step (``ChunkPrefill.plan``).
+continues from what the chunk leaves; the prompt's last token's logits come from the last row of the states that the
+output mixes (``final``; ``InklingOverlay.logits_of``).
 
 The residual stream (fp32 token rows, the prefill's buffers): E (the normed embedding), P (the prelude's output), M0 /
 X0 and M1 / X1 (a pass's mid-core block state and output: the next pass's bank, alternating; the coda's cur the M of the

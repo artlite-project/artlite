@@ -1,7 +1,7 @@
 """The decode overlays' host protocol (``protocol_model``): every app's decode overlay (``apps.py``, built from its model
 files' skeletons: no model files, no compile, no NPU) runs steps of S = 1 .. SLOTS slots on the fake device
 (``txn_dump.fake_npu``), each followed by its drafter's (an MTP block's rows, a block drafter's injection and block, a
-DSpark drafter's round), and every dispatch's transaction is checked: per column the X and A objects the host pushes against
+DSpark drafter's round; Inkling then its LM head alone, ``logits_of``), and every dispatch's transaction is checked: per column the X and A objects the host pushes against
 the counts of the main core and of each model core, as the designs render them (``decode.counts``). The MoE models' designs
 also on an expert pool (``POOLED``: the steps whose routings wait for the host, ``artlite.moe.mailbox``).
 
@@ -114,6 +114,10 @@ def _check(app: str) -> list[Exception]:
                 if draft is not None:
                     draft(S, p)
                 p += S
+            if type(ov).__name__ == "InklingOverlay":  # (a prompt's last token: the output's mix and the head alone,
+                n = ov._mix(-1, "lm")[3][2]  # then a step again)
+                ov.logits_of(np.random.default_rng(2).standard_normal((n, ov.H)).astype(np.float32))
+                step(1, p)
     return log
 
 

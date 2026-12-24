@@ -105,8 +105,9 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
 - Prompts run in prefill chunks of 64 .. 8192 tokens (`prefill.py`, `InklingPrefill`, on the same weight image and
   caches): per visit the depth mixes, the loop's controllers, the attention (its prep, the relative bias and sinks on the
   attention cores; past 2048 tokens in items of 2048), the post convs, and the MoE (`moe.py`: the router on the NPU on x
-  hi + lo, the routing on the host, the experts' work lists on `artlite.moe`); the prompt's last token runs as a decode
-  step (the LM head's). The experts stream their weights once per chunk: long prompts run in chunks of 8192.
+  hi + lo, the routing on the host, the experts' work lists on `artlite.moe`). The prompt's last token's logits come
+  from its chunk's final states (the output's mix and the LM head, one dispatch). The experts stream their weights once
+  per chunk: long prompts run in chunks of 8192.
 
 - The DSpark drafter (`dspark.py`, `dspark_image.py`) runs in a separate design and hardware context, with 4 token slots
   of the same decode overlay, the attention cores with q / k norms, RoPE and a non-causal block. Each step leaves the

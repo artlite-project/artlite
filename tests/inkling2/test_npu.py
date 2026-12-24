@@ -73,9 +73,9 @@ def test_teacher_forced(quant: str) -> None:
 
 
 def test_prefill() -> None:
-    """600 essay tokens through the prefill (the planner's chunks, the last token a decode step: ``NpuInkling``'s
-    ``last_step``) against the same prompt as decode steps: the last token's next-token distributions (KL), the greedy
-    16 tokens after it."""
+    """600 essay tokens through the prefill (the planner's chunks, the last token's logits from the chunk:
+    ``NpuInkling._chunk_logits``) against the same prompt as decode steps: the last token's next-token distributions
+    (KL), the greedy 16 tokens after it."""
     path = _path()
     host = Inkling(path)
     tokens = llama_tokenize(path, essay("founders.txt"))[:600]
@@ -93,7 +93,7 @@ def test_prefill() -> None:
 @pytest.mark.parametrize("quant", QUANTS)
 @pytest.mark.parametrize("P", [1024, 2048 + 512])
 def test_prefill_quality(P: int, quant: str) -> None:
-    """An essay prompt of P tokens through the prefill (its chunks, the last token a decode step), then 64 tokens
+    """An essay prompt of P tokens through the prefill (its chunks, the last token's logits from the chunk), then 64 tokens
     teacher-forced as decode steps, against llama.cpp's decode of the same tokens: KL of the next-token distributions and
     argmax agreement over the sure tokens, next to llama.cpp's own prompt run (a prompt graph over the first P tokens,
     then decode graphs) against its decode: within 2x its KL (P 1024 / 2560: 0.0018 / 0.0025 against 0.0015 / 0.0015;

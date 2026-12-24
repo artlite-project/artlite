@@ -51,7 +51,8 @@ it: ``_tap_bank``), drained into TAPS ([tap][k block][slot sp][8] fp32, ``tap_ro
 
 The host writes the first visit's input states and, a loop visit's, the bank its messages read (``write_states``: the
 state array, the F_LOADR objects, the partial sums of its mixes); the later visits' come from the steps of the ones
-before (S3's next pieces: the whole step with the output's mix and the LM head).
+before. The output's mix and the LM head also run alone, on states that the host writes (``logits_of``: a prompt's last
+token, from its prefill chunk's final states).
 """
 
 import os
@@ -130,7 +131,7 @@ from artlite.model_config import InklingConfig
 from artlite.moe.steps import CP_BYTES, MOE_BLOCKS
 from artlite.operators import cdo
 from artlite.operators.design import COLS
-from artlite.overlay import Sequence
+from artlite.overlay import Sequence, Transaction
 
 from .decode import InklingDecodeOperator
 from .image import EXPERT_UNITS, InklingImage
@@ -985,8 +986,8 @@ class InklingOverlay(AttentionOverlay):
 
     def write_states(self, states: np.ndarray, bank: np.ndarray | None = None) -> None:
         """The first visit's states 0 .. n0 (n0 + 1, S, hidden) fp32 and, a loop visit after the first pass, the bank its
-        messages mix (2, S, hidden): into the state array ([k block][slot sp][8], zero past the hidden), the F_LOADR
-        objects (each slot's column slices) and the partial sums objects of its mixes."""
+        messages mix (2, S, hidden): into the state array, the F_LOADR objects (each slot's column slices) and the partial
+        sums objects of its mixes."""
         n, S, H = states.shape
         v = self.layers[0]
         vis = self.vis[v]
@@ -999,17 +1000,7 @@ class InklingOverlay(AttentionOverlay):
         x[:n, :S] = states
         if vis.messages:
             x[n:, :S] = bank
-        ST = self.state_bytes(sp)
-        if sp != self._sa_sp:  # (another layout: every state's padding past the hidden zero, which the NPU's drains
-            # leave as they find it and the mixes' sums of squares read; a step of other slots put values there)
-            for b in range(SA_SLOTS):
-                act[self.sa + b * ST + 4 * H * sp:self.sa + (b + 1) * ST] = 0
-            self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
-            self._sa_sp = sp
-        for b, slot in enumerate(slots):  # (the states' hidden parts, flushed alone)
-            xs = act[self.sa + slot * ST:self.sa + slot * ST + 4 * H * sp].view(np.float32).reshape(H // 8, sp, 8)
-            xs[:] = x[b].reshape(sp, H // 8, 8).transpose(1, 0, 2)
-            self.dev.flush("ACT", self.sa + slot * ST, 4 * H * sp)
+        self._write_array(x, slots)
         # (the F_LOADR objects of the loads' slots: per column the first len(loads) sp, flushed alone)
         rows = len(loads) * sp
         lr = act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB].reshape(COLS, self.LOADS * SLOTS, XB)
@@ -1021,17 +1012,58 @@ class InklingOverlay(AttentionOverlay):
         for c in range(COLS):
             self.dev.flush("ACT", self.loadr + c * self.LOADS * SLOTS * XB, rows * XB)
         L = self.layer(v)
-        parts = []
         if vis.queries:
             q = np.asarray(self.gguf.tensor(f"blk.{L}.attn_res_query.weight").dequantize(), np.float32).reshape(-1, H)
-            parts.append(("a", x[:n], q))
+            self._write_psums((v, "a"), x[:n], q)
         if vis.messages:
             mq = np.asarray(self.cfg.msg_queries(self.gguf, L), np.float32)
-            parts += [("ma", x[n:], mq[:3]), ("mb", x[n:], mq[3:])]
-        for m, xs, q in parts:
-            ps = psums(xs, q)
-            act[self.ps[(v, m)] + XB - XPAY:][:ps.nbytes] = ps.reshape(-1).view(np.uint8)
-            self.dev.flush("ACT", self.ps[(v, m)], XB)
+            self._write_psums((v, "ma"), x[n:], mq[:3])
+            self._write_psums((v, "mb"), x[n:], mq[3:])
+
+    def _write_array(self, x: np.ndarray, slots: list[int]) -> None:
+        """The state array's ``slots`` from x (len(slots), sp, hidden) fp32 ([k block][slot sp][8], zero past the
+        hidden)."""
+        sp, H, act = x.shape[1], self.H, self.dev.view("ACT")
+        ST = self.state_bytes(sp)
+        if sp != self._sa_sp:  # (another layout: every state's padding past the hidden zero, which the NPU's drains
+            # leave as they find it and the mixes' sums of squares read; a step of other slots put values there)
+            for b in range(SA_SLOTS):
+                act[self.sa + b * ST + 4 * H * sp:self.sa + (b + 1) * ST] = 0
+            self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
+            self._sa_sp = sp
+        for b, slot in enumerate(slots):  # (the states' hidden parts, flushed alone)
+            xs = act[self.sa + slot * ST:self.sa + slot * ST + 4 * H * sp].view(np.float32).reshape(H // 8, sp, 8)
+            xs[:] = x[b].reshape(sp, H // 8, 8).transpose(1, 0, 2)
+            self.dev.flush("ACT", self.sa + slot * ST, 4 * H * sp)
+
+    def _write_psums(self, key: tuple[int, str], states: np.ndarray, queries: np.ndarray) -> None:
+        """The partial sums object of a mix (``ps[key]``) from the host (``psums``)."""
+        ps = psums(states, queries)
+        self.dev.view("ACT")[self.ps[key] + XB - XPAY:][:ps.nbytes] = ps.reshape(-1).view(np.uint8)
+        self.dev.flush("ACT", self.ps[key], XB)
+
+    def logits_of(self, states: np.ndarray) -> np.ndarray | Screened:
+        """The output's mix, its norm and the LM head alone (one dispatch) for one token: ``states`` (n, hidden) fp32 the
+        states the output mixes (the block states, then cur: the state array's 0 .. n - 1 after the last visit), e.g. the
+        last row that a prompt's chunk leaves of them; the logits (vocab,) as a step's (``_logits``)."""
+        assert self.lm_ok
+        n = self._mix(-1, "lm")[3][2]
+        assert states.shape == (n, self.H), (states.shape, n)
+        if self._metas_s != (1, self.start):
+            self._metas(1)
+        if self._tr_lm is None:
+            seq = Sequence(self.op, inputs=("X",))
+            self._begin(seq)
+            self._lm_phase(seq)
+            seq.sync(fills=True)
+            self._tr_lm = Transaction(self.dev, seq.words())
+        x = np.zeros((n, packed_slots(1), self.H), np.float32)
+        x[:, 0] = states
+        self._write_array(x, list(range(n)))
+        self._write_psums((self.after, "a"), x, self._q_out[None])
+        self.ready()
+        self.dev.dispatch(self._tr_lm)
+        return self._logits(1)[0]
 
     def step(self, states: np.ndarray, position: int | tuple[Part, ...], bank: np.ndarray | None = None, *,
              logits: bool | None = None) -> np.ndarray | Screened | None:
