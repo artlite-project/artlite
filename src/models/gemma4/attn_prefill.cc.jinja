@@ -161,6 +161,8 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict kr, {
     al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>());
 {% if QB == 2 %}
     al::MM8 a1(aie::zeros<accfloat, 64>()), b1(aie::zeros<accfloat, 64>());
+{% else %}
+    al::MM8 d(aie::zeros<accfloat, 64>());  // (an accumulator per product: II 4 against 6)
 {% endif %}
     al::BInR<aie_dm_resource::a> qs(q);
 {% for src in (["kr"] if SWA else ["kr", "kl"]) %}
@@ -171,7 +173,7 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict kr, {
         const al::BV qh = qs.pop(), ql = qs.pop(), Kh = ks.pop(), Kl = ks.pop();
         a.mac(qh, aie::op_transpose(Kh));
         b.mac(ql, aie::op_transpose(Kh));
-        b.mac(qh, aie::op_transpose(Kl));
+        {{ "b" if QB == 2 else "d" }}.mac(qh, aie::op_transpose(Kl));
 {% if QB == 2 %}
         const al::BV qh1 = qs.pop(), ql1 = qs.pop();
         a1.mac(qh1, aie::op_transpose(Kh));
@@ -181,7 +183,7 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict kr, {
     }
     }
 {% endfor %}
-    aie::store_v(sc, aie::add(a.to_accum(), b.to_accum()).template to_vector<float>());
+    aie::store_v(sc, aie::add(a.to_accum(), {{ "b.to_accum()" if QB == 2 else "aie::add(b.to_accum(), d.to_accum())" }}).template to_vector<float>());
 {% if QB == 2 %}
     aie::store_v(sc + {{ 64 * RG }}, aie::add(a1.to_accum(), b1.to_accum()).template to_vector<float>());
 {% endif %}

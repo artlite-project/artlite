@@ -3,18 +3,6 @@
 {% set krope = km.rope(32) %}
 {{ krope.src }}
 
-namespace {
-// x (32 fp32) . y summed into a (fp32 products of bf16 parts, as the decode's)
-[[clang::always_inline]] inline aie::accum<accfloat, 32> {{ p }}_fma32(aie::accum<accfloat, 32> a, aie::vector<float, 32> x,
-                                                                      aie::vector<float, 32> y)
-{
-    aie::vector<bfloat16, 32> xh, xl, yh, yl;
-    al::split2(x, xh, xl);
-    al::split2(y, yh, yl);
-    return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
-}
-}  // namespace
-
 extern "C" {
 
 // in: 4 tokens' index queries [token 4][head 4][{{ D }}] bf16, the q norm's weights ({{ D }} fp32), the tokens'
@@ -33,7 +21,9 @@ void {{ p }}_prep(const bfloat16 *__restrict in, float *__restrict rows, al::pan
         for (int d = 0; d < {{ D }}; d += 32) {
             const aie::vector<float, 32> x = aie::accum<accfloat, 32>(aie::load_v<32>(in + {{ D }} * r + d)).template to_vector<float>();
             aie::store_v(v + d, x);
-            ss = {{ p }}_fma32(ss, x, x);
+            aie::vector<bfloat16, 32> h, l;
+            al::split2(x, h, l);
+            ss = al::mac2(ss, h, h, aie::add(h, h), l);
         }
         const float s = al::inv_rms<{{ D }}, 1>(aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())),
                                                 {{ eps }}f).get(0);

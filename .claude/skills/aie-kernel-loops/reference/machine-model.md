@@ -116,6 +116,17 @@ Consequences:
 - One MMUL accumulator chain issues at most every 3 cycles: three independent chains fill the vector slot, and k MMULs
   per iteration on one chain bound the II at 3k (the qwen35 decode's qk runs at II 6 with a set's K hi and K lo products
   on one chain, and at II 4, its pop count, with one chain per set and K half).
+- The same holds for a chain of per-lane MACs. Ways to shorten a chain that holds the II up, the cheapest first:
+  - order: first the products that read the scarcest register, so that the next iteration can load it sooner (the decode
+    GDN's `_xy`: II 11 instead of 15);
+  - fewer products: `h l + l h` is one product, `(h + h) l` (`_rsq`: II 7 instead of 12);
+  - one instruction on the chain: `al::mac2(c, x0, y0, x1, y1)`, or `al::addmac(c, t, x, y)` with the other products
+    summed in `t` (`vaddmac.f`; the hybrids' prefill attention `_qk`: II 4 instead of 6). `t`'s products start 3 cycles
+    apart, so an operand two of them share stays in its register that much longer;
+  - an accumulator per product, summed after the loop (Gemma 4's prefill attention `_qk`: II 4 instead of 6). Each is
+    live over the whole loop.
+  A loop that something else holds up gets slower with `mac2` (aie-kernel-perf-optimization `reference/rejected.md`,
+  "Shared helpers").
 - An fp32-emulated multiply (bf16 split, 3 MACs, 2 conversions) has ~20 cycles of latency. A chain of them bounds the II
   by its length, however empty the slots are.
 

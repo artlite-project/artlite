@@ -194,11 +194,20 @@ __attribute__((noinline)) void {{ p }}_mrg(const float __aie_dm_resource_a *__re
 {% if ONE_HD %}
 {% macro products() %}
         AIE_LOOP_UNROLL_FULL
+{% if KP == 2 and ND >= 16 %}
+        for (int d = 0; d < {{ ND // 4 }}; d++) {  // (al::mac2: a chain of 16 products a record holds the loop, 8 do not)
+            const al::BV q0 = qs.pop(), k0 = ks.pop(), q1 = qs.pop(), k1 = ks.pop();
+            const al::BV q2 = qs.pop(), k2 = ks.pop(), q3 = qs.pop(), k3 = ks.pop();
+            a0 = al::mac2(a0.to_accum(), q0, k0, q2, k2);
+            a1 = al::mac2(a1.to_accum(), q1, k1, q3, k3);
+        }
+{% else %}
         for (int d = 0; d < {{ ND // 2 }}; d++) {
             const al::BV q0 = qs.pop(), k0 = ks.pop(), q1 = qs.pop(), k1 = ks.pop();
             a0.mac(q0, aie::op_transpose(k0));
             a1.mac(q1, aie::op_transpose(k1));
         }
+{% endif %}
         qs.seek(-{{ ND }});
 {%- endmacro %}
 // Scores of a K object's {{ KPER[HDS[0]] }} records (8 positions each, their K panels in order: {{ KP }} x {{ ND }} per record{{ ", hi then lo" if KP == 2 else "" }}) against a

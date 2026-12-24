@@ -138,13 +138,13 @@ __attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p
 {{ "__attribute__((noinline, minsize))" if LS == 8 else "[[clang::always_inline]] inline" }} aie::vector<float, 32> {{ p }}_rsq(const float *__restrict r)
 {
     aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
-    AIE_LOOP_NO_UNROLL
-    for (int k = 0; k < {{ H8 }}; k += 8) {
+    AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < {{ H8 }}; k += 8) {  // (2 vh a copy: vh's register does not wait for vl, II 7 against 12)
         const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
                                                      aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
         aie::vector<bfloat16, 32> vh, vl;
         al::split2(v, vh, vl);
-        sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
+        sq = aie::mac(aie::mac_square(sq, vh), aie::add(vh, vh), vl);
     }
     return sq.template to_vector<float>();
 }

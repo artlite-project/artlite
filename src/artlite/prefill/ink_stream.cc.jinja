@@ -35,11 +35,13 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
         aie::accum<accfloat, 16> ss(aie::load_v<16>(acc + 32 * b)), dt(aie::load_v<16>(acc + 32 * b + 16));
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ CH }}; i += 16) {
+            const aie::vector<bfloat16, 16> a = aie::load_v<16>(qh + i), c = aie::load_v<16>(ql + i);
             aie::vector<bfloat16, 16> h, l;
             al::split2(aie::load_v<16>(xf + {{ CH }} * b + i), h, l);
-            ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
-            const aie::vector<bfloat16, 16> a = aie::load_v<16>(qh + i), c = aie::load_v<16>(ql + i);
-            dt = aie::mac(aie::mac(aie::mac(dt, h, a), l, a), h, c);
+            const aie::vector<bfloat16, 16> h2 = aie::add(h, h);
+            ss = aie::mac_square(ss, h);  // (h's products first: its register is free sooner, II 10 against 12)
+            dt = aie::mac(aie::mac(aie::mac(dt, h, a), h, c), l, a);
+            ss = aie::mac(aie::mac(ss, h2, l), l, l);
         }
         aie::store_v(acc + 32 * b, ss.template to_vector<float>());
         aie::store_v(acc + 32 * b + 16, dt.template to_vector<float>());
@@ -280,12 +282,15 @@ void {{ p }}_run(const {{ p }}_in *__restrict x, {{ p }}_ws *__restrict ws, bflo
     for (int t = 0; t < 18; t++) {  // (matrix t / 9, output tile t % 9)
         al::BInR<aie_dm_resource::a> gs(ws->gp);
         al::BInR<aie_dm_resource::b> ws_(al::step<16>(ws->wp, t));
-        al::MM8 c(aie::zeros<accfloat, 64>());
-        for (int kb = 0; kb < 8; kb++) {
+        al::MM8 c(aie::zeros<accfloat, 64>()), c1(aie::zeros<accfloat, 64>()), c2(aie::zeros<accfloat, 64>());
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int kb = 0; kb < 8; kb++) {  // (an accumulator per product: II 4 against 9)
             const al::BV gh = gs.pop(), gl = gs.pop(), wh = ws_.pop(), wl = ws_.pop();
-            al::mm3(c, gh, gl, wh, wl);
+            c.mac(gh, aie::op_transpose(wh));
+            c1.mac(gh, aie::op_transpose(wl));
+            c2.mac(gl, aie::op_transpose(wh));
         }
-        aie::store_v(cc + 64 * t, c.template to_vector<float>());
+        aie::store_v(cc + 64 * t, aie::add(aie::add(c1.to_accum(), c2.to_accum()), c.to_accum()).template to_vector<float>());
     }
     const bfloat16 *__restrict cs = x->cs + 72 * r, *__restrict ms = x->ms + 72 * r;
     const aie::vector<bfloat16, 64> two = aie::broadcast<bfloat16, 64>(2.0f), one = aie::broadcast<bfloat16, 64>(1.0f);

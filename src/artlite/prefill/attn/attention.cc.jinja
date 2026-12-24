@@ -775,8 +775,12 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict k, {{
 {% for part in range(QP) %}
             {
                 const al::BV Q = qs.pop(), Qn = qs.pop();
+{% if QP == 2 %}
+                c{{ e }} = al::mac2(c{{ e }}.to_accum(), Q, H, Qn, Hn);  // (four products a step on c{{ e }}: II 14 against 16)
+{% else %}
                 c{{ e }}.mac(Q, aie::op_transpose(H));
                 c{{ e }}.mac(Qn, aie::op_transpose(Hn));
+{% endif %}
 {% if part == 0 %}
                 c{{ e }}l.mac(Q, aie::op_transpose(L));
                 c{{ e }}l.mac(Qn, aie::op_transpose(Ln));
@@ -813,8 +817,12 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict k, {{
                 {
                     const al::BV Q = qs.pop(), Qn = qs.pop();
 {% if part == 0 or half == 0 %}
+{% if QP == 2 and half == 0 %}
+                    c{{ e }} = al::mac2(c{{ e }}.to_accum(), Q, K, Qn, Kn);  // (four products a step on c{{ e }}: II 9 against 12)
+{% else %}
                     c{{ e }}.mac(Q, aie::op_transpose(K));
                     c{{ e }}.mac(Qn, aie::op_transpose(Kn));
+{% endif %}
 {% else %}
                     (void)Q;  // (Q lo against K lo: below the products' 2^-16)
                     (void)Qn;

@@ -101,12 +101,13 @@ __attribute__((noinline)) void {{ p }}_xy(const float *__restrict s, const al::p
         al::split_hilo(aie::accum<accfloat, 64>(aie::load_v<64>(ps)), nI, sh, sl);
         ps += 64;
         const al::BV kh = ks.pop(), kl = ks.pop(), qh = qs.pop(), ql = qs.pop();
+        // (sl's products last: sh's register is free for the next block sooner, II 11 against 15)
         x.mac(kh, TR(sh));
         y.mac(qh, TR(sh));
-        x.mac(kh, TR(sl));
-        y.mac(qh, TR(sl));
         x.mac(kl, TR(sh));
         y.mac(ql, TR(sh));
+        x.mac(kh, TR(sl));
+        y.mac(qh, TR(sl));
     }
     aie::store_v(xy, x.to_accum().template to_vector<float>());
     aie::store_v(xy + 64, y.to_accum().template to_vector<float>());

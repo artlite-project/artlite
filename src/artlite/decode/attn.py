@@ -385,7 +385,7 @@ class Attn:
     @property
     def unroll(self) -> bool:
         """(one head dim) The scores' loop runs over the records with all of a record's products unrolled (``scores``);
-        with more than 16 of them (K hi + lo of head dim 128: 231 cycles an object and set for 297, ~340 B more code)
+        with more than 16 of them (K hi + lo of head dim 128: 189 cycles an object and set for 273, ~370 B more code)
         only where the cores' program holds it."""
         return self.kp * self.hds[0] <= 128 or self.room
 

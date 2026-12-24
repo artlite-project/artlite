@@ -31,6 +31,8 @@ tool.
 | Pragmas on `merge` (II 16, bound 8) and `v_rows` (II 17, bound 3): none, ii8 / ii12 / ii4, rewrite / realloc hints, unroll 2; `eye()` hoisted out of `v_rows` | no change, or +80..+176 B (both off the decode step's critical path) |
 | `encode_hilo`'s two streams in two loops (one stream each, the split redone in the second) | spills 8 -> 0 but +47..+192 cycles a call, +64..+240 B |
 | A few scalar inverses broadcast and selected into lanes or rows instead of `aie::inv` of a vector | `aie::inv(concat(l, 1))` read as `extract<8>(0)` already computes 8 (the dead lanes are dropped); rows of 8 by broadcasts and selects: 32 vs 33 bundles |
+| `al::mac2` in the decode attention's scores with one K panel, or with K hi and lo and heads under 128 dimensions (the accumulator does not hold these loops up) | 296 and 217 vs. 196 cycles a call (Llama 1B) |
+| `al::addmac` in the prefill GDN's `update` | 1112 vs. 772 cycles a call |
 
 ## Dequant GEMV loops (Q5_K)
 

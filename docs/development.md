@@ -101,8 +101,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `km.p_pass1`, `km.p_pass2`), `fp32.h` (`inv_rms`; an fp32 value's bf16 hi / lo parts: `al::split2`, its product with
   another: `al::mulff`; fp32 compares, max / min and powers of two from the bits, which aie_api emulates: `al::fmax`,
   `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`), `panels.h` (bfp16 panels: `al::panel` arrays, `al::copy_panels`,
-  the panel streams `al::BIn` / `al::BInR` / `al::BOut`, and `al::BInP`, whose pops name their bank one by one),
-  `attn.h` (the attention preps'
+  the panel streams `al::BIn` / `al::BInR` / `al::BOut`, and `al::BInP`, whose pops name their bank one by one;
+  two products on a loop's accumulator in one instruction: `al::mac2`, `al::addmac`), `attn.h` (the attention preps'
   stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`; V records), `mem.h` (copies, banks and
   addresses: `al::copy`, `al::bank`, `al::step`), `shuffles.h` (lane permutations, named by what the lanes become:
   vectors from 128-bit pieces `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes

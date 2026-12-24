@@ -188,4 +188,46 @@ struct BOut : aie::block_vector_output_buffer_stream<bfp16ebs8, 64, R> {
     po.push(l);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sums with one instruction on a loop's accumulator (``vaddmac.f``)
+// ---------------------------------------------------------------------------------------------
+
+// c + t + x y^T, or per lane c + t + x y, in one instruction and one rounding. A MAC reads its accumulator 3 cycles before
+// it writes it, so a loop of k MACs a step on c starts a step every 3 k cycles at best; with the first products summed in t
+// (mul, mac) and this for the last one, every 3. t's products start 3 cycles apart: an operand that two of them share stays
+// in its register that much longer, which can hold the II up instead (then an accumulator per product, summed after the
+// loop)
+[[clang::always_inline]] inline aie::accum<accfloat, 64> addmac(aie::accum<accfloat, 64> c, aie::accum<accfloat, 64> t, const BV &x,
+                                                                const BV &y)
+{
+    return addmac_8x8_8x8T(x, y, c, t);
+}
+template <unsigned N>
+[[clang::always_inline]] inline aie::accum<accfloat, N> addmac(aie::accum<accfloat, N> c, aie::accum<accfloat, N> t,
+                                                               aie::vector<bfloat16, N> x, aie::vector<bfloat16, N> y)
+{
+    static_assert(N == 16 || N == 32 || N == 64);
+    if constexpr (N == 64)
+        return addmac_elem_64(x, y, c, t);
+    else if constexpr (N == 32)
+        return addmac_elem_32(x, y, c, t);
+    else  // (the instruction has 32 lanes)
+        return aie::accum<accfloat, 32>(addmac_elem_32(x.template grow<32>(), y.template grow<32>(), c.template grow<32>(),
+                                                       t.template grow<32>())).template extract<16>(0);
+}
+
+// c + x0 y0^T + x1 y1^T, or per lane c + x0 y0 + x1 y1
+[[clang::always_inline]] inline aie::accum<accfloat, 64> mac2(aie::accum<accfloat, 64> c, const BV &x0, const BV &y0, const BV &x1,
+                                                              const BV &y1)
+{
+    return addmac(c, mul_8x8_8x8T(x0, y0), x1, y1);
+}
+template <unsigned N>
+[[clang::always_inline]] inline aie::accum<accfloat, N> mac2(aie::accum<accfloat, N> c, aie::vector<bfloat16, N> x0,
+                                                             aie::vector<bfloat16, N> y0, aie::vector<bfloat16, N> x1,
+                                                             aie::vector<bfloat16, N> y1)
+{
+    return addmac(c, aie::mul(x0, y0), x1, y1);
+}
+
 }  // namespace al

@@ -41,7 +41,7 @@ namespace {
 
 // v (n fp32) times min(1, thr / |v|) mul (Inkling's L2 clip, then tau and the score constant): the factor through
 // vector lanes (the scalar unit has no floating point). n a template parameter: one block (16) is straight-line code
-// and the HD loops have a trip count (16: 120 cycles, 128: 371; a fifth more with n a run-time argument)
+// and the HD loops have a trip count (16: 119 cycles, 128: 348; with n a run-time argument 140 and 511)
 template <int n>
 __attribute__((noinline)) void {{ p }}_clip(float *__restrict v, float thr, float mul)
 {
@@ -50,7 +50,8 @@ __attribute__((noinline)) void {{ p }}_clip(float *__restrict v, float thr, floa
     for (int i = 0; i < n; i += 16) {
         aie::vector<bfloat16, 16> h, l;
         al::split2(aie::load_v<16>(v + i), h, l);
-        ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
+        const aie::accum<accfloat, 16> hh = aie::mul_square(h);
+        ss = al::addmac(ss, aie::mac(hh, l, l), aie::add(h, h), l);
     }
     const float r = aie::invsqrt(aie::reduce_add(ss.template to_vector<float>()));
     aie::vector<float, 16> f = al::mulff(aie::broadcast<float, 16>(r), aie::broadcast<float, 16>(thr));
@@ -197,7 +198,8 @@ void {{ p }}_v(const {{ p }}_kvrow *__restrict x, {{ p }}_wv *__restrict ws, al:
         for (int j = 0; j < {{ HD }}; j += 16) {
             aie::vector<bfloat16, 16> h, l;
             al::split2(aie::load_v<16>(row + j), h, l);
-            ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
+            const aie::accum<accfloat, 16> hh = aie::mul_square(h);
+            ss = al::addmac(ss, aie::mac(hh, l, l), aie::add(h, h), l);
         }
         aie::vector<float, 16> ms = aie::zeros<float, 16>();
         ms[0] = aie::reduce_add(ss.template to_vector<float>());
