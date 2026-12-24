@@ -20,7 +20,8 @@ the image) and the layout of their output (``Layout``):
   chunks: MiniCPM-V's 3584 in rows of 4096, Spark-X 1.7B's 6656 in rows of 7168, the padding columns never written:
   zero).
 
-A run of consecutive blocks of one tile format is one GEMM: Q4_K and BFP16 tile-major (64-row passes, GemmQ or GemmQd),
+A run of consecutive blocks of one tile format is one GEMM: Q4_K and BFP16 tile-major (64-row passes, GemmQ or GemmQd;
+``short``: a tile-major block of at most 32 rows in passes of 32, half the weight bytes of a pass),
 planar tiles (Q5_K / Q6_K, Gemma's Q4_0 of 32 rows x 512 columns, ...: ``planar.choose_planar_plan``). Limits of a
 GEMM's weight fill: a chained fill holds one shim BD per K chunk and block (16 per shim tile, with the A and C
 transfers': ``MAX_CHAIN_BDS``), so runs take at most MAX_CHAIN_BDS / n_kc blocks and a projection of more K chunks (the
@@ -41,7 +42,7 @@ from ..decode.image import Block, Region, TileImage
 from ..formats import FORMATS, gu_tiles, slot
 from ..gemm.gemm_q import GemmQOperator
 from ..gemm.gemm_qd import GemmQdOperator
-from ..gemm.geometry import GemmSpec, gu_groups, planar
+from ..gemm.geometry import M_MAX, GemmSpec, gu_groups, planar
 from ..gemm.pacing import PACE_ROLES, pace_class
 from ..operators.design import COLS, MAX_BD_ITER, MAX_CHAIN_BDS
 from ..operators.util import arg_bytes
@@ -251,8 +252,15 @@ def phase_pitch(image: TileImage, name: str, T: int) -> int:
     return max(_in_layout(r, T).pitch for r in image.regions if r.name == name)
 
 
+def _short(region: Region, run: list[int]) -> bool:
+    """Whether a run's passes may be half as long (``plan_phase``'s ``short``): one tile-major block of at most
+    ``ROWS`` / 2 rows."""
+    b = region.blocks[run[0]]
+    return len(run) == 1 and not planar(b.fmt, b.R, region.kc) and b.tiles * b.R <= ROWS // 2
+
+
 def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[list[int]], *, few: bool,
-        k_part: tuple[int, int] = (0, 0), plan_T: int = 0) -> dict[str, object]:
+        k_part: tuple[int, int] = (0, 0), plan_T: int = 0, short: bool = False) -> dict[str, object]:
     """GemmQ arguments of a run of blocks (its passes, the row tiles they read) over K chunks k_part = (first,
     count) (default: all); planar passes as planned for plan_T tokens (default T)."""
     b0 = region.blocks[run[0]]
@@ -266,12 +274,15 @@ def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[l
         kw.update(tiles=plan.tiles, c_pack=True, blocks=blocks, lines=LINES)
         rt_end = max(r + plan.tiles * n for r, n in blocks)
     else:
-        blocks = tuple((region.rt0[region.blocks[i].name], -(-region.blocks[i].tiles // _tp(region.blocks[i])))
-                       for i in run)
+        tp = _tp(b0)
+        if short and _short(region, run):
+            tp //= 2
+            kw["tiles"] = tp
+        blocks = tuple((region.rt0[region.blocks[i].name], -(-region.blocks[i].tiles // tp)) for i in run)
         # (a qt region's tile-major passes: one group's row tiles each, the pass's other tiles padding)
         assert not region.qt or all(region.blocks[i].tiles <= region.qg for i in run), "qt: tile-major blocks of a group"
         kw.update(blocks=blocks)
-        rt_end = max(r + _tp(b0) * n for r, n in blocks)
+        rt_end = max(r + tp * n for r, n in blocks)
     # (the chunk group stride; a run that reads past the region: its last column's extra tiles counted)
     kw["region_rt"] = min(region.n_rt, rt_end)
     if region.qt:  # (the column's tiles: the tail groups' layout, ``geometry.Geometry.qt``)
@@ -489,7 +500,7 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
                a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0,
-               res_margin: float = 1.0) -> PhasePlan:
+               res_margin: float = 1.0, short: bool = False) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
@@ -500,7 +511,10 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     ``layout``: an input projection's (``joined_layout``);
     ``a_width``: an input projection's A as K columns of panels that wide (a PARO checkpoint's rotated copies side by
     side: the caller's slice starts at its copy); an output projection's in ``k_part`` parts: each part's A as panels of
-    its own (``a_width`` its K: a Qwen4 drafter's eh_proj, whose halves read different panels)."""
+    its own (``a_width`` its K: a Qwen4 drafter's eh_proj, whose halves read different panels). ``short`` (an input
+    projection): passes of half as many rows for a tile-major block that fits them (``_short``: half the weights a
+    pass), of 2 ``M_MAX`` tokens a core where T is a multiple of 4 such core rows (the weights stream once per token
+    chunk)."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
     which = WHICH[name]
     if name == "gate_up" and region.blocks[0].fmt2:
@@ -597,7 +611,9 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
         else:
             oc = [[lay.pitch * c + o + 64 * p for i, o in zip(run, col0s)
                    for p in range(-(-region.blocks[i].tiles // _tp(region.blocks[i])))] for c in range(COLS)]
-        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL)
+        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL, short=short)
+        if short and _short(region, run) and T % (8 * M_MAX) == 0:
+            kw["m"] = 2 * M_MAX
         if mc_param:
             kw.update(mc_param=mc_param, mc_unit=mc_unit)
         if a_width:

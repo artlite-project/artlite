@@ -18,8 +18,9 @@ row of the chunk's own experts (``moe.InkMoE.host_route``).
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
 tokens where the operator works row by row (the mixes, gates and router norms: in items of ``ROW_T`` in chunks of its
-multiples; the q / k / v / o projections of a chunk of several sub-chunks: one item over the chunk each, ``_whole_plans``,
-o's weights then resident in the memtile where that is faster):
+multiples; the q / k / v / o projections and the controllers' downs of a chunk of several sub-chunks: one item over the
+chunk each, ``_whole_plans``, o's weights then resident in the memtile where that is faster, the BFP16 blocks of a few
+heads each, the downs', the sinks' and the taps' deltas', in passes of 32 rows):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: its four
@@ -279,7 +280,8 @@ class InklingPrefill(ChunkPrefill):
             names = ["q", "k", "v", "o"] + ([f"d{s}{h}" for s in self.ctl for h in "ab"] if self.vis[v].messages else [])
             for n in names:
                 if (L, n) not in plans:
-                    plans[(L, n)] = PG.plan_phase(img, img.region(L, n), t, pitch=dp if n == "o" else 0, ops=self._gemms)
+                    plans[(L, n)] = PG.plan_phase(img, img.region(L, n), t, pitch=dp if n == "o" else 0, ops=self._gemms,
+                                                  short=n != "o")
         eps, cols = self.cfg.rms_norm_eps, 4 if t < SUB else COLS
         dl = next((p.layout for (_, n), p in plans.items() if n == "dqa"), None)
         return SimpleNamespace(
@@ -293,35 +295,34 @@ class InklingPrefill(ChunkPrefill):
 
     def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dp: int
                      ) -> dict[tuple[int, int, str], PG.PhasePlan]:
-        """The q / k / v / o projections of each chunk size T of several sub-chunks of t, planned at T: one item over
-        the chunk each (``_gemm_items``), o's weights resident where that is faster (``planar.planar_gemm``: per visit
-        at T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens). Keyed
-        (T, L, projection); each at its sub-chunks' output layout."""
+        """The projections and downs of each chunk size T of several sub-chunks of t, planned at T: one item over the
+        chunk each (``_gemm_items``), o's weights resident where that is faster (``planar.planar_gemm``: per visit at
+        T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens, a down 0.83
+        -> 0.32). Keyed (T, L, projection); each at its sub-chunks' output layout."""
         out: dict[tuple[int, int, str], PG.PhasePlan] = {}
         if t != SUB:
             return out
         img = self.img
         for T in (T for T in self.sizes if T > t):
             for (L, n), p in plans.items():
-                if n not in (*CTL, "o"):
-                    continue
                 wp = PG.plan_phase(img, img.region(L, n), T, ops=self._gemms, layout=p.layout, layout_T=t,
                                    pitch=dp if n == "o" else 0, w_res=n == "o", res_margin=O_RES, mc_param=CHUNK_T,
-                                   mc_unit=1)
+                                   mc_unit=1, short=n != "o")
                 if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
                                                                               for g in p.gemms]:
                     out[(T, L, n)] = wp
         return out
 
-    def _gemm_items(self, T: int, L: int, name: str, tok: object, a: str, c: str, row: int = 0) -> list[tuple]:
+    def _gemm_items(self, T: int, L: int, name: str, tok: object, a: str, c: str, *, row: int = 0,
+                    extra: int = 0) -> list[tuple]:
         """Layer L's GEMMs of projection ``name`` over a chunk of T: one item each over the chunk where it has a plan at
-        T (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: the input's and output's buffers (``row``: the
-        output's bytes per token, default ``rb``'s)."""
+        T (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: the input's and output's buffers (``extra``: the
+        input from that byte on; ``row``: the output's bytes per token, default ``rb``'s)."""
         t = self._t(T)
         o = self.sz[t]
         wp = o.whole.get((T, L, name))
         gemms, S = (wp.gemms, 1) if wp is not None else (o.plans[(L, name)].gemms, T // t)
-        return [(g.op, tok(a, jj, g.op, i=0), self._w(g), tok(c, jj, g.op, i=2, row=row))
+        return [(g.op, tok(a, jj, g.op, i=0, extra=extra), self._w(g), tok(c, jj, g.op, i=2, row=row))
                 for g in gemms for jj in range(S)]
 
     def _row_ops(self, t: int) -> SimpleNamespace:
@@ -511,7 +512,7 @@ class InklingPrefill(ChunkPrefill):
             for n, g_buf in (("q", "GQ"), ("k", "GK"), ("v", "GV")):
                 xn = f"XN{min('qkv'.index(n), len(inputs) - 1)}"
                 gr[g_buf] = 2 * o.plans[(L, n)].layout.N
-                rl += self._gemm_items(T, L, n, tok, xn, g_buf, gr[g_buf])
+                rl += self._gemm_items(T, L, n, tok, xn, g_buf, row=gr[g_buf])
             ring = f"KV[{ov.raw[v]}:{ov.raw[v] + COLS * RING_BYTES}]"
             for b, prep in enumerate(self.preps[(x.kind, T)]):  # (its parts in order: each reads the ring before it)
                 pt = prep.T
@@ -559,8 +560,7 @@ class InklingPrefill(ChunkPrefill):
         if not normed:  # (XN0: the visit's norms write it only after its controllers)
             rl += [(nm, tok(xs, jj, nm, i=0), self._np(L, 3), tok("XN0", jj, nm, i=2)) for jj in range(S)]
         for h, src, x0 in (("a", "XN0", 0), ("b", "MP", si * T * self.rb["MP"])):  # (MP, MS: [stream][token])
-            rl += [(g.op, tok(src, jj, g.op, i=0, extra=x0), self._w(g), tok(f"G{h.upper()}", jj, g.op, i=2))
-                   for g in o.plans[(L, f"d{s}{h}")].gemms for jj in range(S)]
+            rl += self._gemm_items(T, L, f"d{s}{h}", tok, src, f"G{h.upper()}", extra=x0)
         reg = self.img.region(L, f"ctl_{s}")
         wsl = f"W[{reg.offset}:{reg.offset + arg_bytes(bl, 4)}]"
         rl += [(bl, tok("GA", jj, bl, i=0), tok("GB", jj, bl, i=1), tok(xs, jj, bl, i=2),

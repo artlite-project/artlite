@@ -115,7 +115,8 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("qwen35-paro5", "P5_128", "27B", (0, 3), 0, "gate", 128), ("qwen35-paro5", "P5_128", "27B", (0, 3), 3, "down", 256),
          # Inkling 2 Mini (``decode.image.Region.qt``: the hidden 2304, a quarter tail shared by groups of 4 row tiles):
          # q (Q8_0 q, gate, r: passes of a group, r's partial last group; the sink's F32 rows as BFP16 planes), a full
-         # layer's k (the tap deltas' planes), the router (planes: fp32 logits), a controller's down half, o (K 3072)
+         # layer's k (the tap deltas' planes), the router (planes: fp32 logits), a controller's down half, o (K 3072);
+         # the blocks of a few planes in passes of 32 rows (``plan_phase``'s ``short``)
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 5, "k", 256),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "router", 256),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 256),
@@ -201,7 +202,7 @@ def _plan(model: str, img: object, region: object, T: int) -> PG.PhasePlan:
     elif model.startswith("spark"):
         from models.spark.prefill import plan_gemm
     else:
-        return PG.plan_phase(img, region, T, pitch=pitch)
+        return PG.plan_phase(img, region, T, pitch=pitch, short=model == "inkling" and region.name not in PG.OUT)
     return plan_gemm(img, region, T, pitch=pitch)
 
 
