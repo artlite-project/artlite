@@ -836,8 +836,12 @@ class InklingOverlay(AttentionOverlay):
         outputs it depends on drained: the attention core holds the raw ring while it sends it back, and a range of more
         cache objects than the A stream's memtile FIFO holds completes its fill only as the cores take them (a step from
         position 192 on, 14 A objects a sub-step against 11, deadlocked otherwise); so the raw ring's drain goes before
-        the tails' fills (a ring's range in two fills: the tails' then wait for the raw ring's), the other drains before
-        the weights."""
+        the tails' fills (a ring's range in two fills: the tails' then wait for the raw ring's).
+
+        The weights go after the last sub-step's first 4 D drains (the raw ring and 3 records: as many as the channel
+        queues), before the others, which wait for room in that queue until the attention is nearly done: the weights
+        fill the memtile's buffer meanwhile. Their fills wait for the attention's A fills only, which the cores take with
+        those drains queued: up to the range's end a column emits the ring and its K records (2 at most)."""
         dev, T = self.dev, self.T
         use = self.uses[L]
         kind = self.kinds[use.kind]
@@ -866,14 +870,18 @@ class InklingOverlay(AttentionOverlay):
                 for c in range(COLS):
                     st.tails.append(Tail(seq.fill("A", c, dev.address("KV", self.ring_off[L]), T), L, c, u, t))
             o = self.inp[(L, "o")][0]
-            for i in range(len(kv.emit_order(p=0, S=n, hd=kind.hd, a_bytes=T, kp=self.kp))):
+            nrec = len(kv.emit_order(p=0, S=n, hd=kind.hd, a_bytes=T, kp=self.kp))
+            assert nrec >= txn.QUEUE_DEPTH - 1
+            for i in range(nrec + 1):  # (the records, then o)
+                if i == txn.QUEUE_DEPTH - 1 and u == len(subs) - 1 and weights:  # (D's queue full: the ring's and 3)
+                    self.weight_run(seq, weights)
                 for c in range(COLS):
-                    st.recs.append(Rec(seq.drain("D", c, dev.address("KV", self.kv_off[L]), 2 * self.at.d_len), L, c, u, i))
-            for c in range(COLS):
-                at = dev.address("ACT", o.off + o.x0 + 2 * sp * nq * c + 16 * a)
-                seq.drain("D", c, at, 2 * n * nq, None if n == sp else (4 * n, nq // 8, 4 * sp, 4 * sp * nq // 8))
-            if u == len(subs) - 1 and weights:
-                self.weight_run(seq, weights)
+                    if i < nrec:
+                        st.recs.append(Rec(seq.drain("D", c, dev.address("KV", self.kv_off[L]), 2 * self.at.d_len),
+                                           L, c, u, i))
+                    else:
+                        at = dev.address("ACT", o.off + o.x0 + 2 * sp * nq * c + 16 * a)
+                        seq.drain("D", c, at, 2 * n * nq, None if n == sp else (4 * n, nq // 8, 4 * sp, 4 * sp * nq // 8))
 
     def _set_parts(self, st: StepPlan, parts: tuple[Part, ...], ahead: bool = False) -> bool:
         """(and the E objects: per visit and sub-step those of its range's last INK_EG groups, ``decode.attn``'s
