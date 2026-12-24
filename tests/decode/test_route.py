@@ -1,5 +1,8 @@
 """The MoE routing's host side (``artlite.decode.route``, no NPU): the deal of a union over the columns and the control
-packets of a column's items (the kernel's host models, ``route_ref``), the units routing's top k."""
+packets of a column's items (the kernel's host models, ``route_ref``), the units' deals, the units routing's top k."""
+
+import functools
+import itertools
 
 import numpy as np
 import pytest
@@ -27,6 +30,41 @@ def test_deal(u: int) -> None:
     for col in items:  # (whole experts, then halves)
         whole = [h1 - h0 == 1 for _, h0, h1 in col]
         assert whole == sorted(whole, reverse=True)
+
+
+@pytest.mark.parametrize("u", range(COLS, 4 * COLS + 1))
+def test_deal_units(u: int) -> None:
+    """A union of u experts of units of work 4, 4, 1 (Inkling's) by ``deal_table``: every unit once, at most MAX_ITEMS
+    items a column, and no deal of as many items leaves the busiest column less."""
+    work = (4, 4, 1)
+    union = sorted(np.random.default_rng(u).choice(128, u, replace=False).tolist())
+    items = RR.deal_units(union, COLS, work)
+    units = [(e, v) for col in items for e, u0, u1 in col for v in range(u0, u1 + 1)]
+    assert sorted(units) == sorted((e, v) for e in union for v in range(len(work)))
+    assert max(len(col) for col in items) <= MR.MAX_ITEMS
+    busiest = max(sum(sum(work[u0:u1 + 1]) for _, u0, u1 in col) for col in items)
+    assert busiest == MR.unit_deal(u, work, MR.MAX_ITEMS)[0] <= -(-u * sum(work) // COLS) + 1
+
+
+@pytest.mark.parametrize("n,work,items", [(3, (2, 1), 2), (5, (2, 1), 2), (9, (1, 1), 3), (6, (3, 1), 1), (4, (2, 1, 1), 2)])
+def test_unit_deal(n: int, work: tuple[int, ...], items: int) -> None:
+    """``unit_deal``'s smallest busiest column is the smallest there is: over every way to cut the experts into runs, an
+    exhaustive deal of the runs to the columns."""
+    runs = MR.unit_runs(len(work))
+    cuts = [c for k in range(1, len(work) + 1) for c in itertools.combinations(runs, k)
+            if [v for a, b in c for v in range(a, b + 1)] == list(range(len(work)))]
+
+    @functools.cache
+    def best(loads: tuple[int, ...], cols: tuple[tuple[int, int], ...]) -> float:
+        if not loads:
+            return max(w for w, _ in cols)
+        return min((best(loads[1:], tuple(sorted(cols[:c] + ((w + loads[0], k + 1),) + cols[c + 1:])))
+                    for c, (w, k) in enumerate(cols) if k < items and (w, k) not in cols[:c]), default=np.inf)
+
+    want = min(best(tuple(sorted((sum(work[a:b + 1]) for c in cs for a, b in c), reverse=True)), ((0, 0),) * COLS)
+               for cs in itertools.combinations_with_replacement(cuts, n))
+    top, cols = MR.unit_deal(n, work, items)
+    assert top == want == max(sum(sum(work[a:b + 1]) for _, a, b in c) for c in cols)
 
 
 @pytest.mark.parametrize("experts,top", [(256, 8), (128, 8), (160, 16)])

@@ -6,6 +6,7 @@ import numpy as np
 from artlite import txn
 from artlite.decode.route import (
     CID,
+    DEAL_ROWS,
     EXPERT_BDS,
     LOCK_CH,
     LOCK_CP,
@@ -14,7 +15,9 @@ from artlite.decode.route import (
     PACKET_WORDS,
     TASK2_AT,
     _ctl,
+    deal_table,
     max_items,
+    unit_runs,
 )
 from artlite.operators.fused.ctrlpkt import parity
 
@@ -29,6 +32,21 @@ def deal(union: list[int], cols: int, items: int = MAX_ITEMS) -> list[list[tuple
     for j in range(2 * r):
         out[j % cols].append((union[cols * nw + j // 2], j % 2, j % 2))
     assert all(len(col) <= items for col in out)
+    return out
+
+
+def deal_units(union: list[int], cols: int, work: tuple[int, ...]) -> list[list[tuple[int, int, int]]]:
+    """The columns' items (expert, first unit, last unit) of a union of experts cut into units of ``work``, as the kernel
+    reads them from ``deal_table``."""
+    t, runs, (nw, r) = deal_table(work), unit_runs(len(work)), divmod(len(union), cols)
+    whole = max(nw - 2, 0) if r else nw
+    out = [[(union[c + cols * q], 0, len(work) - 1) for q in range(whole)] for c in range(cols)]
+    if r:
+        first = int(t[len(union) - cols])
+        for row in t[DEAL_ROWS:].reshape(-1, cols)[first & 63:][:(first >> 6) + 2]:
+            for c, x in enumerate(row.tolist()):
+                if x != 255:
+                    out[c].append((union[cols * whole + (x & 31)], *runs[x >> 5]))
     return out
 
 

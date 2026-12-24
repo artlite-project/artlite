@@ -9,8 +9,9 @@ struct {{ p }}_rp {
 {% if units %}
     float bias[{{ E }}], dsc[{{ E }}], gsc[{{ E }}];  // per expert: its key's bias, the scales of its weight, its gate / up
     struct {
-        int32_t off, work, objs, kind;  // its bytes' offset in the expert's run, its work, its A objects, its templates
+        int32_t off, objs;  // its bytes' offset in the expert's run, its A objects
     } unit[{{ units }}];  // the units' table
+    uint8_t deal[{{ DEAL }}];  // the unions' deals (``decode.route.deal_table``)
 {% endif %}
 };
 static_assert(sizeof({{ p }}_rp) <= {{ XPAY }} && {{ SLOTS }} <= 8);

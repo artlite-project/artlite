@@ -227,50 +227,21 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         for (uint32_t b = used[i]; b; b &= b - 1)
             rs->un[u++] = 32 * i + __builtin_ctz(b);
 {% if units %}
-    // column col's items (e | u0 << 8 | u1 << 12): whole experts un[col + COLS q], then the rest's units by decreasing
-    // work (each unit, in a stable order of the units' table, over the rest's experts in order) to the least loaded
-    // column (ties: the lower one) with an item left (a unit after the last unit of that column's last item, of its
-    // expert, extends the item): every core deals the same, each keeps its column's items
-    const int nw = u >> {{ (COLS - 1).bit_length() }}, rest = u - {{ COLS }} * nw;
-    int n = 0, we = 0;
+    // column col's items (e | u0 << 8 | u1 << 12): whole experts un[col + COLS q], then its runs of the others' units, the
+    // union's deal of the route object's table (``decode.route.deal_table``)
+    const int nw = u >> {{ (COLS - 1).bit_length() }}, rest = u & {{ COLS - 1 }}, dw = ro.deal[u - {{ COLS }}];
+    const int whole = !rest ? nw : nw > 2 ? nw - 2 : 0, per = rest ? 2 + (dw >> 6) : 0;
+    const uint8_t *__restrict dl = ro.deal + {{ DEAL_ROWS }} + {{ COLS }} * (dw & 63) + col;
+    int n = 0;
     AIE_LOOP_NO_UNROLL
-    for (int q = 0; q < nw; q++)
+    for (int q = 0; q < whole; q++)
         rs->it[n++] = rs->un[col + {{ COLS }} * q] | {{ units - 1 }} << 12;
     AIE_LOOP_NO_UNROLL
-    for (int v = 0; v < {{ units }}; v++)
-        we += ro.unit[v].work;
-    // (per column its work, items, last item's t | u1 << 8)
-    alignas(32) int32_t ld[{{ COLS }}], ni[{{ COLS }}], lt[{{ COLS }}];
-    aie::store_v(ld, aie::broadcast<int32_t, {{ COLS }}>(nw * we));
-    aie::store_v(ni, aie::broadcast<int32_t, {{ COLS }}>(nw));
-    aie::store_v(lt, aie::broadcast<int32_t, {{ COLS }}>(-1));
-    int done = 0;  // (the units dealt: a bit each)
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ units }}; i++) {
-        int v = -1;  // (the next unit: the largest work not dealt, the first of equal ones)
-        AIE_LOOP_NO_UNROLL
-        for (int x = 0; x < {{ units }}; x++)
-            if (!((done >> x) & 1) && (v < 0 || ro.unit[x].work > ro.unit[v].work))
-                v = x;
-        done |= 1 << v;
-        const int wv = ro.unit[v].work;
-        AIE_LOOP_NO_UNROLL
-        for (int t = 0; t < rest; t++) {
-            const int key = t | (v - 1) << 8;  // (the last item a unit v of expert t extends)
-            const aie::vector<int32_t, {{ COLS }}> may = aie::select(  // (the columns that take it: their work)
-                aie::broadcast<int32_t, {{ COLS }}>(0x7FFFFFFF), aie::load_v<{{ COLS }}>(ld),
-                aie::eq(aie::load_v<{{ COLS }}>(lt), key) | aie::lt(aie::load_v<{{ COLS }}>(ni), {{ MAX_ITEMS }}));
-            const int b = __builtin_ctz(aie::eq(may, aie::reduce_min(may)).to_uint32()), ext = lt[b] == key;
-            if (b == col) {
-                if (ext)
-                    rs->it[n - 1] = (rs->it[n - 1] & ~(15 << 12)) | v << 12;
-                else
-                    rs->it[n++] = rs->un[{{ COLS }} * nw + t] | v << 8 | v << 12;
-            }
-            ni[b] += !ext;
-            lt[b] = t | v << 8;
-            ld[b] += wv;
-        }
+    for (int i = 0; i < per; i++) {
+        const int x = dl[{{ COLS }} * i], k = 4 * (x >> 5);  // (the run's code: its u0, u1 in nibbles)
+        if (x != 255)
+            rs->it[n++] = rs->un[{{ COLS }} * whole + (x & 31)] | ((0x{{ "%x" % u0s }} >> k) & 15) << 8 |
+                          ((0x{{ "%x" % u1s }} >> k) & 15) << 12;
     }
 {% else %}
     // column col's items (e | h0 << 8 | h1 << 9): whole experts un[col + COLS q], then the halves j = col, col + COLS

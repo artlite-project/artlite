@@ -9,7 +9,9 @@ lower id; sigmoid is monotonic, so the K are the same) and their weights w = e^(
 sigmoid(l) / sum over the K (fp32 to ~2^-16: ``kmath.exp2``, ``kmath.recip``). The union U of the slots' experts (by id) is dealt over the COLS columns: U[i] whole to
 column i % COLS for i < COLS nw (nw = |U| // COLS), the remaining r experts' 2 r halves j = 2 t + h to column j % COLS;
 so every column gets ceil(2 |U| / COLS) halves at most, in at most nw + 2 runs (items: ``max_items``), the same deal on
-every core. An item's weight in a slot: its expert's weight in the slot's top K, else 0.
+every core. An item's weight in a slot: its expert's weight in the slot's top K, else 0. Experts cut into units of
+unequal work (``render``'s units: Inkling's of 512, 512 and 128 channels) are dealt by a table in the route object, the
+best deal for every |U| (``deal_table``): least work in the busiest column, which the step waits for.
 
 Column c's items become control packets: each writes a whole shim BD (``EXPERT_BDS`` in turn: the item's halves as
 one run of the image, expert e's half h at M_RBASE + e M_RSTEP + h M_RSTR, chained to the next item's BD), then one push on
@@ -34,6 +36,9 @@ A design of 8 slots: the slots' logits come as two route objects (slots 0 .. 3, 
 one, or a step's only one, routes).
 """
 
+import functools
+import itertools
+
 import numpy as np
 
 from .. import _native, txn
@@ -56,6 +61,7 @@ RBUF_META = 96  # the metadata's first word in them
 # sub-phases, a sub-phase's metadata
 PLAN_SUBS, PLAN_META, PLAN_WORDS = 192, 208, 272
 UNIT_KINDS = 2  # (``units``) the templates' kinds (an expert's units of two shapes: Inkling's 512 and 128 channels)
+DEAL_ROWS, DEAL_BYTES = 32, 448  # (``units``, ``deal_table``) its first row's byte, its size
 
 
 def quads(experts: int) -> bool:
@@ -137,6 +143,84 @@ def plan_layout(units: int, nc: int) -> tuple[int, int, int]:
     return subs, subs + 32, subs + 32 + 64
 
 
+def unit_runs(units: int) -> list[tuple[int, int]]:
+    """The runs u0 .. u1 of an expert's units, by their codes in ``deal_table``."""
+    return [(a, b) for a in range(units) for b in range(a, units)]
+
+
+@functools.cache
+def unit_deal(n: int, work: tuple[int, ...], items: int) -> tuple[int, tuple[tuple[tuple[int, int, int], ...], ...]]:
+    """The best deal of n experts' units (unit v: work[v]) to the columns, at most ``items`` runs of an expert's units
+    each: (the busiest column's work, the smallest there is; per column its items (expert, u0, u1)). Runs that hold every
+    unit n times always join up to n experts, so the search (depth first over the columns, the fullest ones first) counts
+    units only."""
+    assert n <= COLS * items, (n, items)
+    runs = unit_runs(len(work))
+    fillings = [(sum(sum(work[a:b + 1]) for a, b in c), c, [sum(a <= v <= b for a, b in c) for v in range(len(work))])
+                for k in range(items + 1) for c in itertools.combinations_with_replacement(runs, k)]
+    fillings.sort(key=lambda x: -x[0])  # (stable: of the same work the fewest runs first)
+
+    Columns = tuple[tuple[tuple[int, int], ...], ...]  # (per column its runs)
+
+    def search(top: int) -> Columns | None:
+        @functools.cache
+        def fill(left: tuple[int, ...], cols: int, spare: int) -> Columns | None:
+            if not cols:
+                return None if any(left) else ()
+            for w, c, k in fillings:
+                if top - w > spare:  # (more idle than the columns can be in all)
+                    return None
+                # (the columns' order is free: the next one takes a unit 0 while there are any)
+                if w <= top and (k[0] or not left[0]) and all(x <= y for x, y in zip(k, left, strict=True)):
+                    rest = fill(tuple(y - x for x, y in zip(k, left, strict=True)), cols - 1, spare - top + w)
+                    if rest is not None:
+                        return c, *rest
+            return None
+        return fill((n,) * len(work), COLS, COLS * top - n * sum(work))
+
+    top, cols = next((t, c) for t in itertools.count(-(-n * sum(work) // COLS)) if (c := search(t)) is not None)
+    ready = [list(range(n))] + [[] for _ in work]  # (per unit the experts whose next one it is)
+    out: list[list[tuple[int, int, int]]] = [[] for _ in range(COLS)]
+    for (a, b), c in sorted((r, c) for c, rs in enumerate(cols) for r in rs):
+        e = ready[a].pop(0)
+        ready[b + 1].append(e)
+        out[c].append((e, a, b))
+    return top, tuple(tuple(sorted(c)) for c in out)
+
+
+@functools.cache
+def deal_table(work: tuple[int, ...]) -> np.ndarray:
+    """The deals of 8 .. 32 experts (a union of 4 slots' 8) cut into units of ``work``, as ``render``'s kernel reads them
+    (uint8, DEAL_BYTES). The union of u = 8 nw + r experts: nw whole ones a column for r = 0; else nw - 2 whole ones
+    (none below 3), then the best deal of the other experts to the items that are left of MAX_ITEMS. Byte u - 8: the
+    deal's first row | (its rows - 2) << 6. Rows of a byte per column from DEAL_ROWS on, row i the columns' item i: its
+    expert's place among the experts dealt | its run's code (``unit_runs``) << 5; 255: none."""
+    code = {r: i for i, r in enumerate(unit_runs(len(work)))}
+    assert len(code) < 8, work
+    index, rows, at = np.zeros(DEAL_ROWS, np.uint8), [], {}
+    for u in range(COLS, 4 * COLS + 1):
+        nw, r = divmod(u, COLS)
+        if not r:
+            continue
+        whole = max(nw - 2, 0)
+        n, left = u - COLS * whole, MAX_ITEMS - whole
+        top = unit_deal(n, work, left)[0]
+        deal = next(d for k in range(-(-n // COLS), left + 1) for t, d in [unit_deal(n, work, k)] if t == top)
+        if deal not in at:
+            t = np.full((max(max(map(len, deal)), 2), COLS), 255, np.uint8)
+            for c, items in enumerate(deal):
+                for i, (e, a, b) in enumerate(items):
+                    t[i, c] = e | code[a, b] << 5
+            at[deal] = len(rows), len(t)
+            rows += list(t)
+        first, k = at[deal]
+        index[u - COLS] = first | (k - 2) << 6
+    assert len(rows) < 64
+    out = np.concatenate([index, *rows])
+    assert out.size <= DEAL_BYTES, out.size
+    return np.pad(out, (0, DEAL_BYTES - out.size), constant_values=255)
+
+
 # the control packets' route on a shim's MM2S1 (stream-switch slave South 7; aiecc: slot 0, the X objects' id -> a low
 # arbiter -> North, the packet flows through the shim's switch on arbiters from 0 up, msels from 0 up; its control-packet
 # overlay: arbiter 5): slot 1 (CID) -> arbiter 4, msel 3 -> master Tile_Ctrl, packet mode, the header kept (AM029 PL_MODULE
@@ -202,7 +286,7 @@ def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: b
     The overlay's kernel source declares them before its X object (whose payload holds a ``{p}_rp``: ``x->route``)
     and the main core's workspace (whose hold region holds a ``{p}_rs``: ``ws->hold.route``)."""
     return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(chains(slots, top)), units=units,
-                         bias=bias, KL=_lanes(top), XPAY=xpay)
+                         DEAL=DEAL_BYTES, bias=bias, KL=_lanes(top), XPAY=xpay)
 
 
 def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
@@ -214,8 +298,8 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     carry its header; gating: the K's weights, "softmax" or "sigmoid" (module docstring); shared_gate: the shared expert's
     sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes)
     instead of halves: the route object's payload adds per expert its key's bias and its scales, and
-    the units' table (``{p}_rp``), the K chosen by sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times
-    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x and
+    the units' table and their deals (``{p}_rp``: ``deal_table``), the K chosen by sigmoid(l) + bias, weighted
+    sigmoid(l) / (sum + 1e-20) times dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x and
     sigmoid(x) through kmath's out-of-line fp32 functions of 32 lanes, which the core holds resident
     (``kmath.sigmoid(32)`` and its exp2: an hc design's helper), instead of the routing page's own; a_chain: the
     columns of a chain whose cores take its first column's A stream (a one-pass attention's: ``decode.attn256``; 1: none,
@@ -225,7 +309,7 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     more than ``max_items`` items a column is the caller's to refuse (``step_items``)."""
     assert gating in ("softmax", "sigmoid"), gating
     assert a_chain in (1, 2, 4, 8) and (a_chain == 1 or not units), (a_chain, units)
-    assert not units or (gating == "sigmoid" and 4 * (7 * experts + 4 * units) <= 4096), (units, gating)
+    assert not units or (gating == "sigmoid" and top == COLS), (units, gating, top)
     assert experts % 32 == 0 and experts <= 256 and top <= (16 if bias else 8) and cols == COLS
     assert units or bias == quads(experts), (experts, bias)
     assert bias or scale == 1.0, scale
@@ -245,6 +329,9 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
                        ch_lock=_ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), ch_lkcp=_ctl(txn.SHIM_LOCK0 + 16 * LOCK_CP, 1),
                        rel_ch=txn.shim_lock_bits(release=(LOCK_CH, 1)), RBUF_OBJECTS=rbuf_objects(nc),
                        RBUF_META=rbuf_meta(nc), BD_W4=txn.BD_BURST_512B, BD_W5=txn.BD_AXCACHE, BD_VALID=txn.BD_VALID,
-                       BD_USE_NEXT=txn.BD_USE_NEXT, bd_w2=0 if a_packet is None else txn.bd_packet_bits(a_packet),
+                       BD_USE_NEXT=txn.BD_USE_NEXT, DEAL_ROWS=DEAL_ROWS,
+                       u0s=sum(a << 4 * i for i, (a, _) in enumerate(unit_runs(units))),
+                       u1s=sum(b << 4 * i for i, (_, b) in enumerate(unit_runs(units))),
+                       bd_w2=0 if a_packet is None else txn.bd_packet_bits(a_packet),
                        sigmoid=gating == "sigmoid", shared_gate=shared_gate, units=units, shared_exp=shared_exp,
                        A_CHAIN=a_chain, bias=bias, scale=scale, keyed=bool(units or bias), KL=_lanes(top), **consts)

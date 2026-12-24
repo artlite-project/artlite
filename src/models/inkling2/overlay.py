@@ -157,6 +157,8 @@ BLENDED = {"q": 5, "k": 6, "v": 7, "ffn": 5}  # (the state array's slots of a lo
 BANK0 = 8  # (the state array's first bank slot: bank w's states 8 + 2 w, 9 + 2 w)
 SA_SLOTS = BANK0 + 2 * INK_BANKS  # (the state array's slots)
 UNIT_KINDS = (512, 128)  # (the expert units' shapes, their templates' kinds: ``decode.route.UNIT_KINDS``)
+UNIT_WORK = tuple(n // 128 for _, n in EXPERT_UNITS)  # (their work for ``decode.route.deal_table``: 4, 4, 1, as their A
+# objects; UD-Q4_K_M's from layer 20 on are 19, 19, 5, for which its deals are the best too)
 
 
 def cur_states(cfg: InklingConfig) -> list[int]:
@@ -429,7 +431,9 @@ class InklingOverlay(AttentionOverlay):
             gsc = self._expert_vec(b + "ffn_gate_up_exps.scale").astype(np.float32)
             pay = act[self.xch[v] + 4 * META:self.xch[v] + XB].view(np.float32)
             pay[4 * E:5 * E], pay[5 * E:6 * E], pay[6 * E:7 * E] = bias, dsc.astype(np.float32), gsc
-            pay[7 * E:7 * E + 4 * len(EXPERT_UNITS)].view(np.int32)[:] = self.unit_table(self.layer(v)).reshape(-1)
+            nu = 2 * len(EXPERT_UNITS)
+            pay[7 * E:7 * E + nu].view(np.int32)[:] = self.unit_table(self.layer(v)).reshape(-1)
+            pay[7 * E + nu:7 * E + nu + MR.DEAL_BYTES // 4].view(np.uint8)[:] = MR.deal_table(UNIT_WORK)
         for L, off in self.rel.items():
             E = np.asarray(g.tensor(f"blk.{L}.attn_rel_bias.weight").dequantize(), np.float32).reshape(-1, cfg.rel_length).T
             act[off:off + E_ROWS * 2 * 1280] = ink_rel(E).view(np.uint8).reshape(-1)
@@ -498,14 +502,13 @@ class InklingOverlay(AttentionOverlay):
         return np.asarray(self.gguf.tensor(name).dequantize(), np.float64).reshape(-1)
 
     def unit_table(self, L: int) -> np.ndarray:
-        """Layer L's units (``EXPERT_UNITS``) for the routing (len, 4) int32: per unit the offset of its bytes in an
-        expert's run, its work (channels / 128), its A objects (gate / up and down tiles), its templates' kind (0: 512
-        channels, 1: 128)."""
+        """Layer L's units (``EXPERT_UNITS``) for the routing (len, 2) int32: per unit the offset of its bytes in an
+        expert's run, its A objects (gate / up and down tiles)."""
         img, off = self.image, self.image.unit_offsets(L)
         out = []
-        for u, (_, n) in enumerate(EXPERT_UNITS):
+        for u in range(len(EXPERT_UNITS)):
             gu, dn = img.region(L, f"exp_gu{u}"), img.region(L, f"exp_dn{u}")
-            out.append((off[u], n // 128, gu.n_t + dn.n_t, UNIT_KINDS.index(n)))
+            out.append((off[u], gu.n_t + dn.n_t))
         return np.array(out, np.int32)
 
     def _load_attention(self, L: int) -> None:
