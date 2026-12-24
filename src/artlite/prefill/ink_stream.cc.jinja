@@ -116,20 +116,33 @@ __attribute__((noinline)) void {{ p }}_conv(const float *__restrict wt, const bf
                                          const bfloat16 *__restrict r3, const bfloat16 *__restrict taps,
                                          const float *__restrict cur, float *__restrict out)
 {
-    for (int j = 0; j < {{ C }}; j += 32) {
-        aie::accum<accfloat, 32> a(aie::load_v<32>(wt + j));
-        const aie::vector<bfloat16, 32> w0 = aie::load_v<32>(taps + j), w1 = aie::load_v<32>(taps + {{ C }} + j);
-        const aie::vector<bfloat16, 32> w2 = aie::load_v<32>(taps + {{ 2 * C }} + j), w3 = aie::load_v<32>(taps + {{ 3 * C }} + j);
-        a = aie::mac(aie::mac(a, aie::load_v<32>(r0 + j), w0), aie::load_v<32>(r0 + {{ C }} + j), w0);
-        a = aie::mac(aie::mac(a, aie::load_v<32>(r1 + j), w1), aie::load_v<32>(r1 + {{ C }} + j), w1);
-        a = aie::mac(aie::mac(a, aie::load_v<32>(r2 + j), w2), aie::load_v<32>(r2 + {{ C }} + j), w2);
-        a = aie::mac(aie::mac(a, aie::load_v<32>(r3 + j), w3), aie::load_v<32>(r3 + {{ C }} + j), w3);
-        aie::vector<float, 32> y = al::mulff(a.template to_vector<float>(), aie::broadcast<float, 32>({{ SC }}f));
-{% if not BLOCK %}
-        y = aie::add(y, aie::load_v<32>(cur + j));
-{% endif %}
-        aie::store_v(out + j, y);
+    const bfloat16 *__restrict p0 = r0, *__restrict p1 = r1, *__restrict p2 = r2, *__restrict p3 = r3, *__restrict pt = taps;
+    const float *__restrict pw = wt;
+    float *__restrict po = out;
+    AIE_PREPARE_FOR_POSTPIPELINING  // (walked: II 20, pre-RA with the taps indexed 26)
+    for (int i = 0; i < {{ C // 32 }}; i++) {
+        aie::accum<accfloat, 32> a(aie::load_v<32>(pw));
+        const aie::vector<bfloat16, 32> w0 = aie::load_v<32>(pt), w1 = aie::load_v<32>(pt + {{ C }});
+        const aie::vector<bfloat16, 32> w2 = aie::load_v<32>(pt + {{ 2 * C }}), w3 = aie::load_v<32>(pt + {{ 3 * C }});
+        a = aie::mac(aie::mac(a, aie::load_v<32>(p0), w0), aie::load_v<32>(p0 + {{ C }}), w0);
+        a = aie::mac(aie::mac(a, aie::load_v<32>(p1), w1), aie::load_v<32>(p1 + {{ C }}), w1);
+        a = aie::mac(aie::mac(a, aie::load_v<32>(p2), w2), aie::load_v<32>(p2 + {{ C }}), w2);
+        a = aie::mac(aie::mac(a, aie::load_v<32>(p3), w3), aie::load_v<32>(p3 + {{ C }}), w3);
+        aie::store_v(po, al::mulff(a.template to_vector<float>(), aie::broadcast<float, 32>({{ SC }}f)));
+        pw += 32;
+        pt += 32;
+        p0 += 32;
+        p1 += 32;
+        p2 += 32;
+        p3 += 32;
+        po += 32;
     }
+{% if not BLOCK %}
+    // (the residual in a loop of its own: inside the loop above, that one finds no schedule, 58 cycles a step)
+    AIE_LOOP_UNROLL_FULL
+    for (int j = 0; j < {{ C }}; j += 32)
+        aie::store_v(out + j, aie::add(aie::load_v<32>(out + j), aie::load_v<32>(cur + j)));
+{% endif %}
 }
 }  // namespace
 
@@ -174,11 +187,20 @@ void {{ p }}_run(const {{ p }}_in *__restrict in, {{ p }}_ws *__restrict ws, flo
         const int t = st[0] + i;
         float *__restrict wt = win + {{ C }} * (t & 3);
         bfloat16 *__restrict ht = hl + {{ 2 * C }} * (t & 3);
-        for (int j = 0; j < {{ C }}; j += 32) {  // (the input: fp32, and as hi + lo: itself, zero)
-            const aie::vector<bfloat16, 32> v = aie::load_v<32>(x + {{ C }} * i + j);
-            aie::store_v(wt + j, aie::accum<accfloat, 32>(v).template to_vector<float>());
-            aie::store_v(ht + j, v);
-            aie::store_v(ht + {{ C }} + j, aie::zeros<bfloat16, 32>());
+        // (the input: fp32, and as hi + lo: itself, zero)
+        const bfloat16 *__restrict px = x + {{ C }} * i;
+        float *__restrict pw = wt;
+        bfloat16 *__restrict ph = ht, *__restrict pl = ht + {{ C }};
+        AIE_PREPARE_FOR_POSTPIPELINING  // (II 5 against 14)
+        for (int j = 0; j < {{ C // 32 }}; j++) {
+            const aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
+            aie::store_v(pw, aie::accum<accfloat, 32>(v).template to_vector<float>());
+            aie::store_v(ph, v);
+            aie::store_v(pl, aie::zeros<bfloat16, 32>());
+            px += 32;
+            pw += 32;
+            ph += 32;
+            pl += 32;
         }
         {{ p }}_conv(wt, hl + {{ 2 * C }} * ((t + 1) & 3), hl + {{ 2 * C }} * ((t + 2) & 3), hl + {{ 2 * C }} * ((t + 3) & 3), ht, taps,
                      {{ "nullptr" if BLOCK else "cur + " ~ C ~ " * i" }}, out + {{ C }} * i);
