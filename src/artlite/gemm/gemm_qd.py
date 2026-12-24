@@ -246,7 +246,7 @@ class GemmQdOperator(GemmQOperator):
         named = {"A0": ("A", 0), "A1": ("A", 1), "D0": ("D", 0), "D1": ("D", 1), "T0": tiles[0], "T1": tiles[-1],
                  "T0h": ("acch", 0), "T1h": ("accbh", 0)}
         cold = ([("C", i) for i in range(mac["C"][0]) if ("C", i) not in tiles] + [("sx", 0)] * mac["sx"][0]
-                + [("lut", 0)] * mac["lut"][0])
+                + [("lut", 0)] * mac["lut"][0] + [("D", i) for i in range(D_DEPTH, mac["D"][0])])
         if not (all(put(*named[x], [r]) for r, members in enumerate(PLANAR_PLANS[plan]) for x in members)
                 and all(put(key, i, [3, 2, 1, 0]) for key, i in cold)):
             return None
@@ -254,7 +254,9 @@ class GemmQdOperator(GemmQOperator):
             return None  # (the table's second copy in another region than the first)
         if lp.csplit and any(lay[h][0] - lay[t][0] != lp.csplit for t, h in (("acc", "acch"), ("accb", "accbh"))):
             return None
-        return self._place_dq(g, lp, lay, {"D": lay["D"]})
+        # (D objects past D_DEPTH are the MAC cores' alone: the dequantizing core's buffers may take their addresses)
+        dq = self._place_dq(g, lp, lay, {"D": lay["D"][:D_DEPTH]})
+        return None if dq is None else {**dq, "D": lay["D"]}
 
     def _dq_layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
         """A planar GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core alone pinned (the

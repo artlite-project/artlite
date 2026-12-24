@@ -24,6 +24,8 @@ always: its drains carry the tokens the sequence waits for). The control stream'
   strip's piece is one marker panel (``MARKER``: all ones, the column's control buffer's last words), which the
   memtile's S2MM, in finish-on-TLAST mode, takes as the whole piece; a MAC core that finds the marker in its strip's
   first panel (``chk``) computes on whatever the ring holds and writes no C;
+- D: the dequantized k-tiles, two objects on the dequantizing core and on each MAC core; a situ gate / up's MAC cores
+  hold three (``d_mac``), so that the dequantizing core goes on while a pass's epilogue runs;
 - C: row 0's objects straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
   task on each channel that has objects (``drain_taps``: a BD iterating over the chunk's C objects, BD set k % 2; block
   k + 2 waits for chunk k's drains by a shim lock, ``LOCKS``, which their BDs release once per object; an odd column's
@@ -91,7 +93,7 @@ from ..formats import FORMATS, KT, gu_tiles, slot
 from ..formats.common import table_copies
 from ..gemm.dataflow import Dataflow
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
-from ..gemm.geometry import Geometry, gu_groups, planar
+from ..gemm.geometry import Geometry, L1Plan, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
 from ..operators import templating
 from ..operators.base import ArgSpec
@@ -152,6 +154,8 @@ class ExpertGemmOperator(GemmQdOperator):
         assert kind in ("gu", "down") and expert_halves in (1, 2) and (not qt or (kind == "gu" and expert_halves == 1))
         assert not (a_pitch or third) or kind == "down"
         self.kind, self.cap, self.eh, self.a_pitch, self.third = kind, cap, expert_halves, a_pitch, third
+        # (the MAC cores' D objects; the dequantizing core's: ``D_DEPTH``)
+        self.d_mac = D_DEPTH + (kind == "gu" and act == "situ")
         self._blocks: dict[tuple, _native.CtlBlocks] = {}
         eh = expert_halves
         if kind == "gu":
@@ -232,6 +236,12 @@ class ExpertGemmOperator(GemmQdOperator):
 
     def get_kernel_src(self) -> str:
         return super().get_kernel_src() + _CHK.render(p=self.p)
+
+    def _buffers(self, g: Geometry, lp: L1Plan) -> dict[str, tuple[int, int]]:
+        """(the MAC cores' D objects: ``d_mac``)"""
+        out = super()._buffers(g, lp)
+        out["D"] = (self.d_mac, out["D"][1])
+        return out
 
     def _dq_buffers(self, g: Geometry, b_depth: int) -> dict[str, tuple[int, int]]:
         """(the down: a header slot set and scale workspace per half)"""
@@ -359,7 +369,8 @@ class ExpertGemmOperator(GemmQdOperator):
         set's last chunk has its strips in the memtile once its weights have left the shim (the weights on their way: the
         memtile's two objects of 4 k-tiles, the cores' FIFOs)."""
         free = (*W_BDS[sum(map(len, self.w_chains(2))):], 0)[:len(A_BDS)]
-        ahead = len(free) == len(A_BDS) and (self.passes - 1) * (self.KA // KT) >= 2 * 4 + self.b_depth + 2 * D_DEPTH
+        ahead = (len(free) == len(A_BDS)
+                 and (self.passes - 1) * (self.KA // KT) >= 2 * 4 + self.b_depth + D_DEPTH + self.d_mac)
         return A_BDS, free if ahead else W_BDS[:len(A_BDS)], ahead
 
     def bodies(self, half_bytes: int, *, col0: int = 0, third: int = 0,
@@ -716,7 +727,8 @@ class ExpertGemmOperator(GemmQdOperator):
                 elif c_pack:
                     extra = [k_pack] + [Buffer(acc_ty, name=f"eg_acc{'b' if s_ else ''}_{c}_{r}")
                                         for s_ in range(self.slots)]
-                workers.append(Worker(mac_fn, [d_f[c].cons(), a_l1[c][r].cons(), c_l1[r][c].prod(), k_zero, k_mm, pn[c],
+                d_in = d_f[c].cons(self.d_mac if self.d_mac > D_DEPTH else None)
+                workers.append(Worker(mac_fn, [d_in, a_l1[c][r].cons(), c_l1[r][c].prod(), k_zero, k_mm, pn[c],
                                                k_chk, Buffer(fl_ty, name=f"eg_fl_{c}_{r}"), *extra],
                                       tile=Tile(c, 3 + r), stack_size=self.mac_stack, dynamic_objfifo_lowering=True))
 
@@ -765,8 +777,10 @@ class ExpertGemmOperator(GemmQdOperator):
                 return layout[role][i] if role in layout and i < len(layout[role]) else None
 
             def fifo(name: str, depth: int) -> list[int] | None:  # (dq-only: not the MAC cores' D pools)
-                return None if DQ_ONLY in layout and "__cons" in name and name.startswith("egD_") else \
-                    layout.get(roles.get(name.split("_")[0], ""))
+                if DQ_ONLY in layout and "__cons" in name and name.startswith("egD_"):
+                    return None
+                pool = layout.get(roles.get(name.split("_")[0], ""))
+                return pool and pool[:depth]  # (the dequantizing core's D pool is the shorter one)
 
             pin_l1_buffers(module, fifo=fifo, buffer=worker_buffer)
         else:  # (placed: ``packet_flow``)
