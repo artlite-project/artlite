@@ -71,7 +71,7 @@ def test_refs_resolve() -> None:
     addrs = [(2, s.address("x.0", 100)), (7, s.address("y", 4096)), (11, s.address("x.0", 8000))]
     for i, a in addrs:
         words[i], words[i + 1] = a & 0xFFFFFFFF, a >> 32
-    refs = s.refs(addrs)
+    refs = s.refs(*np.array(addrs).T)
     assert refs[1] == ["x.0", "y"] and refs[2].tolist() == [[0, 100], [1, 4096], [0, 8000]]
     s.resolve(words, refs, lambda n: "x.1" if n == "x.0" else n)
     got = [int(words[i]) | int(words[i + 1]) << 32 for i, _ in addrs]

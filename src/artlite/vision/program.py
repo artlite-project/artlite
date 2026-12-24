@@ -36,9 +36,10 @@ class Program:
         words = b.finish()
         tags = []
         if b.s.tags:  # (each tagged address's image and offset at build time)
-            refs = npu.refs([(i, int(words[i]) | int(words[i + 1]) << 32) for i, _ in b.s.tags])
+            at = np.array([i for i, _ in b.s.tags], np.int64)
+            refs = npu.refs(at, words[at].astype(np.int64) | words[at + 1].astype(np.int64) << 32)
             tags = [(int(i), refs[1][k], int(off), tag) for (i, tag), (k, off) in zip(b.s.tags, refs[2], strict=True)]
-        return cls(words, npu.refs(b.s.t.addrs), tags, **extra)
+        return cls(words, npu.refs(*b.s.t.addresses()), tags, **extra)
 
     @classmethod
     def build(cls, npu: VisionDevice, bd: Builder, build: Callable[[Builder], None], **extra: object) -> Self:

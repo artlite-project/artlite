@@ -216,7 +216,7 @@ class QwenDraft(QwenOverlay):
             return mp.groups(region, 0, self.cfg.hc, block_flags={"eh": B_F32}, slots=self.SLOTS)[1:]
         return super()._groups(L, name, S)
 
-    def _streams_in(self, seq: Sequence, S: int, run: list[tuple[int, str]]) -> None:
+    def _streams_in(self, seq: Sequence, S: int, run: tuple[tuple[int, str], ...]) -> None:
         """(hyper-connections) The step's input streams x_s = eh_proj [enorm(emb) | hnorm(h)_s] from eh's two K groups (a
         design of an MoE model takes K groups of 2048: ``image.payload``): per row r its pass of the hnorm half (its slots
         the hc streams of hnorm(h)), its fp32 rows drained into row r's lanes of the streams (``HcTransfers``' x in HCX:
@@ -225,7 +225,7 @@ class QwenDraft(QwenOverlay):
         (``inj0``) adds it to every stream. Each combine takes the first mixer's gamma (the run's hcc_i), the first
         after the drains' sync, the second after the first's. Then the run's other phases."""
         hc, dev, L = self.hc, self.dev, self.L
-        assert run[:2] == [(L, "eh"), (L, "hcc_i")] and self.image.column_major, run
+        assert run[:2] == ((L, "eh"), (L, "hcc_i")) and self.image.column_major, run
         region = self.image.region(L, "eh")
         e, h = mp.groups(region, 0, 1, slots=self.SLOTS)
 

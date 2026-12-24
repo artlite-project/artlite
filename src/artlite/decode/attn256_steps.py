@@ -209,21 +209,21 @@ class AttentionSteps:
     # The transfers
     # ------------------------------------------------------------------
 
-    def build(self, seq: Sequence, st: AttnStep, L: int, S: int, run: list[tuple[int, str]] | None = None, *,
+    def build(self, seq: Sequence, st: AttnStep, L: int, S: int, run: tuple[tuple[int, str], ...] | None = None, *,
               phase: str | None = "attn_in", out: str = "attn_out") -> None:
         """attn_in and the attention, per sub-step (each after the last one's records are in DDR: it reads them);
         ``run``: the weights after it (a column-major image), after the last sub-step's cache reads. ``phase``: the
         phase of the attention's input (another than attn_in: K and V alone, a drafter's injection; its rows' q objects
-        as they are; None: the caller's phases filled the q objects and the raw K / V objects, a PARO checkpoint's
-        attn_q, attn_k, attn_v), ``out``: the phase whose x takes o (``x_slot``)."""
+        as they are; None: the caller's phases filled the q objects and the raw K / V objects, ``input_phase`` or a PARO
+        checkpoint's attn_q, attn_k, attn_v), ``out``: the phase whose x takes o (``x_slot``)."""
         if phase is not None:
-            self._input_phase(seq, L, S, phase)
+            self.input_phase(seq, L, S, phase)
         sel = self.qsa is not None and any(split & attn.SPLIT_QSA for _, _, split in st.subs)
         if sel:  # (QSA's index queries: their tiles after attn_in's)
             self.qsa.iq_phase(seq, L, S)
         self._sub_steps(seq, st, L, S, run, out, sel)
 
-    def _input_phase(self, seq: Sequence, L: int, S: int, phase: str) -> None:
+    def input_phase(self, seq: Sequence, L: int, S: int, phase: str) -> None:
         """The attention's input phase: its weights and input, its outputs into the q objects and the raw K / V
         objects."""
         ov = self.ov
@@ -264,7 +264,7 @@ class AttentionSteps:
         seq.drain("C", c, ov.dev.address("ACT", raw + 2 * (2 * attn.HD * h + attn.HD * part + e0)), S * 2 * per,
                   (C_LEN // 2, S, XB // 4, C_LEN // 2))
 
-    def _sub_steps(self, seq: Sequence, st: AttnStep, L: int, S: int, run: list[tuple[int, str]] | None,
+    def _sub_steps(self, seq: Sequence, st: AttnStep, L: int, S: int, run: tuple[tuple[int, str], ...] | None,
                    out: str, sel: bool) -> None:
         """The attention's sub-steps (``build``; ``sel``: QSA's scores and selection before the first one's inputs)."""
         ov = self.ov

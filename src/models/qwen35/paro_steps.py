@@ -50,10 +50,10 @@ from artlite.decode.protocol import (
 from artlite.decode.rotated import RotatedOverlay
 from artlite.moe.steps import MOE_BLOCKS
 from artlite.operators.design import COLS
-from artlite.overlay import Sequence, Transaction
+from artlite.overlay import Sequence
 
 from .image import QwenImage, gdn_v_heads
-from .steps import PanelTable, Step
+from .steps import Step
 from .words import F_GIN, M_MPART, MP_J0, MP_LAST
 
 if TYPE_CHECKING:
@@ -258,26 +258,30 @@ class ParoSteps(RotatedOverlay):
         for c in range(COLS):
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.SLOTS * XB), S * XB)
         self.paro_phase(seq, st, (self.layers[0], "rot_in" if self.ROT_IN else "eh"))
-        for L in self.layers:
-            if self.cfg.attention[L]:
-                for name in ("attn_q", "attn_k", "attn_v"):
-                    self.paro_phase(seq, st, (L, name))
-                self.attn_steps.build(seq, st, L, S, phase=None, out="rot_o")
-            else:
-                self.gdn_steps.build(seq, st, L, S)  # (gin_q, gin_z: ``gdn_in``)
+
+        def attn_in(L: int) -> None:
+            for name in ("attn_q", "attn_k", "attn_v"):
+                self.paro_phase(seq, st, (L, name))
+
+        def gdn(L: int) -> None:  # (gin_q, gin_z: ``gdn_in``)
+            self.gdn_steps.build(seq, st, L, S)
+
+        def mlp(L: int) -> None:  # (after the mixer's last phases)
             for name in MIXER[bool(self.cfg.attention[L])][-2:] + (() if self.moe else FFN):
                 self.paro_phase(seq, st, (L, name))
             if self.moe:  # (its outputs: the combine's, ``comb_out``)
                 self.moe_steps.build(seq, L, S, (-1, "lm"), None, rot=self, st=st)
+
+        for L in self.layers:
+            if self.cfg.attention[L]:
+                self._part(seq, st, attn_in, L)
+                self.attn_steps.build(seq, st, L, S, phase=None, out="rot_o")
+            else:
+                self._part(seq, st, gdn, L, key=self._chain_key(st))
+            self._part(seq, st, mlp, L)
         if lm:
             self.paro_phase(seq, st, (-1, "lm"))
-        seq.sync(fills=True)
-        st.tr = Transaction(dev, seq.words())
-        if self.ash is not None:
-            st.patch = self.attn_steps.patch_tables(st)
-        if st.panels:
-            st.table = PanelTable.of(st.panels)
-        return st
+        return self._built(seq, st)
 
 
     # ------------------------------------------------------------------

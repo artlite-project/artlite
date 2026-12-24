@@ -3,8 +3,8 @@ overlay (``decode.design`` and its models'), the vision overlay (``vision.design
 
 ``Sequence`` turns a list of DMA transfers (fills of a column's input streams, drains of its output streams) into
 the transaction of a dispatch; ``sync`` closes a group of transfers that must complete before the next group is
-issued (an output that the next phase reads back from DDR); the rules a transaction keeps are in the ``npu-overlay``
-skill. ``OverlayDevice`` owns the compiled design's hardware
+issued (an output that the next phase reads back from DDR); ``part`` copies a group that an earlier transaction has;
+the rules a transaction keeps are in the ``npu-overlay`` skill. ``OverlayDevice`` owns the compiled design's hardware
 context and dispatches transactions on host buffers; ``Transaction`` keeps one in an instruction buffer of its
 own, to be patched (``txn.bd_words``) and dispatched again (its last durations time a spin on the CPU of the NPU's
 interrupts near its end: ``irq_cpu``); ``Transactions`` keeps those an owner runs again (a model's steps), the least
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import dataclasses
 import functools
 import itertools
 import os
@@ -95,6 +96,73 @@ class OverlayOperator(Protocol):
 
 
 ARRAY = "A"  # (the stream whose tasks the array pushes too, ``Sequence.device_task``: the decode designs' "A")
+# a column's DMA channel in a transaction: its shim's by stream, its memtile's by (direction, channel)
+Channel = tuple[int, str | tuple[int, int]]
+
+
+class PatchRows:
+    """Rows of ``width`` integers in the order they were added: the transfers of a transaction that its owner patches
+    before a run. A row starts with a transfer's BD word index (``Sequence.fill``); what follows is the owner's."""
+
+    def __init__(self, width: int):
+        self.width = width
+        self._rows: list[tuple[int, ...]] = []  # (the newest)
+        self._arrays: list[np.ndarray] = []  # (those before them)
+
+    def __len__(self) -> int:
+        return sum(map(len, self._arrays)) + len(self._rows)
+
+    def append(self, row: tuple[int, ...]) -> None:
+        self._rows.append(row)
+
+    def mark(self) -> int:
+        """A place after the rows so far, for ``since`` (until ``array``, which joins them)."""
+        if self._rows:
+            self._arrays.append(np.array(self._rows, np.int64))
+            self._rows = []
+        return len(self._arrays)
+
+    def since(self, mark: int) -> np.ndarray:
+        """The rows added after ``mark``: (rows, width), a copy."""
+        self.mark()
+        return np.concatenate([np.empty((0, self.width), np.int64), *self._arrays[mark:]])
+
+    def put(self, rows: np.ndarray) -> None:
+        """Add rows (an array that becomes this object's)."""
+        self.mark()
+        self._arrays.append(rows)
+
+    def array(self) -> np.ndarray:
+        """Every row so far: (rows, width)."""
+        if self.mark() != 1:
+            self._arrays = [self.since(0)]
+        return self._arrays[0]
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Piece:
+    """What a part of a transaction adds to it, from one state of its sequencer to the next (``Sequence.part``)."""
+
+    words: np.ndarray  # (its operations', as first issued; each operation's first word)
+    starts: np.ndarray
+    tokens: list[tuple[Channel, int]]  # (the tasks queued before it that its waits give a token: their places)
+    # the tasks whose BDs follow those before the part: the words with the BD's register and with its number (the push),
+    # the channel (an index into ``channels``), the BD's place among the channel's
+    bd_at: np.ndarray
+    push_at: np.ndarray
+    channel: np.ndarray
+    bd: np.ndarray
+    channels: list[Channel]
+    first: np.ndarray  # (per channel: its tasks before the part, its BDs)
+    count: np.ndarray
+    # the state after it: per channel its tasks (how many more; of a channel in ``restarts``: how many since then) and its
+    # queue (numbers of the part's operations; of tasks queued before it their places from the end, negative)
+    tasks: list[tuple[Channel, int]]
+    queued: list[tuple[Channel, list[int | None]]]
+    restarts: dict[Channel, int]
+    rest: tuple[dict, bool]  # (``_bds``, ``_array_tasks``)
+    rows: list[np.ndarray]  # (what it adds to the caller's ``PatchRows``, the BD word indices from its first word)
+    result: Any
 
 
 class Sequence:
@@ -119,21 +187,16 @@ class Sequence:
         self.op = op
         self.txn = txn.Txn()
         self.inputs = inputs
-        self._bd_count = op.BD_COUNT
         self._packet = op.PACKET
-        self._next_bd: dict[tuple[int, str], int] = {}
-        self._controlled: set[tuple[int, int, int]] = set()
-        # per channel the push ops not waited for (None: a task the array pushed)
-        self._queued: dict[tuple[int, str], list[int | None]] = {}
+        # (a new field that later words depend on belongs in ``_state``, and in ``Piece`` where a part changes it)
+        # the BDs that a stream's tasks take in turn (a memtile channel's: ``mem_task``), in every column
+        self._bds: dict[str | tuple[int, int], range] = {
+            s: range(b, b + op.BD_COUNT.get(s, txn.QUEUE_DEPTH)) for s, b in op.BD_BASE.items()}
+        self._tasks: dict[Channel, int] = {}  # (per channel its tasks so far, since its last ``restart``)
+        self._restarts: dict[Channel, int] = {}  # (per channel the operations before the ``part``'s first ``restart``)
+        # per channel in use (``_queue``) the push ops not waited for (None: a task the array pushed)
+        self._queued: dict[Channel, list[int | None]] = {}
         self._array_tasks = False  # (``device_task`` was used: the words do not show those tasks' retirement)
-        self._mem_ctl: set[tuple[int, int, int]] = set()  # (memtile tasks: ``mem_task``)
-        self._mem_queued: dict[tuple[int, int, int], list[int]] = {}
-        self._mem_next: dict[tuple[int, int, int], int] = {}
-
-    def _controller(self, col: int, direction: int, channel: int) -> None:
-        if (col, direction, channel) not in self._controlled:
-            self.txn.token_controller(col, direction, channel)
-            self._controlled.add((col, direction, channel))
 
     def fill(self, stream: str, col: int, address: int, nbytes: int, dims: tuple | None = None, repeat: int = 1,
              iteration: tuple[int, int] | None = None, *, packet: bool | int = True,
@@ -162,32 +225,35 @@ class Sequence:
         """A transfer, after waiting for the channel's oldest when 4 are queued (or as many host tasks as the stream
         has BDs)."""
         direction, channel = self.op.ENDPOINTS[stream]
-        key = (col, stream)
-        self._controller(col, direction, channel)
-        n_bd = self._bd_count.get(stream, txn.QUEUE_DEPTH)
-        q = self._queued.setdefault(key, [])
-        if len(q) >= txn.QUEUE_DEPTH or n_bd < txn.QUEUE_DEPTH and sum(e is not None for e in q) >= n_bd:
-            self._room(stream, col, lambda q: len(q) < txn.QUEUE_DEPTH and sum(e is not None for e in q) < n_bd)
-        k = self._next_bd.get(key, 0)
-        self._next_bd[key] = k + 1
-        bd = self.op.BD_BASE[stream] + k % n_bd
-        at = self.txn.shim_bd(col, bd, address=address, nbytes=nbytes, dims=dims, iteration=iteration, packet=packet,
-                              acquire=acquire, release=release)
-        q.append(self.txn.n_ops)
-        self.txn.shim_push(col, direction, channel, bd, repeat=repeat)
+        key, bds, q = (col, stream), self._bds[stream], self._queue(col, stream)
+        if len(q) >= len(bds) or len(q) >= txn.QUEUE_DEPTH:
+            self._room(stream, col, txn.QUEUE_DEPTH - 1, host=len(bds) - 1)
+        k = self._tasks.get(key, 0)
+        self._tasks[key] = k + 1
+        at = self.txn.shim_task(col, direction, channel, bds[k % len(bds)], address=address, nbytes=nbytes, dims=dims,
+                                iteration=iteration, packet=packet, acquire=acquire, release=release, repeat=repeat)
+        q.append(self.txn.n_ops - 1)
         return at
 
-    def _room(self, stream: str, col: int, ok: Callable[[list[int | None]], bool]) -> None:
-        """Wait for a column's oldest tasks of a stream until its queue is ``ok``: where the queue holds host tasks
-        alone, a poll of the channel's status until all but its newest 2 are complete (``txn.QUEUE_POLL``: ~0.1 us of
-        the firmware's, and it frees 2 tasks); else (the array's tasks reach the queue when the array pushes them, which
-        its status shows and the words do not) a token on the oldest host task and a wait for it (~0.36 us), which
-        retires the array's tasks before it too."""
+    def _queue(self, col: int, stream: str) -> list[int | None]:
+        """A shim channel's queue; the channel's first use routes its tasks' tokens to the firmware."""
+        q = self._queued.get((col, stream))
+        if q is None:
+            q = self._queued[col, stream] = []
+            self.txn.token_controller(col, *self.op.ENDPOINTS[stream])
+        return q
+
+    def _room(self, stream: str, col: int, most: int, *, host: int = txn.QUEUE_DEPTH) -> None:
+        """Wait for a column's oldest tasks of a stream until its queue holds at most ``most``, ``host`` of them the
+        host's: where the queue holds host tasks alone, a poll of the channel's status until all but its newest 2 are
+        complete (``txn.QUEUE_POLL``: ~0.1 us of the firmware's, and it frees 2 tasks); else (the array's tasks reach
+        the queue when the array pushes them, which its status shows and the words do not) a token on the oldest host
+        task and a wait for it (~0.36 us), which retires the array's tasks before it too."""
         direction, channel = self.op.ENDPOINTS[stream]
-        queued = self._queued.setdefault((col, stream), [])
-        while not ok(queued):
+        queued = self._queue(col, stream)
+        while len(queued) > most or len(queued) - queued.count(None) > host:
             if None not in queued:
-                keep = next(k for k in (2, 1, 0) if ok(queued[len(queued) - k:]))
+                keep = min(most, host, 2)
                 self.txn.maskpoll32(txn.tile_address(col, 0, txn.QUEUE_STATUS[direction][channel]), 0,
                                     txn.QUEUE_POLL[keep])
                 del queued[:len(queued) - keep]
@@ -197,20 +263,22 @@ class Sequence:
             del queued[:i + 1]
             self.txn.sync(col=col, direction=direction, channel=channel)
 
-    def mem_task(self, col: int, direction: int, channel: int, bds: tuple[int, ...], words: list[int]) -> int:
+    def mem_task(self, col: int, direction: int, channel: int, bds: range, words: list[int]) -> int:
         """A memtile task: its BD's words (``txn.mem_bd_words``) written at the next BD of ``bds`` (a pool the design
         leaves the channel: a BD is rewritten once the task that last ran it completed, so a channel queues at most as
         many tasks as its pool has BDs), pushed on the channel. Returns the push's operation number."""
-        key = (col, direction, channel)
-        if key not in self._mem_ctl:
+        key = (col, (direction, channel))
+        q = self._queued.get(key)
+        if q is None:
+            q = self._queued[key] = []
+            self._bds = self._bds | {key[1]: bds}
             self.txn.mem_token_controller(col, direction, channel)
-            self._mem_ctl.add(key)
-        q = self._mem_queued.setdefault(key, [])
+        assert self._bds[key[1]] == bds, f"memtile channel {key}: {bds}, another pool than its tasks before"
         while len(q) >= min(txn.QUEUE_DEPTH, len(bds)):
             self.txn.set_token(q.pop(0))
             self.txn.sync(col=col, direction=direction, channel=channel, row=1)
-        k = self._mem_next.get(key, 0)
-        self._mem_next[key] = k + 1
+        k = self._tasks.get(key, 0)
+        self._tasks[key] = k + 1
         bd = bds[k % len(bds)]
         self.txn.mem_bd(col, bd, words)
         push = self.txn.mem_push(col, direction, channel, bd)
@@ -219,7 +287,7 @@ class Sequence:
 
     def mem_sync(self, col: int, direction: int, channel: int) -> None:
         """Wait for the memtile channel's tasks so far (``mem_task``: a token on its last one)."""
-        q = self._mem_queued.get((col, direction, channel))
+        q = self._queued.get((col, (direction, channel)))
         if q:
             self.txn.set_token(q[-1])
             q.clear()
@@ -227,14 +295,15 @@ class Sequence:
 
     def _retire_mem(self) -> None:
         """Wait for every queued memtile task (a token on each channel's last one)."""
-        for col, direction, channel in list(self._mem_queued):
-            self.mem_sync(col, direction, channel)
+        for col, stream in list(self._queued):
+            if isinstance(stream, tuple):
+                self.mem_sync(col, *stream)
 
     def device_task(self, col: int) -> None:
         """A task of stream ``ARRAY`` that the array pushes (into the column's queue, without a token) after the
         transfers issued so far; the queue keeps a slot for it."""
-        self._room(ARRAY, col, lambda q: len(q) < txn.QUEUE_DEPTH)
-        self._queued.setdefault((col, ARRAY), []).append(None)
+        self._room(ARRAY, col, txn.QUEUE_DEPTH - 1)
+        self._queued[col, ARRAY].append(None)
         self._array_tasks = True
 
     def array_tasks(self, col: int) -> int:
@@ -282,8 +351,9 @@ class Sequence:
             self._retire_mem()
 
     def reserve(self, stream: str) -> None:
-        """The stream's last BD is the caller's from here on (``txn``'s ``shim_bd``): its transfers take the others."""
-        self._bd_count = self._bd_count | {stream: self._bd_count.get(stream, txn.QUEUE_DEPTH) - 1}
+        """The stream's last BD is the caller's (``txn``'s ``shim_bd``): its transfers, none so far, take the others."""
+        assert not any(s == stream for _, s in self._tasks), stream
+        self._bds = self._bds | {stream: self._bds[stream][:-1]}
 
     def restart(self, *streams: str, done: bool = False) -> None:
         """The streams' next transfers take their first BDs again, in every column: all their tasks are complete, as the
@@ -294,18 +364,106 @@ class Sequence:
                 if done:
                     queued.clear()
                 assert not queued, key
-                self._next_bd[key] = 0
+                self._tasks[key] = 0
+                self._restarts.setdefault(key, self.txn.n_ops)
 
     def complete(self, stream: str, col: int, *, keep: int) -> tuple[int, ...]:
         """Wait until all but the newest ``keep`` (2 at most) of a column's tasks of a stream are complete; those ones'
         BDs."""
-        self._room(stream, col, lambda q: len(q) <= keep)
-        n, k = self._bd_count.get(stream, txn.QUEUE_DEPTH), self._next_bd.get((col, stream), 0)
-        return tuple(self.op.BD_BASE[stream] + (k - 1 - i) % n for i in range(min(keep, k)))
+        self._room(stream, col, keep)
+        bds, k = self._bds[stream], self._tasks.get((col, stream), 0)
+        return tuple(bds[(k - 1 - i) % len(bds)] for i in range(min(keep, k)))
+
+    # ------------------------------------------------------------------
+    # Parts that several transactions have
+    # ------------------------------------------------------------------
+
+    def part[T](self, pieces: dict[Hashable, Piece], key: Hashable, issue: Callable[[], T], *rows: PatchRows) -> T:
+        """A part of the transaction whose transfers follow from ``key`` and this sequencer's state (``_state``) alone:
+        ``issue`` issues them. Where ``pieces`` (the owner's: the parts its transactions have so far) holds the part from
+        the same state, its words are copied, with the BDs that are next here: the words that ``issue`` would write, in
+        a tenth of its time. ``rows``: those ``issue`` adds to. Returns what ``issue`` returned as it issued them: nothing
+        that follows from the part's place (a BD's word index goes into ``rows``)."""
+        state = self._state()
+        p = pieces.get((key, state))
+        if p is None:
+            before = self.txn.n_ops, dict(self._tasks), {k: list(q) for k, q in self._queued.items()}
+            at, marks = self.txn.n_words, [r.mark() for r in rows]
+            outer, self._restarts = self._restarts, {}
+            result = issue()
+            added = [r.since(m) for r, m in zip(rows, marks, strict=True)]
+            for a in added:
+                a[:, 0] -= at
+            pieces[key, state] = self._cut(*before, rows=added, result=result)
+            self._restarts |= outer  # (an outer part's first ones)
+            return result
+        op, queued = self.txn.n_ops, self._queued
+        for k, j in p.tokens:
+            self.txn.set_token(queued[k][j])
+        words, by = p.words, (np.array([self._tasks.get(k, 0) for k in p.channels], np.int64) - p.first) % p.count
+        if by.any():
+            words, move = words.copy(), (p.bd + by[p.channel]) % p.count[p.channel] - p.bd
+            words[p.bd_at] += (txn.BD_BYTES * move).astype(np.uint32)  # (a memtile's BDs are as far apart)
+            words[p.push_at] += move.astype(np.uint32)
+        at = self.txn.put(words, p.starts)
+        for k, n in p.tasks:
+            self._tasks[k] = n if k in p.restarts else self._tasks.get(k, 0) + n
+        for k, i in p.restarts.items():
+            self._restarts.setdefault(k, op + i)
+        for k, q in p.queued:
+            old = queued.get(k)
+            queued[k] = [e if e is None else op + e if e >= 0 else old[e] for e in q]
+        self._bds, self._array_tasks = p.rest
+        for r, added in zip(rows, p.rows, strict=True):
+            if len(added):
+                added = added.copy()
+                added[:, 0] += at
+                r.put(added)
+        return p.result
+
+    def _state(self) -> Hashable:
+        """What the words of the next transfers depend on, the numbers of the channels' BDs aside."""
+        return (tuple([(k, tuple([e is None for e in q])) for k, q in self._queued.items()]), tuple(self._bds.items()),
+                self._array_tasks)
+
+    def _cut(self, op: int, tasks: dict[Channel, int], queued: dict[Channel, list[int | None]], *,
+             rows: list[np.ndarray], result: object) -> Piece:
+        """The operations from number ``op`` on as a piece (``tasks``, ``queued``: the state before them)."""
+        words, starts = self.txn.since(op)
+        channels = list(self._tasks)
+        push = np.array([self._push_register(k) for k in channels], np.uint32)
+        order = np.argsort(push)
+        first = np.array([tasks.get(k, 0) for k in channels], np.int64)
+        count = np.array([len(self._bds[s]) for _, s in channels], np.int64)
+        base = np.array([self._bds[s][0] for _, s in channels], np.int64)
+        end = np.array([self._restarts.get(k, self.txn.n_ops) for k in channels], np.int64) - op
+        # (the pushes of the channels' own BDs, each right after its BD's write: not a caller's of another BD, nor those
+        # after a restart, whose BDs are the same wherever the part goes)
+        i = np.flatnonzero((words[starts] == txn.OP_WRITE) & np.isin(words[starts + 2], push))
+        c = order[np.searchsorted(push[order], words[starts[i] + 2])]
+        bd = (words[starts[i] + 4] & 0x3F).astype(np.int64) - base[c]
+        own = (bd >= 0) & (bd < count[c]) & (i < end[c])
+        i, c, bd = i[own], c[own], bd[own]
+        return Piece(
+            words=words, starts=starts, bd_at=starts[i - 1] + 2, push_at=starts[i] + 4, channel=c, bd=bd,
+            channels=channels, first=first, count=count,
+            tokens=[(k, j) for k, q in queued.items() for j, e in enumerate(q) if e is not None and self.txn.has_token(e)],
+            tasks=[(k, n if k in self._restarts else n - tasks.get(k, 0)) for k, n in self._tasks.items()],
+            queued=[(k, [e if e is None else e - op if e >= op else queued[k].index(e) - len(queued[k]) for e in q])
+                    for k, q in self._queued.items()],
+            restarts={k: i - op for k, i in self._restarts.items()},
+            rest=(self._bds, self._array_tasks), rows=rows, result=result)
+
+    def _push_register(self, key: Channel) -> int:
+        """The register of a channel's task queue."""
+        col, stream = key
+        if isinstance(stream, tuple):
+            return txn.tile_address(col, 1, txn.mem_queue(*stream))
+        direction, channel = self.op.ENDPOINTS[stream]
+        return txn.tile_address(col, 0, txn.QUEUE[direction][channel])
 
     def words(self) -> np.ndarray:
-        assert not any(self._queued.values()) and not any(self._mem_queued.values()), \
-            "tasks whose tokens are not waited for (sync(fills=True))"
+        assert not any(self._queued.values()), "tasks whose tokens are not waited for (sync(fills=True))"
         words = self.txn.words()
         # the queue model sees only the host's tasks: the array's own (``device_task``) retire without a trace
         txn.verify_if_enabled(words, queues=not self._array_tasks)
@@ -607,10 +765,10 @@ class Transactions:
     process gives them up one by one, the least recently used of all owners' first (``_reclaim``): a key that is no
     longer here is built again by its owner; with ``release`` (a key's transactions), the key stays, its transactions'
     buffers released (``Transaction.release``): a decode step's words cost ~0.1 ms a run to copy into the stream buffer
-    (1.85 MB), against tens of ms to build again (on one heap of 64 MB, Qwen4's decode with drafts at half its speed).
-    Reading a key marks it used. A key kept with ``heap`` False (``keep``: its transactions ``Streamed``; or released)
-    holds no heap: a full heap never gives it up, and without ``release`` the owner keeps at most ``HOST_KEYS`` of them,
-    giving up the least recently used beyond (host memory: a DiT program's words are tens of MB)."""
+    (1.85 MB), against 10 ms and more to build again. Reading a key marks it used. A key kept with ``heap`` False
+    (``keep``: its transactions ``Streamed``; or released) holds no heap: a full heap never gives it up, and without
+    ``release`` the owner keeps at most ``HOST_KEYS`` of them, giving up the least recently used beyond (host memory: a
+    DiT program's words are tens of MB)."""
 
     all: ClassVar[weakref.WeakSet[Transactions]] = weakref.WeakSet()
     _uses: ClassVar[Iterator[int]] = itertools.count()

@@ -186,19 +186,19 @@ class ImageStore:
         self._images = dict(layout["images"])
         self._chunk, self._top = layout["chunk"], layout["top"]
 
-    def refs(self, addrs: list[tuple[int, int]]) -> tuple[np.ndarray, list[str], np.ndarray]:
-        """Shim BD addresses of a transaction (``txn.Txn.addrs``) by image: their word indices, the images' names and per
-        address its image (an index into them) and offset in it (``resolve`` rewrites them for other images: another
+    def refs(self, at: np.ndarray, address: np.ndarray) -> tuple[np.ndarray, list[str], np.ndarray]:
+        """Shim BD addresses of a transaction (``txn.Txn.addresses``) by image: their word indices, the images' names and
+        per address its image (an index into them) and offset in it (``resolve`` rewrites them for other images: another
         layer's of the same layout)."""
         names = self.names()
         base = np.array([self.address(n) for n in names], np.int64)
         size = np.array([self._images[n][2] for n in names], np.int64)
         order = np.argsort(base)
-        a = np.array([x for _, x in addrs], np.int64)
-        k = order[np.searchsorted(base[order], a, side="right") - 1]
-        assert ((a >= base[k]) & (a <= base[k] + size[k])).all(), "a shim address outside the images"  # (<=: an end)
+        k = order[np.searchsorted(base[order], address, side="right") - 1]
+        # (<=: an end)
+        assert ((address >= base[k]) & (address <= base[k] + size[k])).all(), "a shim address outside the images"
         used, inv = np.unique(k, return_inverse=True)
-        return np.array([i for i, _ in addrs], np.int64), [names[j] for j in used], np.stack([inv, a - base[k]], 1)
+        return at, [names[j] for j in used], np.stack([inv, address - base[k]], 1)
 
     def resolve(self, words: np.ndarray, refs: tuple, rename: Callable[[str], str]) -> None:
         """Rewrite in place the shim addresses of ``refs`` (``refs``) in words for the images ``rename`` maps theirs to

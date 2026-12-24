@@ -29,7 +29,7 @@ transaction ``_transaction`` (``_build`` per ``StepKey``) and its patches ``_set
 """
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NamedTuple
 
@@ -41,7 +41,7 @@ from ..formats import has_tile_format, tile_format
 from ..gguf_model import GGUFFile, tensor_f32
 from ..operators.design import COLS
 from ..operators.util import rup
-from ..overlay import OverlayDevice, Sequence, Transaction, Transactions, WeightBuffer
+from ..overlay import OverlayDevice, Piece, Sequence, Transaction, Transactions, WeightBuffer
 from ..txn import HardwareLimitError
 from . import phases as mp
 from .design import WIN_FLOATS
@@ -272,6 +272,7 @@ class ModelOverlay:
         self._layout: dict[str, int] = {}  # (buffer -> bytes so far: ``take``)
         # (StepKey -> a step's transaction: built at its first use, ``_transaction``; a full heap releases it)
         self._steps = Transactions(release=step_transactions)
+        self._pieces: dict[Hashable, Piece] = {}  # (the parts that several of them have: ``Sequence.part``)
         self._metas_s: tuple[int, int] = (0, 0)  # (the S and start the phases' metadata objects were written for)
         self._meta_bytes: dict[tuple[int, int], tuple] = {}  # (S, start) -> the objects' ACT bytes (``_metas``)
         self.last_s = 1
@@ -513,8 +514,8 @@ class ModelOverlay:
         """The host's BDs on A (an MoE design's 3: BD 3 is the experts', ``decode.route``)."""
         return self.op.BD_COUNT.get("A", txn.QUEUE_DEPTH)
 
-    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]], *, image: TileImage | None = None,
-                    buf: str = "W", blocks: slice = slice(None)) -> None:
+    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]] | tuple[tuple[int, str], ...], *,
+                    image: TileImage | None = None, buf: str = "W", blocks: slice = slice(None)) -> None:
         """The A fills of consecutive GEMV phases of a column-major image (default: the model's, in W): per column one
         run of it (their norm-weight data regions and tiles; one per layout block, ``TileImage.runs``; ``blocks``: of
         these runs only those).

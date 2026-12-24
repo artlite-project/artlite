@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 
 from ..operators.design import COLS
-from ..overlay import Sequence
+from ..overlay import PatchRows, Sequence
 from . import phases as mp
 from .image import column_rows, group_rows
 from .protocol import (
@@ -311,6 +311,15 @@ class HcTransfers:
             dev.view("GOBJ")[self.ring - 256:self.ring + COLS * self.rcol] = 0
             dev.flush("GOBJ", self.ring - 256, 256 + COLS * self.rcol)
 
+    @property
+    def turn(self) -> tuple[int, int]:
+        """The step's combines and mixers so far: their buffers are taken in turn."""
+        return self.nc, self.nm
+
+    @turn.setter
+    def turn(self, turn: tuple[int, int]) -> None:
+        self.nc, self.nm = turn
+
     def begin(self) -> None:
         """A step's build starts (its combines and mixers counted from 0)."""
         self.nc = self.nm = 0
@@ -476,8 +485,8 @@ class HcTransfers:
         for c in range(COLS):
             ov.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=nh > 1)
 
-    def engram(self, seq: Sequence, S: int, *, again: Callable[[], None] | None,
-               rest: Callable[[], None] | None) -> np.ndarray:
+    def engram(self, seq: Sequence, S: int, rows: PatchRows, *, again: Callable[[], None] | None,
+               rest: Callable[[], None] | None) -> None:
         """The Engram after the combine before its layer's attention mixer: "ekv" (the step's gathered rows by the key and
         value projections, fp32 into EKV: [column][slot][key 0 .. hc - 1 | value] x H / 8), then per slot s a pass of its
         sums (the combine's partial sums of x^2, the keys, the value, x gamma (the query's and the key's norm weights
@@ -494,9 +503,9 @@ class HcTransfers:
         pass syncs before its combine, so the last pass of a step of 4 reads the row its first pass wrote (position
         p + 3's tap at p). Each combine takes the hce region's A objects: the step's weight run holds them once, so
         ``again`` pushes them for each pass after the first (after its sums' sync: the oldest A task, the pass before's,
-        can complete by then) and ``rest`` the run's weights after them, after the last pass. Returns the history
-        transfers' (BD word index, column, stream, kind: 0 the fill, 1 and 2 the
-        row and its mirror, slot) for ``patch``."""
+        can complete by then) and ``rest`` the run's weights after them, after the last pass. The history transfers go
+        into ``rows`` for ``patch``: (BD word index, column, stream, kind: 0 the fill, 1 and 2 the row and its mirror,
+        slot)."""
         ov = self.ov
         dev, L, n = ov.dev, self.eng, len(self.hcx)
         ov.gemv_phase(seq, (L, "ekv"), S, None)
@@ -507,7 +516,6 @@ class HcTransfers:
         src, dst, psn = hcx, self.hcx[(self.nc + 1) % n], self.ps[self.nc % len(self.ps)]
         self.nc += 1
         ring = dev.address("GOBJ", self.ring)
-        out = []
         apart = dims_apart(2 * XPAY * self.nh)  # (the streams' objects of slot s)
         for s in range(S):
             seq.sync()
@@ -534,17 +542,17 @@ class HcTransfers:
                 for c in range(COLS):
                     if t == self.hc // 2:
                         self._x(seq, c, self.eng_c2, XB)
-                    out.append((seq.fill("X", c, ring, XB), c, t, 0, s))
+                    rows.append((seq.fill("X", c, ring, XB), c, t, 0, s))
                     self._x(seq, c, src + c * self.col + at - 256, XB)
                 for c in range(COLS):
-                    out += [(seq.drain("C", c, ring, self.row)[0], c, t, k, s) for k in (1, 2)]
+                    for k in (1, 2):
+                        rows.append((seq.drain("C", c, ring, self.row)[0], c, t, k, s))
                     self._streams_out(seq, c, dst + c * self.col + at, 1)
             for c in range(COLS):
                 seq.drain("C", c, dev.address("ACT", psn + 512 * c + ss), 128)
                 seq.drain("C", c, dev.address("ACT", self.ejunk), 384)
         if rest is not None:
             rest()
-        return np.array(out, np.int64)
 
     def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
         """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per slot s

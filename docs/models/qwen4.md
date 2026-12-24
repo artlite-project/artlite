@@ -115,7 +115,7 @@ predictable: 61.6 against 42.7 tokens/s on a math question (5.95 tokens a round)
 1K essay 27.4 against 31.5) and about even at 32K (26.3 against 25.9). On prose both drafters keep about as many tokens
 a round (the sampler held to the same texts); the 8-slot design's step of one token and the block cost the difference.
 A load builds the step programs of 1 .. 8 tokens that its positions ask for (154, against 93 of the model and its MTP
-block): 17 s. A prompt cache's checkpoints hold its records (a checkpoint of the model and the drafter: 118 MB). The greedy text is that of the 8-slot design's steps of one, which can take another token than
+block) in 3 s. A prompt cache's checkpoints hold its records (a checkpoint of the model and the drafter: 118 MB). The greedy text is that of the 8-slot design's steps of one, which can take another token than
 the design of 4 at a near tie (its x as single bfp16 rows, the design of 4's as bfp16 hi + lo).
 
 Either drafter also takes draft tokens from the prompt where the text repeats it, as every qwen35 model does

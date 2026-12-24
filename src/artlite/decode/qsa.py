@@ -72,7 +72,7 @@ from .. import txn
 from ..operators.bfp16 import block_values
 from ..operators.design import COLS
 from ..operators.util import rup
-from ..overlay import Sequence
+from ..overlay import PatchRows, Sequence
 from . import attn256 as attn
 from . import qsa_gather as QG
 from .attn256_steps import NO_END
@@ -252,7 +252,7 @@ class QsaTransfers:
         self.nring = 2 if self.slots == 4 else 4  # (IDX's rings per layer, module docstring)
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
-        self._bds: list[tuple[int, int, int, int, int]] = []
+        self.rows = PatchRows(5)  # (a build's transfers that the position patches, ``bds``)
 
     @staticmethod
     def nqi_of(slots: int) -> int:
@@ -381,7 +381,7 @@ class QsaTransfers:
 
     def begin(self) -> None:
         """A step's build starts: its transfers that the position patches, from none."""
-        self._bds = []
+        self.rows = PatchRows(5)
 
     # ------------------------------------------------------------------
     # Transfers
@@ -396,7 +396,7 @@ class QsaTransfers:
         for s in range(S):  # (a drain per slot: its block's ring, ``patch``)
             at = seq.drain("C", c, self.ov.dev.address("GOBJ", self.idx[L, 0] + 4 * n0 * c), 2 * C_LEN,
                            (n0, 2, self.junk // 4, self.dim))[0]
-            self._bds.append((at, L, c, RING_K, s))
+            self.rows.append((at, L, c, RING_K, s))
 
     def iq_phase(self, seq: Sequence, L: int, S: int) -> None:
         """The index queries (attn_iq, its tiles after attn_in's in the weight run): its metadata object, attn_in's
@@ -425,8 +425,8 @@ class QsaTransfers:
         writes: issued before the pool's sync, so that the helpers prepare the queries meanwhile."""
         dev = self.ov.dev
         for c in range(COLS):
-            self._bds.append((seq.fill("X", c, dev.address("ACT", self.meta_s[1, 1]), XB), L, c, SC_META, 0))
-            self._bds.append((seq.fill("X", c, dev.address("ACT", self.csw[L, 0] - 256), XB), L, c, CSW_K, 0))
+            self.rows.append((seq.fill("X", c, dev.address("ACT", self.meta_s[1, 1]), XB), L, c, SC_META, 0))
+            self.rows.append((seq.fill("X", c, dev.address("ACT", self.csw[L, 0] - 256), XB), L, c, CSW_K, 0))
             nq = self.qi_objects(S)
             seq.fill("X", c, dev.address("ACT", self.qi - 256), nq * XB, DIMS_OBJ if nq > 1 else None)
 
@@ -435,10 +435,10 @@ class QsaTransfers:
         slot at a time: [chunk][slot][192] -> K16's rows at the column's blocks)."""
         dev = self.ov.dev
         for c in range(COLS):
-            self._bds.append((seq.fill("X", c, dev.address("GOBJ", self.recs[L] - 256), CHUNK * XB,
+            self.rows.append((seq.fill("X", c, dev.address("GOBJ", self.recs[L] - 256), CHUNK * XB,
                                        (XB // 8, 2, XB // 8, OBJ_RECS * self.rec // 4)), L, c, SC_KEYS, 0))
         for c in range(COLS):
-            self._bds.append((seq.drain("C", c, dev.address("ACT", self.k16), S * 384,
+            self.rows.append((seq.drain("C", c, dev.address("ACT", self.k16), S * 384,
                                         (96, S, self.krow // 4, 96))[0], L, c, SC_OUT, 0))
 
     def select_in(self, seq: Sequence, L: int, S: int) -> None:
@@ -446,19 +446,19 @@ class QsaTransfers:
         before the score's sync."""
         dev = self.ov.dev
         for s in range(S):
-            self._bds.append((seq.fill("X", s, dev.address("ACT", self.meta_sel[s, 1]), XB), L, s, SEL_META, s))
-            self._bds.append((seq.fill("X", s, dev.address("ACT", self.csw[L, 0] - 256), XB), L, s, CSW_K, s))
+            self.rows.append((seq.fill("X", s, dev.address("ACT", self.meta_sel[s, 1]), XB), L, s, SEL_META, s))
+            self.rows.append((seq.fill("X", s, dev.address("ACT", self.csw[L, 0] - 256), XB), L, s, CSW_K, s))
 
     def select(self, seq: Sequence, L: int, S: int) -> None:
         """Layer L's selection after ``select_in``: slot s on column s, its keys' objects (the long form, the
         overlay's ``longsel``: ``PASSES`` times), then its bits out."""
         dev = self.ov.dev
         for s in range(S):
-            self._bds.append((seq.fill("X", s, dev.address("ACT", self.k16 + s * self.krow - 256), XB,
+            self.rows.append((seq.fill("X", s, dev.address("ACT", self.k16 + s * self.krow - 256), XB,
                                        (XB // 8, 2, XB // 8, SEL_KEYS // 2), repeat=PASSES if self.ov.longsel else 1),
                               L, s, SEL_K16, s))
         for s in range(S):
-            self._bds.append((seq.drain("C", s, dev.address("ACT", self.bm + s * self.bmrow), 2 * 2 * C_LEN)[0],
+            self.rows.append((seq.drain("C", s, dev.address("ACT", self.bm + s * self.bmrow), 2 * 2 * C_LEN)[0],
                               L, s, SEL_OUT, s))
 
     def select_phases(self, seq: Sequence, L: int, S: int, st: Any) -> None:
@@ -587,7 +587,7 @@ class QsaTransfers:
         """Layer L's sub-step's QSA object on column c (its first slot a): BM's 4 rows from a's (``attn256.QSA_ROW``
         bytes each), from the column's core's first group on (``patch``)."""
         assert attn.QSA_ROW * 4 == XB
-        self._bds.append((seq.fill("X", c, self.ov.dev.address("ACT", self.bm + a * self.bmrow), XB,
+        self.rows.append((seq.fill("X", c, self.ov.dev.address("ACT", self.bm + a * self.bmrow), XB,
                                    (attn.QSA_ROW // 4, 4, self.bmrow // 4, attn.QSA_ROW // 4)), L, c, ATT_K, a))
 
     def pool(self, seq: Sequence, L: int, S: int) -> None:
@@ -595,12 +595,12 @@ class QsaTransfers:
         object, IDX[L][b % 2], KEYS' window of the key's record in; the record out. 8 slots: the blocks b0, b
         (``pair``): IDX[L][b0 % 4], IDX[L][b % 4], KEYS' window of b0's record; its two records out."""
         dev = self.ov.dev
-        self._bds.append((seq.fill("X", COL, dev.address("ACT", self.meta[0]), XB), L, COL, META_K, 0))
-        self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX_K, 0))
+        self.rows.append((seq.fill("X", COL, dev.address("ACT", self.meta[0]), XB), L, COL, META_K, 0))
+        self.rows.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX_K, 0))
         if self.slots == 8:
-            self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX2_K, 0))
-        self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.recs[L] - 256), XB), L, COL, REC_IN, 0))
-        self._bds.append((seq.drain("C", COL, dev.address("GOBJ", self.recs[L]), self.rec * self.slots // 4)[0],
+            self.rows.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX2_K, 0))
+        self.rows.append((seq.fill("X", COL, dev.address("GOBJ", self.recs[L] - 256), XB), L, COL, REC_IN, 0))
+        self.rows.append((seq.drain("C", COL, dev.address("GOBJ", self.recs[L]), self.rec * self.slots // 4)[0],
                           L, COL, REC_OUT, 0))
 
     @staticmethod
@@ -616,7 +616,7 @@ class QsaTransfers:
     def bds(self) -> np.ndarray:
         """The step's transfers that the position patches (``begin`` on): (BD word index, layer, column, kind, slot)
         each."""
-        return np.array(self._bds, np.int64).reshape(-1, 5)
+        return self.rows.array()
 
     # ------------------------------------------------------------------
     # A step's position

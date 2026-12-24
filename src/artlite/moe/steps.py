@@ -104,7 +104,7 @@ class MoeOverlay(Protocol):
 
     def sp(self, S: int, phase: tuple[int, str] | None = None) -> int: ...
 
-    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]]) -> None: ...
+    def weight_run(self, seq: Sequence, phases: tuple[tuple[int, str], ...]) -> None: ...
 
 
 class MoeRot(Protocol):
@@ -197,8 +197,8 @@ class MoeTransfers:
         if self.ov.mailbox is not None:
             self.ov.mailbox.start(seq)
 
-    def build(self, seq: Sequence, L: int, S: int, to: tuple[int, str] | None, run: list[tuple[int, str]] | None, *,
-              rot: "MoeRot | None" = None, st: Any = None) -> None:
+    def build(self, seq: Sequence, L: int, S: int, to: tuple[int, str] | None, run: tuple[tuple[int, str], ...] | None,
+              *, rot: "MoeRot | None" = None, st: Any = None) -> None:
         """An MoE layer after its residual's drains into moe_in's x: moe_in, the route object (the control packets' round
         trip: the drain releases LOCK_CP, the control task acquires it; the array's A task), sdown, the expert object (after
         the routing's drain), then ``run``'s weights (after the array's last packet: LOCK_DONE), the partials into PART, the

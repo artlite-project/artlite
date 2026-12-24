@@ -38,7 +38,7 @@ from artlite.operators.design import COLS
 from artlite.overlay import Sequence
 
 from . import gdn
-from .steps import ChainBD, PanelTable, StatePanel, Step
+from .steps import ChainBD, StatePanel, Step
 from .words import M_COMMIT, M_CSHIFT, M_KSHIFT, M_NREP
 
 if TYPE_CHECKING:
@@ -165,7 +165,7 @@ class GdnTransfers:
 
         def v_dp(h: int, c: int) -> None:  # (into the other half; of a step that ends its block)
             o = ov.gstate[L] + c * ov.ps + 16 * h * gdn.PANEL
-            st.panels.append(StatePanel(seq.drain("D", c, dev.address("GSTATE", o), 16 * gdn.PANEL), o,
+            st.panels.append(StatePanel(seq.drain("D", c, dev.address("GSTATE", o), 16 * gdn.PANEL)[0], o,
                                         16 * gdn.PANEL, True))
 
         def v_dh(h: int, c: int) -> None:
@@ -389,10 +389,10 @@ class GdnTransfers:
     def chain_table(st: Step) -> tuple[np.ndarray, np.ndarray]:
         """A step's recorded transfers as ``patch_chains`` takes them ((word index, chain, kind, offset) rows; the
         lines their words lie in)."""
-        if st.chain_table is None:
-            t = np.array(st.chains, np.int64).reshape(-1, 4)
-            st.chain_table = (t, np.unique(np.concatenate([4 * t[:, 0], 4 * t[:, 0] + 8]) & ~63))
-        return st.chain_table
+        t = st.chains.array()
+        if st.chain_lines is None:
+            st.chain_lines = np.unique(np.concatenate([4 * t[:, 0], 4 * t[:, 0] + 8]) & ~63)
+        return t, st.chain_lines
 
     def set_chain_words(self, parts: tuple[Part, ...]) -> None:
         """(an overlay of several sequences) The chains' words in their sequences' header objects (per GDN layer and
@@ -418,13 +418,10 @@ class GdnTransfers:
 
     def patch_panels(self, st: Step, p: int) -> None:
         """(chunkwise) A step's state transfers for position p: the panels from p's block's half, into the other."""
-        ov = self.ov
+        ov, t = self.ov, st.table
         h = ov.cur.half(p)
-        if st.half == h:
+        if t is None or st.half == h:
             return
-        if st.table is None:
-            st.table = PanelTable.of(st.panels)
-        t = st.table
         ov.bd_words(st.tr.words, t.at, ov.dev.address("GSTATE") + t.offset + np.where(t.drain, 1 - h, h) * ov.ghalf,
                      t.nbytes)
         st.tr.flush_lines(t.lines)

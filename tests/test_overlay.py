@@ -8,7 +8,7 @@ import pytest
 
 from artlite import overlay, txn
 from artlite.operators.design import COLS
-from artlite.overlay import IDLE_S, OverlayDevice, Sequence, Transactions
+from artlite.overlay import IDLE_S, OverlayDevice, PatchRows, Sequence, Transactions
 
 
 def test_txn_encoding() -> None:
@@ -127,6 +127,97 @@ def test_sequence_inputs() -> None:
             assert not (after_drain_wait and a["direction"] == txn.MM2S and a["channel"] == 1)
         elif name == "write32" and a["addr"] in x_queue:
             after_drain_wait = False
+
+
+def _some_part(seq: Sequence, rows: PatchRows, number: int) -> int:
+    """Up to 40 operations of a ``Sequence``, the same ones for a number: transfers of every form on shim and memtile
+    channels, tasks of the array, waits, streams that take their first BDs again, a BD of the caller's. Returns the
+    number."""
+    rng = np.random.default_rng(number)
+    pools = {(txn.MM2S, 1): range(40, 43), (txn.S2MM, 0): range(16, 18)}
+
+    def fill_a(c: int) -> None:
+        rows.append((seq.fill("A", c, 0x1_8000_0000 + 64 * int(rng.integers(1 << 20)), 4096), c, 0))
+
+    for _ in range(rng.integers(40)):
+        c, what = int(rng.integers(COLS)), rng.integers(12)
+        address, repeat = 0x9000_0000 + 64 * int(rng.integers(1 << 20)), int(rng.integers(1, 4))
+        if what < 3:
+            fill_a(c)
+        elif what < 5:
+            rows.append((seq.fill("X", c, address, 4 * 576 * 4 * 3, (576, 4, 2304, 576), repeat, (1728, 12)), c, 1))
+        elif what < 7:
+            rows.append((seq.drain("C", c, address, 128, release=(3, 1) if repeat > 2 else None)[0], c, 2))
+        elif what < 9:
+            (direction, channel), pool = list(pools.items())[what - 7]
+            seq.mem_task(c, direction, channel, pool, txn.mem_bd_words(addr=64 * repeat, nwords=16))
+            if repeat > 2:
+                seq.mem_sync(c, direction, channel)
+        elif what == 9:  # (a task of the array's, then a host task that a wait can take)
+            seq.device_task(c)
+            fill_a(c)
+        elif what == 10:
+            seq.sync()
+            seq.txn.shim_task(c, txn.MM2S, 1, 13, address=address, nbytes=64)
+        else:
+            seq.sync(fills=True)
+            seq.restart("X", "C")
+            assert seq.complete("X", c, keep=2) == ()
+    if number % 2:
+        seq.sync(fills=True)
+    return number
+
+
+def test_sequence_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``Sequence.part``: a transaction whose parts are copied from earlier ones has the words and the records of the same
+    parts issued, wherever the channels' BDs are in their turn, whatever is queued before a part, with transfers outside
+    the parts between them, and with parts of parts."""
+    op = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
+                               BD_BASE={"A": 0, "X": 4, "C": 8}, BD_COUNT={"A": 3}, PACKET={"A": 1})
+    pieces: dict = {}
+    parts = issued = 0
+
+    def build(number: int) -> tuple[np.ndarray, np.ndarray]:
+        rng = np.random.default_rng(1000 + number)
+        seq, rows = Sequence(op, inputs=("X",)), PatchRows(3)
+        if number % 2:
+            seq.reserve("C")
+
+        def part(k: int, inner: int | None) -> None:
+            nonlocal parts
+            parts += 1
+
+            def issue() -> int:
+                nonlocal issued
+                issued += 1
+                if inner is not None:
+                    _some_part(seq, rows, 50 + k)
+                    part(inner, None)
+                return _some_part(seq, rows, k)
+
+            assert seq.part(pieces, (k, inner), issue, rows) == k
+
+        for c in range(COLS):  # (the shim's channels in use, their BDs at any place; the memtiles' too, or from a part on)
+            for s in ("A", "X"):
+                for _ in range(rng.integers(1, 5)):
+                    seq.fill(s, c, 0x8000_0000, 64)
+            seq.drain("C", c, 0x8000_0000, 64)
+            for d, ch, pool in ((txn.MM2S, 1, range(40, 43)), (txn.S2MM, 0, range(16, 18))) if number % 3 else ():
+                seq.mem_task(c, d, ch, pool, txn.mem_bd_words(addr=0, nwords=16))
+        seq.sync(fills=True)
+        for _ in range(12):
+            part(int(rng.integers(6)), int(rng.integers(6)) if rng.integers(4) == 0 else None)
+            if rng.integers(3) == 0:
+                _some_part(seq, rows, int(rng.integers(100, 200)))
+        seq.sync(fills=True)
+        return seq.words(), rows.array()
+
+    copied = [build(n) for n in range(60)]
+    assert parts - issued > 300, f"{issued} of {parts} parts issued"  # (else copied)
+    monkeypatch.setattr(Sequence, "part", lambda self, pieces, key, issue, *records: issue())
+    for (words, rows), (words2, rows2) in zip(copied, [build(n) for n in range(60)], strict=True):
+        np.testing.assert_array_equal(words, words2)
+        np.testing.assert_array_equal(rows, rows2)
 
 
 def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:

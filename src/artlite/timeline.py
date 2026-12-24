@@ -690,6 +690,7 @@ class Timeline:
 
         self._patch(S, "__init__", seq_init)
         self._patch(S, "sync", seq_sync)
+        self._patch(S, "part", lambda orig: lambda self, pieces, key, issue, *rows: issue())  # (each phase's own sync)
 
         def words(orig: Callable) -> Callable:
             def w(self: txn.Txn) -> np.ndarray:

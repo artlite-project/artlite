@@ -57,7 +57,7 @@ slot's numbers are those of a step of its sequence alone.
 import itertools
 import math
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -623,92 +623,144 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             n = self.n_loadr if self.SLOTS == 16 else S
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.n_loadr * XB), n * XB)
         runs = self._runs(lm) if self.image.column_major else []
+        run = {r[0]: r for r in runs}  # (by their first phases)
         if runs:
             self.weight_run(seq, runs[0])
         self._head(seq, S)
         ffn = "moe_in" if self.moe else "gate_up"
+
+        def attn_in(L: int) -> None:
+            self.attn_steps.input_phase(seq, L, S, "attn_in")
+
+        def attn_out(L: int) -> None:
+            self.gemv_phase(seq, (L, "attn_out"), S, (L, ffn))
+
+        def gdn(L: int) -> None:
+            self.gdn_steps.build(seq, st, L, S)
+            self.gemv_phase(seq, (L, "gdn_out"), S, (L, ffn))
+
+        def mlp(L: int, to: tuple[int, str], run: tuple[tuple[int, str], ...] | None) -> None:
+            if self.moe:
+                self.moe_steps.build(seq, L, S, to, run)
+                return
+            self.gemv_phase(seq, (L, "gate_up"), S, (L, "down"))
+            self.gemv_phase(seq, (L, "down"), S, to)
+
         for i, L in enumerate(self.layers):
             if cfg.attention[L]:
-                run = next((r for r in runs if r[0] == (L, "attn_out")), None)
-                self.attn_steps.build(seq, st, L, S, run)
-                self.gemv_phase(seq, (L, "attn_out"), S, (L, ffn))
+                self._part(seq, st, attn_in, L)
+                self.attn_steps.build(seq, st, L, S, run.get((L, "attn_out")), phase=None)
+                self._part(seq, st, attn_out, L)
             else:
-                self.gdn_steps.build(seq, st, L, S)
-                self.gemv_phase(seq, (L, "gdn_out"), S, (L, ffn))
-            nxt = self._input(self.layers[i + 1]) if i + 1 < len(self.layers) else (-1, "lm")
-            if self.moe:
-                self.moe_steps.build(seq, L, S, nxt, next((r for r in runs if r[0] == nxt), None))
-                continue
-            self.gemv_phase(seq, (L, "gate_up"), S, (L, "down"))
-            self.gemv_phase(seq, (L, "down"), S, nxt)
+                self._part(seq, st, gdn, L, key=self._chain_key(st))
+            to = self._input(self.layers[i + 1]) if i + 1 < len(self.layers) else (-1, "lm")
+            self._part(seq, st, mlp, L, to, run.get(to))
         if lm:
             self._lm_out(seq, S)
-        seq.sync(fills=True)
-        st.tr = Transaction(dev, seq.words())
-        # (the patch tables with the build, not at the step's first run: a round's first step of a kind would take ~10 ms
-        # longer, and a drafter's planner counts a round's time)
-        if self.ash is not None:
-            st.patch = self.attn_steps.patch_tables(st)
-        if st.panels:
-            st.table = PanelTable.of(st.panels)
-        return st
+        return self._built(seq, st)
 
     def _build_hc(self, S: int, lm: bool, subs: tuple[tuple[int, int, int], ...], b: int) -> Step:
         """``_build`` with hyper-connections (``decode.hc``): the step's first combine (of the input streams), per layer
         its attention mixer, block and combine, its FFN mixer, MoE and combine; with ``lm`` the head's mixer and the LM
         head. The weights stream in the column-major image's runs."""
-        dev, cfg, hc = self.dev, self.cfg, self.hc
+        cfg, hc = self.cfg, self.hc
         seq = Sequence(self.op, inputs=("X",))
         st = Step(S, subs, b=b)
         self.moe_steps.route(seq)
         sel = any(split & attn.SPLIT_QSA for *_, split in subs)  # (QSA's selection, ``decode.qsa``)
         runs = self._runs(lm, iq=sel)
-        rest: list[tuple[int, str]] = []
+        rest: tuple[tuple[int, str], ...] = ()
         if hc.eng is not None and S > 1:  # (the Engram's passes take its A objects once each: the run that holds them
             # ends after them, its rest follows the passes' copies, ``HcTransfers.engram``)
-            r = next(r for r in runs if (hc.eng, "hce") in r)
-            k = r.index((hc.eng, "hce")) + 1
-            rest = r[k:]
-            del r[k:]
+            i = next(i for i, r in enumerate(runs) if (hc.eng, "hce") in r)
+            k = runs[i].index((hc.eng, "hce")) + 1
+            runs[i], rest = runs[i][:k], runs[i][k:]
+        run = {r[0]: r for r in runs}  # (by their first phases)
         hc.begin()
         if self.qsa:
             self.qsa.begin()
+
+        def engram(L: int, rest: tuple[tuple[int, str], ...]) -> None:
+            hc.engram(seq, S, st.ring, again=lambda: self.weight_run(seq, [(L, "hce")]),
+                      rest=(lambda: self.weight_run(seq, rest)) if rest else None)
+
+        def attn_in(L: int) -> None:
+            hc.mixer(seq, L, "a", S, self._input(L))
+            self.attn_steps.input_phase(seq, L, S, "attn_in")
+
+        def attn_out(L: int) -> None:
+            self.gemv_phase(seq, (L, "attn_out"), S, None)
+            hc.combine(seq, S)
+
+        def gdn(L: int) -> None:
+            hc.mixer(seq, L, "a", S, self._input(L))
+            self.gdn_steps.build(seq, st, L, S)
+            self.gemv_phase(seq, (L, "gdn_out"), S, None)
+            hc.combine(seq, S)
+
+        def moe(L: int, run: tuple[tuple[int, str], ...] | None) -> None:
+            hc.mixer(seq, L, "f", S, (L, "moe_in"))
+            self.moe_steps.build(seq, L, S, None, run)
+            hc.combine(seq, S)
+
         self._streams_in(seq, S, runs[0])
         for L in self.layers:
             if L == hc.eng:  # (the history transfers, patched per position: ``_set_position``)
-                st.ring = hc.engram(seq, S, again=lambda L=L: self.weight_run(seq, [(L, "hce")]),
-                                    rest=(lambda: self.weight_run(seq, rest)) if rest else None)
-            hc.mixer(seq, L, "a", S, self._input(L))
+                self._part(seq, st, engram, L, rest)
             if cfg.attention[L]:
-                self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
+                self._part(seq, st, attn_in, L)
+                self.attn_steps.build(seq, st, L, S, run.get((L, "attn_out")), phase=None)
                 if self.qsa and not sel and self.pools:  # (the layer's pooled index key; a step that selects:
                     # before its scores)
                     self.qsa.pool(seq, L, S)
-                self.gemv_phase(seq, (L, "attn_out"), S, None)
+                self._part(seq, st, attn_out, L)
             else:
-                self.gdn_steps.build(seq, st, L, S)
-                self.gemv_phase(seq, (L, "gdn_out"), S, None)
-            hc.combine(seq, S)
-            hc.mixer(seq, L, "f", S, (L, "moe_in"))
-            self.moe_steps.build(seq, L, S, None, next((r for r in runs if r[0] == (L, "hcc_f")), None))
-            hc.combine(seq, S)
+                self._part(seq, st, gdn, L, key=self._chain_key(st))
+            self._part(seq, st, moe, L, run.get((L, "hcc_f")))
         if lm:
             hc.mixer(seq, -1, "h", S, (-1, "lm"))
             self.gemv_phase(seq, (-1, "lm"), S, "LOGITS")
+        return self._built(seq, st)
+
+    def _part(self, seq: Sequence, st: Step, issue: Callable[..., None], *args: Hashable, key: Hashable = None) -> None:
+        """A part of a step, ``issue(*args)``, copied where another step has it (``Sequence.part``): all but the
+        attention's sub-steps, which differ from most other steps'. Its transfers follow from ``args``, ``key``, the
+        step's slots and the buffers that ``hc``'s combines and mixers take in turn."""
+        hc = self.hc
+
+        def issued() -> tuple[int, int] | None:
+            issue(*args)
+            return hc and hc.turn
+
+        rows = (st.panels, st.chains, st.ring, *((self.qsa.rows,) if self.qsa else ()))
+        turn = seq.part(self._pieces, (issue.__name__, st.S, hc and hc.turn, args, key), issued, *rows)
+        if hc:
+            hc.turn = turn
+
+    def _chain_key(self, st: Step) -> Hashable:
+        """What besides the layer and the slots a step's GDN transfers follow from: whether they end their blocks, the
+        slots of each chain (``gdn_steps``: of several sequences or 16 slots)."""
+        chains = self.sequences > 1 or self.SLOTS == 16
+        return self.ends, tuple((a, n) for a, n, _ in st.subs) if chains else ()
+
+    def _built(self, seq: Sequence, st: Step) -> Step:
+        """The step whose transfers ``seq`` has, with its transaction and its patch tables (made with the build, not at the
+        step's first run: a round's first step of a kind would take ~10 ms longer, and a drafter's planner counts a
+        round's time)."""
         seq.sync(fills=True)
-        st.tr = Transaction(dev, seq.words())
+        st.tr = Transaction(self.dev, seq.words())
         if self.qsa:
             st.qsa = self.qsa.bds()
         if self.ash is not None:
             st.patch = self.attn_steps.patch_tables(st)
         if st.panels:
-            st.table = PanelTable.of(st.panels)
+            st.table = PanelTable.of(st.panels.array())
         return st
 
     def _head(self, seq: Sequence, S: int) -> None:
         """Phases before the first layer's (a drafter's eh: ``draft``)."""
 
-    def _streams_in(self, seq: Sequence, S: int, run: list[tuple[int, str]]) -> None:
+    def _streams_in(self, seq: Sequence, S: int, run: tuple[tuple[int, str], ...]) -> None:
         """(hyper-connections) The step's first weight run and its first combine, of the input streams (``hc``'s
         ``write_input``; a drafter's from its eh phases, ``draft``)."""
         self.weight_run(seq, run)
@@ -806,8 +858,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             return self._set_parts(st, (Part(self.seq, p, st.S),))
         if self.blocks:
             self.gdn_steps.patch_panels(st, p)
-        if st.ring is not None:  # (the Engram's history rows of p, ``HcTransfers.patch``)
-            st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring, p) & ~63))
+        if st.ring:  # (the Engram's history rows of p, ``HcTransfers.patch``)
+            st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring.array(), p) & ~63))
         if st.qsa is not None:  # (QSA's ring slots of the positions, the pooled block's record, lane and rotation: its
             # first position's; a step that selects: its sizes, its CSW objects, ``QsaTransfers``)
             st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S, st.b) & ~63))

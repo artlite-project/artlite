@@ -128,7 +128,7 @@ class Attn256Overlay(ModelOverlay):
             else:  # the residual
                 self.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=self.SLOTS == 8)
 
-    def _runs(self, lm: bool, iq: bool = False) -> list[list[tuple[int, str]]]:
+    def _runs(self, lm: bool, iq: bool = False) -> list[tuple[tuple[int, str], ...]]:
         """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each
         attention's attn_out up to the next one's attn_in (or the end); an MoE layer's run ends with its sdown (the
         array pushes its experts' slabs next). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
@@ -143,7 +143,7 @@ class Attn256Overlay(ModelOverlay):
                 out[-1].append((phase[0], "attn_iq"))
             if phase[1] == "sdown":
                 out.append([])
-        return [r for r in out if r]
+        return [tuple(r) for r in out if r]
 
     def _lm_out(self, seq: Sequence, S: int) -> None:
         """The LM head's phase, its logits into LOGITS."""
@@ -180,7 +180,7 @@ class Attn256Overlay(ModelOverlay):
 
     def _transaction(self, key: StepKey) -> AttnStep:
         """(the second buffer's: a copy of the first's whose F_ATT fills read that buffer's objects and whose drains of
-        their first words (QSA's gather) write them, 1 ms instead of a build's ~100)"""
+        their first words (QSA's gather) write them, 1 ms instead of a build's 10 and more)"""
         if not key.b or key in self._steps:
             return super()._transaction(key)
         st = self._transaction(key._replace(b=0))

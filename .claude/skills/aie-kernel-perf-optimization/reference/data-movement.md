@@ -439,7 +439,7 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   NPU sat idle. `ModelOverlay.AHEAD` patches the next step in a second transaction buffer while a step runs (whatever
   the running step reads from shared buffers needs a copy per buffer; whatever the model writes only before the step is
   predicted and checked: `_ahead_state`). The second buffer's transactions are copies of the first's (1 ms), never a
-  second build (~100 ms under a running step).
+  second build (10 ms and more under a running step).
 - **One-time host work must not reach a planner's times**: a transaction's first run (its build and its patch tables),
   timed as part of a drafter's round, tricked the draft planner into disabling a profitable drafter (`models.drafts`).
   Build the tables with the transaction, subtract `overlay.once_s` from every time that feeds a running average, and

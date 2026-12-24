@@ -23,7 +23,7 @@ from ..operators.design import COLS
 from .seq import BD_NAMES
 
 SYMBOL = 40  # (base k's symbolic address: k + 1 << SYMBOL; offsets below 2^SYMBOL, addresses below 2^48)
-_PUSHES = {txn.tile_address(0, 1, base + 8 * ch + 4) for base in (txn.MEM_S2MM_CTRL, txn.MEM_MM2S_CTRL) for ch in range(6)}
+_PUSHES = {txn.tile_address(0, 1, txn.mem_queue(d, ch)) for d in (txn.S2MM, txn.MM2S) for ch in range(6)}
 _SHIM_PUSHES = {txn.tile_address(0, 0, reg) for regs in txn.QUEUE.values() for reg in regs}
 
 
@@ -103,11 +103,12 @@ class Pieces:
     def get(self, state: int, op: Hashable) -> Piece | None:
         return self._pieces.get((state, op))
 
-    def keep(self, state: int, op: Hashable, taken: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], *,
-             flows: list, locks: list, before: np.ndarray, after: int, names: np.ndarray) -> Piece:
+    def keep(self, state: int, op: Hashable, taken: tuple[np.ndarray, np.ndarray], *, flows: list, locks: list,
+             before: np.ndarray, after: int, names: np.ndarray) -> Piece:
         """The piece of an op issued at the symbolic addresses from ``state``: the operations ``taken`` from the
         transaction (``txn.Txn.take``), the BDs by name before it and after it (``DitSeq.state``)."""
-        words, starts, addr_at, address = taken
+        words, starts = taken
+        addr_at, address = txn.shim_addresses(words, starts)
         base = (address >> SYMBOL) - 1
         assert len(base) == 0 or base.min() >= 0, "an address that is none of the op's"
         name_of = np.empty(len(before), np.int64)
@@ -131,5 +132,5 @@ def replay(t: txn.Txn, p: Piece, *, bases: Sequence[int], bds: np.ndarray) -> np
     if ((address & 3 != 0) | (address >> 48 != 0)).any():
         raise txn.HardwareLimitError(f"shim BD addresses {address[address & 3 != 0][:3]}: words below 2^48")
     words[p.addr_at], words[p.addr_at + 1] = address & 0xFFFFFFFF, address >> 32
-    t.put(words, p.starts, p.addr_at, address)
+    t.put(words, p.starts)
     return bds[p.names]

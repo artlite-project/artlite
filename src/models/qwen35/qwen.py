@@ -302,9 +302,8 @@ class NpuQwen(OverlayModel):
 
     def prepare(self, prompt_len: int) -> None:
         """(also the generation's step transactions at the positions after the prompt: the model's of 1 token with
-        logits, and with drafts the rounds' of 1 .. DRAFTS + 1 tokens and the drafter's, 1.3 s on the 35B-A3B (a step
-        of one: 0.5 s on Qwen4, which its first generated token would wait for); without ``prepare``, each is built at
-        its first use)"""
+        logits, and with drafts the rounds' of 1 .. DRAFTS + 1 tokens and the drafter's, 0.5 s on the 35B-A3B; without
+        ``prepare``, each is built at its first use, and its tokens wait for it)"""
         super().prepare(prompt_len)
         at = self.position + prompt_len
         for S in range(1, self.DRAFTS + 2 if self.lookup or self._follows else 2):

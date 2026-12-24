@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from artlite import planning
+from artlite.decode.attn256_steps import pass_subs
 from artlite.decode.model import StepKey
 
 from ..apps import AppBuild, unbuilt
@@ -71,3 +72,43 @@ def test_keys(app: str) -> None:
                                 step(S, p, logits=True, branch=(p % 3, 2))
             ov._mode(None)
             assert asked == {k._replace(b=0) for S in range(1, ov.SLOTS + 1) for k in ov.keys(S)}
+
+
+@pytest.mark.parametrize("app", [
+    "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-dflash-pool", "qwen-1B-Q4_K_M-np8",
+    "qwen-3.8-27B-Q4_K_M-dspine", "qwen3.6-35B-A3B-PARO"])
+def test_parts(app: str) -> None:
+    """A step's transaction with the parts it shares with other steps copied (``QwenOverlay._part``) has the words and the
+    records of the transfers issued: steps of 4 slots that end their block of positions and that do not, a step of one
+    slot, steps of several sequences."""
+    class Issued(dict):  # (every part issued, and kept)
+        asked = 0
+
+        def get(self, key: object, default: object = None) -> None:
+            self.asked += 1
+
+    with fake_npu(digests=False) as attach, unbuilt(app) as b:
+        ov = b.overlay
+        attach(ov.op)
+        ov.load()
+        ov._mode(None)
+        keys = ov.keys(4)
+        keys = keys[::max(1, len(keys) // 5)]
+        assert {k.variant[1] for k in keys} == {False, True}
+        keys += ov.keys(1)[:1]
+        if ov.sequences > 1:  # (``prepare_joint``'s)
+            keys += [ov._key(ov.SLOTS, True, pass_subs(n)) for n in (2, 3, ov.sequences)]
+
+        def built(key: StepKey) -> tuple[np.ndarray, ...]:
+            ov._steps.clear()
+            st = ov._transaction(key)
+            return st.tr.words, st.panels.array(), st.chains.array(), st.ring.array(), np.asarray(st.qsa if ov.qsa else ())
+
+        ov._pieces = first = Issued()
+        issued = [built(k) for k in keys]
+        assert len(first) < first.asked, "no part that two steps have"
+        ov._pieces = dict(first)
+        for k, want in zip(keys, issued, strict=True):
+            for x, y in zip(built(k), want, strict=True):
+                np.testing.assert_array_equal(x, y, err_msg=repr(k))
+        assert len(ov._pieces) == len(first), "parts issued again"

@@ -14,7 +14,7 @@ from artlite.prefill.drafter import DrafterPrefill
 from models.dflash import DFlashDrafting, Injection
 from models.qwen35 import conv_state
 from models.qwen35.cursor import GdnCursor
-from models.qwen35.steps import PanelTable, StatePanel
+from models.qwen35.steps import PanelTable, StatePanel, Step
 
 
 def test_cursor() -> None:
@@ -45,9 +45,11 @@ def test_cursor() -> None:
 
 
 def test_panel_table() -> None:
-    """State panels as arrays: a drain's BD word index is its handle's first."""
-    panels = [StatePanel(8, 100, 64, False), StatePanel([20, 21], 200, 32, True), StatePanel(40, 300, 64, False)]
-    t = PanelTable.of(panels)
+    """A step's state panels as arrays, with the cache lines of the BD words that their patches write."""
+    st = Step(4, ())
+    for panel in (StatePanel(8, 100, 64, False), StatePanel(20, 200, 32, True), StatePanel(40, 300, 64, False)):
+        st.panels.append(panel)
+    t = PanelTable.of(st.panels.array())
     assert t.at.tolist() == [8, 20, 40] and t.offset.tolist() == [100, 200, 300]
     assert t.nbytes.tolist() == [64, 32, 64] and t.drain.tolist() == [False, True, False]
     assert t.lines.tolist() == sorted(set(((4 * np.array([8, 20, 40, 10, 22, 42])) & ~63).tolist()))

@@ -53,11 +53,11 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
    - Programs live in the device heap: 512 MB per process, or 64 MB on Linux before 7.2. Sum the programs a run keeps
      (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP; Qwen4's decode steps with DFlash2 154 of 2.1 MB). Keep them in
      `overlay.Transactions`, which gives up the least recently used for room (with `release`, a decode's steps: their
-     buffers released, their words streamed) and falls back to `overlay.Streamed`; a cache bounded by a count fills the
-     heap, and steps built again at their next use halve a decode's speed once its steps outgrow the heap. Build ahead
-     only the steps that a position from the prompt's end on asks for (`ModelOverlay.keys`): every variant of a step with
-     every pattern of its sub-steps would be 496 on Qwen4 with DFlash2, twice the heap, and those from position 0 on hold
-     none of the 34 that run after a 295K-token prompt.
+     buffers released, their words streamed: ~0.1 ms a run, against 10 ms and more to build a step again) and falls back
+     to `overlay.Streamed`; a cache bounded by a count fills the heap. Build ahead only the steps that a position from
+     the prompt's end on asks for (`ModelOverlay.keys`): every variant of a step with every pattern of its sub-steps
+     would be 496 on Qwen4 with DFlash2, twice the heap, and those from position 0 on hold none of the 34 that run after
+     a 295K-token prompt.
    - On XRT, Windows' only backend, a command reaches at most 5 buffers. Allocate an overlay's buffers in groups
      (`Device.alloc_host_buffers`, `vision.images.ImageStore.alloc_group`) and count the XRT buffers one dispatch
      touches (`docs/install.md`, Windows).
@@ -160,6 +160,12 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   `DitSeq`'s state, its addresses go to shim BDs only (as base + offset), a keyword that is no address is in
   `device.VALUES`, and a new field of `DitSeq` that changes later words belongs in `DitSeq.state` and `load`.
   `tests/dit/test_pieces.py` compares replayed and issued words: add a new op to its sequences.
+- A qwen35 step copies the parts it shares with the steps built before it (`Sequence.part`: Qwen4's 154 with DFlash2 in
+  2.9 s instead of 16; the attention's sub-steps, which differ in most of them, are issued). So a part's `issue` takes
+  everything from its key and the sequencer's state: what else its transfers depend on (buffers taken in turn, a chain's
+  slots) goes into the key, a new field of `Sequence` that changes later words into `Sequence._state` and `Piece`, a
+  transfer that a run patches into `overlay.PatchRows`. `tests/test_overlay.py` and `tests/decode/test_programs.py` compare
+  copied and issued words: add a model whose parts take a new form.
 - Never run a new pattern of host-built memtile BDs on the NPU before these checks: a hung memtile DMA can need a
   reboot.
 

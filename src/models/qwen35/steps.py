@@ -12,13 +12,14 @@ from typing import NamedTuple
 import numpy as np
 
 from artlite.decode.attn256_steps import AttnStep
+from artlite.overlay import PatchRows
 
 
 class StatePanel(NamedTuple):
-    """A chunkwise core's state transfer: its BD word index (a drain: its handle), its GSTATE offset in a half, its bytes
-    and whether it is a drain."""
+    """A chunkwise core's state transfer: its BD word index, its GSTATE offset in a half, its bytes and whether it is a
+    drain."""
 
-    at: int | list[int]
+    at: int
     offset: int
     nbytes: int
     drain: bool
@@ -41,7 +42,7 @@ class ChainBD(NamedTuple):
 
 @dataclasses.dataclass(eq=False)
 class PanelTable:
-    """``StatePanel``s as arrays: BD word index, offset, bytes, drain, and the transaction's cache lines they patch."""
+    """The columns of ``StatePanel``s (``Step.panels``), and the transaction's cache lines they patch."""
 
     at: np.ndarray
     offset: np.ndarray
@@ -50,21 +51,21 @@ class PanelTable:
     lines: np.ndarray
 
     @classmethod
-    def of(cls, panels: list[StatePanel]) -> "PanelTable":
-        at = np.array([p.at[0] if p.drain else p.at for p in panels], np.int64)
-        return cls(at, *(np.array([p[k] for p in panels]) for k in (1, 2, 3)),
-                   np.unique(np.concatenate([4 * at, 4 * at + 8]) & ~63))
+    def of(cls, panels: np.ndarray) -> "PanelTable":
+        at, offset, nbytes, drain = panels.T.copy()
+        return cls(at, offset, nbytes, drain.astype(bool), np.unique(np.concatenate([4 * at, 4 * at + 8]) & ~63))
 
 
 @dataclasses.dataclass(eq=False)
 class Step(AttnStep):
     """The transaction of a step of S slots (``AttnStep``) and its chunkwise GDN cores' state panels."""
 
-    panels: list[StatePanel] = dataclasses.field(default_factory=list)
-    table: PanelTable | None = None  # (``panels`` as arrays, at the first patch)
+    panels: PatchRows = dataclasses.field(default_factory=lambda: PatchRows(4))  # (``StatePanel``s)
+    table: PanelTable | None = None  # (``panels`` as arrays; None: no panel)
     half: int = -1  # (the GSTATE half the panels are patched for: ``gdn_steps.GdnTransfers.patch_panels``)
-    chains: list[ChainBD] = dataclasses.field(default_factory=list)
-    chain_table: tuple[np.ndarray, np.ndarray] | None = None  # (``chains`` as an array, the transaction's lines they patch)
+    chains: PatchRows = dataclasses.field(default_factory=lambda: PatchRows(4))  # (``ChainBD``s)
+    chain_lines: np.ndarray | None = None  # (the transaction's cache lines that ``chains`` patch)
     chained: tuple | None = None  # (per chain the sequence, slots and half ``chains`` are patched for: ``patch_chains``)
-    ring: np.ndarray | None = None  # (the Engram's history transfers: ``decode.hc.HcTransfers.engram``)
+    ring: PatchRows = dataclasses.field(default_factory=lambda: PatchRows(5))  # (the Engram's history transfers:
+    # ``decode.hc.HcTransfers.engram``)
     qsa: np.ndarray | None = None  # (QSA's transfers that a position patches: ``decode.qsa.QsaTransfers.bds``)

@@ -1162,7 +1162,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         for i, (c, d) in enumerate(self.a_bcast):
             packet_flow(module, AB_ID + i, (c, 0), self.ENDPOINTS["A"][1], [(c, 1, A_MT), (d, 1, A_MT)])
 
-    WIN_BDS: ClassVar[dict[int, tuple[int, ...]]] = {WIN_MT_IN: (16, 17, 18), WIN_MT_OUT: (40, 41, 42)}  # (the memtile
+    WIN_BDS: ClassVar[dict[int, range]] = {WIN_MT_IN: range(16, 19), WIN_MT_OUT: range(40, 43)}  # (the memtile
     # BDs the static channels leave the window streams: an even channel's 10 .. 20, an odd one's 34 .. 44)
 
     def win_tasks(self, seq: object, col: int, region: object, meta: np.ndarray) -> None:

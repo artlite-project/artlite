@@ -34,6 +34,7 @@ Memory-tile DMA (AM029 MEMORY_TILE_MODULE; the words aiecc writes for its runtim
 - every memory tile's task-complete tokens go to controller ``MEM_CONTROLLER_ID`` (as aiecc routes them).
 """
 
+import functools
 from array import array
 from collections.abc import Mapping
 
@@ -111,15 +112,14 @@ def address_row(addr: int) -> int:
 
 class Txn:
     """A transaction under construction; ``words()`` returns it with its header. Its operations' words lie in one flat
-    array: a list per operation, flattened into the words at the end, made Qwen4's load build its 496 decode steps in
-    150 s instead of 53."""
+    array: a list per operation, flattened into the words at the end, makes a decode step take three times as long to
+    build."""
 
     def __init__(self):
         # (the header: device generation 4, 6 rows, 8 columns, 1 memory-tile row)
         self._header = ((6 << 24) | (4 << 16) | (1 << 8), (1 << 8) | 8)
         self._body = array("I")  # (the operations' words)
         self._starts = array("q")  # (each operation's first word in ``_body``)
-        self.addrs: list[tuple[int, int]] = []  # (the word index of each shim BD's address low word, the address)
 
     @property
     def n_ops(self) -> int:
@@ -207,10 +207,8 @@ class Txn:
         if packet is not None:
             w[2] |= bd_packet_bits(packet)
         nxt |= shim_lock_bits(acquire, release)
-        at = self.blockwrite(tile_address(col, 0, SHIM_BD0 + BD_BYTES * bd),
-                             [*w, d0, BD_BURST_512B | d1, BD_AXCACHE | d2, it, BD_VALID | nxt]) + 4
-        self.addrs.append((at + 1, address))
-        return at
+        return self.blockwrite(tile_address(col, 0, SHIM_BD0 + BD_BYTES * bd),
+                               [*w, d0, BD_BURST_512B | d1, BD_AXCACHE | d2, it, BD_VALID | nxt]) + 4
 
     def shim_push(self, col: int, direction: int, channel: int, bd: int, *, token: bool = False,
                   repeat: int = 1) -> None:
@@ -226,13 +224,28 @@ class Txn:
             raise ValueError(f"operation {op} is not a queue push: {self._body[i:i + 6].tolist()}")
         self._body[i + 4] |= 1 << 31
 
+    def has_token(self, op: int) -> bool:
+        """Whether the queue push of operation number ``op`` carries a task-complete token."""
+        return bool(self._body[self._starts[op] + 4] >> 31)
+
     def shim_task(self, col: int, direction: int, channel: int, bd: int, *, address: int, nbytes: int,
-                  token: bool = False) -> int:
-        """BD + push: read (MM2S) or write (S2MM) ``nbytes`` contiguous bytes at ``address`` through the channel
-        once. Returns the BD's word index (see ``shim_bd``)."""
-        at = self.shim_bd(col, bd, address=address, nbytes=nbytes)
-        self.shim_push(col, direction, channel, bd, token=token)
-        return at
+                  dims: tuple[int, int, int, int] | None = None, iteration: tuple[int, int] | None = None,
+                  packet: int | None = None, acquire: tuple[int, int] | None = None,
+                  release: tuple[int, int] | None = None, repeat: int = 1, token: bool = False) -> int:
+        """BD + push: read (MM2S) or write (S2MM) ``nbytes`` bytes at ``address`` through the channel (``shim_bd``'s and
+        ``shim_push``'s arguments), the words made and checked once per transfer, its address aside, and copied
+        (``_task_words``: a decode step's 9,000 to 80,000 tasks are 400 to 1,800 different ones). Returns the BD's word
+        index (see ``shim_bd``)."""
+        if address & 3 or not 0 <= address < 1 << 48:
+            bd_words(address, nbytes)  # (raises)
+        body = self._body
+        i = len(body)
+        body.extend(_task_words((col, direction, channel, bd, nbytes, dims, iteration, packet, acquire, release, repeat,
+                                 token)))
+        body[i + 5] = address & 0xFFFFFFFF
+        body[i + 6] |= address >> 32
+        self._starts.extend((i, i + _BD_OP_WORDS))
+        return i + 8
 
     # ------------------------------------------------------------------
     # Memory tile DMA, locks
@@ -251,9 +264,8 @@ class Txn:
             raise HardwareLimitError(f"memory-tile task: BD {bd} (0 .. {MEM_BDS - 1}, by channel parity: even channels "
                                      f"0 .. 23, odd 24 .. 47) on channel {channel} (0 .. 5), repeat {repeat} "
                                      f"(1 .. 256)")
-        reg = (MEM_S2MM_CTRL if direction == S2MM else MEM_MM2S_CTRL) + 8 * channel + 4
         n = self.n_ops
-        self.write32(tile_address(col, 1, reg), (int(token) << 31) | ((repeat - 1) << 16) | bd)
+        self.write32(tile_address(col, 1, mem_queue(direction, channel)), (int(token) << 31) | ((repeat - 1) << 16) | bd)
         return n
 
     def mem_token_controller(self, col: int, direction: int, channel: int) -> None:
@@ -265,27 +277,61 @@ class Txn:
         """Set a lock's value (row 1: a memory tile's lock 0-63; rows 2-5: a core tile's 0-15)."""
         self.write32(tile_address(col, row, (MEM_LOCK0 if row == 1 else CORE_LOCK0) + 16 * lock), value)
 
-    def take(self, op: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Remove the operations from number ``op`` on and return them for ``put``: their words, each one's first word,
-        their shim BDs' address low words (indices in those words) and addresses."""
+    def since(self, op: int) -> tuple[np.ndarray, np.ndarray]:
+        """The operations from number ``op`` on: their words and each one's first word in them (copies)."""
         at = self._starts[op] if op < self.n_ops else len(self._body)
-        words, starts = np.array(self._body[at:], np.uint32), np.array(self._starts[op:], np.int64) - at
-        k = next((k for k in range(len(self.addrs), 0, -1) if self.addrs[k - 1][0] < at + 4), 0)
-        addrs = np.array(self.addrs[k:], np.int64).reshape(-1, 2)
-        del self._body[at:], self._starts[op:], self.addrs[k:]
-        return words, starts, addrs[:, 0] - at - 4, addrs[:, 1]
+        return np.array(self._body[at:], np.uint32), np.array(self._starts[op:], np.int64) - at
 
-    def put(self, words: np.ndarray, starts: np.ndarray, addr_at: np.ndarray, addresses: np.ndarray) -> None:
-        """Append operations as ``take`` returns them (their address words written)."""
+    def take(self, op: int) -> tuple[np.ndarray, np.ndarray]:
+        """Remove the operations from number ``op`` on and return them (``since``) for ``put``."""
+        words, starts = self.since(op)
+        del self._body[len(self._body) - len(words):], self._starts[op:]
+        return words, starts
+
+    def put(self, words: np.ndarray, starts: np.ndarray) -> int:
+        """Append operations as ``since`` returns them; returns the index of their first word in ``words()``."""
         at = len(self._body)
         self._body.frombytes(words.tobytes())
         self._starts.frombytes((starts + at).tobytes())
-        self.addrs.extend(zip((addr_at + at + 4).tolist(), addresses.tolist(), strict=True))
+        return 4 + at
+
+    def addresses(self) -> tuple[np.ndarray, np.ndarray]:
+        """``shim_addresses`` of the operations so far, by index in ``words()``."""
+        at, address = shim_addresses(*self.since(0))
+        return 4 + at, address
 
     def words(self) -> np.ndarray:
         """The transaction with its header."""
         return np.concatenate([np.array([*self._header, self.n_ops, 4 * self.n_words], np.uint32),
                                np.frombuffer(self._body, np.uint32)])
+
+
+_BD_OP_WORDS = 12  # (a shim BD's write: 4 words before the BD's 8)
+
+
+@functools.lru_cache(1 << 16)
+def _task_words(task: tuple) -> array:
+    """The words of a ``Txn.shim_task`` (its arguments in order) at address 0."""
+    col, direction, channel, bd, nbytes, dims, iteration, packet, acquire, release, repeat, token = task
+    t = Txn()
+    t.shim_bd(col, bd, address=0, nbytes=nbytes, dims=dims, iteration=iteration, packet=packet, acquire=acquire,
+              release=release)
+    t.shim_push(col, direction, channel, bd, token=token, repeat=repeat)
+    return t._body
+
+
+def shim_addresses(words: np.ndarray, starts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The addresses in the shim BDs that operations write (their words, each one's first word: ``Txn.since``): the index
+    of each one's low word, the high one next to it, and the address."""
+    reg = words[starts + 2] & (1 << 25) - 1  # (the row and register: all that ``Txn`` adds has a third word)
+    bd = (words[starts] == OP_BLOCKWRITE) & (reg >= SHIM_BD0) & (reg < SHIM_BD0 + BD_BYTES * SHIM_BDS)
+    at = starts[bd] + 5
+    return at, words[at].astype(np.int64) | (words[at + 1].astype(np.int64) & 0xFFFF) << 32
+
+
+def mem_queue(direction: int, channel: int) -> int:
+    """The register of a memtile channel's task queue."""
+    return (MEM_S2MM_CTRL if direction == S2MM else MEM_MM2S_CTRL) + 8 * channel + 4
 
 
 def mem_lock(lock: int, base: int = MEM_OWN) -> int:
