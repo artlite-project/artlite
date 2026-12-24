@@ -211,9 +211,9 @@ enum class Rows { kRuns, kQuads, kAny };
 // rank: how many keys are larger; equal ones: the earlier, a lower id, first), with no sort. In stages over a few
 // tokens, so that no stage loads what the one before has just stored in parts (compressed vectors, single lanes)
 template <Rows kRows, class W>
-bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t1, int64_t row, int per_col,
-                     int64_t pitch, const int32_t* offsets, int E, int k, const float* bias, const double* dscale,
-                     bool clamp, int32_t* ids, W* weights) {
+bool route_bias_rows(const float* logits, int64_t t0, int64_t t1, int64_t row, int per_col, int64_t pitch,
+                     const int32_t* offsets, int E, int k, const float* bias, const double* dscale, bool clamp,
+                     int32_t* ids, W* weights) {
   constexpr int kTokens = 8, kExperts = 512;
   const int nv = E / 16, vpc = per_col / 16;
   int64_t span = 0;  // (a row's floats up to its last logit)
@@ -248,11 +248,9 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
     __mmask16 nan = 0;
     for (int b = 0; b < nb; b++) {
       const float* p = logits + (tb + b) * row;
-      const float* q = lo ? lo + (tb + b) * row : nullptr;
       if (tb + b + kTokens < t1) {  // (the next tokens' prefetched: the logits come from DRAM, as route_rows_avx512's)
         const auto ahead = [&](int64_t o) {
           _mm_prefetch(reinterpret_cast<const char*>(p + kTokens * row + o), _MM_HINT_T0);
-          if (q) _mm_prefetch(reinterpret_cast<const char*>(q + kTokens * row + o), _MM_HINT_T0);
         };
         if constexpr (kRows == Rows::kRuns)
           for (int j = 0; j < nv; j++) ahead((j / vpc) * pitch + (j % vpc) * 16);
@@ -262,7 +260,6 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
       __m512 l[kExperts / 16], v[kExperts / 16], m1 = none, m2 = none;  // (m1, m2: a lane's two largest rough keys)
       for (int j = 0; j < nv; j++) {
         l[j] = load(p, j);
-        if (q) l[j] = _mm512_add_ps(l[j], load(q, j));
         nan |= _mm512_cmp_ps_mask(l[j], l[j], _CMP_UNORD_Q);
         v[j] = _mm512_add_ps(rough_sigmoid(l[j]), _mm512_loadu_ps(bias + 16 * j));
         m2 = _mm512_max_ps(m2, _mm512_min_ps(m1, v[j]));
@@ -356,9 +353,8 @@ void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t
 }
 
 template <class W>
-void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch,
-                    const int32_t* offsets, int E, int k, const float* bias, const double* dscale, bool clamp,
-                    int32_t* ids, W* weights) {
+void moe_route_bias(const float* logits, int64_t n, int64_t row, int per_col, int64_t pitch, const int32_t* offsets,
+                    int E, int k, const float* bias, const double* dscale, bool clamp, int32_t* ids, W* weights) {
   if (k < 1 || k > 16 || k > E || E > 512 || E % 16 || (!offsets && (per_col < 16 || per_col % 16 || E % per_col)))
     throw Error(std::format("moe_route_bias: k {} of E {} ({} per column)", k, E, per_col));
   bool quads = offsets != nullptr;
@@ -369,15 +365,15 @@ void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row
   std::atomic<bool> nan = false;
   // (a token takes ~0.12 us, a thread's start on a sleeping core ~0.2 ms)
   in_threads(n, 4096, [&](int64_t t0, int64_t t1) {
-    if (!rows(logits, lo, t0, t1, row, per_col, pitch, offsets, E, k, bias, dscale, clamp, ids, weights)) nan = true;
+    if (!rows(logits, t0, t1, row, per_col, pitch, offsets, E, k, bias, dscale, clamp, ids, weights)) nan = true;
   });
   if (nan) throw Error("moe_route_bias: a NaN logit");
 }
 
-template void moe_route_bias(const float*, const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int,
-                             const float*, const double*, bool, int32_t*, float*);
-template void moe_route_bias(const float*, const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int,
-                             const float*, const double*, bool, int32_t*, double*);
+template void moe_route_bias(const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int, const float*,
+                             const double*, bool, int32_t*, float*);
+template void moe_route_bias(const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int, const float*,
+                             const double*, bool, int32_t*, double*);
 
 void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, int32_t* pos) {
   const int cols = p.cols, cap = p.cap, chunk = p.chunk;

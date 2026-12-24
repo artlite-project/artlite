@@ -41,9 +41,9 @@ void bind_moe(nb::module_& m) {
   const auto route_bias = [&]<class W>(W) {
     m.def(
         "moe_route_bias",
-        [](Array<const float> logits, std::optional<Array<const float>> lo, int64_t n, int64_t row, int per_col,
-           int64_t pitch, int E, Array<const float> bias, Array<const double> dscale, Array<int32_t, 2> ids,
-           Array<W, 2> weights, std::optional<Array<const int32_t>> offsets, bool clamp) {
+        [](Array<const float> logits, int64_t n, int64_t row, int per_col, int64_t pitch, int E,
+           Array<const float> bias, Array<const double> dscale, Array<int32_t, 2> ids, Array<W, 2> weights,
+           std::optional<Array<const int32_t>> offsets, bool clamp) {
           const int k = int(ids.shape(1));
           int64_t span = per_col ? (E / per_col - 1) * pitch + per_col : 0;  // (a row's floats read)
           if (offsets) {
@@ -57,19 +57,17 @@ void bind_moe(nb::module_& m) {
           }
           const size_t need = n && span ? size_t((n - 1) * row + span) : 0;
           if (bias.shape(0) != size_t(E) || dscale.shape(0) != size_t(E) || ids.shape(0) < size_t(n) ||
-              weights.shape(0) < size_t(n) || weights.shape(1) != size_t(k) || logits.shape(0) < need ||
-              (lo && lo->shape(0) < need))
+              weights.shape(0) < size_t(n) || weights.shape(1) != size_t(k) || logits.shape(0) < need)
             throw artlite::Error("moe_route_bias: array shapes");
           nb::gil_scoped_release release;
-          artlite::moe_route_bias(logits.data(), lo ? lo->data() : nullptr, n, row, per_col, pitch,
-                                  offsets ? offsets->data() : nullptr, E, k, bias.data(), dscale.data(), clamp,
-                                  ids.data(), weights.data());
+          artlite::moe_route_bias(logits.data(), n, row, per_col, pitch, offsets ? offsets->data() : nullptr, E, k,
+                                  bias.data(), dscale.data(), clamp, ids.data(), weights.data());
         },
-        "logits"_a, "lo"_a.none(), "n"_a, "row"_a, "per_col"_a, "pitch"_a, "E"_a, "bias"_a, "dscale"_a,
+        "logits"_a, "n"_a, "row"_a, "per_col"_a, "pitch"_a, "E"_a, "bias"_a, "dscale"_a,
         "ids"_a.noconvert(), "weights"_a.noconvert(), "offsets"_a.noconvert() = nb::none(), "clamp"_a = false,
         "The top k (ids.shape[1]) of n tokens' biased keys float(sigmoid(l)) + bias into ids, and weights sigmoid(l) / "
         "(their sum + 1e-20; clamp: their sum, at least 2^-14) times dscale; logits as moe_route's, or (offsets) "
-        "expert e's at offsets[e] of a token's row, plus lo's (None: none): artlite::moe_route_bias.");
+        "expert e's at offsets[e] of a token's row: artlite::moe_route_bias.");
   };
   route_bias(double());
   route_bias(float());

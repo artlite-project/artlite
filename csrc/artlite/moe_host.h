@@ -17,14 +17,12 @@ void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t
 
 /// The routing of n tokens by biased keys (``decode.route.top_k_bias``: Inkling's, MiniCPM5's): per token t its E
 /// logits (E <= 512, a multiple of 16), expert e's at logits + t row + offsets[e], or (offsets null) as ``moe_route``'s
-/// with per_col a multiple of 16; with ``lo``, plus lo's at the same offsets (Inkling's router against x hi and x lo).
-/// The k <= 16 largest keys float(sigmoid(l)) + bias[e] (sigmoid in double), largest first, ties to the lower id, into
-/// ids (n x k), and weights (n x k, W: double, or rounded once to float): sigmoid(l) / s times dscale[e], s their sum +
-/// 1e-20, or with ``clamp`` their sum, at least 2^-14 (llama.cpp's). Throws on a NaN logit.
+/// with per_col a multiple of 16. The k <= 16 largest keys float(sigmoid(l)) + bias[e] (sigmoid in double), largest first,
+/// ties to the lower id, into ids (n x k), and weights (n x k, W: double, or rounded once to float): sigmoid(l) / s times
+/// dscale[e], s their sum + 1e-20, or with ``clamp`` their sum, at least 2^-14 (llama.cpp's). Throws on a NaN logit.
 template <class W>
-void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch,
-                    const int32_t* offsets, int E, int k, const float* bias, const double* dscale, bool clamp,
-                    int32_t* ids, W* weights);
+void moe_route_bias(const float* logits, int64_t n, int64_t row, int per_col, int64_t pitch, const int32_t* offsets,
+                    int E, int k, const float* bias, const double* dscale, bool clamp, int32_t* ids, W* weights);
 
 /// The chunks of an MoE layer's routing (``moe.plan.Plan``): columns (even in number) of ``cap`` chunk slots each:
 /// counts (cols) a column's chunks, the first shared[c] of them half of a pair (below); experts (cols x cap) their

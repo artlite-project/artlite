@@ -107,21 +107,21 @@ def test_top_k_bias(n: int) -> None:
 
 @pytest.mark.parametrize("n", [16, 5000])
 def test_top_k_bias_rows(n: int) -> None:
-    """The routing of the router GEMM's rows of x hi and of x lo (``top_k_bias``' layout: a column's 16 experts in rows
-    of a pitch, from col0; Inkling's prefill) = the routing of their sums as (n, E) logits, bit for bit (5000 tokens:
-    its threads); a NaN logit raises."""
+    """The routing of the router GEMM's rows (``top_k_bias``' layout: a column's 16 experts in rows of a pitch, from
+    col0; Inkling's prefill) = the routing of the same logits as (n, E), bit for bit (5000 tokens: its threads); a NaN
+    logit raises."""
     rng = np.random.default_rng(2)
     pitch, col0, per, E = 40, 8, 16, 128
-    hi, lo = (rng.standard_normal((n, COLS, pitch)).astype(np.float32) * 2 for _ in range(2))
+    lg = rng.standard_normal((n, COLS, pitch)).astype(np.float32) * 2
     bias = rng.standard_normal(E).astype(np.float32) * 0.1
     dsc = rng.uniform(0.5, 2, E)
-    want = MR.top_k_bias((hi + lo)[:, :, col0:col0 + per].reshape(n, E), 8, bias, dsc)
-    rows = {"lo": lo.reshape(n, -1), "E": E, "per_col": per, "pitch": pitch, "col0": col0}
-    got = MR.top_k_bias(hi.reshape(n, -1), 8, bias, dsc, **rows)
+    want = MR.top_k_bias(lg[:, :, col0:col0 + per].reshape(n, E), 8, bias, dsc)
+    rows = {"E": E, "per_col": per, "pitch": pitch, "col0": col0}
+    got = MR.top_k_bias(lg.reshape(n, -1), 8, bias, dsc, **rows)
     assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
-    lo[n - 1, COLS - 1, col0 + 5] = np.nan
+    lg[n - 1, COLS - 1, col0 + 5] = np.nan
     with pytest.raises(_native.Error, match="NaN"):
-        MR.top_k_bias(hi.reshape(n, -1), 8, bias, dsc, **rows | {"lo": lo.reshape(n, -1)})
+        MR.top_k_bias(lg.reshape(n, -1), 8, bias, dsc, **rows)
 
 
 @pytest.mark.parametrize("n", [1, 5000])
@@ -155,7 +155,7 @@ def test_top_k_bias_offsets(n: int) -> None:
     assert np.allclose(want[1], top / np.maximum(s, 2.0 ** -14) * 3.66, rtol=1e-13, atol=0)
     for bad in (at - 1, at[:-16]):
         with pytest.raises(_native.Error, match="moe_route_bias"):
-            _native.moe_route_bias(rows.reshape(-1), None, n, rows.shape[1], E, 0, E, bias, dsc,
+            _native.moe_route_bias(rows.reshape(-1), n, rows.shape[1], E, 0, E, bias, dsc,
                                    np.empty((n, K), np.int32), np.empty((n, K)), bad)
 
 

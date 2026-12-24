@@ -164,23 +164,21 @@ def check_route(values: dict[int, int], cols: range) -> None:
                 f"column {c}: {reg:#x} = {v:#x} on the control route's arbiter and msel"
 
 
-def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray, *, lo: np.ndarray | None = None,
-               E: int = 0, per_col: int = 0, pitch: int = 0, col0: int = 0, offsets: np.ndarray | None = None,
-               clamp: bool = False, out: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
+def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray, *, E: int = 0,
+               per_col: int = 0, pitch: int = 0, col0: int = 0, offsets: np.ndarray | None = None, clamp: bool = False,
+               out: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The biased routing of each token's fp32 logits (a MoE layer's prefill: ``render(units=)``'s top k, and
     ``render(bias=True)``'s with ``clamp``): (T, E), or rows of the router GEMM's layout, expert e at col0 +
-    (e / per_col) pitch + e % per_col of its row, or (``offsets``: (E,) int32) at col0 + offsets[e] (``lo``: rows of the
-    same layout added to them, Inkling's router against x hi and x lo). (ids (T, k): the k largest
-    float(sigmoid(l)) + bias, ties to the lower id; weights (T, k), float64: sigmoid(l) / s times dscale of the expert,
-    s the chosen sigmoids' sum + 1e-20, or (``clamp``) their sum, at least 2^-14) (``_native.moe_route_bias``; a NaN
-    logit raises). ``out``: the arrays they go into (at least T rows; the weights fp64 or fp32, rounded once)."""
+    (e / per_col) pitch + e % per_col of its row, or (``offsets``: (E,) int32) at col0 + offsets[e]. (ids (T, k): the k
+    largest float(sigmoid(l)) + bias, ties to the lower id; weights (T, k), float64: sigmoid(l) / s times dscale of the
+    expert, s the chosen sigmoids' sum + 1e-20, or (``clamp``) their sum, at least 2^-14) (``_native.moe_route_bias``; a
+    NaN logit raises). ``out``: the arrays they go into (at least T rows; the weights fp64 or fp32, rounded once)."""
     lg = np.ascontiguousarray(logits, np.float32)
     T, row = lg.shape
     E = E or (row if offsets is None else len(offsets))
     at = None if offsets is None else np.ascontiguousarray(offsets, np.int32)
-    flat = [None if x is None else np.ascontiguousarray(x, np.float32).reshape(-1)[col0:] for x in (lg, lo)]
     ids, w = (np.empty((T, k), np.int32), np.empty((T, k), np.float64)) if out is None else (a[:T] for a in out)
-    _native.moe_route_bias(*flat, T, row, per_col or E, pitch, E, np.ascontiguousarray(bias, np.float32),
+    _native.moe_route_bias(lg.reshape(-1)[col0:], T, row, per_col or E, pitch, E, np.ascontiguousarray(bias, np.float32),
                            np.ascontiguousarray(dscale, np.float64), ids, w, at, clamp)
     return ids, w
 
