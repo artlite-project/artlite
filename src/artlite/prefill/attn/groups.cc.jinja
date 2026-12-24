@@ -32,7 +32,7 @@ struct {{ p }}_st {  // (a pass's state: ``init``)
     int32_t skip;   // (the group at hand has no key that the core's queries see)
     int32_t near;   // (its number among the pass's near groups, < 0: a far one, no relative bias)
     int32_t mask;   // (1: the core's queries' own group, 2: the window's first, 0: no key masked)
-    int32_t far;    // (the pass's far groups)
+    int32_t far;    // (the number in the pass's stream of its first near group, streamed or before position 0: < 0)
     int32_t lead;   // (the first near group's number in the cache: < 0 before position 0)
     int32_t c0;     // (the first far group's: 0, or below where the chunk has less history than the near groups)
     int32_t slot;   // (the ring's slot of the last object of E, ``rel``)
@@ -774,8 +774,9 @@ void {{ p }}_sink(const float *__restrict u, {{ p }}_ws *__restrict ws, int32_t 
 {% endif %}
 {% if INK %}
 // A pass's start: the core's queries are token group tg of block b, of the chunk's n cache groups (none past them); the
-// pass streams far groups, then {{ NEAR }} near ones, the first of them cache group lead ({{ WG }} before the block's); o = 0, l =
-// 0, the rows without references, the ring's entries (past the table: no bias) zeros
+// pass streams far groups, then {{ NEAR }} near ones, the first of them cache group lead ({{ WG }} before the block's; a chunk
+// at position 0: none before group 0, far less by their number, < 0); o = 0, l = 0, the rows without references, the
+// ring's entries (past the table: no bias) zeros
 __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__restrict o, const al::panel *q,
                                            al::panel *pp, uint8_t *t, float *bt, int32_t tg, int32_t b, int32_t n,
                                            int32_t far, int32_t lead)
@@ -794,7 +795,7 @@ __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__r
     st->tg = tg;
     st->far = far;
     st->lead = lead + {{ BLOCK_PG }} * b;
-    st->c0 = lead > 0 ? 0 : lead - 1;
+    st->c0 = lead > 0 || lead == {{ -WG }} ? 0 : lead - 1;
     st->fresh = ~0u;
     st->seen = 0;
     st->slot = {{ RING | length // 2 - 1 }};

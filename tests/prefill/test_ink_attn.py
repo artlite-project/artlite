@@ -155,7 +155,8 @@ def test_ink_prep(T: int, p0: int, n: int, full: bool) -> None:
 
 
 # (chunk, position, a full layer)
-ATTN = [(256, 0, False), (512, 1088, False), (256, 0, True), (512, 1536, True), (128, 2048, False), (2048, 0, False)]
+ATTN = [(256, 0, False), (512, 1088, False), (256, 0, True), (512, 1536, True), (128, 2048, False), (2048, 0, False),
+        (2048, 0, True), (512, 512, False)]
 
 
 @pytest.mark.parametrize(("T", "p0", "full"), ATTN, ids=[f"T{a}-p{b}-{'full' if c else 'swa'}" for a, b, c in ATTN])
@@ -172,7 +173,8 @@ def test_ink_attention(T: int, p0: int, full: bool) -> None:
     preps = [InkPrepOperator(T=pt, shape=s, lq=LQ, lk=LK[full], lv=LV[full], full=full, kv_bytes=kvb,
                              tau_positions=max_pos, kv0=kv0, part=k) for k in range(T // pt)]
     prep = preps[0]
-    attn = PA.InkGroupAttnOperator(T=T, shape=s, kv_bytes=kvb, kv_pad=4 * s.group, swa=0 if full else WIN, sub=pt)
+    attn = PA.InkGroupAttnOperator(T=T, shape=s, kv_bytes=kvb, kv_pad=4 * s.group, swa=0 if full else WIN, sub=pt,
+                                   first=p0 == 0)
     lk, lv = LK[full], LV[full]
 
     def part(buf: str, k: int, row: int, op: object, i: int) -> str:

@@ -8,7 +8,8 @@ query heads a slot). It streams the cache groups in order: the far ones, then ``
 relative bias's 1024 distances. A sliding-window visit streams the near ones alone, the keys 1024 or more positions
 before a query masked in the window's first group; a full one the far ones too, from position 0 on (at least one: a BD's
 length), without bias. Groups before position 0 (the caches start with a guard of ``WG`` groups) and after a core's own
-are skipped, their objects consumed.
+are skipped, their objects consumed. A chunk at position 0 (``first``) streams none before group 0: block b its last
+4 b + 4 near groups up to ``NEAR``, no far one before block 5. The cores tell it by its position: one design for both.
 
 The bias. T = R E of a row block's R panels (16 dims, hi + lo) and the table E's: scores of the row's 1024 distances,
 by tiles of 8 distances. E lies in DDR as panels [entry tile][dim block 2] by falling distance, an object of 8 tiles a near
@@ -72,6 +73,7 @@ BLOCK_T = 256  # tokens of a pass's block: SLOT token groups of 8 NB
 REL = 1024  # the distances of the relative bias, the window of a sliding-window visit
 HEAD_OBJS = SLOT // 2 * NB + 3  # objects of a pass's head on a stream: the Q units, two of R, one of sinks
 RING = 6  # objects of E a core holds
+E_BACK = 4  # of them before a near group's own pair: what the first one's window needs
 HALF_E = OBJ // 2  # bytes of a half of one: 4 entry tiles
 PASS_S, FAR_S = 84e-6, 2.2e-6  # the time of a pass with its near groups, of a far group (``seconds``)
 PASSES_IN_FLIGHT = 2  # passes whose fills are queued at a time
@@ -100,20 +102,20 @@ class InkGroupAttnOperator(ArtcOperator):
     panels [T / 8][head][hd / 8]), E (``e_table``). ``swa``: a sliding-window visit (its positions, ``REL``), ``wrap``:
     its caches a ring of that many groups. Parameters ``params``; with ``t_param`` the cores read T from that scratchpad
     parameter (one design for every T), with ``periodic`` the runtime sequence's middle is a periodic region
-    (``fused.repeat``)."""
+    (``fused.repeat``). ``first``: the item of a chunk at position 0, and of no other."""
 
     pfx = kernel_prefix("pig")
     STACK = 1920
 
     def __init__(self, *, T: int, shape: Shape, kv_bytes: int, kv_pad: int = 0, sub: int = 0, swa: int = 0, wrap: int = 0,
-                 t_param: str = "", periodic: bool = False, ablate: tuple[str, ...] = ()):
+                 t_param: str = "", periodic: bool = False, first: bool = False, ablate: tuple[str, ...] = ()):
         s = shape
         assert (s.hd, s.kp, s.qp, s.pp, s.per, s.used) == (128, 2, 2, 1, 1, 2 * 2 * OBJ), s
         assert T % s.pg == 0 and T <= MAX_BD_ITER * BLOCK_T and swa in (0, REL), (T, swa)
         self.sub = sub or T
         assert T % self.sub == 0 and (self.sub == T or self.sub % (BLOCK_T // 2) == 0), (T, sub)
         self.T, self.shape, self.kv_bytes, self.kv_pad, self.swa, self.wrap = T, s, kv_bytes, kv_pad, swa, wrap
-        self.t_param, self.periodic, self.ablate = t_param, periodic, tuple(ablate)
+        self.t_param, self.periodic, self.first, self.ablate = t_param, periodic, first, tuple(ablate)
         self.blocks = -(-T // BLOCK_T)
         self.wg, self.gc = REL // s.pg, BLOCK_T // s.pg  # (cache groups: of the bias's reach, of a block)
         self.near = self.wg + self.gc
@@ -124,14 +126,21 @@ class InkGroupAttnOperator(ArtcOperator):
         """The passes of a block."""
         return COLS // SLOTS * HEADS
 
+    def skipped(self, b: int) -> int:
+        """The near groups that a pass of block b does not stream (``first``: those before position 0)."""
+        return max(0, self.wg - self.gc * b) if self.first else 0
+
     def far_groups(self, p0: int) -> int:
-        """The far groups that the passes of an item at p0 stream (each streams ``NEAR`` near ones too)."""
+        """The far groups that the passes of an item at p0 stream."""
+        if self.first:
+            return 0 if self.swa else self.turns * self.gc * math.comb(max(0, self.blocks - self.wg // self.gc), 2)
         far = 0 if self.swa else self.blocks * max(1, p0 // self.shape.pg - self.wg) + self.gc * math.comb(self.blocks, 2)
         return self.turns * far
 
     def seconds(self, p0: int) -> float:
         """The time of an item at p0."""
-        return PASS_S * self.n_pass + FAR_S * self.far_groups(p0)
+        none = self.turns * sum(self.skipped(b) for b in range(self.blocks))
+        return PASS_S * self.n_pass + FAR_S * (self.far_groups(p0) - none)
 
     def item_params(self) -> dict[str, int]:
         return {self.t_param: self.T} if self.t_param else {}
@@ -231,10 +240,11 @@ class InkGroupAttnOperator(ArtcOperator):
         KV argument, a full visit's far groups of the first block (at least one)."""
         s = self.shape
         g = p0 // s.pg
-        assert p0 % s.pg == 0, p0
+        assert p0 % s.pg == 0 and self.first == (p0 == 0), (p0, self.first)
         if self.swa:
             return {P_P8: p0 // 8, P_SW: s.group // 2 * (g % self.wrap if self.wrap else g)}
-        return {P_P8: p0 // 8, P_INO: s.group // 2 * g, P_IF: max(1, g - self.wg)}
+        at = {P_P8: p0 // 8, P_INO: s.group // 2 * g}
+        return at if self.first else at | {P_IF: max(1, g - self.wg)}  # (``first``: no command reads it)
 
     # the design
 
@@ -284,10 +294,17 @@ class InkGroupAttnOperator(ArtcOperator):
                         c0, c1 = (arith.constant(IrT.i32(), v) for v in (0, 1))
                         # (the parameters read after the dispatch's first object: the host wrote them before the fills)
                         lead = plus_i32(div_i32(p8.read(), s.pg // 8), -self.wg)
-                        far = c0 if self.swa else arith.addi(arith.maxsi(lead, c1), times_i32(b, self.gc))
+                        first = arith.cmpi(arith.CmpIPredicate.eq, lead, arith.constant(IrT.i32(), -self.wg))
+                        before = plus_i32(times_i32(b, self.gc), -self.wg)  # (at position 0: < 0, the groups before it)
+                        none = arith.select(first, arith.maxsi(arith.subi(c0, before), c0), c0)
+                        far = c0 if self.swa else arith.select(
+                            first, arith.maxsi(before, c0), arith.addi(arith.maxsi(lead, c1), times_i32(b, self.gc)))
                         groups = self.T // s.pg if t_p is None else div_i32(t_p.read(), s.pg)
-                        init(ws, wo, q, pp, t, out, SLOT // 2 * x + me, b, groups, far, lead)
-                        for g in range32(plus_i32(far, self.near)):
+                        init(ws, wo, q, pp, t, out, SLOT // 2 * x + me, b, groups, arith.subi(far, none), lead)
+                        for _ in range32(arith.minsi(none, arith.constant(IrT.i32(), E_BACK))):
+                            ering(a_h.acquire(1), ws)
+                            a_h.release(1)
+                        for g in range32(arith.subi(plus_i32(far, self.near), none)):
                             j = arith.subi(g, far)
                             pair = arith.andi(arith.cmpi(arith.CmpIPredicate.sge, j, c0),
                                               arith.cmpi(arith.CmpIPredicate.eq, arith.andi(j, c1), c0))
@@ -371,27 +388,34 @@ class InkGroupAttnOperator(ArtcOperator):
                                                [2 * rows * line if self.blocks > 1 else 0, aw, line, 1]), group=tg, wait=True)
         inflight = []
         # (a part of the prep: two blocks, a period)
-        for b in repeat.periodic(self.blocks, head=2, tail=0) if self.periodic else range(self.blocks):
-            late = self.gc * b
+        head_b = self.wg // self.gc + 2 if self.first else 2
+        for b in repeat.periodic(self.blocks, head=head_b, tail=0) if self.periodic else range(self.blocks):
+            none = self.skipped(b)
+            far = self.gc * b  # (the cache groups, from the argument's first one on, before the pass's near ones)
+            at, late = (far + none, max(0, far - self.wg)) if self.first else (far, far)
+            hist, n_near = self.wg if self.first else 0, self.near - none
             for u in range(self.turns):
                 tp = TaskGroup()
                 for (k, x), f in lh.items():
                     h = self.turns * k + u
                     kvh = h // HEADS
                     parts = [ChainPart(QS, tap) for tap in head(b, h, x)]
-                    if not self.swa:
+                    if not (self.swa or self.first):
                         parts.append(ChainPart(KV, cache(kvh, x, self.wg, 1), length_parameter=p_far))
                     if x:  # (stream B: the rest of the pass's groups in one transfer)
-                        n = self.near + (0 if self.swa else late)
-                        parts.append(ChainPart(KV, cache(kvh, x, late if self.swa else 0, n), offset_parameter=p_at))
+                        n = n_near + (0 if self.swa else late)
+                        parts.append(ChainPart(KV, cache(kvh, x, at if self.swa else hist, n), offset_parameter=p_at))
                         chained_fill(f, QS, parts, tp, wait=True)
                         continue
                     if late and not self.swa:
-                        parts.append(ChainPart(KV, cache(kvh, x, 0, late), offset_parameter=p_at))
+                        parts.append(ChainPart(KV, cache(kvh, x, hist, late), offset_parameter=p_at))
+                    if none:
+                        parts.append(ChainPart(E, TensorAccessPattern((self.n_e,), (none - E_BACK) * ob, [1, 1, E_BACK, ob],
+                                                                      [0, 0, ob, 1])))
                     chained_fill(f, QS, parts, tp)
                     chained_fill(f, E, [
-                        ChainPart(E, TensorAccessPattern((self.n_e,), 0, [self.near // 2, 1, 2, ob], [2 * ob, 0, ob, 1])),
-                        ChainPart(KV, cache(kvh, x, late, 2, self.near // 2), offset_parameter=p_at)], tp, wait=True)
+                        ChainPart(E, TensorAccessPattern((self.n_e,), none * ob, [n_near // 2, 1, 2, ob], [2 * ob, 0, ob, 1])),
+                        ChainPart(KV, cache(kvh, x, at, 2, n_near // 2), offset_parameter=p_at)], tp, wait=True)
                 inflight.append(tp)
                 if len(inflight) >= PASSES_IN_FLIGHT:
                     inflight.pop(0).finish()

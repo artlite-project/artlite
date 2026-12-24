@@ -179,7 +179,8 @@ class InklingPrefill(ChunkPrefill):
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.row_ops = {t: self._row_ops(t) for t in sorted({self._row_t(T) for T in self.sizes})}
         self.kinds = sorted({x.kind for x in self.vis.values()})
-        self.attn = {(k, T): self._attn(k, T) for k in self.kinds for T in self.sizes}
+        # (per kind and size the items of a chunk at position 0, first True, and of the others)
+        self.attn = {(k, T, z): self._attn(k, T, first=z) for k in self.kinds for T in self.sizes for z in (False, True)}
         self.preps = {(k, T): self._preps(k, T) for k in self.kinds for T in self.sizes}
         self.resid = {(T, b): InkResidOperator(T=T, block=b, y_pitch=COLS * self.sz[self._t(T)].d_pitch,
                                                y_col=self.sz[self._t(T)].d_pitch, hist_rows=HIST_ROWS)
@@ -247,15 +248,23 @@ class InklingPrefill(ChunkPrefill):
         plain norms, bound by the DRAM's bytes at either size, stay at the sub-chunk's."""
         return ROW_T if T % ROW_T == 0 else cls._t(T)
 
-    def _attn(self, kind: str, T: int) -> PA.InkGroupAttnOperator:
+    def _attn(self, kind: str, T: int, *, first: bool) -> PA.InkGroupAttnOperator:
         """The attention of a kind over a chunk of T tokens: sliding-window caches after their guard; full ones read 16
         groups before group 0 (the near part's, skipped there: the argument starts that far before the cache, ``_kv``)."""
         ov = self.ov
-        first = next(v for v in self.layers if self.vis[v].kind == kind)
+        layer = next(v for v in self.layers if self.vis[v].kind == kind)
         swa = kind == "swa"
-        return PA.InkGroupAttnOperator(T=T, shape=self.shape, kv_bytes=ov.kv_bytes(first, self.pos_bound),
+        return PA.InkGroupAttnOperator(T=T, shape=self.shape, kv_bytes=ov.kv_bytes(layer, self.pos_bound), first=first,
                                        kv_pad=self._kv_pad(kind), sub=self._pt(T), swa=self.cfg.sliding_window if swa else 0,
                                        wrap=self.wrap if swa else 0, t_param=CHUNK_T, periodic=True)
+
+    def _more_runlists(self) -> dict[tuple[str, int], list[tuple]]:
+        """Per size the runlist of a chunk at position 0: its attentions stream no cache group before it."""
+        swap = {id(self.attn[(k, T, False)]): self.attn[(k, T, True)] for k in self.kinds for T in self.sizes}
+        return {("first", T): [(swap.get(id(op), op), *bufs) for op, *bufs in self.runlists[T]] for T in self.sizes}
+
+    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int]:
+        return T if p0 else ("first", T)
 
     @staticmethod
     def _pt(T: int) -> int:
@@ -545,7 +554,7 @@ class InklingPrefill(ChunkPrefill):
                            sl("TAU", 0, prep, i=3), self._prm(L, prep),
                            tok("QS", 0, prep, i=5, extra=b * pt * self.rb["QS"]), self._kv(v, prep), ring,
                            sl("JUNK", 0, prep, i=8)))
-            at = self.attn[(x.kind, T)]  # (after every prep part: the chunk's records)
+            at = self.attn[(x.kind, T, False)]  # (after every prep part: the chunk's records)
             rl.append((at, sl("QS", 0, at, i=0), self._kv(v, at), sl("A", 0, at, i=2), self._eb(L, at)))
             gt = r.gate
             rl += [(gt, r.tok("A", jj, gt, i=0), r.tok("GQ", jj, gt, i=1, row=gr["GQ"]), r.tok("A", jj, gt, i=2))
@@ -771,7 +780,7 @@ class InklingPrefill(ChunkPrefill):
         for k in self.kinds:
             for prep in self.preps[(k, T)]:
                 out |= prep.params(p0, n)
-            out |= self.attn[(k, T)].params(p0)
+            out |= self.attn[(k, T, p0 == 0)].params(p0)
         if self.ds is not None:  # (the drafter's preps: P_KV / P_KVR the visits' preps', FCS the chunk's rows)
             out[P_CS] = 0
         a = p0 - 3 - self.ov._hbase[self.ov.seq]  # (the conv histories' first row in the windows)
@@ -820,7 +829,8 @@ class InklingPrefill(ChunkPrefill):
         # (a host step reads what the pieces before it wrote: after them, but the MoE's second, which reads nothing of the
         # NPU's and writes what the gathered norm does not read)
         try:
-            self._launch(T, p0, self.params(T, p0, n), hooks or None, synced=tuple(i for i in hooks if i not in ahead))
+            self._launch(T, p0, self.params(T, p0, n), hooks or None, key=self._chunk_key(T, p0),
+                         synced=tuple(i for i in hooks if i not in ahead))
         finally:
             self._taps = None  # (the drafter's taps of the chunk, up to 226 MB; a halted chunk's too)
         dev.stale = True  # (the chunk's configurations replaced the attention cores' code pages)
@@ -905,7 +915,7 @@ class InklingPrefill(ChunkPrefill):
         (``_expert_chunks``)."""
         S = T / SUB
         return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0,
-                "ATTN_S": self.attn[(kind, T)].seconds(p0), "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n,
+                "ATTN_S": self.attn[(kind, T, p0 == 0)].seconds(p0), "CHUNK_S": self._expert_chunks(n) / COLS, "TOK_S": n,
                 "ROUTE_S": 1}
 
     def _expert_chunks(self, n: int) -> float:
