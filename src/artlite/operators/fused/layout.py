@@ -14,7 +14,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 from ...txn import HardwareLimitError
-from ..base import ArgSpec, ArtcOperator
+from ..base import ArtcOperator
 
 # Bytes of scratch one runtime-sequence argument may span: a full ELF's relocations carry 32-bit addends (aiebu
 # rejects larger ones), so a larger scratch space (a weight image and a 128K-position KV cache: > 10 GB) is passed as
@@ -57,7 +57,7 @@ class BufferLayout:
             self.spans = {}
             for op, *names in runlist:
                 offset = 0
-                for name, spec in zip(names, op.get_arg_spec(), strict=True):
+                for name, spec in zip(names, op.arg_specs, strict=True):
                     if name in self.spans or parse_name(name)[2] is not None:
                         raise ValueError(f"a per-entry layout's buffers are whole and of one entry: {name}")
                     self.spans[name] = Span("scratch", offset, spec.nbytes)
@@ -68,7 +68,7 @@ class BufferLayout:
         whole: dict[str, int] = {}  # buffer -> bytes of its largest whole reference
         sliced: set[str] = set()
         for op, *names in runlist:
-            specs: list[ArgSpec] = op.get_arg_spec()
+            specs = op.arg_specs
             if len(specs) != len(names):
                 raise ValueError(f"buffer count ({len(names)}) != arg spec count ({len(specs)}) for {op!r}")
             for spec, name in zip(specs, names):

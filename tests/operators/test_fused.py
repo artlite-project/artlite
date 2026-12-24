@@ -758,6 +758,7 @@ def test_render_mlir(monkeypatch):
     monkeypatch.setattr(parallel_compile, "jobs", lambda: 4)
     sizes = [32 * (i + 1) for i in range(parallel_compile.RENDER_PROCESSES_FROM)]
     ops = [AddOperator(size=n) for n in sizes]
+    assert all(len(op.arg_specs) == 3 for op in ops)  # (as a prefill's runlists leave them: pickled with the operator)
     parallel_compile.render_mlir(ops)
     assert all("_mlir_text" in op.__dict__ and "_kernel_source" in op.__dict__ for op in ops)
     for op, n in zip(ops, sizes, strict=True):

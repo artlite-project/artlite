@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from enum import StrEnum
-from typing import TYPE_CHECKING, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import numpy as np
 
@@ -45,6 +45,10 @@ class ArgSpec(_ArgSpec):
     def __new__(cls, direction: ArgDirection | str, shape: tuple[int, ...], dtype: DTypeLike, *, heads: int = 1,
                 pitch: int = 0, bound: bool = False) -> Self:
         return super().__new__(cls, direction, shape, np.dtype(dtype), heads, pitch, bound)
+
+    def __getnewargs_ex__(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """(for ``pickle`` and ``copy``: an operator goes pickled to the processes that render)"""
+        return self[:3], {"heads": self.heads, "pitch": self.pitch, "bound": self.bound}
 
     @property
     def nbytes(self) -> int:

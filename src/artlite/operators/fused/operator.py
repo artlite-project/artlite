@@ -66,7 +66,7 @@ class FusedOperator(FusedElf):
         written = set(self.input_args) | set(self.external_buffers) | self.uninitialized
         need: list[str] = []
         for op, *names in self.runlist:
-            specs = op.get_arg_spec()
+            specs = op.arg_specs
             bases = [parse_name(n)[0] for n in names]
             need += [b for spec, b in zip(specs, bases)
                      if spec.direction == "in" and b not in written and b not in need]

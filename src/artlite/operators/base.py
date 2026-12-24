@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from typing import TYPE_CHECKING, Self
@@ -142,6 +143,12 @@ class ArtcOperator:
         Must be overridden in subclasses.
         """
         raise NotImplementedError
+
+    @functools.cached_property
+    def arg_specs(self) -> tuple[ArgSpec, ...]:
+        """``get_arg_spec()``, made once per operator object (its constructor sets the fields it depends on): building
+        a prefill's runlists asks for argument sizes at every item of every chunk program."""
+        return tuple(self.get_arg_spec())
 
     def build_spec(self) -> BuildSpec:
         """Render the operator: its kernel source and MLIR design (``compile`` = this + ``build``)."""

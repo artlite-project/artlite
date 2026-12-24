@@ -283,8 +283,7 @@ class ChunkPrefill:
         ovb = {"W", *self.ov.sizes, *self._external()}
         for rl in self.runlists.values():
             for op, *bufs in rl:
-                specs = op.get_arg_spec()
-                for spec, b in zip(specs, bufs, strict=True):
+                for spec, b in zip(op.arg_specs, bufs, strict=True):
                     base, start, end = parse_name(b)
                     if base in ovb:
                         continue

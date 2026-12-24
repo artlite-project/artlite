@@ -144,10 +144,10 @@ def cos_sin_rows(theta: np.ndarray) -> np.ndarray:
 
 def arg_bytes(op: ArtcOperator, i: int) -> int:
     """Bytes of an operator's argument i (``get_arg_spec``)."""
-    return op.get_arg_spec()[i].nbytes
+    return op.arg_specs[i].nbytes
 
 
 def arg_elems(op: ArtcOperator, i: int) -> int:
     """Elements of an operator's argument i (``get_arg_spec``): the sizes its design's types and taps use."""
-    spec = op.get_arg_spec()[i]
+    spec = op.arg_specs[i]
     return spec.nbytes // spec.dtype.itemsize

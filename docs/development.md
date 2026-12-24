@@ -94,7 +94,7 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
     their path from `src/` in Python (`templating.load`, `templating.source`) and in `{% include %}` (on a line of its
     own: whole lines), never C++ in Python strings;
   - `get_mlir_artifact()`: the array design in `aie.iron` (ObjectFifos, Workers, runtime sequence);
-  - `get_arg_spec()`: buffer directions, shapes, dtypes.
+  - `get_arg_spec()`: buffer directions, shapes, dtypes (read through `arg_specs`, which calls it once).
 - Reuse the shared pieces instead of copying (`artlite/operators/`, the headers in `artlite/include/`): `kmath/`
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:

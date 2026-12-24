@@ -192,7 +192,7 @@ class Library(FusedElf):
         """``operators``: the library's entries (each operator object once: repeats are dropped), in order;
         ``pieces_kept``: bytes of assembled pieces kept."""
         ops = distinct(operators)
-        super().__init__(name=name, runlist=[(op, *[f"e{e}_{k}" for k in range(len(op.get_arg_spec()))])
+        super().__init__(name=name, runlist=[(op, *[f"e{e}_{k}" for k in range(len(op.arg_specs))])
                                              for e, op in enumerate(ops)])
         self._entry = {id(op): e for e, op in enumerate(ops)}
         self._asm: Assembler | None = None
@@ -228,7 +228,7 @@ class Library(FusedElf):
         ctx = self.load()._ctx  # (on XRT: open, its addresses)
 
         def addresses(op: ArtcOperator, i: int, name: str) -> list[int]:
-            spec = op.get_arg_spec()[i]
+            spec = op.arg_specs[i]
             base, start, end = parse_name(name)
             size = getattr(buffers[base], "_raw", buffers[base]).size
             end = size if end is None else end
@@ -246,7 +246,7 @@ class Library(FusedElf):
             if not n:
                 return e
             strides = op.repeat_strides()
-            return self._asm.variant(e, n, np.array([strides.get(i, 0) for i, spec in enumerate(op.get_arg_spec())
+            return self._asm.variant(e, n, np.array([strides.get(i, 0) for i, spec in enumerate(op.arg_specs)
                                                      for _ in range(spec.heads)], np.int64))
 
         return [(entry(op), [a for i, n in enumerate(names) for a in addresses(op, i, n)]) for op, *names in runlist]
@@ -257,7 +257,7 @@ class Library(FusedElf):
         slots = []  # (entry e's item addresses in order; an argument of ``heads`` > 1: one per head, to the next head)
         for e, (op, *names) in enumerate(self.runlist):
             ends = []
-            for spec, s in zip(op.get_arg_spec(), map(self.layout.span, names), strict=True):
+            for spec, s in zip(op.arg_specs, map(self.layout.span, names), strict=True):
                 ends += [(s.offset + h * spec.pitch, s.offset + (h + 1) * spec.pitch if h < spec.heads - 1 else
                           s.offset + s.nbytes) for h in range(spec.heads)]
             slots += [(a, b, e, j) for j, (a, b) in enumerate(ends)]
