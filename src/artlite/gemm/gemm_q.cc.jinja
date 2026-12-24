@@ -8,7 +8,7 @@ namespace {
 {{ gact.src }}
 {% endif %}
 {% if silu and act == "situ" %}
-{% set situ_f = km.situ(32, beta=4.0, linear_beta=situ_lb, prec="bf16") %}
+{% set situ_f = km.situ(64, beta=4.0, linear_beta=situ_lb, prec="bf16") %}
 {{ situ_f.src }}
 {% endif %}
 {% if dual %}
@@ -278,8 +278,11 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict 
 using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
 
 // gate/up epilogue (Inkling's experts): the C sub-block pairs as for SiLU ([gate 64 | up 64] per 128 values); h =
-// situ(gate, up) (kmath.situ's bf16 form, 32 values a call) -> hout (bfp16ebs8 panels)
-void {{ p }}_situ(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
+// situ(gate, up) -> hout (bfp16ebs8 panels), kmath.situ's 64-lane bf16 form in two pipelined passes: N over the gates
+// and D over the ups in the C tile itself (the next pass zeroes it), then N / D into the panels. The constants in the
+// scratch; a step count the compiler knows lets it load them before the first loop and spill them (1.3 KB of the MAC
+// core's stack, at the II of the loads in the loop)
+void {{ p }}_situ(bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
                   int32_t zero{{ ", int32_t c_part" if c_parts == 2 else "" }})
 {
 {% if "act" in ablate %}
@@ -289,15 +292,17 @@ void {{ p }}_situ(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_,
 {% if c_parts == 2 %}
     hout_ += c_part;
 {% endif %}
+    {{ situ_f }}_table(scratch);
+    const aie::accum<accfloat, 64> one(aie::broadcast<float, 64>(1.0f));
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
-        const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(cacc_ + part * {{ csplit // 2 if csplit else mp * n }});
+        bfloat16 *__restrict c = cacc_ + part * {{ csplit // 2 if csplit else mp * n }};
+        {{ situ_f }}_nd<128>(c, c + 64, c, c + 64, {{ mp * n // 128 }}, scratch);
+        const bfloat16 *__restrict pc = c;
         al::BOut<aie_dm_resource::b> o((*hout_)[part]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ mp * n // 128 }}; i++) {
-            const aie::vector<bfloat16, 32> h0 = {{ situ_f }}(aie::load_v<32>(pc), aie::load_v<32>(pc + 64));
-            const aie::vector<bfloat16, 32> h1 = {{ situ_f }}(aie::load_v<32>(pc + 32), aie::load_v<32>(pc + 96));
-            o.push(aie::accum<accfloat, 64>(aie::concat(h0, h1)).template to_vector<bfp16ebs8>());
+            o.push({{ situ_f }}_q(aie::load_v<64>(pc), aie::load_v<64>(pc + 64), one).template to_vector<bfp16ebs8>());
             pc += 128;
         }
     }

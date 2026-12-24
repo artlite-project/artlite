@@ -94,6 +94,8 @@ class GemmQdOperator(GemmQOperator):
         assert self.dequant or self.fmt == "BFP16", "GemmQd: dequantized tile formats, BFP16's copied"
         assert not self.ptail, "GemmQd: passes of one row tile each (no pass pairs)"
         assert not self.pingpong or self.k_tiles % 2 == 0
+        # (situ's epilogue: at least 8 steps a part, its constants in the scratch: ``kmath.SITU_TABLE``)
+        assert self.act != "situ" or self.m * self.nm >= 2048, (self.m, self.nm)
         # two C tiles (a pass's halves), each in halves 16 KB apart (``csplit``, plan g1s): the MAC loop's blocks
         # alternate regions, so a block's C stores never meet the next block's C loads (one region per tile: a
         # conflict per C access)

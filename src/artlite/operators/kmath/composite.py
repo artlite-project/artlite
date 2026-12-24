@@ -220,11 +220,11 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32"
     for g below -8, 1e-3 off with fp32 products of 2^-16), so b is 4; two rationals (``SITU_TANH``) and one reciprocal
     (2 Newton steps), 30 fp32 products per 16 values, out of line. (Both terms as one 32-lane chain: 15% more code and
     2.2 KB of stack under a decode main core's collect.) ``prec`` "bf16": the same form in bf16
-    arithmetic on two bf16 vectors of 32 (a vector function of g and u: ``arg`` "bfpair"; the prefill's gate / up
-    epilogue, where fp32's ~33 cycles a value took 2/3 of a pass; not inlined there: the coefficients' broadcasts held
-    across the pass's loop spill), within SITU_BF16 of max(|situ|, 1). ``lanes`` 64 with "bf16": as accurate in two
-    pipelined passes over arrays, 64 values a step (``composite.situ_nd.cc.jinja``: the parts ``_table``, ``_nd``,
-    ``_q``; ~1 cycle a value, the 32-lane vector function ~5)."""
+    arithmetic on two bf16 vectors of 32 (a vector function of g and u: ``arg`` "bfpair"; the decode's MoE rounds; not
+    inlined: the coefficients' broadcasts held across a caller's loop spill), within SITU_BF16 of max(|situ|, 1).
+    ``lanes`` 64 with "bf16": as accurate in two pipelined passes over arrays, 64 values a step
+    (``composite.situ_nd.cc.jinja``: the parts ``_table``, ``_nd``, ``_q``; ~1 cycle a value, the 32-lane vector
+    function ~4): the DiT's output core and the prefill's gate / up epilogue."""
     check("beta", beta, (4.0,))
     check("prec", prec, ("fp32", "bf16"))
     tag = f"{linear_beta:g}".replace(".", "p")
