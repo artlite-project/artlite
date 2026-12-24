@@ -70,10 +70,12 @@ from .dspark import DSparkOverlay
 from .moe import InkMoE
 from .overlay import HIST_ROWS, KV_PAD, InklingOverlay
 
-SUB = 256  # tokens per sub-chunk (the GEMMs', norms' and blend's T)
+# tokens per sub-chunk: the T of the norms, the blend and the router's, the controllers' and the drafter's GEMMs (the
+# q / k / v / o GEMMs of a larger chunk run at its T, ``_whole_plans``)
+SUB = 256
 ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks of its multiples (``_row_t``)
-# (o's GEMM over a chunk with its weights resident in the memtile from 1.1x the streamed form's estimate on,
-# ``planar.planar_gemm``: measured per visit, resident against streamed, 0.72 / 0.68 ms at T = 1024, 1.23 / 1.34 at 2048,
+# (o's GEMM over a chunk keeps its weights resident in the memtile where that form's estimate is below 1.1x the streamed
+# one's, ``planar.planar_gemm``: measured per visit, resident against streamed, 0.72 / 0.68 ms at T = 1024, 1.23 / 1.34 at 2048,
 # 2.14 / 2.50 at 4096, 4.03 / 4.79 at 8192; estimated 0.78 / 0.66, 1.41 / 1.34, 2.52 / 2.50, 4.73 / 4.84)
 O_RES = 1.1
 # (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's)
