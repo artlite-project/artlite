@@ -11,10 +11,11 @@ the prelude's blocks).
 
 The temporaries that are never alive at once share one buffer (TMP, ``POOLS``): the experts' outputs (Y01, Y2: within
 a visit's MoE, after its gathered norm), a visit's attention side (its inputs' rows and panels, the GEMMs' outputs, the
-attention's, the controllers'; dead once the gathered norm read the FFN's input) and the drafter's (at the chunk's end).
-Not the buffers the host writes before or during the chunk (FCS, DS) or reads while it writes another (XF), nor QS,
-whose zeros the bind writes once. A pooled buffer's stale rows can hold any bits: the combine's padding tokens read a
-row of the chunk's own experts (``moe.InkMoE.host_route``).
+attention's, the controllers'; dead once the gathered norm read the FFN's input), the drafter's (at the chunk's end) and
+a pass's partial scores (PS: within the coefficients' items, before the pass's first visit writes a pooled buffer).
+Not the buffers the host writes before or during the chunk (FCS, DS) or reads while it writes another (XF). A pooled
+buffer's stale rows can hold any bits: the combine's padding tokens read a row of the chunk's own experts
+(``moe.InkMoE.host_streams``).
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
 tokens where the operator works row by row (the mixes, gates and router norms: in items of ``ROW_T`` in chunks of its
@@ -94,7 +95,8 @@ ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks o
 # one's, ``planar.planar_gemm``: measured per visit, resident against streamed, 0.72 / 0.68 ms at T = 1024, 1.23 / 1.34 at 2048,
 # 2.14 / 2.50 at 4096, 4.03 / 4.79 at 8192; estimated 0.78 / 0.66, 1.41 / 1.34, 2.52 / 2.50, 4.73 / 4.84)
 O_RES = 1.1
-# (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's)
+# (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's, the
+# partial scores of a pass's messages)
 POOLS = (("Y01", "Y2"),
          ("EB", "XM0", "XM1", "XM2", "MS", "MP", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "GA", "GB", "GQ", "GK",
           "GV", "A", "Y", "XR"),
@@ -244,8 +246,7 @@ class InklingPrefill(ChunkPrefill):
 
     @staticmethod
     def _pt(T: int) -> int:
-        """Tokens of a chunk's prep part (the attention's items): the chunk up to ``PREP_T``, else ``PREP_T`` (768: half of
-        it)."""
+        """Tokens of a chunk's prep part: the chunk up to ``PREP_T``, else ``PREP_T`` (768: half of it)."""
         return T if T <= PREP_T else PREP_T if T % PREP_T == 0 else T // 2
 
     def _preps(self, kind: str, T: int) -> list[InkPrepOperator]:
@@ -721,9 +722,6 @@ class InklingPrefill(ChunkPrefill):
         dev.view("TAU")[:tau.nbytes] = tau.view(np.uint8)
         for name in ("NP", "QR", "PRM", "ET", "TP", "TAU"):
             dev.flush(name)
-        # (QS: the INK unit's slot of a query block's fourth row block, zero where nothing writes)
-        dev.view("QS")[:] = 0
-        dev.flush("QS")
 
     # ------------------------------------------------------------------
     # Run

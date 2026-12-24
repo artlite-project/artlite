@@ -28,7 +28,7 @@ H, token-major).
   two states with four queries a layer (q, k, v, ffn). The bank does not change within a pass, so its norms, the 48 scores a
   token and from them each mix's two coefficients and its 1 / rms (from the states' mean squares and product: |w_0 n_0 +
   w_1 n_1|^2 = w_0^2 |n_0|^2 + w_1^2 |n_1|^2 + 2 w_0 w_1 n_0 . n_1) are made once a pass; a visit reads the bank once and
-  writes its four messages as bf16 rows and, normed, as the down GEMMs' panels, each rounded once from the fp32 sums.
+  writes its four messages as bf16 rows and those rows over their rms as the down GEMMs' panels.
 """
 
 import numpy as np
