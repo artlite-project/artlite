@@ -2,9 +2,10 @@
 ``bdelide``, ``trim``) and the pieces a library keeps (``PieceCache``), on hand-built transactions (no NPU)."""
 
 import numpy as np
+import pytest
 
 from artlite import txn
-from artlite.npu_regs import CORE_TILE, MEM_TILE, SHIM_TILE
+from artlite.npu_regs import CORE_CONTROL_RESET, CORE_TILE, MEM_TILE, SHIM_TILE
 from artlite.operators.fused import ctrlpkt, program, quiet, trim
 from artlite.operators.fused.library import PieceCache, _Piece
 from artlite.operators.fused.prune import prune
@@ -113,6 +114,44 @@ def test_quiet_dma_locks() -> None:
     got = quiet.dma_locks({(0, 2): {CORE_TILE.bd_register(1, 5): w, CORE_TILE.bd_register(2, 5): w & ~(1 << 25) | 7},
                            (0, 1): {}})
     assert got == {(0, 2): {9, 4}}
+
+
+def library(*entries: tuple[txn.Txn, txn.Txn]) -> np.ndarray:
+    """A library ELF's control program (``program.Assembler``'s ``code``) of entries (configuration, RunOp)."""
+    words = [np.zeros(4, np.uint32)]
+    for e, (cfg, run) in enumerate(entries):
+        words += [np.array([txn.OP_LOAD_PDI, e % 2, 0, 0], np.uint32), cfg.words()[4:], run.words()[4:]]
+    return np.concatenate(words)
+
+
+def two_cores(code: int, *writes: tuple[int, list[int]]) -> txn.Txn:
+    """A configuration: ``writes`` (register, words), ``code`` in the program memory of the cores (0, 2) and (0, 3), and
+    their enables."""
+    t = txn.Txn()
+    for reg, words in writes:
+        t.blockwrite(reg, words)
+    for r in (2, 3):
+        t.blockwrite(txn.tile_address(0, r, CORE_TILE.program[0]), [code] * 8)
+        t.maskwrite32(txn.tile_address(0, r, CORE_TILE.control[0]), 1, 1)
+    return t
+
+
+def test_neighbour_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After every entry of a design whose cores acquire a neighbour's lock, the cores are held in reset and the lock is
+    flushed, though the census has the design under one entry only (the one whose device the others share); the array
+    reset stays where that lock's tile has a DMA that takes it too."""
+    monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
+    run = txn.Txn()
+    run.write32(core(CORE_TILE.locks[0]), 1)
+    dma = (core(CORE_TILE.bd_register(0, CORE_TILE.lock_word.word)), [1 << 25 | 1 << 12 | 1])  # (acquires lock 1)
+    code = library(*((two_cores(c, dma), run) for c in (1, 2, 1, 3)))
+    asm = program.Assembler(code, [], [], {0: [((0, 3), (0, 2), 1)]})
+    assert [b.design for b in asm.blocks] == [0, 1, 0, 3]
+    lock, control = core(CORE_TILE.locks[0] + 16), CORE_TILE.control[0]
+    want = [(txn.OP_WRITE, txn.tile_address(0, r, control), CORE_CONTROL_RESET) for r in (2, 3)] + \
+        [(txn.OP_WRITE, lock, v) for v in (ctrlpkt.LOCK_FLUSH, 0)]
+    assert [ops(asm._before(e, 1)[0]) for e in (0, 2, 3)] == [want, want, []]
+    assert [asm._quiet(e, 1, {}) for e in (0, 2, 3)] == [False, False, True]
 
 
 def test_piece_cache() -> None:

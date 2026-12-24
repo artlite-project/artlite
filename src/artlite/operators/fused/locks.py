@@ -3,15 +3,17 @@ array reset (``program``) holds those cores in reset and flushes those locks fir
 
 A core waiting on a lock when its design ends leaves the acquire pending in the lock's module; holding the core in
 reset does not cancel it, and the first release of that lock by a later design is taken by it (a hang: the swallowed
-release's object never reaches its consumer). A tile's own locks are flushed by its control packets
-(``ctrlpkt.Loader(reused=True)``) after its core's reset, but a neighbour's packets may arrive before the waiting core's
-(a core north of the lock, or in another column), so those cores are held in reset and their locks flushed before any
-packet.
+release's object never reaches its consumer). A flush of the lock grants it: a core that still runs then goes on with
+the previous design's buffer, and its result enters the next design's stream (wrong output). A tile's own locks are
+flushed by its control packets (``ctrlpkt.Loader(reused=True)``) after its core's reset, but a neighbour's packets may
+arrive before the waiting core's (a core north of the lock, or in another column), so those cores are held in reset and
+their locks flushed before any packet.
 
 The lock ids come from the cores' code: aiecc leaves each core's object in the build directory
-(``design.mlir.prj/objects_op<entry>_<class>_core_<col>_<row>/``), and its acquires name their lock by an immediate (a
-core tile's 0-15 the south module's, 16-31 the west's, 32-47 the north's, 48-63 the tile's own: mlir-aie's
-``getLockLocalBaseIndex``).
+(``design.mlir.prj/objects_op<entry>_<class>_core_<col>_<row>/``; entries that share a device: the first one's alone,
+``design.render``), and its acquires name their lock by an immediate (a core tile's 0-15 the south module's, 16-31 the
+west's, 32-47 the north's, 48-63 the tile's own: mlir-aie's ``getLockLocalBaseIndex``). The kernels (``kernel.o``)
+are not read: those of a library's operators take no locks.
 """
 
 import json
@@ -29,8 +31,8 @@ Census = dict[int, list[tuple[tuple[int, int], tuple[int, int], int]]]  # (entry
 
 
 def census(work_dir: str) -> Census | None:
-    """Per library entry, its cores' acquires of a neighbour's lock, from the build directory's per-core objects
-    (cached in ``FILE``); None when the objects are not there."""
+    """Per library entry with a device of its own, its cores' acquires of a neighbour's lock, from the build directory's
+    per-core objects (cached in ``FILE``); None when the objects are not there."""
     path = os.path.join(work_dir, FILE)
     try:
         with open(path) as f:

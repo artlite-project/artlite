@@ -171,9 +171,12 @@ class Assembler:
         self.item_ops: list[int] = []  # (the last ``assemble``'s operation count through the end of each of its items)
         self.params = np.zeros((0, 2), np.int64)  # (the last ``assemble``'s core parameter words: ``assemble``)
         self.reuse = ctrlpkt.PACKETS and census is not None  # (configurations without the array reset: ``Quiet``)
-        # (per entry: its cores that acquire a neighbour's lock, and those (tile, lock))
-        self._neighbours = {e: (frozenset(t for t, _, _ in v), frozenset((lt, k) for _, lt, k in v))
-                            for e, v in (census or {}).items()}
+        # (per design: its cores that acquire a neighbour's lock, and those (tile, lock); the census has them under one
+        # of the design's entries, the one whose device the others share)
+        self._neighbours: dict[int, tuple[frozenset[tuple[int, int]], frozenset[tuple[tuple[int, int], int]]]] = {}
+        for e, v in (census or {}).items():
+            cores, held = self._neighbours.get(d := self.blocks[e].design, (frozenset(), frozenset()))
+            self._neighbours[d] = (cores | {t for t, _, _ in v}, held | {(lt, k) for _, lt, k in v})
         self._pre: dict[tuple[int, int], tuple[np.ndarray, int]] = {}
         self._variants: dict[tuple[int, int], int] = {}  # ((entry, copies) -> its block: ``variant``)
         self._lock = threading.Lock()
@@ -276,7 +279,7 @@ class Assembler:
         its reset cancels it nor, when the lock's tile comes first, that tile's own quiescing) and 0."""
         if (p, e) not in self._pre:
             qp, qe = self.blocks[p].quiet, self.blocks[e].quiet
-            crossers, locks = self._neighbours.get(p, ((), ()))
+            crossers, locks = self._neighbours.get(self.blocks[p].design, ((), ()))
             stop = (qp.cores - qe.tiles) | set(crossers) | {t for t, _ in locks if t in qp.cores}
             t = txn.Txn()
             for c, r in sorted(stop):
@@ -297,7 +300,7 @@ class Assembler:
         if not self.reuse or p is None or self.blocks[p].quiet is None or self.blocks[e].quiet is None:
             return False
         qp, qe = self.blocks[p].quiet, self.blocks[e].quiet
-        _, locks = self._neighbours.get(p, ((), ()))
+        _, locks = self._neighbours.get(self.blocks[p].design, ((), ()))
         if qp.far or qe.early or any(k in qp.dma_locks.get(t, ()) for t, k in locks):
             return False
         for tile, regs in qe.ports.items():

@@ -301,20 +301,21 @@ void {{ name }}(bfloat16 *__restrict a, bfloat16 *__restrict c) {
 
 class ChainOperator(ArtcOperator):
     """out = 4 x by two cores on neighbouring tiles, each doubling, the first's output in shared memory (no DMA): the
-    second core acquires its neighbour's locks."""
+    second core acquires its neighbour's locks. ``objects``: a run's objects of ``n`` elements (one array design for any
+    number)."""
 
-    def __init__(self, *, n: int):
-        self.n = n
+    def __init__(self, *, n: int, objects: int = 1):
+        self.n, self.size = n, objects * n
         super().__init__()
 
     def get_kernel_src(self) -> str:
         return _DOUBLE_SRC.render(name=f"test_double_{self.n}", n=self.n)
 
     def get_arg_spec(self) -> list[ArgSpec]:
-        return [ArgSpec("in", (self.n,), bfloat16), ArgSpec("out", (self.n,), bfloat16)]
+        return [ArgSpec("in", (self.size,), bfloat16), ArgSpec("out", (self.size,), bfloat16)]
 
     def get_mlir_artifact(self) -> Module:
-        ty = np.ndarray[(self.n,), np.dtype[bfloat16]]
+        ty, arg = (np.ndarray[(k,), np.dtype[bfloat16]] for k in (self.n, self.size))
         k = Kernel(f"test_double_{self.n}", "kernel.o", [ty, ty])
         i_f, ab, o_f = ObjectFifo(ty, name="ch_i"), ObjectFifo(ty, name="ch_ab"), ObjectFifo(ty, name="ch_o")
 
@@ -326,13 +327,13 @@ class ChainOperator(ArtcOperator):
 
         def seq(x, out, ih, oh):
             tg = TaskGroup()
-            ih.fill(x, TensorAccessPattern((self.n,), 0, [1, 1, 1, self.n], [0, 0, 0, 1]), group=tg)
-            oh.drain(out, TensorAccessPattern((self.n,), 0, [1, 1, 1, self.n], [0, 0, 0, 1]), group=tg, wait=True)
+            ih.fill(x, TensorAccessPattern((self.size,), 0, [1, 1, 1, self.size], [0, 0, 0, 1]), group=tg)
+            oh.drain(out, TensorAccessPattern((self.size,), 0, [1, 1, 1, self.size], [0, 0, 0, 1]), group=tg, wait=True)
             tg.finish()
 
         workers = [Worker(core, [i_f.cons(), ab.prod(), k], tile=Tile(0, 2)),
                    Worker(core, [ab.cons(), o_f.prod(), k], tile=Tile(0, 3))]
-        rt = Runtime(seq, [ty, ty, i_f.prod(tile=Tile(0, 0)), o_f.cons(tile=Tile(0, 0))])
+        rt = Runtime(seq, [arg, arg, i_f.prod(tile=Tile(0, 0)), o_f.cons(tile=Tile(0, 0))])
         return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
@@ -372,6 +373,33 @@ def test_library_without_reset(monkeypatch):
         outs.append(to_torch(out.numpy()).clone())
     assert torch.equal(outs[0], outs[1])
     torch.testing.assert_close(outs[1].float(), _chain_ref(x), rtol=5e-2, atol=5e-2 * float(_chain_ref(x).abs().max()))
+
+
+def test_library_shared_design_locks(monkeypatch):
+    """An entry that shares the array design of an earlier one, before a design on the same tiles and locks, without the
+    array reset: the lock its second core waits on when it ends is flushed as after the entry that has the design's
+    objects (``locks.census``), and no release of the next design is lost."""
+    from artlite.operators.fused import ctrlpkt
+    from artlite.txn import device_address
+
+    n, rounds = 128, 8
+    monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
+    lib = Library("t_library_shared", [ChainOperator(n=n), ChainOperator(n=n, objects=2), ChainOperator(n=2 * n)])
+    lib.compile().load()
+    asm = lib._asm
+    assert [b.design for b in asm.blocks] == [0, 0, 2] and asm.reuse
+    dev = artlite.Device()
+    x = torch.randn(2 * n * rounds).bfloat16()
+    bx = artlite.from_numpy(to_numpy(x), dev)
+    t, out = (artlite.empty((2 * n * rounds,), dtype=bfloat16, device=dev) for _ in range(2))
+    ax, at, ao = (device_address(b, 0, lib._ctx) for b in (bx, t, out))
+    at_round = [4 * n * r for r in range(rounds)]  # (bytes)
+    items = [i for o in at_round for i in ((1, [ax + o, at + o]), (2, [at + o, ao + o]))]
+    lib.run(items, bufs=[b._raw for b in (bx, t, out)])
+    out.sync_from_device()
+    assert torch.equal(to_torch(out.numpy()), 16 * x)
+    after = [asm._before(e, 2)[0] for e in (0, 1)]
+    assert after[0].size and np.array_equal(*after)
 
 
 def _zero(t: artlite.Tensor) -> None:

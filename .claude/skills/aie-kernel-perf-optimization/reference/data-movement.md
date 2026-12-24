@@ -391,9 +391,11 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   pending acquire. Only the PDI load's array reset clears these waits, so a configuration without it
   (`fused.program.Quiet`) quiesces each tile through its packets (core and channels held in reset while every lock is
   written to 63, then 0). Before any packet, it also resets the previous design's cores that wait on a neighbour's lock
-  and flushes those locks, because a neighbour's packets can arrive first (`fused.locks` derives those acquires from the
-  cores' objects). The registers, stream switch counters and data memory showed nothing; per-port word counters (event
-  port selection + counting `PORT_RUNNING`) and the lock values read during the hang did.
+  and flushes those locks, because a neighbour's packets can arrive first: a core that still runs when the flush grants
+  its wait goes on with the old buffer and sends its result into the next design's stream (wrong output). `fused.locks`
+  derives those acquires from the cores' objects; of the entries that share a device only the first has any. The
+  registers, stream switch counters and data memory showed nothing; per-port word counters (event port selection +
+  counting `PORT_RUNNING`) and the lock values read during the hang did.
 - **Which PDI load the firmware skips depends on the firmware's state, not the host's.** It skips a load of the PDI it
   loaded last (and the reset with it). A fresh context has loaded neither of a library's two PDIs, a TDR recovery keeps
   the last one, and the host's count of loads drifts when a piece is assembled but not dispatched, or when a hung piece
