@@ -11,6 +11,7 @@ token but the last ran, the device rewinds to there and runs the forced text."""
 from __future__ import annotations
 
 import dataclasses
+import functools
 import logging
 import random
 import time
@@ -93,7 +94,7 @@ class Generation:
             self._filters()
             self._generate()
         finally:
-            npu.halt = None
+            npu.halt, npu.save_at, npu.on_saved = None, (), None
             self._settle()
         self._report(how, d1, t_npu1, t_host1)
 
@@ -161,6 +162,8 @@ class Generation:
         after it); the end's checkpoint waits for the first token (``_checkpoint``)."""
         ids, kept, npu, cache = self.ids, self.kept, self.npu, self.cache
         self._progress(0)
+        # (the checkpoints a model that ``saves`` leaves inside the prompt as it runs)
+        npu.save_at, npu.on_saved = cache.save_points(ids, kept), functools.partial(cache.saved, ids)
         at = kept
         for m in cache.marks(ids, kept, answer=self.job.answer_mark):  # (the prompt in parts: a checkpoint after each)
             npu.prompt(ids[at:m], progress=lambda i, b=at - kept: self._progress(b + i))

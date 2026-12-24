@@ -23,13 +23,19 @@ client's next sessions share) and at a saved sequence's end. One is also taken w
 template that drops the earlier answers' thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off), and with a
 prompt that opens a thought when the client sends the answer back without it (Roo Code, Cline) or the thought was
 empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. A
-prompt that a cancel stopped inside a chunk goes back to the last checkpoint (``halted``). The
-marks inside a prompt (``marks``) run it in parts: the first user message's at the cache group below (the long part
-after it starts where a prefill chunk can; a prompt that starts 11 positions before a group's end runs them as decode
-steps first, ~0.2 s on the 35B-A3B), the last message's at its token (the part after it is the opener's few tokens: a
-split there costs ~0.15 s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the oldest go
-first, the lowest stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a cache
-group).
+prompt that a cancel stopped inside a chunk goes back to the last checkpoint (``halted``).
+
+A model that ``saves`` (Inkling 2) leaves checkpoints inside a chunk, so its prompts do not stop for them: at the cache
+group where the first user message begins and at the last group below the prompt's end (``save_points``). A prompt
+then goes on from whichever position leaves it the least to run by the model's estimate (``_quickest``): a follow-up
+turn from the group below the previous prompt's end in one chunk, rather than from that end through decode steps.
+
+The marks inside a prompt (``marks``) run it in parts: the first user message's at the cache group below (the long
+part after it starts where a prefill chunk can; a prompt that starts 11 positions before a group's end runs them as
+decode steps first, ~0.2 s on the 35B-A3B), the last message's at its token (the part after it is the opener's few
+tokens: a split there costs ~0.15 s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the
+oldest go first, the lowest stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a
+cache group).
 
 Memory: the saved records and every checkpoint (Qwen3.6-35B-A3B: 17.6 KB of records per position, 80 MB per
 checkpoint) within ``ram`` bytes (< 0: no limit; 0: nothing saved, the device's checkpoints only). When RAM runs short,
@@ -54,6 +60,16 @@ from ..sequence import Sequence
 log = logging.getLogger("artlite.server")
 
 MIN_SAVE = 512  # positions of the device's sequence a prompt may drop without saving them
+RERUN = 2048  # positions a prompt goes back at most where that is quicker (``PromptCache._quickest``)
+
+
+def _find(ids: list[int] | Sequence, pattern: list[int] | None, *, last: bool) -> int | None:
+    """Where ``pattern`` first (``last``: last) occurs in a prompt's ids, or None."""
+    t = np.asarray(ids.ids if isinstance(ids, Sequence) else ids, np.int64)
+    if not pattern or len(t) < len(pattern):
+        return None
+    hits = np.flatnonzero((np.lib.stride_tricks.sliding_window_view(t, len(pattern)) == pattern).all(1))
+    return int(hits[-1 if last else 0]) if len(hits) else None
 
 
 def common_prefix(a: list[int] | Sequence, b: list[int] | Sequence) -> int:
@@ -143,12 +159,25 @@ class PromptCache:
         """The positions of entry e a prompt of n tokens that shares its first c with it keeps."""
         live = e is self.active
         if live and len(e.tokens) <= c < n:
-            return len(e.tokens)
-        k = max((p for p in e.checkpoints if p <= min(c, n - 1) or p == c == n and p in e.logits), default=0)
-        if not self.npu.recurrent:
-            m = min(c, n - 1, len(e.tokens) if live else e.valid)
-            k = max(k, m - m % self.npu.group)
-        return k
+            k = len(e.tokens)
+        else:
+            k = max((p for p in e.checkpoints if p <= min(c, n - 1) or p == c == n and p in e.logits), default=0)
+            if not self.npu.recurrent:
+                m = min(c, n - 1, len(e.tokens) if live else e.valid)
+                k = max(k, m - m % self.npu.group)
+        return self._quickest(e, k, n) if self.npu.saves else k
+
+    def _quickest(self, e: Entry, k: int, n: int) -> int:
+        """Of position k and entry e's checkpoints up to ``RERUN`` below it, the one a prompt of n tokens has the least
+        to run from (``NpuModel.resume_seconds``): from a checkpoint at a cache group a chunk takes the rest at once,
+        where decode steps would run up to the next group."""
+        best, seconds = k, self.npu.resume_seconds(n - k, k)
+        if seconds is None:
+            return k
+        for p in e.checkpoints:
+            if k - RERUN <= p < k and (s := self.npu.resume_seconds(n - p, p)) < seconds:
+                best, seconds = p, s
+        return best
 
     def keeps(self, ids: list[int] | Sequence) -> int:
         """The positions of a prompt that ``prepare`` would keep (no work on the device: an engine's choice of the lane
@@ -171,7 +200,8 @@ class PromptCache:
         how = ""
         if best is act:
             if kept < len(act.tokens):  # (in place: a checkpoint or a rewind)
-                if self._freeze(kept) is act:
+                # (nothing to save where the prompt holds the whole sequence: what is dropped runs again)
+                if shared < len(act.tokens) and self._freeze(kept) is act:
                     self.active = act.branch(kept)
                 else:
                     act.cut(kept)
@@ -263,26 +293,41 @@ class PromptCache:
     def marks(self, ids: list[int] | Sequence, kept: int, *, answer: bool = False) -> list[int]:
         """The positions inside a prompt (after ``kept``, before its end) where it stops for a checkpoint, a recurrent
         model's: where the first user message begins, at the cache group below (none in the group a prompt from a group
-        starts in; in the group of a prompt from inside one, at its token: those run as decode steps anyway);
-        ``answer``: also where the last message begins."""
+        starts in; in the group of a prompt from inside one, at its token: those run as decode steps anyway; a model
+        that ``saves`` does not stop at the group, ``save_points``); ``answer``: also where the last message begins."""
         if not self.npu.recurrent or self.max_checkpoints <= 0:
             return []
-        t = np.asarray(ids.ids if isinstance(ids, Sequence) else ids, np.int64)
-
-        def find(pattern: list[int] | None, last: bool) -> int | None:
-            if not pattern or len(t) < len(pattern):
-                return None
-            hits = np.flatnonzero((np.lib.stride_tricks.sliding_window_view(t, len(pattern)) == pattern).all(1))
-            return int(hits[-1 if last else 0]) if len(hits) else None
-
         out = set()
-        if (m := find(self.user_turn, False)) is not None:
+        if (m := _find(ids, self.user_turn, last=False)) is not None:
             g = m - m % self.npu.group
-            if g > kept or kept % self.npu.group:
-                out.add(g if g > kept else m)
-        if answer and (m := find(self.turn, True)) is not None:
+            if g > kept:
+                if not self.npu.saves:
+                    out.add(g)
+            elif kept % self.npu.group:
+                out.add(m)
+        if answer and (m := _find(ids, self.turn, last=True)) is not None:
             out.add(m)
         return sorted(m for m in out if kept < m < len(ids))
+
+    def save_points(self, ids: list[int] | Sequence, kept: int) -> set[int]:
+        """The positions inside a prompt (after ``kept``) where a recurrent model that ``saves`` leaves a checkpoint as
+        the prompt passes them (``NpuModel.save_at``): the cache group where the first user message begins, and the
+        last one below the prompt's end, from which a chunk takes the next prompt's tokens however it renders what
+        follows."""
+        if not (self.npu.recurrent and self.npu.saves) or self.max_checkpoints <= 0:
+            return set()
+        group = self.npu.group
+        out = {(len(ids) - 1) // group * group}
+        if (m := _find(ids, self.user_turn, last=False)) is not None:
+            out.add(m - m % group)
+        return {p for p in out if p > kept}
+
+    def saved(self, tokens: list[int] | Sequence, cp: Checkpoint) -> None:
+        """A checkpoint that a prompt of ``tokens`` left inside itself (``NpuModel.on_saved``)."""
+        if common_prefix(self.active.tokens, tokens) < cp.position:
+            self.active.tokens = tokens[:cp.position]
+        self._add(self.active, cp)
+        self._fit()
 
     def checkpoint(self, tokens: list[int] | Sequence, logits: np.ndarray | None = None) -> None:
         """The device holds ``tokens`` (a prompt, or its first part): a recurrent model's checkpoint there (``logits``:

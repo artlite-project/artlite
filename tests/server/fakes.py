@@ -265,12 +265,15 @@ class FakeNpu(NpuModel):
     ``delay``: seconds per dispatch. A checkpoint is the tokens before its position, the records the tokens of their
     positions: a restore checks that the device holds the checkpoint's tokens. ``lanes``: the sequences it holds, each
     a separate fake (with its own replies, calls and positions). A prompt's chunk calls ``on_piece`` (a test's) and
-    ``halt`` before it runs; one that ``halt`` stopped leaves the device ``torn`` until a restore or a reset."""
+    ``halt`` before it runs; one that ``halt`` stopped leaves the device ``torn`` until a restore or a reset.
+    ``saves``: a prompt leaves checkpoints at ``save_at`` as its chunks pass them; its estimate counts a second per
+    token up to a multiple of ``group`` (decode steps), a hundredth per token after (a chunk)."""
 
     def __init__(self, model: FakeModel, *, capacity: int = 512, group: int = 4, exact: bool = False, chunk: int = 8,
-                 delay: float = 0.0, drafts: int = 0, lanes: int = 1):
+                 delay: float = 0.0, drafts: int = 0, lanes: int = 1, saves: bool = False):
         self._lanes = (self, *(FakeNpu(model, capacity=capacity, group=group, exact=exact, chunk=chunk, delay=delay,
-                                       drafts=drafts) for _ in range(lanes - 1)))
+                                       drafts=drafts, saves=saves) for _ in range(lanes - 1)))
+        self.saves = saves
         self.tok = model.tokenizer
         self.eos_token_ids = model.eos_token_ids
         self.capacity, self.group, self.exact, self.chunk, self.delay = capacity, group, exact, chunk, delay
@@ -354,12 +357,25 @@ class FakeNpu(NpuModel):
     def prompt(self, tokens: list[int], *, logits: bool = False, progress: object = None) -> np.ndarray | None:
         assert not logits
         self.calls.append(("prompt", len(tokens)))
+        self._pieces(tokens, progress)
+        return None
+
+    def _pieces(self, tokens: list[int], progress: object) -> None:
+        """A prompt's chunks."""
+        end = self.position + len(tokens)
         for i in range(0, len(tokens), self.chunk):
             self._piece(len(tokens[i:i + self.chunk]))
+            start = self.position
             self._run(tokens[i:i + self.chunk])
+            for c in sorted(self.save_at):
+                if self.saves and start < c <= self.position and c < end:
+                    self.on_saved(Checkpoint(c, list(self.seq[:c]), 8 * c))
             if progress is not None:
                 progress(min(i + self.chunk, len(tokens)))
-        return None
+
+    def resume_seconds(self, n: int, position: int) -> float:
+        steps = min(-position % self.group, n)
+        return steps + (n - steps) / 100
 
     def outputs(self, tokens: list[int], at: object = None, *, progress: object = None, sets: object = None
                 ) -> np.ndarray:
@@ -401,11 +417,7 @@ class FakeNpu(NpuModel):
         self.calls.append(("forward", len(tokens)))
         if self.fail is not None:
             raise self.fail
-        for i in range(0, len(tokens), self.chunk):
-            self._piece(len(tokens[i:i + self.chunk]))
-            self._run(tokens[i:i + self.chunk])
-            if progress is not None:
-                progress(min(i + self.chunk, len(tokens)))
+        self._pieces(tokens, progress)
         pieces = self.replies.pop(0) if self.replies else ["ok"]
         self._next = iter([self.tok.id(p) for p in pieces] + [EOS])
         return self._logits(next(self._next))

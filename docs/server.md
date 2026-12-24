@@ -562,8 +562,11 @@ for them the server saves the states (checkpoints, `--ctx-checkpoints`; Qwen3.6-
 LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 2048 positions of `-c` ~160 MB) at the end
 of each prompt and where its first user message begins: a prompt continues from the latest one it shares (the client's
 own rendering of the last answer, another answer to the same prompt), and a new conversation with the same system prompt
-and tools from the second. The earlier answers keep their thoughts in the prompt, as llama-server does
-(`--reasoning-preserve`, on by default, where the template can: Qwen3.6 / 3.8, Qwen4, Occamy, LFM3, Spark-X, Flint,
+and tools from the second. Inkling 2 saves these two inside a prompt's chunks, without splitting the prompt there: where
+the first user message begins, and at the last multiple of 64 positions before the prompt's end. Its next turn goes on
+from there, running the previous turn's last tokens again in one chunk, where that takes less time than the decode steps
+from the previous end to the next multiple of 64. The earlier answers keep their thoughts in the prompt, as llama-server
+does (`--reasoning-preserve`, on by default, where the template can: Qwen3.6 / 3.8, Qwen4, Occamy, LFM3, Spark-X, Flint,
 Inkling 2, MiniCPM5 15B / 2B, and Gemma 4's answers with tool calls), so a turn extends the last one when the client
 sends the thoughts back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5's, MiniCPM-V's and
 MiniCPM5 1B's templates, `--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send

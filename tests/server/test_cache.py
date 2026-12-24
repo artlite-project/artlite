@@ -71,6 +71,28 @@ def test_prompt_end() -> None:
         assert engine.cached == npu.seq[:npu.position]
 
 
+def test_save_points() -> None:
+    """A model that ``saves``: a prompt does not stop at the first user message's cache group, and leaves checkpoints
+    there and at the last group below its end; the next turn goes on from that group, whose chunk takes what decode
+    steps would run from where the device is, and saves nothing of what it runs again to RAM."""
+    with served(exact=True, saves=True, turns=TURNS) as (model, npu, engine, client):
+        turn = [{"role": "system", "content": words(20, "s")}, {"role": "user", "content": words(41)}]
+        ids = model.chat(turn)
+        mark = ids.index(model.tokenizer.id("<|user|>"))
+        mark, last = mark - mark % GROUP, (len(ids) - 1) // GROUP * GROUP
+        assert len(ids) % GROUP and mark < last
+        npu.replies = [["x"], ["z"]]
+        chat(client, turn)
+        assert not [c for c in npu.calls if c[0] == "prompt"], npu.calls
+        assert {("checkpoint", len(ids))} <= set(npu.calls) and sorted(engine.lanes[0].cache.active.checkpoints) == \
+            [mark, last, len(ids)]
+        npu.calls = []
+        r = chat(client, turn + [{"role": "assistant", "content": "x"}, {"role": "user", "content": "more"}]).json()
+        assert r["timings"]["cache_n"] == last and ("restore", last, True) in npu.calls
+        assert not [c for c in npu.calls if c[0] == "read"] and not engine.lanes[0].cache.entries
+        assert engine.cached == npu.seq[:npu.position]
+
+
 def test_answer_mark() -> None:
     """A template that drops the earlier answers' thoughts renders the answer's opener otherwise in the next prompt
     (before the last prompt's end): a checkpoint where the last message began, at its token."""
