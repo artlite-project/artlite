@@ -406,25 +406,36 @@ __attribute__((noinline)) void {{ p }}_pv4(const al::panel *__restrict pp, const
 // The tiles t of batch n of the group of the core's queries: the keys after a query masked (v = -65536: P 0)
 {% if INK %}
 // (``below``: of the window's first group instead, the keys 1024 or more positions before a query)
-{% endif %}
-__attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t, int32_t n, int32_t first{{ ", bool below" if INK }})
+__attribute__((noinline)) void {{ p }}_mask({{ p }}_tile *__restrict t, int32_t n, int32_t first, bool below)
+{
+    // (d: a tile's record less its row block's: the keys of a tile with d < 0 all come before its queries)
+    const uint32_t before = below ? ~0u : 0u, lo = 0x{{ tri[8:] }}u ^ before, hi = 0x{{ tri[:8] }}u ^ before;
+    const {{ p }}_vec none = aie::broadcast<bfloat16, 64>(-65536.0f);
+    bfloat16 *__restrict v = t->v;
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ NB * BR }}; i++) {  // ([pair of row blocks][record 2][row block 2])
+        const int32_t d = {{ BR }} * n + (i >> 1 & 1) - first - 2 * (i >> 2) - (i & 1);
+        const uint32_t all = d < 0 ? before : ~before;
+        const aie::mask<64> m = aie::mask<64>::from_uint32(d ? all : lo, d ? all : hi);
+        aie::store_v(v, aie::select(aie::load_v<64>(v), none, m));
+        v += 128;
+    }
+}
+{% else %}
+__attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t, int32_t n, int32_t first)
 {
     for (int b = 0; b < {{ NB }}; b++) {
         for (int r = 0; r < {{ BR }}; r++) {
             const int32_t d = {{ p }}_rec(n, r) - first - b;
-{% if INK %}
-            const uint64_t all = (d < 0) == below ? ~0ull : 0ull, diag = below ? ~0x{{ tri }}ull : 0x{{ tri }}ull;
-            const aie::mask<64> m = aie::mask<64>::from_uint64(d ? all : diag);
-{% else %}
             if (d < 0)
                 continue;
             const aie::mask<64> m = d ? aie::mask<64>::from_uint64(~0ull) : aie::mask<64>::from_uint64(0x{{ tri }}ull);
-{% endif %}
             bfloat16 *__restrict v = t[{{ 2 * BR }} * (b >> 1) + 2 * r + (b & 1)].v;
             aie::store_v(v, aie::select(aie::load_v<64>(v), aie::broadcast<bfloat16, 64>(-65536.0f), m));
         }
     }
 }
+{% endif %}
 
 // The references of the rows whose largest v in the tiles of the group's n-th batch asks for it moved to that key: with
 // ``first`` (o, l still zero) every row off {{ TOP }} by more than 16, else the rows from {{ RAISE }} on, by d = v - {{ TOP }},
@@ -432,8 +443,10 @@ __attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t,
 {% if INK %}
 // (``first``: per row, until a batch has a key the row sees: ``fresh``; those off {{ FRESH[0] }} .. {{ FRESH[1] }})
 {% endif %}
-// above). Their bias -= d, o and l times 2^-d, the P of the group's batches before it times 2^-d. Returns whether a row
-// moved (the batch's scores to compute again)
+// above). Their bias -= d, o and l times 2^-d, the P of the group's batches before it times 2^-d. {% if INK %}The batch's tiles too are
+// moved (v + g holds a score to 2^-17 of it). Returns whether a row's maximum may still be off {{ TOP }} (its d by 2^-6 less:
+// from |v| = 2048 on, below it v is A to 4){% else %}Returns whether a row
+// moved (the batch's scores to compute again){% endif +%}
 __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws, int32_t n{{ ", int32_t first" if not INK }})
 {
     using V = aie::vector<bfloat16, 32>;
@@ -444,7 +457,12 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
     bool moved = false;
     for (int b = 0; b < {{ 2 * NB }}; b++) {  // (rows 4 (b & 1) .. + 3 of row block b / 2)
         const int32_t rb = b >> 1, row = 4 * (b & 1), hf = 8 * row, at = {{ 2 * BR }} * (rb >> 1) + (rb & 1);
-        const {{ p }}_tile *__restrict t = st->t + at;
+{% if INK %}
+        const uint32_t f = st->fresh >> (4 * b) & 15;
+        if (!(f | st->high))
+            continue;
+{% endif %}
+        {{ "const " if not INK }}{{ p }}_tile *__restrict t = st->t + at;
         V top = aie::load_v<32>(t[0].v + hf);
         for (int r = 1; r < {{ BR }}; r++)
             top = aie::max(top, aie::load_v<32>(t[2 * r].v + hf));
@@ -452,15 +470,12 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
 {% if INK %}
         // (the rows without a reference: 8 lanes a bit; those that see a key of the batch have one from now on, but for
         // the rounds of the same batch: ``rare``)
-        const uint32_t f = st->fresh >> (4 * b) & 15;
-        const aie::mask<32> fresh = aie::mask<32>::from_uint32((f & 1 ? 0xFFu : 0u) | (f & 2 ? 0xFF00u : 0u) |
-                                                               (f & 4 ? 0xFF0000u : 0u) | (f & 8 ? 0xFF000000u : 0u));
+        const aie::mask<32> fresh = aie::mask<32>::from_uint32((f * 0x00204081u & 0x01010101u) * 0xFFu);
         const aie::mask<32> sees = aie::ge(m, aie::broadcast<bfloat16, 32>(-65024.0f));
         const aie::mask<32> far = (fresh & sees & (aie::lt(m, aie::broadcast<bfloat16, 32>({{ FRESH[0] }}.0f)) |
                                                    aie::ge(m, aie::broadcast<bfloat16, 32>({{ FRESH[1] }}.0f)))) |
                                   aie::ge(m, aie::broadcast<bfloat16, 32>({{ RAISE }}.0f));
-        const uint32_t s4 = sees.to_uint32();
-        st->seen |= ((s4 & 1) | (s4 >> 7 & 2) | (s4 >> 14 & 4) | (s4 >> 21 & 8)) << (4 * b);
+        st->seen |= ((sees.to_uint32() & 0x01010101u) * 0x10204080u >> 28) << (4 * b);
 {% else %}
         const aie::mask<32> far = first ? aie::lt(m, aie::broadcast<bfloat16, 32>({{ TOP - 1 }}.0f)) |
                                               aie::ge(m, aie::broadcast<bfloat16, 32>({{ TOP + 16 }}.0f))
@@ -468,11 +483,13 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
 {% endif %}
         if (far.empty())
             continue;
+{% if not INK %}
         moved = true;
-        // (|v|'s power of two times 2^-6 where |v| >= 256, else 0)
+{% endif %}
+        // (|v|'s power of two times 2^-6 where |v| >= {{ 2048 if INK else 256 }}, else 0)
         const I ex = aie::bit_and(m.template cast_to<int16>(), aie::broadcast<int16, 32>(0x7F80));
         const V slack = aie::select(aie::sub(ex, aie::broadcast<int16, 32>(6 << 7)).template cast_to<bfloat16>(), zero,
-                                    aie::lt(ex, aie::broadcast<int16, 32>(0x4380)));
+                                    aie::lt(ex, aie::broadcast<int16, 32>({{ "0x4500" if INK else "0x4380" }})));
         aie::accum<accfloat, 32> x(m);
         x = aie::msc(aie::msc(x, slack, one), aie::broadcast<bfloat16, 32>({{ TOP }}.0f), one);
         {{ "const " if not INK }}V d = aie::select(zero, x.template to_vector<bfloat16>(), far);
@@ -480,9 +497,20 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
         float *__restrict pb = ws->bias.b + 64 * rb + hf;
         aie::store_v(pb, aie::sub(aie::load_v<32>(pb), df));
 {% if INK %}
-        if (f == 15)
+        moved |= !(far & aie::ge(ex, aie::broadcast<int16, 32>(0x4500))).empty();
+        AIE_LOOP_NO_UNROLL
+        for (int r = 0; r < {{ BR }}; r++) {  // (masked lanes stay)
+            bfloat16 *__restrict pv = t[2 * r].v + hf, *__restrict pg = t[2 * r].g + hf;
+            const V v = aie::load_v<32>(pv), h = aie::broadcast<bfloat16, 32>({{ H }}f);
+            const aie::accum<accfloat, 32> Ah = aie::msc(aie::mac(aie::accum<accfloat, 32>(v), aie::load_v<32>(pg), one), d, one);
+            const V w = aie::select(aie::msc(Ah, h, one).template to_vector<bfloat16>(), v,
+                                    aie::lt(v, aie::broadcast<bfloat16, 32>(-65024.0f)));
+            aie::store_v(pv, w);
+            aie::store_v(pg, aie::msc(Ah, w, one).template to_vector<bfloat16>());
+        }
+        if ((far & ~fresh).empty())  // (the others' o, l and P are zeros)
             continue;
-        d = aie::select(d, zero, fresh);  // (their o, l and P are zeros)
+        d = aie::select(d, zero, fresh);
 {% else %}
         if (first)
             continue;
@@ -538,17 +566,17 @@ __attribute__((always_inline)) inline {{ p }}_vec {{ p }}_terms(const al::panel 
 // (``last``), the rows' references (``refer``; ``first``: the pass's first batch) where a score asks for one, and the
 // batch's P again
 {% if INK %}
-// (the scores alone; k: stream A's object)
-__attribute__((noinline, minsize)) void {{ p }}_rare(const al::panel *__restrict k, {{ p }}_ws *__restrict ws, int32_t n)
+// (the scores alone)
+__attribute__((noinline, minsize)) void {{ p }}_rare({{ p }}_ws *__restrict ws, int32_t n)
 {
     {{ p }}_st *__restrict st = ws->st;
-    for (int i = 0;; i++) {  // (a pass's first maximum is found to 2^-6 of it, then exactly: 3 rounds up to 10^5)
-        if (st->mask)
-            {{ p }}_mask(st->t, n, st->first, st->mask == 2);
-        if (i == 6 || !(st->high | st->fresh) || !{{ p }}_refer(ws, n))
+    if (st->mask)
+        {{ p }}_mask(st->t, n, st->first, st->mask == 2);
+    if (!(st->high | st->fresh))
+        return;
+    for (int i = 0; i < 6; i++)  // (a pass's first maximum is found to 2^-6 of it, then exactly: 3 rounds up to 10^5)
+        if (!{{ p }}_refer(ws, n))
             break;
-        {{ p }}_terms(k, ws, n);
-    }
     st->fresh &= ~st->seen;
     st->seen = 0;
 }
@@ -847,7 +875,7 @@ void {{ p }}_qk(const al::panel *__restrict k, {{ p }}_ws *__restrict ws, int32_
     const aie::vector<int16, 64> top = aie::broadcast<int16, 64>(0x{{ "%04X" % RAISE_BITS }});
     st->high = !aie::lt(vm.template cast_to<int16>(), top).full();
     if (st->high | st->mask | st->fresh) [[unlikely]]
-        {{ p }}_rare(k, ws, n);
+        {{ p }}_rare(ws, n);
     {{ p }}_ppan(st->t->v, st->pp + {{ PB }} * {{ p }}_batch(n));
 }
 
