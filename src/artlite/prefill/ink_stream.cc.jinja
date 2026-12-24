@@ -219,7 +219,7 @@ void {{ p }}_snap(const {{ p }}_ws *__restrict ws, float *__restrict out)
 }  // extern "C"
 {% endif %}
 {% if op == "gate" %}
-{% set sig = km.sigmoid(64, prec="bf16") %}
+{% set sig = km.act_vec(km.SIGMOID) %}
 {{ sig.src }}
 // A token group's panels of the column's heads, then their gates
 struct {{ p }}_in {
@@ -230,21 +230,29 @@ struct {{ p }}_in {
 extern "C" {
 
 // A token group's panels of the column's heads (x: {{ NP }} bfp16 panels of 8 tokens x 8 channels, then their gates [token 8]
-// [{{ 8 * NP }}] bf16) times sigmoid of the gates -> out (the panels again). The panels' values are bf16-exact and so is the
-// sigmoid: their bf16 product is exact before the bfp16 rounding.
-void {{ p }}_run(const {{ p }}_in *__restrict x, al::panel *__restrict out)
+// [{{ 8 * NP }}] bf16) times sigmoid of the gates -> out (the panels again). The gates' sigmoids first, into s [{{ 64 * NP }}] bf16
+// (through kmath's table: within 0.54 bf16 ULP). The panels' values are bf16-exact and so is the sigmoid: their bf16
+// product is exact before the bfp16 rounding.
+void {{ p }}_run(const {{ p }}_in *__restrict x, al::panel *__restrict out, bfloat16 *__restrict s)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BIn<> ai(x->p);
     const bfloat16 *__restrict g = x->g;
+    bfloat16 *__restrict ps = s;
+    for (int i = 0; i < {{ 2 * NP }}; i++) {
+        const aie::vector<float, 32> y = {{ sig }}(aie::accum<accfloat, 32>(aie::load_v<32>(g)).template to_vector<float>());
+        aie::store_v(ps, aie::accum<accfloat, 32>(y).template to_vector<bfloat16>());
+        g += 32;
+        ps += 32;
+    }
+    al::BIn<> ai(x->p);
     al::BOut<> po(out);
     const al::BV I = al::eye();
     AIE_LOOP_NO_UNROLL
     for (int db = 0; db < {{ NP }}; db++) {
         al::MM8 t(aie::zeros<accfloat, 64>());
         t.mac(ai.pop(), aie::op_transpose(I));  // ([token][channel])
-        const aie::vector<bfloat16, 64> s = {{ sig }}(al::load_rows<8, 8>(g + 8 * db, {{ 8 * NP }}));
-        po.push(aie::mul(t.to_accum().template to_vector<bfloat16>(), s).template to_vector<bfp16ebs8>());
+        po.push(aie::mul(t.to_accum().template to_vector<bfloat16>(), al::load_rows<8, 8>(s + 8 * db, {{ 8 * NP }}))
+                    .template to_vector<bfp16ebs8>());
     }
 }
 

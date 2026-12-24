@@ -15,7 +15,8 @@ H, token-major).
   decode's next step: its window's first position p0 + n - 3). Column c its slice of the hidden (``C`` channels), one core.
 - ``InkGateOperator``: the attention's output gate: o (bfp16 panels, ``prefill.attn.AttnOperator``'s A) times sigmoid of
   the gate logits (the q GEMM's "gate" block, bf16), per channel. Column c its KV head's query heads: per token group
-  its panels and gates as one object (a chained fill), the memtile dealing each 4 of them to the column's cores.
+  its panels and gates as one object (a chained fill), the memtile dealing each 4 of them to the column's cores; a core
+  takes its group's sigmoids through kmath's table into a buffer, then scales the panels.
 - ``InkBlendOperator``: a loop visit's controller of a stream: g = g_a + g_b (its down's two halves, the GEMMs' fp32 sums of
   plane pairs: 8 a column), out = (1 - tanh(F g)) cur + tanh(G g) msg (cur, msg: the stream's mix and message, bf16
   rows), F and G the image's ``ctl_<stream>`` rows (bf16 [288][64] a column, read in place). Column c its slice, core r
@@ -297,7 +298,7 @@ class InkGateOperator(ArtcOperator):
     COLS ``heads`` hd as bfp16 panels [T / 8][COLS heads hd / 8]), G (the q GEMM's output, rows of ``lq_pitch`` COLS
     bf16, column c's gate logits from c ``lq_pitch`` + ``gate_off``), O (out: A's layout; A in place)."""
 
-    STACK = 2048  # (kmath's sigmoid of 64 lanes)
+    STACK = 1024
     p = kernel_prefix("igt")
 
     def __init__(self, *, T: int, lq_pitch: int, gate_off: int):
@@ -324,7 +325,8 @@ class InkGateOperator(ArtcOperator):
         gr = 8 * 8 * npn  # (bf16 of a token group's gates)
         x_ty = np.ndarray[(pan + gr,), bf]
         a_ty = np.ndarray[(pan,), bf]
-        k_run = Kernel(f"{p}_run", "kernel.o", [x_ty, a_ty])
+        s_ty = np.ndarray[(gr,), bf]  # (a group's sigmoids)
+        k_run = Kernel(f"{p}_run", "kernel.o", [x_ty, a_ty, s_ty])
         n_tg = T // 8
         n_obj = n_tg // 4  # (a column's objects: 4 token groups, one a core)
         x3 = [ObjectFifo(np.ndarray[(4 * (pan + gr),), bf], name=f"gt_x{c}", depth=2) for c in range(COLS)]
@@ -334,17 +336,18 @@ class InkGateOperator(ArtcOperator):
         o1 = [o3[c].prod().join([r * pan for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[a_ty] * 4,
                                 names=[f"gt_o{c}_{r}" for r in range(4)]) for c in range(COLS)]
 
-        def core(x_h, o_h, frun):
+        def core(x_h, o_h, frun, sig):
             for _ in forever_():
                 for _ in range_(n_obj):
                     x = x_h.acquire(1)
                     o = o_h.acquire(1)
-                    frun(x, o)
+                    frun(x, o, sig)
                     o_h.release(1)
                     x_h.release(1)
 
-        workers = [Worker(core, [x1[c][r].cons(), o1[c][r].prod(), k_run], tile=Tile(c, 2 + r), stack_size=self.STACK,
-                          dynamic_objfifo_lowering=True, while_true=False) for c in range(COLS) for r in range(4)]
+        workers = [Worker(core, [x1[c][r].cons(), o1[c][r].prod(), k_run, Buffer(s_ty, name=f"gt_s{c}_{r}")],
+                          tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                   for c in range(COLS) for r in range(4)]
         n_a, N = self.n_a, COLS * self.lq_pitch
         row = COLS * pan  # (a token group's panels of every column)
 
