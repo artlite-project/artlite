@@ -203,6 +203,34 @@ def test_save_rows() -> None:
                 assert want.any() and np.array_equal(x, want), (T, at)
 
 
+def test_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A checkpoint the prompt leaves inside a chunk (``save_at`` / ``on_saved``), chunks of 128 to 4096 tokens: after a
+    restore of it the next token's logits and the greedy tokens are, bit for bit, those after a prompt that ends at its
+    position in a chunk of the same size (other sizes round differently)."""
+    path = _path()
+    tokens = llama_tokenize(path, essays())[:4096]
+    model = Inkling(path).load(capacity=8192)
+
+    def after(g: int) -> tuple[np.ndarray, list[int]]:
+        first = np.asarray(model.prompt(tokens[g:g + 8], logits=True), np.float32).copy()
+        return first, list(model.generate(first, 16, Sampling(temp=0.0), tokens[:g + 8]))
+
+    for T, g in ((128, 72), (256, 192), (1024, 640), (4096, 2112)):
+        saved: list = []
+        with monkeypatch.context() as m:  # (a chunk of T for both prompts)
+            m.setattr(model.prefill, "plan", lambda p0, n, T=T, **kw: [T] if n else [])
+            model.reset()
+            model.save_at, model.on_saved = (g,), saved.append
+            model.prompt(tokens[:T])
+            model.save_at, model.on_saved = (), None
+            model.reset()
+            model.prompt(tokens[:g])
+        want_first, want_text = after(g)
+        model.restore(g, saved[0])
+        first, text = after(g)
+        assert np.array_equal(first, want_first) and text == want_text, (T, g)
+
+
 def test_steps_of_s() -> None:
     """Steps of S = 2, 3, 4 tokens give every position the logits steps of one give, bit for bit (positions 0 .. 79:
     across the first cache group, the history windows and the raw rings at every offset)."""

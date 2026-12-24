@@ -457,6 +457,30 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             p, n = p + m, n - m
         return out
 
+    def resume_seconds(self, n: int, position: int) -> float | None:
+        """(``prompt``'s own walk: its chunks, ``ChunkPrefill.valid_seconds``, the decode steps before and between
+        them, ``step_seconds``)"""
+        if self.prefill is None or not self.causal:
+            return None
+        i, out = 0, 0.0
+        while i < n:
+            p = position + i
+            T = self._chunk(n - i, p)
+            if T:
+                m = self.prefill.take(T, p, n - i)
+                out += self.prefill.valid_seconds(T, p, m)
+            else:
+                m = 1
+                while m < n - i and not self._chunk(n - i - m, p + m):
+                    m += 1
+                out += self.prefill.step_seconds(m, p)
+            i += m
+        return out
+
+    def _saved(self, g: int) -> Checkpoint:
+        """The checkpoint at position g inside the chunk just run, from what it left (``ChunkPrefill.save_at``)."""
+        raise NotImplementedError
+
     def _chunk(self, left: int, position: int | None = None, *, steps: bool = True) -> int:
         """The size of the next prefill chunk at ``position`` (default: the next) when ``left`` tokens remain (0: the
         next token runs as a decode step; ``steps`` False: a readout, as few tokens as possible as decode steps)."""
@@ -557,11 +581,27 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                              f"{len(tokens)} tokens at position {self.position}")
         steps = readout is None
         out, i, nxt = None, 0, None
+        # (the positions inside the prompt where it leaves a checkpoint: ``save_at``)
+        wanted = sorted(c for c in self.save_at if self.position < c < self.position + len(tokens)) \
+            if self.saves and self.on_saved is not None and readout is None else []
         while i < len(tokens):
-            T = self._chunk(len(tokens) - i, steps=steps)
+            if wanted and wanted[0] == self.position:
+                self.on_saved(self.checkpoint())
+                del wanted[0]
+            stop = wanted[0] - self.position if wanted else len(tokens)  # (the tokens to the next of them)
+            left = len(tokens) - i
+            T = self._chunk(left, steps=steps)
+            if T and wanted:
+                n = self.prefill.take(T, self.position, left)
+                if not all(self.prefill.can_save(c, self.position, T, n=n) for c in wanted if c < self.position + n):
+                    if nxt is not None:  # (prepared for the chunk that would have crossed it)
+                        nxt.result()
+                        nxt = None
+                    left = stop  # (the prompt stops there instead)
+                    T = self._chunk(left, steps=steps)
             if not T:  # (decode steps up to the next position where a chunk can start)
                 n = 1
-                while n < min(self.step_slots, len(tokens) - i) and \
+                while n < min(self.step_slots, len(tokens) - i, stop) and \
                         not self._chunk(len(tokens) - i - n, self.position + n, steps=steps):
                     n += 1
                 last = logits and i + n == len(tokens)
@@ -573,8 +613,10 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 if progress is not None:
                     progress(i)
                 continue
-            n = self.prefill.take(T, self.position, len(tokens) - i)
-            group = self._group(T, n, i, len(tokens), steps) if readout is None and sets is None else [(T, n)]
+            n = self.prefill.take(T, self.position, left)
+            inside = [c for c in wanted if c < self.position + n]
+            group = self._group(T, n, i, len(tokens), steps) \
+                if readout is None and sets is None and not wanted else [(T, n)]
             k = sum(m for _, m in group)  # (the tokens of the chunks that run now)
             t0 = time.perf_counter()
             args = nxt.result() if nxt is not None else self._chunk_inputs(tokens[i:i + n], first=True)
@@ -586,7 +628,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             j = i + k  # (the next chunk's first token: its inputs meanwhile)
             m = self._chunk(len(tokens) - j, self.position + k, steps=steps)
             nxt = self._pool.submit(lambda t: self._chunk_inputs(t, first=False), tokens[j:j + m]) if m else None
-            self.prefill.halt = self.halt  # (this lane's: it has the device)
+            self.prefill.halt, self.prefill.save_at = self.halt, inside  # (this lane's: it has the device)
             try:
                 if later:
                     self._prefill_group([args, *later], group)
@@ -597,7 +639,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                     ov.dev.stale = True
                 raise
             finally:
-                self.prefill.halt = None
+                self.prefill.halt, self.prefill.save_at = None, ()
             self.t_host += t1 - t0
             self.t_npu += time.perf_counter() - t1
             self.dispatches += self.prefill.dispatches
@@ -608,6 +650,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 self.slot = 0
             self.position += k
             i += k
+            for c in inside:  # (before anything else runs on the device)
+                self.on_saved(self._saved(c))
+                wanted.remove(c)
             if progress is not None:
                 progress(i)
             if self._rounds is not None and i < len(tokens):  # (the other lanes' turn, between two chunks)

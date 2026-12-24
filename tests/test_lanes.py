@@ -27,6 +27,7 @@ from artlite.decode.step import Part
 from artlite.decode.vring import VRing
 from models import lanes
 from models.lanes import DeviceFailed, alone
+from models.npu_model import Checkpoint
 from models.overlay_model import OverlayModel
 from models.sampling import Sampling, argmax
 
@@ -179,6 +180,47 @@ class Lanes(OverlayModel):
                 break
             time.sleep(pause)
         return out
+
+
+class Saving(Lanes):
+    """``Lanes`` that ``saves``: its chunks can leave a checkpoint 8 positions or more past their start; ``took``: the
+    checkpoints of a prompt as it leaves them, (how, position): ``inside`` a chunk or of its ``own`` where it
+    stopped."""
+
+    saves = True
+
+    def __init__(self, texts: list[list[int]]):
+        super().__init__(texts, prefill=True)
+        self.prefill.can_save = lambda g, p0, T, *, n: 8 <= g - p0 <= n
+        self.prefill.valid_seconds = lambda T, p0, n: T / 100
+        self.prefill.step_seconds = lambda n, p0: float(n)
+        self.took: list[tuple[str, int]] = []
+
+    def checkpoint(self) -> Checkpoint:
+        return Checkpoint(self.position, "own", 0)
+
+    def _saved(self, g: int) -> Checkpoint:
+        assert g < self.position, (g, self.position)
+        return Checkpoint(g, "inside", 0)
+
+
+def test_save_at() -> None:
+    """A prompt's checkpoints (``NpuModel.save_at``): inside the chunk that can leave one; where a chunk cannot (12
+    positions after its start needs 8), it stops there; where one ends or decode steps run, at that position."""
+    model = Saving([list(range(1, 56))])
+    model.save_at, model.on_saved = (12, 20, 40), lambda cp: model.took.append((cp.state, cp.position))
+    model.prompt(model.text[:48])
+    assert model.took == [("inside", 12), ("own", 20), ("own", 40)] and model.position == 48
+    chunks = [q.position for (q,) in model.overlay.ran[::1] if q.n == 16]
+    assert chunks == [0, 0, 24, 24]  # (two pieces each; 16 .. 23 decode steps: 20 is inside no chunk's reach)
+
+
+def test_resume_seconds() -> None:
+    """The estimate walks a prompt as ``prompt`` runs it: decode steps up to where a chunk starts, chunks, the rest."""
+    model = Saving([list(range(1, 56))])
+    assert model.resume_seconds(20, 0) == pytest.approx(0.16 + 4)
+    assert model.resume_seconds(20, 4) == pytest.approx(4 + 0.16)
+    assert model.resume_seconds(16, 0) == pytest.approx(0.16)
 
 
 class Drafting(Lanes):

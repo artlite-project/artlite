@@ -2,7 +2,7 @@
 a sequence's state as host copies: ``Checkpoint`` and the KV records) and the default KV cache capacity."""
 
 import contextlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +62,12 @@ class NpuModel:
     # between its dispatches, with the chunk's size. What it raises stops the prompt there, with ``position`` at the
     # chunk's start and the states and rings past a checkpoint unknown: the caller restores one, or resets.
     halt: Callable[[int], None] | None = None
+    # A model that ``saves`` leaves checkpoints inside a prompt: a prompt's caller sets ``save_at``, the positions it
+    # wants them at, and ``on_saved``, which takes each one as the prompt passes it (the prompt does not stop there for
+    # its caller; where no chunk can leave one inside, the model splits its chunks there).
+    saves = False
+    save_at: Collection[int] = ()
+    on_saved: Callable[[Checkpoint], None] | None = None
 
     @property
     def lanes(self) -> "tuple[NpuModel, ...]":
@@ -161,6 +167,11 @@ class NpuModel:
 
     def prompt_seconds(self, n: int, position: int = 0) -> float | None:
         """Estimated seconds of a prompt of n tokens from ``position`` (None: no estimate)."""
+        return None
+
+    def resume_seconds(self, n: int, position: int) -> float | None:
+        """Estimated seconds of a prompt of n tokens from ``position`` as ``prompt`` runs it, its decode steps counted
+        (None: no estimate): what a prompt cache weighs to pick the position a model that ``saves`` goes on from."""
         return None
 
     def checkpoint(self) -> Checkpoint:

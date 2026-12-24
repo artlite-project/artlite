@@ -109,6 +109,14 @@ movement, **aie-kernel-perf-optimization**.
   Recurrent states (GDN) work the same way: they are read and written in place, in the decode's format.
 - **Layers that share caches** (Gemma E4B's layers 24 .. 41) do no work for the prompt's tokens except the last one: the
   prefill stops at the last layer with its own cache, and that layer only writes its cache.
+- **Inside a chunk.** A `HALTS` prefill's chunk stops at a host step (`Library.run`'s hooks) when its caller's `halt`
+  raises (the states past a checkpoint are then unknown, and the overlay's device stale), and `save_at` positions get
+  their checkpoints from host steps (`can_save`; Inkling's `_save_rows`): the caches' records before a position are
+  what a chunk ending there writes, so only the recurrent state is copied, from the buffers that still hold its rows.
+  Copy in a step that runs beside a piece that writes none of them (a hook outside `synced`: Inkling's MoE's second,
+  while the gathered norm runs): in a synced step the NPU waits for the copies. A recurrent model whose turns go back
+  to a position before the cached end picks it by estimate (`NpuModel.resume_seconds`: chunks by `valid_seconds`,
+  steps by `step_seconds`).
 - **The prompt's last token** needs logits: Qwen runs the LM head on the last row of x (`QwenOverlay.logits_of`);
   Gemma finishes the token with an overlay step starting from the prefill's last layer (`GemmaOverlay.step(start=)`,
   with x set to the chunk's residual at that layer's input: `GemmaPrefill.residual`), so only the layers that the

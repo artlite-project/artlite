@@ -31,7 +31,7 @@ import numpy as np
 
 from artlite import settings
 from artlite.decode.kv import kv_precision
-from artlite.decode.model import build_ahead
+from artlite.decode.model import build_ahead, nbytes_of
 from artlite.decode.protocol import SLOTS
 from artlite.decode.screen import Screened
 from artlite.gguf_model import GGUFFile
@@ -70,6 +70,7 @@ class NpuInkling(OverlayModel):
     (``dspark.MarkovChain``), the step of the token and the drafts the planner keeps (``SpeculativeMixin``)."""
 
     recurrent = True  # (the K / V convs' rings and the post convs' history windows: the last positions only)
+    saves = True  # (checkpoints inside a chunk: ``InklingPrefill.save_at``)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "_tn", "dspark", "chain")
     LANE_OWN = (*OverlayModel.LANE_OWN, "_pend", "_shadow", "_hist", "_round_s", "_catch_up")
     # (the drafter's rows and drafts (``__init__``); the lanes of several sequences, which have no drafter, read these)
@@ -313,6 +314,17 @@ class NpuInkling(OverlayModel):
         if seq.given.any():
             x[seq.given] = seq.rows
         return x
+
+    def _saved(self, g: int) -> Checkpoint:
+        """(the overlays' snapshots at g with the chunk's copies of the convs' state; a drafter that followed the chunk:
+        as after one that ended at g, position g - 1's taps waiting for the next round's f_rnn)"""
+        conv, taps = self.prefill.saved[g]
+        snaps, state = [self.overlay.snapshot(g, conv)], {}
+        if (d := self.dspark) is not None:
+            snaps.append(d.snapshot(g))
+            follows = d.next == self.position  # (the chunk's records are the sequence's)
+            state = {"pend": {g - 1: taps}, "next": g} if follows else {"pend": {}, "next": min(d.next, g)}
+        return Checkpoint(g, (snaps, state), nbytes_of((snaps, state)))
 
     def _chunk_logits(self, token: int, n: int) -> np.ndarray:
         """(the output's mix, its norm and the LM head in one dispatch, on the chunk's last row of the states that the
