@@ -87,8 +87,8 @@ from .dspark import DSparkOverlay
 from .moe import InkMoE
 from .overlay import HIST_ROWS, KV_PAD, InklingOverlay
 
-# tokens per sub-chunk: the T of the norms, the blend, the controllers' and the drafter's GEMMs (the router and the
-# q / k / v / o GEMMs of a larger chunk run at its T)
+# tokens per sub-chunk: the T of the norms, the blend and the drafter's GEMMs (the router, the q / k / v / o GEMMs and
+# the controllers' downs of a larger chunk run at its T, ``_whole_plans``)
 SUB = 256
 ROW_T = 1024  # tokens per item of the mixes, gates and router norms in chunks of its multiples (``_row_t``)
 # (o's GEMM over a chunk keeps its weights resident in the memtile where that form's estimate is below 1.1x the streamed
