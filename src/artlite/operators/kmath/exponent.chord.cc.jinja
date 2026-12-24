@@ -4,9 +4,9 @@
 {{ attr }} aie::{{ "accum<accfloat" if two else "vector<bfloat16" }}, {{ N }}> {{ name }}(aie::accum<accfloat, {{ N }}> A)
 {
 {% if two %}
-    return aie::mac(aie::mul(al::exp2_acc<{{ N }}>(A), aie::broadcast<bfloat16, {{ N }}>({{ c[0] }}f)),
-                    al::exp2_acc<{{ N }}>(aie::add(A, aie::broadcast<float, {{ N }}>(0.5f))), aie::broadcast<bfloat16, {{ N }}>({{ c[1] }}f));
+    return aie::mac(aie::mul(al::exp2_acc(A), aie::broadcast<bfloat16, {{ N }}>({{ c[0] }}f)),
+                    al::exp2_acc(aie::add(A, aie::broadcast<float, {{ N }}>(0.5f))), aie::broadcast<bfloat16, {{ N }}>({{ c[1] }}f));
 {% else %}
-    return al::exp2_acc<{{ N }}>(A);
+    return al::exp2_acc(A);
 {% endif %}
 }

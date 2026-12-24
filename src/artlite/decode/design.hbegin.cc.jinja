@@ -263,7 +263,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         }
         const aie::vector<float, 8> t = al::row8_reduce<false>(aie::concat(aie::load_v<32>(ss), aie::zeros<float, 32>()));
         aie::vector<bfloat16, 32> ih, il;
-        al::split2<32>(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f), 0), ih, il);
+        al::split2(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f), 0), ih, il);
 {% if rot %}
         {{ p }}_plfin(pl, ws->pli->w, ih, il);  // (a rotated design: no norm-weight objects; the weights as the last R
         // phase left them, ``wpupd``)

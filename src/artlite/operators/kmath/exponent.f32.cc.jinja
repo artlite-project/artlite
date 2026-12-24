@@ -15,10 +15,10 @@
 {% endif %}
 {% if fp32 %}
     aie::vector<bfloat16, {{ N }}> fh, fl, ph, pl;
-    al::split2<{{ N }}>(f, fh, fl);
+    al::split2(f, fh, fl);
     aie::vector<float, {{ N }}> p = aie::broadcast<float, {{ N }}>({{ poly[0] }}f);
 {% for c in poly[1:] %}
-    al::split2<{{ N }}>(p, ph, pl);
+    al::split2(p, ph, pl);
     p = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, {{ N }}>(aie::broadcast<float, {{ N }}>({{ c }}f)), fh, ph), fh, pl), fl, ph).template to_vector<float>();
 {% endfor %}
 {% else %}
@@ -28,7 +28,7 @@
     aie::accum<accfloat, {{ N }}> q1(aie::broadcast<float, {{ N }}>({{ cubic[2] }}f));
     q1 = aie::mac(q1, fb, q2.template to_vector<bfloat16>());
     aie::accum<accfloat, {{ N }}> pa(aie::broadcast<float, {{ N }}>(1.0f));
-    const aie::vector<float, {{ N }}> p = aie::add(pa, al::mulc<{{ N }}>(f, q1.template to_vector<bfloat16>())).template to_vector<float>();
+    const aie::vector<float, {{ N }}> p = aie::add(pa, al::mulc(f, q1.template to_vector<bfloat16>())).template to_vector<float>();
 {% endif %}
     return aie::add(p.template cast_to<int32>(), {{ "n" if below == "int" else "aie::upshift(n, 23)" }}).template cast_to<float>();
 }

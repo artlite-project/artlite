@@ -95,11 +95,11 @@ __attribute__((noinline)) void {{ p }}_l2rows(const bfloat16 *__restrict ys, flo
     }
     aie::vector<float, 16> iv = al::inv_rms<1, 8>(al::row8_reduce<false>(p).template grow<16>(), {{ eps }}f);
     if constexpr (Q)
-        iv = al::mul_hilo<16, {{ rs[0] }}f, {{ rs[1] }}f>(iv);
+        iv = al::mul_hilo<{{ rs[0] }}f, {{ rs[1] }}f>(iv);
     AIE_LOOP_UNROLL_FULL
     for (int t = 0; t < 8; t++) {
         aie::vector<bfloat16, 64> ih, il;
-        al::bf16_hilo<64>(iv[t], ih, il);
+        al::bf16_hilo(iv[t], ih, il);
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {
             const aie::vector<bfloat16, 64> x = aie::load_v<64>(ys + 128 * t + 64 * k);
@@ -263,9 +263,9 @@ void {{ p }}_qblock(const {{ p }}_qin *__restrict b, {{ p }}_ws *__restrict ws, 
         }
         const aie::vector<float, 16> sp = {{ gm.softplus }}(
             aie::add(ai.template cast_to<float>(), aie::concat(aie::broadcast<float, 8>(gp[{{ 2 * hp }}]), aie::broadcast<float, 8>(gp[{{ h1 }}]))));
-        const aie::vector<float, 16> d = {% if PACK %}aie::select({% endif %}al::mulff<16>(
-            {{ gm.expm1 }}(al::mulff<16>(sp, aie::concat(aie::broadcast<float, 8>(gp[{{ 16 + 2 * hp }}]), aie::broadcast<float, 8>(gp[{{ 16 + h1 }}])))), m){% if PACK %}, aie::broadcast<float, 16>(-2.0f), first){% endif %};
-        const aie::vector<float, 16> be = al::mulff<16>({{ gm.sigmoid }}(bi.template cast_to<float>()), m);
+        const aie::vector<float, 16> d = {% if PACK %}aie::select({% endif %}al::mulff(
+            {{ gm.expm1 }}(al::mulff(sp, aie::concat(aie::broadcast<float, 8>(gp[{{ 16 + 2 * hp }}]), aie::broadcast<float, 8>(gp[{{ 16 + h1 }}])))), m){% if PACK %}, aie::broadcast<float, 16>(-2.0f), first){% endif %};
+        const aie::vector<float, 16> be = al::mulff({{ gm.sigmoid }}(bi.template cast_to<float>()), m);
         aie::store_v(gt + {{ 64 * hp }}, d.template extract<8>(0));
         aie::store_v(gt + {{ 64 * hp + 16 }}, be.template extract<8>(0));
 {% if 2 * hp + 1 < VH %}

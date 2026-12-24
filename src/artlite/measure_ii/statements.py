@@ -36,7 +36,7 @@ class Sources:
     def resolve(self, path: str) -> Path:
         """A DebugLoc file: the measured source when it names it relatively (as the compile command did). Clang writes a
         file under its working directory relative to it: a header of the precompiled header (shared, built from
-        whichever directory came first: ``Artlite/src/artlite/include/kernel_lib.h``) resolves against the directories
+        whichever directory came first: ``Artlite/src/artlite/include/mem.h``) resolves against the directories
         around the source and Artlite's headers."""
         candidate = Path(path)
         if candidate.is_absolute():

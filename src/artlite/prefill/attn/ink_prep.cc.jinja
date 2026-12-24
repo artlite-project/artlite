@@ -49,15 +49,15 @@ __attribute__((noinline)) void {{ p }}_clip(float *__restrict v, float thr, floa
     AIE_LOOP_NO_UNROLL AIE_LOOP_REG_REWRITE_SWPAWARE
     for (int i = 0; i < n; i += 16) {
         aie::vector<bfloat16, 16> h, l;
-        al::split2<16>(aie::load_v<16>(v + i), h, l);
+        al::split2(aie::load_v<16>(v + i), h, l);
         ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
     }
     const float r = aie::invsqrt(aie::reduce_add(ss.template to_vector<float>()));
-    aie::vector<float, 16> f = al::mulff<16>(aie::broadcast<float, 16>(r), aie::broadcast<float, 16>(thr));
-    f = al::mulff<16>(al::fmin(f, 1.0f), aie::broadcast<float, 16>(mul));
+    aie::vector<float, 16> f = al::mulff(aie::broadcast<float, 16>(r), aie::broadcast<float, 16>(thr));
+    f = al::mulff(al::fmin(f, 1.0f), aie::broadcast<float, 16>(mul));
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i += 16)
-        aie::store_v(v + i, al::mulff<16>(aie::load_v<16>(v + i), f));
+        aie::store_v(v + i, al::mulff(aie::load_v<16>(v + i), f));
 }
 
 // Token tt's raw row (x: {{ HD }} bf16) into hist slot tt % 8, then its conv: (x + sum_k t_k x_(tt - 3 + k){{ " + sum_lag d_lag x_(tt - lag)" if FULL else "" }})
@@ -79,16 +79,16 @@ __attribute__((noinline)) void {{ p }}_conv(const {{ p }}_kvrow *__restrict x, f
         aie::accum<accfloat, 16> a(aie::load_v<16>(hist + {{ HD }} * (tt & 7) + i));
         for (int k = 0; k < 4; k++) {  // (tap k: position tt - 3 + k; tap 3 the current)
             aie::vector<bfloat16, 16> h, l;
-            al::split2<16>(aie::load_v<16>(hist + {{ HD }} * ((tt - 3 + k) & 7) + i), h, l);
+            al::split2(aie::load_v<16>(hist + {{ HD }} * ((tt - 3 + k) & 7) + i), h, l);
             const aie::vector<bfloat16, 16> w = aie::load_v<16>(taps + {{ HD }} * k + i);
             a = aie::mac(aie::mac(a, h, w), l, w);
         }
         aie::vector<float, 16> y = a.template to_vector<float>();
 {% if FULL %}
         for (int lag = 0; lag < 4; lag++)  // (lag 0: the current row)
-            y = aie::add(y, al::mulff<16>(aie::load_v<16>(hist + {{ HD }} * ((tt - lag) & 7) + i), aie::broadcast<float, 16>(dl[lag])));
+            y = aie::add(y, al::mulff(aie::load_v<16>(hist + {{ HD }} * ((tt - lag) & 7) + i), aie::broadcast<float, 16>(dl[lag])));
 {% endif %}
-        aie::store_v(row + i, al::mulff<16>(y, aie::broadcast<float, 16>(sc)));
+        aie::store_v(row + i, al::mulff(y, aie::broadcast<float, 16>(sc)));
     }
 }
 
@@ -117,7 +117,7 @@ void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }
             const bfloat16 *__restrict xr = x->rows[r].h;
 {% if FULL %}
             const float t = tau[r];
-            const float qm = al::mulff<16>(aie::broadcast<float, 16>(t), aie::broadcast<float, 16>({{ SCALE }}f))[0];
+            const float qm = al::mulff(aie::broadcast<float, 16>(t), aie::broadcast<float, 16>({{ SCALE }}f))[0];
 {% else %}
             const float t = 1.0f, qm = {{ SCALE }}f;
 {% endif %}
@@ -128,7 +128,7 @@ void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }
             al::stage_row<{{ ND }}>(row, st, r);
             aie::store_v(row, aie::mul(aie::load_v<16>(xr + {{ OFF_R }} + 16 * h), aie::load_v<16>(rc + 16 * h)).template to_vector<float>());
             {{ p }}_clip<16>(row, 8.0f, t);
-            aie::store_v(row, al::log2e<16>(aie::load_v<16>(row)));
+            aie::store_v(row, al::log2e(aie::load_v<16>(row)));
             al::stage_row<2>(row, rs, r);
         }
         al::encode_hilo<{{ ND }}, false>(st, uo->q[h]);
@@ -138,7 +138,7 @@ void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }
     for (int r = 0; r < 8; r++, xs += {{ NQ // 2 }}) {  // (the sinks: fp32 as bf16 pairs)
         aie::vector<float, 16> s = aie::zeros<float, 16>();
         s.insert(0, aie::load_v<4>(xs));
-        const aie::vector<float, 16> l = al::log2e<16>(s);
+        const aie::vector<float, 16> l = al::log2e(s);
         for (int h = 0; h < 3; h++)
             sk[8 * h + r] = l[h];
     }
@@ -196,14 +196,14 @@ void {{ p }}_v(const {{ p }}_kvrow *__restrict x, {{ p }}_wv *__restrict ws, al:
         aie::accum<accfloat, 16> ss = aie::zeros<accfloat, 16>();
         for (int j = 0; j < {{ HD }}; j += 16) {
             aie::vector<bfloat16, 16> h, l;
-            al::split2<16>(aie::load_v<16>(row + j), h, l);
+            al::split2(aie::load_v<16>(row + j), h, l);
             ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
         }
         aie::vector<float, 16> ms = aie::zeros<float, 16>();
         ms[0] = aie::reduce_add(ss.template to_vector<float>());
         const aie::vector<float, 16> iv = aie::broadcast<float, 16>(al::inv_rms<{{ HD }}, 1>(ms, {{ eps }}f)[0]);
         for (int j = 0; j < {{ HD }}; j += 16)
-            aie::store_v(vb + {{ HD }} * i + j, aie::accum<accfloat, 16>(al::mulff<16>(aie::load_v<16>(row + j), iv)).template to_vector<bfloat16>());
+            aie::store_v(vb + {{ HD }} * i + j, aie::accum<accfloat, 16>(al::mulff(aie::load_v<16>(row + j), iv)).template to_vector<bfloat16>());
     }
     st[0] += 8;
     al::BOut<> o(al::step<{{ ND }}>(out, r));

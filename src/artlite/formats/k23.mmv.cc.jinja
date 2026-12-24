@@ -46,9 +46,9 @@ template <unsigned N, bool MSC = false>
 {
     aie::vector<bfloat16, N> h, l;
     if constexpr (MSC)
-        al::split2_msc<N>(Y, h, l);
+        al::split2_msc(Y, h, l);
     else
-        al::split2<N>(Y, h, l);
+        al::split2(Y, h, l);
     const aie::vector<bfloat16, N> D = aie::load_v<8>(d).template grow_replicate<N>();
     aie::store_v(y, aie::mac(aie::mac(aie::accum<accfloat, N>(aie::load_v<N>(y)), h, D), l, D).template to_vector<float>());
 }

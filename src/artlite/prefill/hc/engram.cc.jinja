@@ -18,13 +18,13 @@ namespace {
     const aie::vector<float, 16> dot = aie::load_v<16>(sc), kk = aie::load_unaligned_v<16>(sc + 8, 8);
     const aie::vector<float, 16> xx = aie::load_v<16>(sc + 16), vv = aie::load_unaligned_v<16>(sc + 24, 8);
     const aie::vector<float, 16> rk = al::inv_rms<{{ H }}, 8>(kk, {{ eps }}f), rx = al::inv_rms<{{ H }}, 8>(xx, {{ eps }}f);
-    const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(dot, rk), rx),
-                                                   aie::broadcast<float, 16>({{ (1.0 / H) ** 0.5 }}f));
-    const aie::vector<float, 16> a = al::fmax<16>(aie::abs(s), al::fconst(1e-6f));
-    const aie::vector<float, 16> sq = al::mulff<16>(a, al::inv_rms<1, 8>(a, 0.0f));  // (sqrt |s|)
+    const aie::vector<float, 16> s = al::mulff(al::mulff(al::mulff(dot, rk), rx),
+                                               aie::broadcast<float, 16>({{ (1.0 / H) ** 0.5 }}f));
+    const aie::vector<float, 16> a = al::fmax(aie::abs(s), al::fconst(1e-6f));
+    const aie::vector<float, 16> sq = al::mulff(a, al::inv_rms<1, 8>(a, 0.0f));  // (sqrt |s|)
     const aie::vector<float, 16> g = {{ sig }}(aie::select(sq, aie::neg(sq), aie::lt(s, aie::zeros<float, 16>())));
-    const aie::vector<float, 16> ng = al::mulff<16>(g, al::inv_rms<{{ H }}, 8>(al::mulff<16>(al::mulff<16>(g, g), vv),
-                                                                              {{ eps }}f));
+    const aie::vector<float, 16> ng = al::mulff(g, al::inv_rms<{{ H }}, 8>(al::mulff(al::mulff(g, g), vv),
+                                                                          {{ eps }}f));
     aie::store_v(sc + 32, g);
     aie::store_v(sc + 48, ng);
 }
@@ -40,14 +40,14 @@ namespace {
     AIE_LOOP_MIN_ITERATION_COUNT({{ C // 32 }})
     for (int d = 0; d < {{ C }}; d += 32) {
         const aie::vector<float, 32> vf = aie::accum<accfloat, 32>(aie::load_v<32>(v + d)).template to_vector<float>();
-        const aie::vector<float, 32> nm = al::mulff<32>(al::mulff<32>(vf, ngv), aie::load_v<32>(w + {{ TAPS * C }} + d));
-        aie::accum<accfloat, 32> cv(al::mulff<32>(aie::load_v<32>(w + d), aie::load_v<32>(r9 + d)));
-        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ C }} + d), aie::load_v<32>(r6 + d)));
-        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ 2 * C }} + d), aie::load_v<32>(r3 + d)));
-        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ 3 * C }} + d), nm));
+        const aie::vector<float, 32> nm = al::mulff(al::mulff(vf, ngv), aie::load_v<32>(w + {{ TAPS * C }} + d));
+        aie::accum<accfloat, 32> cv(al::mulff(aie::load_v<32>(w + d), aie::load_v<32>(r9 + d)));
+        cv = aie::add(cv, al::mulff(aie::load_v<32>(w + {{ C }} + d), aie::load_v<32>(r6 + d)));
+        cv = aie::add(cv, al::mulff(aie::load_v<32>(w + {{ 2 * C }} + d), aie::load_v<32>(r3 + d)));
+        cv = aie::add(cv, al::mulff(aie::load_v<32>(w + {{ 3 * C }} + d), nm));
         aie::store_v(y + d, cv.template to_vector<float>());
         aie::store_v(nrm + d, nm);
-        aie::store_v(z + d, aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)), al::mulff<32>(vf, gv))
+        aie::store_v(z + d, aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)), al::mulff(vf, gv))
                                 .template to_vector<float>());
     }
 }

@@ -4,6 +4,6 @@
 {
     const aie::vector<float, {{ N }}> one = aie::broadcast<float, {{ N }}>(1.0f);
     const aie::vector<float, {{ N }}> e = {{ exp }}(al::ldexp<1>(al::fnabs(x)));
-    const aie::vector<float, {{ N }}> th = al::mulff<{{ N }}>(aie::sub(one, e), {{ recip }}(aie::add(one, e)));
+    const aie::vector<float, {{ N }}> th = al::mulff(aie::sub(one, e), {{ recip }}(aie::add(one, e)));
     return aie::select(th, al::fnabs(th), al::flt(x, 0.0f));  // (th >= 0)
 }

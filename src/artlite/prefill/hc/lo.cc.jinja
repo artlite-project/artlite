@@ -58,7 +58,7 @@ void {{ p }}_f(const bfloat16 *__restrict lb, const float *__restrict st, al::pa
 {% if inject %}
     const aie::vector<float, 32> s = {{ sig }}(aie::load_v<32>(st));
     aie::vector<bfloat16, 32> hi, lo;
-    al::split2<32>(aie::add(s, s), hi, lo);
+    al::split2(aie::add(s, s), hi, lo);
     const auto [w0, w1] = aie::interleave_zip(hi, lo, 1);
     bfloat16 *__restrict pw = reinterpret_cast<bfloat16 *>(out) + {{ R // 8 * 36 }};
     aie::store_v(pw, w0);

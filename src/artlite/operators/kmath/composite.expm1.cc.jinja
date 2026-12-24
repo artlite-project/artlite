@@ -4,9 +4,9 @@
 {
     aie::vector<float, {{ N }}> p = aie::broadcast<float, {{ N }}>({{ c[0] }}f);
 {% for k in c[1:] %}
-    p = aie::add(aie::broadcast<float, {{ N }}>({{ k }}f), al::mulff<{{ N }}>(g, p));
+    p = aie::add(aie::broadcast<float, {{ N }}>({{ k }}f), al::mulff(g, p));
 {% endfor %}
-    const aie::vector<float, {{ N }}> small = aie::add(g, al::mulff<{{ N }}>(al::mulff<{{ N }}>(g, g), p));
+    const aie::vector<float, {{ N }}> small = aie::add(g, al::mulff(al::mulff(g, g), p));
     const aie::vector<float, {{ N }}> big = aie::sub({{ exp }}(g), aie::broadcast<float, {{ N }}>(1.0f));
     return aie::select(big, small, al::fgt(g, -0.5f));
 }

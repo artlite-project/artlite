@@ -8,6 +8,6 @@
     aie::vector<bfloat16, {{ N }}> tb = aie::accum<accfloat, {{ N }}>({{ exp }}(nax)).template to_vector<bfloat16>();
     aie::vector<float, {{ N }}> t = aie::accum<accfloat, {{ N }}>(tb).template to_vector<float>();
     aie::vector<float, {{ N }}> r = {{ recip }}(aie::add(t, aie::broadcast<float, {{ N }}>(1.0f)));
-    aie::vector<float, {{ N }}> sg = aie::select(r, al::mulff<{{ N }}>(t, r), al::flt(xf, 0.0f));
-    return al::mulff<{{ N }}>(xf, sg);
+    aie::vector<float, {{ N }}> sg = aie::select(r, al::mulff(t, r), al::flt(xf, 0.0f));
+    return al::mulff(xf, sg);
 }

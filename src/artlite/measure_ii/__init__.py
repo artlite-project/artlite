@@ -67,7 +67,7 @@ Loop model (from llvm-aie's sources and the emitted assembly):
   between two consecutive loops one block is the first one's epilogue and the
   second one's prologue; it counts in the first loop's cost only.
 - The asm printer's comment on a ``.loc`` lists the inlining chain of the
-  bundle (``vector.hpp:1098:29 @[ kernel_lib.h:41:27 @[ kernel.cc:315:9 ] ]``):
+  bundle (``vector.hpp:1098:29 @[ mem.h:51:27 @[ kernel.cc:315:9 ] ]``):
   the frame in the measured file after the one in a loop's statement is the
   call site of an inlined helper's loop.
 

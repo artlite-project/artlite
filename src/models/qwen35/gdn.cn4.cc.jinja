@@ -6,7 +6,7 @@ __attribute__(({{ cold }})) void {{ p }}_gnorm(const float *__restrict o, float 
     const float *__restrict po = o;
     for (int kb = 0; kb < 16; kb++) {
         aie::vector<bfloat16, 64> a, b;
-        al::split2<64>(aie::load_v<64>(po), a, b);
+        al::split2(aie::load_v<64>(po), a, b);
         po += 64;
         ss = aie::mac(aie::mac(aie::mac(ss, a, a), a, b), a, b);
     }

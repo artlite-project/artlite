@@ -5,13 +5,13 @@
 {
     const aie::vector<float, {{ N }}> t = {{ expneg }}(x);
     // s = h / (1 + h), h = t / 2 (al::mulc: mulff's terms of an exact bf16 factor)
-    const aie::vector<float, {{ N }}> h = al::mulc<{{ N }}>(t, aie::broadcast<bfloat16, {{ N }}>(0.5f)).template to_vector<float>();
-    const aie::vector<float, {{ N }}> s = al::mulff<{{ N }}>(h, {{ recip }}(aie::add({{ bc("1.0f") }}, h)));
-    const aie::vector<float, {{ N }}> s2 = al::mulff<{{ N }}>(s, s);
+    const aie::vector<float, {{ N }}> h = al::mulc(t, aie::broadcast<bfloat16, {{ N }}>(0.5f)).template to_vector<float>();
+    const aie::vector<float, {{ N }}> s = al::mulff(h, {{ recip }}(aie::add({{ bc("1.0f") }}, h)));
+    const aie::vector<float, {{ N }}> s2 = al::mulff(s, s);
     aie::vector<float, {{ N }}> p = {{ bc(c[0] ~ "f") }};
 {% for k in c[1:] %}
-    p = aie::add({{ bc(k ~ "f") }}, al::mulff<{{ N }}>(s2, p));
+    p = aie::add({{ bc(k ~ "f") }}, al::mulff(s2, p));
 {% endfor %}
-    const aie::vector<float, {{ N }}> l = al::mulff<{{ N }}>(aie::add(s, s), p);
+    const aie::vector<float, {{ N }}> l = al::mulff(aie::add(s, s), p);
     return aie::add(al::fmax(x, 0.0f), l);
 }

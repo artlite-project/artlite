@@ -181,7 +181,7 @@ namespace {
 __attribute__((noinline)) void {{ p }}_keep(v64int8 *o)
 {
 {% if keep %}
-    const v64bfp16ebs8 a = al::eye(), b = al::neg_eye();  // (every format paged: the inline tables of kernel_lib)
+    const v64bfp16ebs8 a = al::eye(), b = al::neg_eye();  // (every format paged: the inline tables of panels.h)
     o[0] = a.mantissa;
     o[1] = b.mantissa;
 {% endif %}

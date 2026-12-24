@@ -26,7 +26,7 @@ __attribute__((noinline)) void {{ p }}_ggates({{ p }}_gdw *__restrict ws)
 {% endfor %}
         float *__restrict gt = ws->gt + 48 * s;
         const aie::vector<float, 16> sp = {{ gm.softplus }}(aie::add(al_, aie::load_v<16>(prm)));
-        aie::store_v(gt, {{ gm.expm1 }}(al::mulff<16>(sp, aie::load_v<16>(prm + 16))));
+        aie::store_v(gt, {{ gm.expm1 }}(al::mulff(sp, aie::load_v<16>(prm + 16))));
         // sigmoid(beta) = e^(-softplus(-beta)) (one copy of the math less)
         const aie::vector<float, 16> sn = {{ gm.softplus }}(aie::sub(aie::zeros<float, 16>(), be));
         aie::store_v(gt + 16, {{ gm.exp }}(al::fnabs(sn)));  // (sn > 0)
@@ -216,14 +216,14 @@ void {{ p }}_gpanel({{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, float 
         {{ p }}_p1(sp, kq, kq + {{ 4 * D * SMAX }}, uw);
         const float *__restrict gt = ws->gt + 48 * s;
         const aie::vector<float, 16> sw = aie::load_v<16>(uw);  // [S^T k | S^T q] -> (1 + d) of both
-        const aie::vector<float, 16> uw2 = aie::add(sw, al::mulff<16>(aie::broadcast<float, 16>(gt[h]), sw));
+        const aie::vector<float, 16> uw2 = aie::add(sw, al::mulff(aie::broadcast<float, 16>(gt[h]), sw));
         const float *__restrict v = ws->v + {{ SMAX * D }} * hl + {{ D }} * s + 8 * pj;
-        const aie::vector<float, 16> de = al::mulff<16>(aie::broadcast<float, 16>(gt[16 + h]),
-                                                        aie::concat(aie::sub(aie::load_v<8>(v), uw2.template extract<8>(0)), aie::zeros<float, 8>()));
+        const aie::vector<float, 16> de = al::mulff(aie::broadcast<float, 16>(gt[16 + h]),
+                                                    aie::concat(aie::sub(aie::load_v<8>(v), uw2.template extract<8>(0)), aie::zeros<float, 8>()));
         const aie::vector<float, 16> oo = aie::add(aie::concat(uw2.template extract<8>(1), aie::zeros<float, 8>()),
-                                                   al::mulff<16>(aie::broadcast<float, 16>(gt[32 + h]), de));
+                                                   al::mulff(aie::broadcast<float, 16>(gt[32 + h]), de));
         aie::store_v(ws->o + {{ SMAX * D }} * hl + {{ D }} * s + 8 * pj,
-                     al::mul_hilo<16, {{ rs[0] }}f, {{ rs[1] }}f>(oo).template extract<8>(0));
+                     al::mul_hilo<{{ rs[0] }}f, {{ rs[1] }}f>(oo).template extract<8>(0));
         aie::store_v(dl + {{ D }} * s, de.template extract<8>(0));
         if (s + 1 < S)
             {{ p }}_p2(sp, sp, kq, dl + {{ D }} * s, gt[h]);
@@ -259,14 +259,14 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
             AIE_LOOP_UNROLL_FULL
             for (int i = 0; i < {{ D }}; i += 64) {
                 aie::vector<bfloat16, 64> a, b;
-                al::split2<64>(aie::load_v<64>(o + i), a, b);
+                al::split2(aie::load_v<64>(o + i), a, b);
                 ss = aie::mac(aie::mac(aie::mac(ss, a, a), a, b), a, b);
             }
             const aie::vector<float, 32> iv = aie::broadcast<float, 32>(al::inv_rms<{{ D }}>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f));
             AIE_LOOP_NO_UNROLL
             for (int i = 0; i < {{ D }}; i += 32) {
-                aie::vector<float, 32> t = al::mulff<32>(al::mulff<32>(aie::load_v<32>(o + i), iv), aie::load_v<32>(nw + i));
-                t = al::mulff<32>(t, {{ gm.silu }}(aie::load_v<32>(z + i)));
+                aie::vector<float, 32> t = al::mulff(al::mulff(aie::load_v<32>(o + i), iv), aie::load_v<32>(nw + i));
+                t = al::mulff(t, {{ gm.silu }}(aie::load_v<32>(z + i)));
                 aie::store_v(g + {{ D }} * s + i, aie::accum<accfloat, 32>(t).template to_vector<bfloat16>());
             }
         }

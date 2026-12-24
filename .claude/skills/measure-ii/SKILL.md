@@ -57,7 +57,7 @@ dit_out_vt, stack 64 B, code 720 B, call ? (runtime trip count)
 
 - **A function**: its stack, code size and the cycles of one call (`?` with the reason when unknown). Functions without
   loops are listed in one paragraph, `No loops: name cycles / bytes, ...`.
-- **A loop's place**: the IR name of its header block and its loop *statement*. `@kernel_lib.h:40 via kernel.cc:315`
+- **A loop's place**: the IR name of its header block and its loop *statement*. `@mem.h:51 via kernel.cc:315`
   is a loop of an inlined helper and the line that calls it. A shortened block name (an inlined function's exit block)
   is followed by its asm label, `pop.exit186.7 (.LBB17_2)`, to find it in `<src>.s`. Inner loops are indented under
   their outer loop; the order is the code's.

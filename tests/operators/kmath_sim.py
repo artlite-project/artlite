@@ -1,5 +1,5 @@
 """Numpy models of kmath's functions as the NPU computes them, bit-exact (``test_kmath.py`` checks each variant on the
-NPU), and of the AIE2P arithmetic they are built from: bf16 rounding, the accumulators' fp32 adder, kernel_lib.h's
+NPU), and of the AIE2P arithmetic they are built from: bf16 rounding, the accumulators' fp32 adder, fp32.h's
 products through bf16 hi / lo parts (``mulc``, ``mul_hilo``, ``mulff``).
 
     emulate(fn, x)   the results of ``fn`` (a kmath.Fn) for the arguments x (fp32, in ``fn.valid``; bf16 values for a

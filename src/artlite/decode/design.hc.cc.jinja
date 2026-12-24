@@ -74,7 +74,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hinj(const float *__restrict ps,
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < 1024; i += 32) {
         const aie::vector<float, 32> v = aie::load_v<32>(a + i);
-        aie::store_v(a + i, al::mulff<32>(v, {{ sig % "v" }}));
+        aie::store_v(a + i, al::mulff(v, {{ sig % "v" }}));
     }
 }
 
@@ -109,7 +109,7 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
     for (int i = 0; i < (8 << lsp); i++, pa += 128 >> lsp) {
         const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pa), aie::load_v<8>(pa + o1), aie::load_v<8>(pa + o2),
                                                      aie::load_v<8>(pa + o3));
-        const aie::vector<float, 32> u = al::mulff<32>(v, {{ ksig }}(v));
+        const aie::vector<float, 32> u = al::mulff(v, {{ ksig }}(v));
         aie::store_v(pa, u.template extract<8>(0));
         aie::store_v(pa + o1, u.template extract<8>(1));
         aie::store_v(pa + o2, u.template extract<8>(2));
@@ -139,10 +139,10 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
     int cr = 0, cg = 0;
     AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int s = 0; s < 8; s++, y += 128, iv += 8) {
-        const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ sig % "aie::load_v<32>(y)" }},
-                                                                     aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
-                                                                                 aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
-                                                       aie::broadcast<float, 32>(iv[0]));
+        const aie::vector<float, 32> m = al::mulff(al::mulff({{ sig % "aie::load_v<32>(y)" }},
+                                                             aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
+                                                                         aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
+                                                   aie::broadcast<float, 32>(iv[0]));
         const aie::vector<float, 32> a = aie::load_v<32>(r);
         aie::store_v(r, aie::select(a, aie::select(m, aie::add(a, m), add), s < S ? all : none));
         aie::store_v(y, aie::zeros<float, 32>());
@@ -196,10 +196,10 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
             float *__restrict y = ws->hold.f + {{ H8 }} * s + j;
             float *__restrict r = ws->res + {{ RES_PITCH }} * s + j;
             const float *__restrict g = xg + 8 * s;
-            const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ sig % "aie::load_v<32>(y)" }},
-                                                                         aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
-                                                                                     aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
-                                                           aie::broadcast<float, 32>(ws->inv[8 * s + 4 + t]));
+            const aie::vector<float, 32> m = al::mulff(al::mulff({{ sig % "aie::load_v<32>(y)" }},
+                                                                 aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
+                                                                             aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
+                                                       aie::broadcast<float, 32>(ws->inv[8 * s + 4 + t]));
             aie::store_v(r, aie::select(m, aie::add(aie::load_v<32>(r), m), add));
             aie::store_v(y, aie::zeros<float, 32>());
         }
@@ -219,7 +219,7 @@ __attribute__((noinline)) aie::vector<float, 32> {{ p }}_hcombk(const float *__r
     const float *__restrict xn = xo;
     for (int kb = 0; kb < {{ H8 // 8 }}; kb++) {
         aie::vector<bfloat16, 32> rh, rl;
-        al::split2<32>(aie::concat(aie::load_v<8>(r), aie::load_v<8>(r + rm), aie::load_v<8>(r + 2 * rm), aie::load_v<8>(r + 3 * rm)), rh, rl);
+        al::split2(aie::concat(aie::load_v<8>(r), aie::load_v<8>(r + rm), aie::load_v<8>(r + 2 * rm), aie::load_v<8>(r + 3 * rm)), rh, rl);
         const aie::accum<accfloat, 32> xa(aie::load_v<32>(xi));  // (x + w r: al::mulff's three products onto x)
         aie::store_v(xo, aie::select(aie::zeros<float, 32>(), aie::mac(aie::mac(aie::mac(xa, wh, rh), wh, rl), wl, rh).template to_vector<float>(), live));
         r += 8;
@@ -231,8 +231,8 @@ __attribute__((noinline)) aie::vector<float, 32> {{ p }}_hcombk(const float *__r
     for (int kb = 0; kb < {{ H8 // 8 }}; kb++) {
         const aie::vector<float, 32> x = aie::load_v<32>(xn);
         aie::vector<bfloat16, 32> h, l;
-        aie::store_v(xg, al::mulff<32>(x, aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + gm), aie::load_v<8>(g + 2 * gm), aie::load_v<8>(g + 3 * gm))));
-        al::split2<32>(x, h, l);
+        aie::store_v(xg, al::mulff(x, aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + gm), aie::load_v<8>(g + 2 * gm), aie::load_v<8>(g + 3 * gm))));
+        al::split2(x, h, l);
         sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l);
         g += 8;
         xn += 32;
@@ -276,28 +276,28 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
         const int l = S - 1, o1 = l ? 8 : 32, o2 = 64 >> l, r1 = l ? {{ RES_PITCH }} : 8, r2 = l ? 8 : 16, g1 = l ? 0 : 8;
         const aie::vector<float, 8> w0 = aie::broadcast<float, 8>(inv[4 + t]), w1 = aie::broadcast<float, 8>(inv[4 + 8 * l + t]);
         aie::vector<bfloat16, 32> wh, wl;
-        al::split2<32>(aie::concat(w0, w1, w0, w1), wh, wl);
+        al::split2(aie::concat(w0, w1, w0, w1), wh, wl);
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < 8 * S; i++) {
             const float *__restrict px = xf + (128 >> l) * i, *__restrict pr = r + (32 >> l) * i, *__restrict pg = g + (32 >> l) * i;
             aie::vector<bfloat16, 32> rh, rl, h, l2;
-            al::split2<32>(aie::concat(aie::load_v<8>(pr), aie::load_v<8>(pr + r1), aie::load_v<8>(pr + r2), aie::load_v<8>(pr + r1 + r2)), rh, rl);
+            al::split2(aie::concat(aie::load_v<8>(pr), aie::load_v<8>(pr + r1), aie::load_v<8>(pr + r2), aie::load_v<8>(pr + r1 + r2)), rh, rl);
             const aie::accum<accfloat, 32> xa(aie::concat(aie::load_v<8>(px), aie::load_v<8>(px + o1), aie::load_v<8>(px + o2),
                                                           aie::load_v<8>(px + o1 + o2)));
             const aie::vector<float, 32> xn = aie::mac(aie::mac(aie::mac(xa, wh, rh), wh, rl), wl, rh).template to_vector<float>();
             aie::store_v(xf + 32 * i, xn);
-            aie::store_v(xg + 32 * i, al::mulff<32>(xn, aie::concat(aie::load_v<8>(pg), aie::load_v<8>(pg + g1), aie::load_v<8>(pg + r2),
-                                                                     aie::load_v<8>(pg + g1 + r2))));
+            aie::store_v(xg + 32 * i, al::mulff(xn, aie::concat(aie::load_v<8>(pg), aie::load_v<8>(pg + g1), aie::load_v<8>(pg + r2),
+                                                                 aie::load_v<8>(pg + g1 + r2))));
             if (l) {  // (S 2: per slot its lanes' k blocks in order, k block 2 i's then 2 i + 1's into lane groups 0 and 1, as
                 // a step of 3 or 4 sums them: a step of S slots gives the numbers of S steps of one)
                 const aie::vector<float, 16> z16 = aie::zeros<float, 16>();
                 AIE_LOOP_NO_UNROLL
                 for (int k = 0; k < 2; k++) {
-                    al::split2<32>(aie::concat(xn.template extract<16>(k), z16), h, l2);
+                    al::split2(aie::concat(xn.template extract<16>(k), z16), h, l2);
                     sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l2);
                 }
             } else {
-                al::split2<32>(xn, h, l2);
+                al::split2(xn, h, l2);
                 sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l2);
             }
         }
@@ -307,7 +307,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
         const aie::vector<float, 32> w = aie::concat(aie::broadcast<float, 8>(inv[4 + t]), aie::broadcast<float, 8>(inv[4 + wm + t]),
                                                      aie::broadcast<float, 8>(inv[4 + 2 * wm + t]), aie::broadcast<float, 8>(inv[4 + 3 * wm + t]));
         aie::vector<bfloat16, 32> wh, wl;
-        al::split2<32>(w, wh, wl);
+        al::split2(w, wh, wl);
         const aie::mask<32> live = aie::mask<32>::from_uint32(0xFFFFFFFFu >> (one ? 0 : 32 - 8 * sn));  // (lanes < 8 sn)
 {% if LS == 8 %}
         sqv = {{ p }}_hcombk(xf, r, g, xf, xg, wh, wl, live, rm, gm);
@@ -318,14 +318,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
         for (int kb = 0; kb < {{ H8 // 8 }}; kb++) {
             aie::vector<bfloat16, 32> rh, rl, h, l;
             const float *__restrict pr = r + 8 * kb, *__restrict pg = g + 8 * kb;
-            al::split2<32>(aie::concat(aie::load_v<8>(pr), aie::load_v<8>(pr + rm), aie::load_v<8>(pr + 2 * rm), aie::load_v<8>(pr + 3 * rm)), rh, rl);
+            al::split2(aie::concat(aie::load_v<8>(pr), aie::load_v<8>(pr + rm), aie::load_v<8>(pr + 2 * rm), aie::load_v<8>(pr + 3 * rm)), rh, rl);
             const aie::accum<accfloat, 32> xa(aie::load_v<32>(xf + 32 * kb));  // (x + w r: al::mulff's three products onto x)
             const aie::vector<float, 32> xn = aie::select(aie::zeros<float, 32>(),
                                                           aie::mac(aie::mac(aie::mac(xa, wh, rh), wh, rl), wl, rh).template to_vector<float>(), live);
             aie::store_v(xf + 32 * kb, xn);
-            aie::store_v(xg + 32 * kb, al::mulff<32>(xn, aie::concat(aie::load_v<8>(pg), aie::load_v<8>(pg + gm), aie::load_v<8>(pg + 2 * gm),
-                                                                      aie::load_v<8>(pg + 3 * gm))));
-            al::split2<32>(xn, h, l);
+            aie::store_v(xg + 32 * kb, al::mulff(xn, aie::concat(aie::load_v<8>(pg), aie::load_v<8>(pg + gm), aie::load_v<8>(pg + 2 * gm),
+                                                                  aie::load_v<8>(pg + 3 * gm))));
+            al::split2(xn, h, l);
             sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l);
         }
         sqv = sq.template to_vector<float>();
@@ -351,8 +351,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
                                                                       aie::vector<float, 32> y)
 {
     aie::vector<bfloat16, 32> xh, xl, yh, yl;
-    al::split2<32>(x, xh, xl);
-    al::split2<32>(y, yh, yl);
+    al::split2(x, xh, xl);
+    al::split2(y, yh, yl);
     return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
 }
 
@@ -408,11 +408,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hengs(const float *__restrict ps
         t = aie::add(t, aie::load_v<16>(ps + 128 * c));
     const aie::vector<float, 16> z0 = aie::zeros<float, 16>();
     const aie::vector<float, 16> kk = aie::shuffle_down_fill(t, z0, 4), xx = aie::shuffle_down_fill(aie::load_v<16>(ps), z0, 9);
-    const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(t, al::inv_rms<{{ H }}, {{ hc }}>(kk, {{ eps }}f)),
-                                                                 al::inv_rms<{{ H }}, {{ hc }}>(xx, {{ eps }}f)),
-                                                   aie::broadcast<float, 16>({{ H ** -0.5 }}f));
-    const aie::vector<float, 16> m = al::fmax<16>(aie::abs(s), al::fconst(1e-6f));
-    const aie::vector<float, 16> q = al::mulff<16>(m, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(m), 0.0f));
+    const aie::vector<float, 16> s = al::mulff(al::mulff(al::mulff(t, al::inv_rms<{{ H }}, {{ hc }}>(kk, {{ eps }}f)),
+                                                         al::inv_rms<{{ H }}, {{ hc }}>(xx, {{ eps }}f)),
+                                               aie::broadcast<float, 16>({{ H ** -0.5 }}f));
+    const aie::vector<float, 16> m = al::fmax(aie::abs(s), al::fconst(1e-6f));
+    const aie::vector<float, 16> q = al::mulff(m, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(m), 0.0f));
     aie::store_v(w + 16, aie::select(aie::select(q, aie::neg(q), al::flt(s, 0.0f)), z0, aie::eq(s, z0)));
     w[8] = t.get(8);
 }
@@ -422,9 +422,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hengb(float *__restrict w)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<float, 16> g = aie::load_v<16>(w + 16);
-    const aie::vector<float, 16> mv = al::mulff<16>(aie::broadcast<float, 16>(w[8]), aie::broadcast<float, 16>({{ 1.0 / H }}f));
-    const aie::vector<float, 16> b = al::mulff<16>(g, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(al::mulff<16>(al::mulff<16>(g, g), mv)),
-                                                                              {{ eps }}f));
+    const aie::vector<float, 16> mv = al::mulff(aie::broadcast<float, 16>(w[8]), aie::broadcast<float, 16>({{ 1.0 / H }}f));
+    const aie::vector<float, 16> b = al::mulff(g, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(al::mulff(al::mulff(g, g), mv)),
+                                                                          {{ eps }}f));
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ hc }}; i++) {
         w[i] = g.get(i);
@@ -468,8 +468,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hengc(const float *__restrict h,
     const aie::vector<float, 32> b = aie::broadcast<float, 32>(b0);
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < {{ H8 }}; j += 32) {
-        const aie::vector<float, 32> nv = al::mulff<32>(al::mulff<32>(aie::load_v<32>(r + {{ 2 * RES_PITCH }} + j), b),
-                                                        aie::load_v<32>(a + {{ 4 * H8 }} + j));
+        const aie::vector<float, 32> nv = al::mulff(al::mulff(aie::load_v<32>(r + {{ 2 * RES_PITCH }} + j), b),
+                                                    aie::load_v<32>(a + {{ 4 * H8 }} + j));
         aie::store_v(r + {{ RES_PITCH }} + j, nv);
         aie::accum<accfloat, 32> c = aie::zeros<accfloat, 32>();
         AIE_LOOP_NO_UNROLL
@@ -489,7 +489,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hengh(const float *__restrict h,
     for (int j = 0; j < {{ H8 }}; j += 32) {
         const aie::vector<float, 32> sg = {{ ksig }}(aie::load_v<32>(r + j));
         const aie::vector<float, 32> cv = aie::load_v<32>(r + j), v = aie::load_v<32>(r + {{ 2 * RES_PITCH }} + j);
-        aie::store_v(r + j, aie::add(al::mulff<32>(v, aie::broadcast<float, 32>(ws->wsc[t])), al::mulff<32>(cv, sg)));
+        aie::store_v(r + j, aie::add(al::mulff(v, aie::broadcast<float, 32>(ws->wsc[t])), al::mulff(cv, sg)));
     }
 }
 

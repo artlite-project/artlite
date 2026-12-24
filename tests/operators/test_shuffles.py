@@ -2,7 +2,7 @@
 and from 256-bit ones (aie::concat), bit for bit against numpy (data movement only); the repeats (``al::rep8``,
 ``al::rep8_t``, ``al::rep8x2``, ``al::rep8x2_t``, ``al::rep4``, ``al::bcst128``), zips (``al::zip8_halves``), the
 row helpers (``al::row8_max``, ``al::row8_sum``, ``al::row8_inv``, ``al::row8_reduce``, ``al::row8_first``,
-``al::lanes_max``) and kernel_lib.h's ``al::fmax``: maxima and moves bit for bit, sums as ``kmath_sim``'s adder along
+``al::lanes_max``) and fp32.h's ``al::fmax``: maxima and moves bit for bit, sums as ``kmath_sim``'s adder along
 the helper's additions, inverses within the scalar inv's ULP."""
 
 from collections.abc import Callable

@@ -107,7 +107,7 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float
         aie::store_v(ir, al::rep8_t(al::inv_rms<{{ H }}, 8>(ss.template grow<16>(), {{ eps }}f).template extract<8>(0)));
     }
     aie::vector<bfloat16, 64> ih, il;
-    al::split2<64>(aie::load_v<64>(ir), ih, il);
+    al::split2(aie::load_v<64>(ir), ih, il);
     const int k0 = 16 * e;
     AIE_LOOP_NO_UNROLL
     AIE_TRY_INITIATION_INTERVAL(100) AIE_LOOP_NO_PRESCHEDULER  // (II 63-65; not pipelined without a target)
@@ -116,7 +116,7 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float
         const aie::vector<bfloat16, 64> xb = aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>();
         const aie::vector<bfloat16, 64> w = {{ p }}_rep(aie::load_v<8>(cs + 8 * k));
         const aie::vector<float, 64> xr = aie::mac(aie::mul(xb, ih), xb, il).template to_vector<float>();
-        const aie::vector<bfloat16, 64> xn = al::mulc<64>(xr, w).template to_vector<bfloat16>(), xp = {{ p }}_prev(xn);
+        const aie::vector<bfloat16, 64> xn = al::mulc(xr, w).template to_vector<bfloat16>(), xp = {{ p }}_prev(xn);
         const aie::vector<bfloat16, 64> b0 = {{ p }}_rep(aie::load_v<8>(cs + {{ H8 }} + 8 * k)), b1 = {{ p }}_rep(aie::load_v<8>(cs + {{ 2 * H8 }} + 8 * k));
         const aie::vector<bfloat16, 64> d0 = {{ p }}_slots(dyn, g), d1 = {{ p }}_slots(dyn, {{ GROUPS }} + g);
         const aie::accum<accfloat, 64> a = aie::mac(aie::mac(aie::mac(aie::mul(b0, xn), d0, xn), b1, xp), d1, xp);

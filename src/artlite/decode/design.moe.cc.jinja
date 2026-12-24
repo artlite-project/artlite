@@ -25,7 +25,7 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G; j++, pa += R) {
             const float *__restrict y = yt + {{ YB }} * j + 8 * s;
-            const aie::vector<float, 16> v = al::mulff<16>(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }})), wv);
+            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }})), wv);
             const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
             if (R == 16)
                 aie::store_v(pa, st0 ? vg : aie::add(aie::load_v<16>(pa), vg));
@@ -70,7 +70,7 @@ __attribute__((noinline)) void {{ p }}_gu8(float *__restrict yt, bfloat16 *__res
         aie::vector<float, 32> g = aie::load_v<32>(yt + i), u = aie::load_v<32>(yt + 64 + i);
         const aie::vector<bfloat16, 32> gb = aie::accum<accfloat, 32>(g).template to_vector<bfloat16>();
         const aie::vector<bfloat16, 32> s = {{ kav }}(gb, tab_ab, tab_cd);
-        aie::store_v(h + i, al::mulc<32>(u, s).template to_vector<bfloat16>());
+        aie::store_v(h + i, al::mulc(u, s).template to_vector<bfloat16>());
         aie::store_v(yt + i, aie::zeros<float, 32>());
         aie::store_v(yt + 64 + i, aie::zeros<float, 32>());
     }
@@ -171,7 +171,7 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
         for (int s = 0; s < S && 16 * j < nv; s++) {
             const aie::vector<float, 16> w = aie::broadcast<float, 16>(ws->wsc[8 * s]);  // (the slot's 8 lanes of wsc: one value)
             const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
-            const aie::vector<float, 16> v = al::mulff<16>(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
+            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
             const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
             float *__restrict pa = acc + {{ H }} * s;
             aie::store_v(pa, st0 ? vg : aie::add(aie::load_v<16>(pa), vg));
@@ -562,8 +562,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
 {% if units %}
     else {  // (gate / up: the slots' 1 / rms times the expert's gate / up scale)
         aie::set_rounding(aie::rounding_mode::conv_even);
-        aie::store_v(ws->wsc, al::mulff<32>(aie::load_v<32>(ws->inv),
-                                                          aie::broadcast<float, 32>(__builtin_bit_cast(float, pl[{{ M_IGS }} + item]))));
+        aie::store_v(ws->wsc, al::mulff(aie::load_v<32>(ws->inv),
+                                        aie::broadcast<float, 32>(__builtin_bit_cast(float, pl[{{ M_IGS }} + item]))));
     }
 {% endif %}
 }

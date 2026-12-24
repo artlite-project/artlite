@@ -50,7 +50,7 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
         const aie::vector<float, 32> ov = al::concat(aie::load_v<8>(ok + l0), aie::load_v<8>(ok + l1), aie::load_v<8>(ok + l2), aie::load_v<8>(ok + l3));
         const aie::vector<float, 32> w = aie::load_v<8>(nw + 8 * kb).template grow_replicate<32>();
         const aie::vector<float, 32> zk = al::load_rows<4, 8>(sz + 8 * kb, {{ D }});
-        const aie::vector<float, 32> t = al::mulff<32>(al::mulff<32>(al::mulff<32>(ov, iv), w), zk);
+        const aie::vector<float, 32> t = al::mulff(al::mulff(al::mulff(ov, iv), w), zk);
         aie::store_v(d + 32 * kb, aie::accum<accfloat, 32>(t).template to_vector<bfloat16>());
     }
     {{ p }}_cp4k(d + {{ 8 * D }}, ws->kh, {{ 16 * D // 64 }});

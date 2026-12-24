@@ -2,6 +2,8 @@
 ``test_app_designs.py``'s): the core bodies' calls with scratchpad parameters, the diff's classes, a prefill chunk's
 weights (no NPU)."""
 
+from pathlib import Path
+
 import pytest
 
 from . import schedule_ledger as sl
@@ -58,6 +60,18 @@ def test_core_calls(n: int, calls: dict[str, int]) -> None:
 def test_core_calls_unknown() -> None:
     core = sl.core_calls(_DESIGN, {})["op0_Test"][(0, 2)]
     assert core.unknown == 2 and not core.calls  # (the loop's bound, the branch)
+
+
+def test_helper_place(tmp_path: Path) -> None:
+    """A loop of a header's helper is placed by the helper: lines above it do not move it, another header's keeps its line."""
+    helper = ("template <int N>\ninline void copy(int *d, const int *s)\n{\n    if constexpr (N > 0) {\n"
+              "        for (int i = 0; i < N; i++)\n            d[i] = s[i];\n    }\n}\n")
+    for name, above in (("a.h", ""), ("b.h", "// a comment\ninline int one() { return 1; }\n\n")):
+        text = f"#pragma once\nnamespace al {{\n{above}{helper}}}\n"
+        (tmp_path / name).write_text(text)
+        line = text[:text.index("for (int")].count("\n") + 1
+        assert sl._helper_place(f"{name}:{line}", str(tmp_path)) == "al::copy+4"
+    assert sl._helper_place("vector.hpp:12", str(tmp_path)) == "vector.hpp:12" and sl._helper_place("", str(tmp_path)) == "?"
 
 
 def _ledger(sched: str, ii: int, core_bytes: int, at: str = "f+3", bound: int = 8) -> sl.Ledger:

@@ -62,8 +62,8 @@ def npu() -> "VisionDevice":
 # design per architecture (the largest member: it meets the program-memory, stack and BD limits first), and one NPU
 # case per component: each model's decode slice, the attention cores, the prefill GEMMs (GemmQ, GemmQd), norms,
 # attention and MoE block, a chunk program with its decode continuation, the shared GEMV, fused ELFs and libraries,
-# kmath's variants the kernels instantiate, kernel_lib's gathers, the vision overlay's ops and weight packer, an image
-# prompt end to end. Entries: test files or test ids.
+# kmath's variants the kernels instantiate, the kernel headers' lane permutations, the vision overlay's ops and weight
+# packer, an image prompt end to end. Entries: test files or test ids.
 SMOKE = (
     # host
     "decode/test_kv.py", "decode/test_protocol_model.py", "decode/test_route.py", "test_overlay.py",

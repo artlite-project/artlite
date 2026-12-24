@@ -221,7 +221,7 @@ __attribute__((noinline)) void {{ p }}_out(const float *__restrict u, al::panel 
                 aie::concat(aie::load_v<8>(q + {{ 4 * TOK }}), aie::load_v<8>(q + {{ 5 * TOK }}), aie::load_v<8>(q + {{ 6 * TOK }}),
                             aie::load_v<8>(q + {{ 7 * TOK }})));
             aie::vector<bfloat16, 64> hi, lo;
-            al::split2<64>(v, hi, lo);
+            al::split2(v, hi, lo);
             al::BV h, l;
             al::split_hilo(aie::mac(aie::mul(aie::transpose(hi, 8, 8), aie::broadcast<bfloat16, 64>(1.0f)),
                                     aie::transpose(lo, 8, 8), aie::broadcast<bfloat16, 64>(1.0f)), nI, h, l);
@@ -248,7 +248,7 @@ __attribute__((noinline)) void {{ p }}_out(const float *__restrict u, al::panel 
             aie::concat(aie::load_v<8>(q + {{ 4 * TOK }}), aie::load_v<8>(q + {{ 5 * TOK }}), aie::load_v<8>(q + {{ 6 * TOK }}),
                         aie::load_v<8>(q + {{ 7 * TOK }})));
         aie::vector<bfloat16, 64> hi, lo;
-        al::split2<64>(v, hi, lo);
+        al::split2(v, hi, lo);
         const aie::accum<accfloat, 64> t = aie::mac(aie::mul(aie::transpose(hi, 8, 8), aie::broadcast<bfloat16, 64>(1.0f)),
                                                     aie::transpose(lo, 8, 8), aie::broadcast<bfloat16, 64>(1.0f));
         oo.push(t.template to_vector<bfp16ebs8>());

@@ -197,7 +197,7 @@ __attribute__((always_inline)) inline void {{ p }}_ppan(const bfloat16 *__restri
     for (int i = 0; i < {{ PB // 4 }}; i++) {
 {% for e in range(4) %}
         {
-            const {{ p }}_vec P = al::exp2_acc<64>(aie::msc({{ p }}_acc(aie::load_v<64>(t + {{ 128 * e }})), c, c));
+            const {{ p }}_vec P = al::exp2_acc(aie::msc({{ p }}_acc(aie::load_v<64>(t + {{ 128 * e }})), c, c));
             const {{ p }}_vec g = aie::load_v<64>(t + {{ 128 * e + 64 }});
             const {{ p }}_vec q = aie::mac(aie::mul(s, s), g, g).template to_vector<bfloat16>();
             po.push(aie::mul(P, q).template to_vector<bfp16ebs8>());
@@ -364,12 +364,12 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
         // (times 2^-64 2^(64 - d), the second factor as 2^(127 - d) 2^-63: no overflow where d = 0, the other rows)
         const V c = aie::broadcast<bfloat16, 32>(0x1p-64f);
         const aie::accum<accfloat, 32> up(aie::broadcast<bfloat16, 32>(127.0f));
-        const V a = aie::mul(al::exp2_acc<32>(aie::msc(up, d, one)), aie::broadcast<bfloat16, 32>(0x1p-63f))
+        const V a = aie::mul(al::exp2_acc(aie::msc(up, d, one)), aie::broadcast<bfloat16, 32>(0x1p-63f))
                         .template to_vector<bfloat16>();
         float *__restrict y = st->o + {{ HALF }} * (rb & 1) + 128 * (rb >> 1) + hf;
         for (int i = 0; i < {{ ND }}; i++) {
             const F z = aie::load_v<32>(y);
-            aie::store_v(y, al::mulc<32>(al::mulc<32>(z, c).template to_vector<float>(), a).template to_vector<float>());
+            aie::store_v(y, al::mulc(al::mulc(z, c).template to_vector<float>(), a).template to_vector<float>());
             y += i & 1 ? {{ 64 * NB - 64 }} : 64;
         }
         // (l and P by their exponents, a row at a time)
@@ -634,12 +634,12 @@ void {{ p }}_fin({{ p }}_ws *__restrict ws, const float *__restrict o, const al:
 {% endif %}
         aie::vector<float, 16> inv = aie::inv(lb);
 {% if HGATE %}
-        inv = al::mulc<16>(inv, aie::load_v<16>(ws->gate + 16 * b)).template to_vector<float>();  // (the rows' gates)
+        inv = al::mulc(inv, aie::load_v<16>(ws->gate + 16 * b)).template to_vector<float>();  // (the rows' gates)
 {% endif %}
 {% for i in (0, 1) %}
         {
             {{ p }}_vec hi, lo;
-            al::split2<64>(al::rep8_t(inv.template extract<8>({{ i }})), hi, lo);
+            al::split2(al::rep8_t(inv.template extract<8>({{ i }})), hi, lo);
             aie::store_v(ws->bias.inv + 256 * b + {{ 128 * i }}, hi);
             aie::store_v(ws->bias.inv + 256 * b + {{ 128 * i + 64 }}, lo);
         }

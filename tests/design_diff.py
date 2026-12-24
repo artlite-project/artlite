@@ -17,7 +17,7 @@ normalized, names ignored: a function moved to another name, or two copies merge
 A change of shared kernel code needs no full dump after it. Before the change, ``--affected REGEX --compile`` prints
 the tests whose designs' kernel sources in BEFORE match (the code the change will touch) and caches those designs'
 compiled functions next to their sources (``<design>.asm.json``, compiled with the headers of the tree that runs it:
-still the old ``kernel_lib.h``); after it, ``pytest $(...) --dump-designs AFTER`` renders just those tests and
+still the old ones); after it, ``pytest $(...) --dump-designs AFTER`` renders just those tests and
 ``--partial --asm`` compares them. (A BEFORE made in another checkout needs its gitignored ``tests/refs`` and
 ``tests/datasets``: tests that read them skip before rendering.)
 """

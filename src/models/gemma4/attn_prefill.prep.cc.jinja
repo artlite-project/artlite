@@ -49,7 +49,7 @@ void {{ p }}_q(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}
     for (int r = 0; r < 8; r++) {
         {{ p }}_nr(q + {{ HD }} * r, cs + {{ 2 * ROT }} * r, row);
         for (int i = 0; i < {{ HD }}; i += 64)
-            aie::store_v(row + i, al::mulff<64>(aie::load_v<64>(row + i), cv));
+            aie::store_v(row + i, al::mulff(aie::load_v<64>(row + i), cv));
         {{ p }}_scatter(row, st, r);
     }
 {% if HALVES %}

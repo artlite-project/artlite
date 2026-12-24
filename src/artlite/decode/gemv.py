@@ -129,7 +129,7 @@ _TEMPLATE = kernel_template(_SRC)
 
 
 def tables(fmt: str, nsb: int) -> frozenset[str]:
-    """The inline tables of kernel_lib (``al::eye``, ``al::neg_eye``: constant data, which a code page cannot bring) that a
+    """The inline tables of ``panels.h`` (``al::eye``, ``al::neg_eye``: constant data, which a code page cannot bring) that a
     format's decode GEMV kernels read."""
     text = "".join(SOURCES[x] for x in slot(fmt).mmv_parts(fmt, nsb))
     return frozenset(t for t in ("al::eye()", "al::neg_eye()") if t in text)
@@ -186,7 +186,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     if tab is not None:
         var["TAB"] = tab
     pager = paging.source(p, wake=pg.wake, request=True, check=pg.state if pg.check else None) if paged else ""
-    # (keep: the inline tables of kernel_lib that the pages read kept by resident code: every format paged, a screened
+    # (keep: the inline tables of panels.h that the pages read kept by resident code: every format paged, a screened
     # head's pages (with Q6_KH every format but the largest pages whatever their number: ``decode.model.paged_formats``),
     # or a page reads a table that no resident format's kernels do (Q4_1's al::neg_eye next to Q4_0, Q5_K's al::eye next
     # to IQ4_NL); keep_nz: a paged format reads the -z e_i panels and no resident one does: a page writes no data itself)

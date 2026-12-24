@@ -7,11 +7,12 @@
 // v[i]); zip_* interleaves two vectors; row8_* works on rows of 8 lanes (row r: lanes 8 r .. 8 r + 7); lanes_* reduces
 // a register into every lane. A suffix _t marks the variant built from a 128-bit broadcast and transposes, which reads
 // its source once.
-//
-// Included by kernel_lib.h, after the helpers it uses (iconst, fmax16_chain).
 #pragma once
 
 #include <aie_api/aie.hpp>
+
+#include "fp32.h"
+#include "mem.h"
 
 namespace al {
 

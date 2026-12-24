@@ -26,10 +26,10 @@ Rows, one JSON object per line, sorted; a function or core row lists the apps it
   sections use: the first one), measure_ii's cycles of a call (``Cycles``, callees included: the longest likely path;
   ``upper``: an upper bound, other likely paths cost less or a loop may exit early; ``min``: the shortest path), code
   bytes, stack, calls per call of the functions it calls (by key; null: a trip count unknown) and its loops in tree
-  order (``at``: the item its line is in and the line within it, "<name>+N", or a header's file:line (a helper added
-  to ``kernel_lib.h`` goes at its end: lines inserted above others move every app's rows); ``parent``: the enclosing
-  loop's index, -1 at the top; sched, II, NS; ``bound``: a one-block loop's resource bound, its busiest issue slot or
-  port; ``iters``: iterations per entry; ``spills``: spill and reload instructions; ``bytes``: its body's);
+  order (``at``: the item its line is in and the line within it, "<name>+N", a header's helper "al::<name>+N": only an
+  edit of that item moves it; ``parent``: the enclosing loop's index, -1 at the top; sched, II, NS; ``bound``: a
+  one-block loop's resource bound, its busiest issue slot or port; ``iters``: iterations per entry; ``spills``: spill
+  and reload instructions; ``bytes``: its body's);
 - a core row, ``{"core", "design", "entry", "apps", "bytes"}``: the most program memory a core of that row takes in a
   design entry (a fused ELF's operator; ``design`` "": an operator's own design), a paged core's slot and largest page
   included; a paged core's also ``"slot"`` (where its resident code ends), ``"pages"`` (each page's bytes: its room is
@@ -83,7 +83,7 @@ from typing import Any
 
 import pytest
 
-from artlite import cache, parallel_compile, planning, portable
+from artlite import cache, cxx_scan, parallel_compile, planning, portable
 from artlite.elf_parser import SHF_EXECINSTR, read_object
 from artlite.measure_ii import call_cycles, measure
 from artlite.measure_ii.demangle import demangle, demangle_short
@@ -181,6 +181,26 @@ def _place(secs: list[Section], line: int) -> str:
     return f"kernel.cc:{line}"
 
 
+@functools.cache
+def _helpers(header: str) -> list[tuple[int, int, str]]:
+    """The functions of a kernel header (a path): (first line, last line, "al::<name>")."""
+    with open(header) as f:
+        tokens = cxx_scan.tokenize(f.read())
+    return [(tokens[d.start].line, tokens[d.end].line, f"al::{d.name}") for d in cxx_scan.function_definitions(tokens, "")]
+
+
+def _helper_place(ref: str, include: str) -> str:
+    """``_place`` of a loop in a helper of the kernels' headers (``ref``: its file:line; ``include``: their directory);
+    another header's loop keeps its line."""
+    name, _, line = ref.rpartition(":")
+    path = os.path.join(include, name)
+    if name and os.path.exists(path):
+        for first, last, fn in _helpers(path):
+            if first <= int(line) <= last:
+                return f"{fn}+{int(line) - first}"
+    return ref or "?"
+
+
 def _calls(report: KernelReport, fn: str, loops: list[LoopReport]) -> dict[str, int | None]:
     """Calls per call of ``fn`` of each function it calls: outside its loops, and in each loop times the iterations of
     the loop and the loops around it (None: one of them unknown)."""
@@ -200,8 +220,9 @@ def _calls(report: KernelReport, fn: str, loops: list[LoopReport]) -> dict[str, 
     return dict(out)
 
 
-def extract(report: KernelReport, source: str) -> dict:
-    """A measured translation unit: its sections and per function its measurements (JSON-ready)."""
+def extract(report: KernelReport, source: str, include: str) -> dict:
+    """A measured translation unit (``include``: the directory of the kernels' headers): its sections and per function its
+    measurements (JSON-ready)."""
     if report.returncode or report.parse_error:
         return {"error": (report.issues or ["measure_ii failed"])[0][:500]}
     secs = sections(source)
@@ -218,7 +239,7 @@ def extract(report: KernelReport, source: str) -> dict:
         index = {lp.header: i for i, lp in enumerate(loops) if lp.header}
         rows = []
         for lp in loops:
-            at = _place(secs, lp.kernel_line) if lp.kernel_line is not None else lp.source_ref or "?"
+            at = _place(secs, lp.kernel_line) if lp.kernel_line is not None else _helper_place(lp.source_ref, include)
             rows.append({"at": at, "parent": index.get(lp.parent, -1) if lp.parent else -1, "sched": lp.sched,
                          "ii": lp.ii, "ns": lp.ns, "bound": lp.slots.bound if lp.num_blocks == 1 else None,
                          "iters": lp.effective_iters(), "spills": lp.loop_spills + lp.loop_reloads,
@@ -231,7 +252,7 @@ def extract(report: KernelReport, source: str) -> dict:
     return {"sections": [[s.label, s.detail] for s in secs], "functions": fns}
 
 
-_EXTRACTION = (Section, sections, _place, _calls, extract)
+_EXTRACTION = (Section, sections, _place, _helpers, _helper_place, _calls, extract)
 
 
 def measured(source: str, clang_cmd: list[str]) -> dict:
@@ -249,8 +270,10 @@ def measured(source: str, clang_cmd: list[str]) -> dict:
     src = os.path.join(work, "kernel.cc")
     with open(src, "w") as f:
         f.write(source)
+    include = next((c[2:] for c in clang_cmd if c.startswith("-I") and os.path.exists(os.path.join(c[2:], "operators.h"))),
+                   toolchain.INCLUDE_DIR)
     try:
-        out = extract(measure(src, clang_cmd=clang_cmd, verbose=False, cache=False), source)
+        out = extract(measure(src, clang_cmd=clang_cmd, verbose=False, cache=False), source, include)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if "error" not in out:
@@ -958,7 +981,7 @@ def _core_changes(a: dict, b: dict) -> list[tuple[str, str]]:
 
 def _other_change(a: dict, b: dict) -> tuple[str, str]:
     """(class, text) of a function whose schedule numbers are the same: "loops moved" when only its loops' places
-    changed (lines of a header that changed above them), else "loops changed" with what differs."""
+    changed (lines above them in their function that changed), else "loops changed" with what differs."""
     what = []
     for i, (x, y) in enumerate(zip(a["loops"], b["loops"])):
         what += [f"loop {i} {k} {x.get(k)} -> {y.get(k)}" for k in ("at", "parent", "bound", "iters", "bytes")

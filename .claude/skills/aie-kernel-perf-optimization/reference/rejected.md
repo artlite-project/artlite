@@ -23,7 +23,7 @@ tool.
 | `AIE_TRY_INITIATION_INTERVAL(12)` on `al::scale` (its 64-lane loop at II 22 after a shorter exp2 before it) | that caller -2%, but the plain caller (II 8) spills at II 12; the cause was a value held across the loop (aie-kernel-loops `pipelining.md`) |
 | Raising `-aie-postpipeliner-maxii` / `-maxtry-ii` for one operator in a fused ELF | flags apply to the whole ELF, not one operator |
 
-## Shared helpers (`kernel_lib.h`)
+## Shared helpers (`include/`)
 
 | idea | result |
 |---|---|

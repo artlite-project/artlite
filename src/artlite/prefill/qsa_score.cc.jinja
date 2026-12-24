@@ -9,8 +9,8 @@ namespace {
                                                                       aie::vector<float, 32> y)
 {
     aie::vector<bfloat16, 32> xh, xl, yh, yl;
-    al::split2<32>(x, xh, xl);
-    al::split2<32>(y, yh, yl);
+    al::split2(x, xh, xl);
+    al::split2(y, yh, yl);
     return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
 }
 }  // namespace
@@ -39,8 +39,8 @@ void {{ p }}_prep(const bfloat16 *__restrict in, float *__restrict rows, al::pan
                                                 {{ eps }}f).get(0);
         AIE_LOOP_NO_UNROLL
         for (int d = 0; d < {{ D }}; d += 32)
-            aie::store_v(v + d, al::mulff<32>(al::mulff<32>(aie::load_v<32>(v + d), aie::broadcast<float, 32>(s)),
-                                              aie::load_v<32>(w + d)));
+            aie::store_v(v + d, al::mulff(al::mulff(aie::load_v<32>(v + d), aie::broadcast<float, 32>(s)),
+                                          aie::load_v<32>(w + d)));
         {{ krope }}(v, cs + 64 * (r >> 2));
     }
     al::BOut<> po(qp);
@@ -78,7 +78,7 @@ __attribute__((noinline)) void {{ p }}_rec(const al::panel *__restrict k, const 
     }
     AIE_LOOP_UNROLL_FULL
     for (int o = 0; o < 2; o++) {
-        const aie::vector<float, 64> v = al::fmax<64>((o ? b : a).to_accum().template to_vector<float>(), al::fconst(0.0f));
+        const aie::vector<float, 64> v = al::fmax((o ? b : a).to_accum().template to_vector<float>(), al::fconst(0.0f));
         const aie::vector<float, 16> t0 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(0)),
                                                    v.template extract<16>(1)).template to_vector<float>();
         const aie::vector<float, 16> t1 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(2)),

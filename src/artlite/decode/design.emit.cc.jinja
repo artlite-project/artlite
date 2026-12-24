@@ -73,7 +73,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
                 const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pv + k), aie::load_v<8>(pv + {{ RES_PITCH }} + k),
                                                              aie::load_v<8>(pv + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(pv + {{ 3 * RES_PITCH }} + k));
                 aie::vector<bfloat16, 32> vh, vl;
-                al::split2<32>(v, vh, vl);
+                al::split2(v, vh, vl);
                 sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
             }
             aie::store_v(c->f, sq.template to_vector<float>());

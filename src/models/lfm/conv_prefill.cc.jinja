@@ -51,7 +51,7 @@ void {{ p }}_cgrp(const bfloat16 *__restrict g, const bfloat16 *__restrict taps,
                 acc = aie::mac(acc, aie::load_v<64>(pt + {{ 2 * CH }} * k + {{ CH }}), r);
             }
             aie::vector<bfloat16, 64> ah, al;
-            al::split2<64>(acc, ah, al);
+            al::split2(acc, ah, al);
             const aie::vector<bfloat16, 64> c = aie::load_v<64>(pc);
             aie::store_v(py, aie::mac(aie::mul(ah, c), al, c).template to_vector<float>());
             pr += 64;

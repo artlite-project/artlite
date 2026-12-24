@@ -1,6 +1,6 @@
 """What the decode overlays' attention cores share so that a token slot's attention depends on its own position and
 the positions before it only - not on the other slots of its step, nor on what a rolled-back step wrote (the kernel
-side: ``kernel_lib.h``'s V records and ``al::merge``):
+side: ``attn.h``'s V records and ``al::merge``):
 
 - sub-steps (``substeps``): a layer's attention runs the slots of one cache group at a time (at most as many as the
   cores hold query rows for), so that the cores' split of the cache follows from the slot's group alone;

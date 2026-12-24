@@ -20,7 +20,7 @@
 {% set v = "aie::max(v0, aie::broadcast<bfloat16, " ~ N ~ ">(128.0f))" %}
     const aie::vector<bfloat16, {{ N }}> v = {{ "aie::min(" ~ v ~ ", aie::broadcast<bfloat16, " ~ N ~ ">(255.0f))" if above == "clamp" else v }};
 {% endif %}
-    {{ out_P }} = al::exp2_acc<{{ N }}>(aie::mac(aie::mul(v, one), aie::broadcast<bfloat16, {{ N }}>(-128.0f), one));
+    {{ out_P }} = al::exp2_acc(aie::mac(aie::mul(v, one), aie::broadcast<bfloat16, {{ N }}>(-128.0f), one));
 {% endif %}
 {% endmacro %}
 {% macro poly(N, P, f) %}

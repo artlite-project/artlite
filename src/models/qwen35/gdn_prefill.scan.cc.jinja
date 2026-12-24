@@ -254,7 +254,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
     bfloat16 *__restrict dh = rs->dh, *__restrict dl = rs->dl;
     {
         aie::vector<bfloat16, 16> h, l;
-        al::split2<16>(aie::load_v<16>(gt), h, l);
+        al::split2(aie::load_v<16>(gt), h, l);
         aie::store_v(dh, h);
         aie::store_v(dl, l);
     }
@@ -268,7 +268,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
         const aie::vector<bfloat16, 32> bh = {{ p }}_bc2<bfloat16, 32>(ph[0], ph[8]);
         const aie::vector<bfloat16, 32> bl = {{ p }}_bc2<bfloat16, 32>(ph[16], ph[24]);
         aie::vector<bfloat16, 32> eh, el;
-        al::split2<32>(e, eh, el);
+        al::split2(e, eh, el);
         aie::accum<accfloat, 32> acc(aie::add(e, {{ p }}_bc2<float, 32>(pd[0], pd[8])));
         acc = aie::mac(aie::mac(aie::mac(acc, bh, eh), bh, el), bl, eh);
         e = aie::select(aie::zeros<float, 32>(), acc.template to_vector<float>(), aie::mask<32>::from_uint32(m | (m << 16)));
@@ -287,12 +287,12 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
     }
     const aie::vector<float, 8> a7 = aie::broadcast<float, 8>(es[7]);
     const aie::vector<float, 8> f8 = f.template extract<8>(0);
-    es.insert(1, aie::add(aie::add(a7, f8), al::mulff<8>(a7, f8)));
+    es.insert(1, aie::add(aie::add(a7, f8), al::mulff(a7, f8)));
     // E10[t][s] = E00[7][s] (+) F[t]; E15[s] = E[15][s]: row 7 of E10 (s < 8), row 7 of block 1 (s >= 8)
     {
         const aie::vector<float, 64> ra = aie::load_v<8>(er + 224).template grow_replicate<64>();
         const aie::vector<float, 64> rb = al::rep8_t(f8);
-        const aie::vector<float, 64> e10 = aie::add(aie::add(ra, rb), al::mulff<64>(ra, rb));
+        const aie::vector<float, 64> e10 = aie::add(aie::add(ra, rb), al::mulff(ra, rb));
         aie::store_v(ed + 64, e10);
         aie::store_v(fv + 128, e10.template extract<8>(7).template grow_replicate<64>());
     }
@@ -306,7 +306,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
         aie::store_v(fv + 192 * tb + 64, es.template extract<8>(tb).template grow_replicate<64>());
     }
     aie::vector<bfloat16, 64> ch, cl;
-    al::bf16_hilo<64>(es[15], ch, cl);
+    al::bf16_hilo(es[15], ch, cl);
     aie::store_v(dc, ch);
     aie::store_v(dc + 64, cl);
 }
@@ -327,26 +327,26 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const floa
 {% if PACK %}
         // (the pairs across a segment's first token: ``cuts``)
         const aie::mask<64> cut = {{ p }}_lanes(st->pairs + 2 * b);
-        const aie::vector<float, 64> l = aie::select(al::mulff<64>(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))),
-                                                                   aie::add(kk, al::mulff<64>(e, kk))), aie::zeros<float, 64>(), cut);
+        const aie::vector<float, 64> l = aie::select(al::mulff(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))),
+                                                               aie::add(kk, al::mulff(e, kk))), aie::zeros<float, 64>(), cut);
 {% else %}
-        const aie::vector<float, 64> l = al::mulff<64>(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))), aie::add(kk, al::mulff<64>(e, kk)));
+        const aie::vector<float, 64> l = al::mulff(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))), aie::add(kk, al::mulff(e, kk)));
 {% endif %}
         const bool diag = b != 1;
         const aie::mask<64> strict = aie::mask<64>::from_uint64(diag ? 0x{{ strict }}ull : ~0ull);
         const aie::mask<64> lower = aie::mask<64>::from_uint64(diag ? 0x{{ lower }}ull : ~0ull);
         if (diag) {
             aie::vector<bfloat16, 64> h, lo;
-            al::split2<64>(aie::select(aie::zeros<float, 64>(), l, strict), h, lo);
+            al::split2(aie::select(aie::zeros<float, 64>(), l, strict), h, lo);
             aie::store_v(lb + 32 * b, h);
             aie::store_v(lb + 128 + 32 * b, lo);
         } else
             al::push2(aie::accum<accfloat, 64>(aie::sub(aie::zeros<float, 64>(), l)), nI, pn + 2);
 {% if PACK %}
-        al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff<64>(e, q)), lower & ~cut)), nI,
+        al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff(e, q)), lower & ~cut)), nI,
                     al::step<2>(pn + 6, b));
 {% else %}
-        al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff<64>(e, q)), lower)), nI,
+        al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff(e, q)), lower)), nI,
                     al::step<2>(pn + 6, b));
 {% endif %}
     }
@@ -388,7 +388,7 @@ __attribute__((noinline)) void {{ p }}_tinv(const bfloat16 *__restrict lb, float
         }
         const aie::accum<accfloat, 16> acc = aie::add(aie::add(a0, a1), a2);
         aie::vector<bfloat16, 16> h, l;
-        al::split2<16>(acc, h, l);
+        al::split2(acc, h, l);
         aie::store_v(tr + 16 * t, acc.template to_vector<float>());
         aie::store_v(rb + 16 * t, h);
         aie::store_v(rb + 128 + 16 * t, l);
@@ -454,7 +454,7 @@ __attribute__((noinline)) void {{ p }}_decay(const float *__restrict si, float *
         const aie::vector<float, 64> v = aie::load_v<64>(pi);
         pi += 64;
         aie::vector<bfloat16, 64> vh, vl;
-        al::split2<64>(v, vh, vl);
+        al::split2(v, vh, vl);
         aie::store_v(po, aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 64>(v), vh, ch), vh, cl), vl, ch).template to_vector<float>());
         po += 64;
     }
@@ -478,12 +478,12 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         {
             const aie::vector<float, 64> x = aie::load_v<64>(xy);
             const aie::vector<float, 64> v = aie::accum<accfloat, 64>(aie::load_v<64>(vt)).template to_vector<float>();
-            al::push2(aie::accum<accfloat, 64>(al::mulff<64>(aie::load_v<64>(fv), aie::sub(aie::sub(v, x), al::mulff<64>(aie::load_v<64>(fv + 64), x)))), nI, rp);
+            al::push2(aie::accum<accfloat, 64>(al::mulff(aie::load_v<64>(fv), aie::sub(aie::sub(v, x), al::mulff(aie::load_v<64>(fv + 64), x)))), nI, rp);
         }
         {
             const aie::vector<float, 64> x = aie::load_v<64>(xy + 64);
             const aie::vector<float, 64> v = aie::accum<accfloat, 64>(aie::load_v<64>(vt + 64)).template to_vector<float>();
-            aie::store_v(r1, al::mulff<64>(aie::load_v<64>(fv + 192), aie::sub(aie::sub(v, x), al::mulff<64>(aie::load_v<64>(fv + 256), x))));
+            aie::store_v(r1, al::mulff(aie::load_v<64>(fv + 192), aie::sub(aie::sub(v, x), al::mulff(aie::load_v<64>(fv + 256), x))));
         }
         {
             al::BIn<> ps(pn);
@@ -513,7 +513,7 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         }
         {
             const aie::vector<float, 64> y = aie::load_v<64>(xy + 128);
-            al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff<64>(aie::load_v<64>(fv + 64), y))));
+            al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff(aie::load_v<64>(fv + 64), y))));
             al::BIn<> ps(pn + 6);
             al::BIn<> us(u0p);
             const al::BV uh = us.pop(), ul = us.pop(), mh = ps.pop(), ml = ps.pop();
@@ -525,7 +525,7 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         }
         {
             const aie::vector<float, 64> y = aie::load_v<64>(xy + 192);
-            al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff<64>(aie::load_v<64>(fv + 256), y))));
+            al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff(aie::load_v<64>(fv + 256), y))));
             al::BIn<> ps(pn + 8);
             al::BIn<> us(u0p);  // (U^T(0) then U^T(1))
             const al::BV ah = us.pop(), al_ = us.pop(), mh = ps.pop(), ml = ps.pop();
@@ -542,11 +542,11 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
 {% endif %}
         {
             const aie::vector<float, 64> u = aie::load_v<64>(uf0);
-            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff<64>(aie::load_v<64>(fv + 128), u))), nI, up);
+            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff(aie::load_v<64>(fv + 128), u))), nI, up);
         }
         {
             const aie::vector<float, 64> u = aie::load_v<64>(uf1);
-            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff<64>(aie::load_v<64>(fv + 320), u))), nI, up + 2);
+            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff(aie::load_v<64>(fv + 320), u))), nI, up + 2);
         }
     }
 }

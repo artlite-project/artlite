@@ -1,7 +1,7 @@
 # Numerics on AIE2P: fast and accurate enough
 
 What the vector unit supports natively, how to get fp32-level accuracy from bf16 operations, and the
-numerical traps encountered in Artlite's models. Helpers live in `include/kernel_lib.h`
+numerical traps encountered in Artlite's models. Helpers live in `include/fp32.h`
 (namespace `al`: exact building blocks) and `operators/kmath/` (`km.exp2`, `km.recip`, `km.sigmoid`, ...: generated per
 contract, with every variant tested bit-exact on the NPU against its numpy model in `tests/operators/kmath_sim.py`,
 which also models the fp32 adder, bf16 rounding, and hi/lo products for precision studies).
@@ -35,7 +35,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 - **fp32 compares and max / min** are emulated: a compare is an accfloat subtraction rounded to bf16 and a bf16
   compare (a difference below the normals compares as 0), max / min add a select (~10 cycles per 16 lanes; a 64-lane
   clamp costs ~25 cycles and spills registers), `0 - x` goes through an accumulator. Exact from the bits instead
-  (`kernel_lib.h`): `al::fmax(a, b)` of two vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both
+  (`fp32.h`): `al::fmax(a, b)` of two vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both
   are negative); against a constant c one op, the signed order for c >= 0 and the unsigned one reversed for c < 0
   (`al::fmax(x, c)`, `al::fmin`, `al::flt`, `al::fgt`, `al::fge`: c an `al::fconst`, whose consteval constructor makes
   a run-time value, which would branch on its sign, a compile error); `al::fclamp(x, c)` (any c >= 0) in two.
@@ -68,9 +68,9 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 
 | helper | computes | products | error |
 |---|---|---|---|
-| `al::mulc<N>(x, c)` | fp32 `x` times an exact bf16 constant `c` | 2 | ~2^-16 rel. |
-| `al::mul_hilo<N, Hi, Lo>(x)` | fp32 `x` times an fp32 constant `Hi + Lo` | 3 | ~2^-16 rel. |
-| `al::mulff<N>(a, b)` | fp32 x fp32 | 3 | ~2^-16 rel. |
+| `al::mulc(x, c)` | fp32 `x` times an exact bf16 constant `c` | 2 | ~2^-16 rel. |
+| `al::mul_hilo<Hi, Lo>(x)` | fp32 `x` times an fp32 constant `Hi + Lo` | 3 | ~2^-16 rel. |
+| `al::mulff(a, b)` | fp32 x fp32 | 3 | ~2^-16 rel. |
 | `al::bf16_hilo` | a scale as bf16 hi + lo for a vector-wide multiply | | |
 
 - Each split costs 2 conversions and a subtraction. A chain of splits adds 20-30 cycles of latency.
@@ -215,7 +215,7 @@ a value); `vtanh` (`(1 + tanh(x / 2)) / 2`) runs at II 10 per 32 but is 1.7 bf16
 
 ### e^x of fp32 x in a pipelined loop
 
-The fp32 version of `km.exp` (which applies `km.exp2` to `al::log2e<32>(x)`, or uses two products for bf16 inputs via
+The fp32 version of `km.exp` (which applies `km.exp2` to `al::log2e(x)`, or uses two products for bf16 inputs via
 `km.exp(arg="bfloat16")`) does not pipeline (fp32 vector ops: a call of 32 lanes takes 141 cycles). Because `al::log2e` has
 ~2^-16 relative error, `e^x` drifts by `~1.6e-5 * |x|` (reaching `2^-9.5` at `|x| = 87` in `km.expneg`). Instead, compute
 `x log2 e` as two bf16 products (`log2 e` hi + lo) into an accumulator, apply the `1.5 * 2^23` split, evaluate `2^f`

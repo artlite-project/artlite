@@ -58,7 +58,7 @@ __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const fl
         AIE_LOOP_UNROLL_FULL
 {% endif %}
         for (int i = 0; i < {{ HD }}; i += 64)
-            aie::store_v(row + i, al::mul_hilo<64, {{ qc[0] }}f, {{ qc[1] }}f>(aie::load_v<64>(row + i)));
+            aie::store_v(row + i, al::mul_hilo<{{ qc[0] }}f, {{ qc[1] }}f>(aie::load_v<64>(row + i)));
         {{ p }}_scatter(row, st, r);
     }
 {% if QP == 2 %}

@@ -38,7 +38,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsoft(float *__restrict v, float
     {{ p }}_rexp(v);
     aie::store_v(t, aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))));
     {{ p }}_rrcp(t);
-    aie::store_v(v, al::mulff<16>(aie::load_v<16>(v), aie::load_v<16>(t)));
+    aie::store_v(v, al::mulff(aie::load_v<16>(v), aie::load_v<16>(t)));
 }
 {% endif %}
 
@@ -60,7 +60,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float 
     aie::store_v(r, aie::add(aie::broadcast<float, 16>(1.0f), aie::load_v<16>(t)));
     {{ p }}_rrcp(r);
     const aie::vector<float, 16> rv = aie::load_v<16>(r);
-    aie::store_v(v, aie::select(rv, al::mulff<16>(aie::load_v<16>(t), rv), al::flt(aie::load_v<16>(v), 0.0f)));
+    aie::store_v(v, aie::select(rv, al::mulff(aie::load_v<16>(t), rv), al::flt(aie::load_v<16>(v), 0.0f)));
 }
 {% endif %}
 {% if sigmoid and not keyed %}
@@ -72,7 +72,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float
     {{ p }}_rsig(v, t, r);
     aie::store_v(t, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))), 6.103515625e-5f));
     {{ p }}_rrcp(t);
-    aie::store_v(v, al::mulff<16>(aie::load_v<16>(v), aie::load_v<16>(t)));
+    aie::store_v(v, al::mulff(aie::load_v<16>(v), aie::load_v<16>(t)));
 }
 {% endif %}
 
@@ -189,16 +189,16 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)  // (t: the K's dscale)
             rs->t[j] = j < {{ K }} ? ro.dsc[ti[j]] : 0.0f;
-        aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
-                                      aie::load_v<16>(rs->t)));
+        aie::store_v(w, al::mulff(al::mulff(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
+                                  aie::load_v<16>(rs->t)));
 {% elif bias %}
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)
             w[j] = {{ "j < %d ? rs->sg[ti[j]] : 0.0f" % K if K < 16 else "rs->sg[ti[j]]" }};
         aie::store_v(rs->v, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w))), 6.103515625e-5f));
         {{ p }}_rrcp(rs->v);
-        aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
-                                      aie::broadcast<float, 16>({{ scale }}f)));
+        aie::store_v(w, al::mulff(al::mulff(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
+                                  aie::broadcast<float, 16>({{ scale }}f)));
 {% elif sigmoid %}
         {{ p }}_rsigw(w, rs->t, rs->r);
 {% else %}

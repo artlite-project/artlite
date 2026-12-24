@@ -20,8 +20,8 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         const aie::vector<float, 32> iv0 = aie::load_v<32>(pv), iv1 = aie::load_v<32>(pv + 32);
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < nf; g += 64) {
-            aie::store_v(yt + g, al::mulff<32>(aie::load_v<32>(yt + g), iv0));
-            aie::store_v(yt + g + 32, al::mulff<32>(aie::load_v<32>(yt + g + 32), iv1));
+            aie::store_v(yt + g, al::mulff(aie::load_v<32>(yt + g), iv0));
+            aie::store_v(yt + g + 32, al::mulff(aie::load_v<32>(yt + g + 32), iv1));
         }
     }
 {% elif moe %}
@@ -36,8 +36,8 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
             float *__restrict yl = yt + {{ YT // LANES }} * l;
             AIE_LOOP_NO_UNROLL AIE_LOOP_NO_PRESCHEDULER  // (II 32 against 37, 256 B less stack)
             for (int g = 0; g < {{ YT // LANES }}; g += 64) {
-                aie::store_v(yl + g, al::mulff<32>(aie::load_v<32>(yl + g), iv0));
-                aie::store_v(yl + g + 32, al::mulff<32>(aie::load_v<32>(yl + g + 32), iv1));
+                aie::store_v(yl + g, al::mulff(aie::load_v<32>(yl + g), iv0));
+                aie::store_v(yl + g + 32, al::mulff(aie::load_v<32>(yl + g + 32), iv1));
             }
         }
     }
@@ -48,7 +48,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
 {% if SLOTS == 4 %}
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < {{ "nf" if rg else YT }}; g += 32)
-            aie::store_v(yt + g, al::mulff<32>(aie::load_v<32>(yt + g), iv));
+            aie::store_v(yt + g, al::mulff(aie::load_v<32>(yt + g), iv));
     }
 {% endif %}
 {% if wide and LS == 8 %}
@@ -65,8 +65,8 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h)).template to_vector<bfloat16>());
             aie::store_v(gs + 32, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h + 32)).template to_vector<bfloat16>());
             {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
-            aie::store_v(yt + h, al::mulc<32>(aie::load_v<32>(yt + h + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
-            aie::store_v(yt + h + 32, al::mulc<32>(aie::load_v<32>(yt + h + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
+            aie::store_v(yt + h, al::mulc(aie::load_v<32>(yt + h + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
+            aie::store_v(yt + h + 32, al::mulc(aie::load_v<32>(yt + h + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
         }
     }
 {% elif act == "silu" and wide %}
@@ -76,7 +76,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         for (int h = 0; h < 64 * ng; h += 64) {  // (the ng windows of [8 gate | 8 up] rows completed)
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h)).template to_vector<bfloat16>());
             {{ lut }}<32>(gs, gs + 32);
-            aie::store_v(yt + h, al::mulc<32>(aie::load_v<32>(yt + h + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
+            aie::store_v(yt + h, al::mulc(aie::load_v<32>(yt + h + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
         }
     }
 {% elif act == "situ" %}
@@ -90,7 +90,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         for (int i = 0; i < 64; i += 32) {
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + i)).template to_vector<bfloat16>());
             {{ lut }}<32>(gs, gs + 32, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
-            aie::store_v(yt + i, al::mulc<32>(aie::load_v<32>(yt + 64 + i), aie::load_v<32>(gs + 32)).template to_vector<float>());
+            aie::store_v(yt + i, al::mulc(aie::load_v<32>(yt + 64 + i), aie::load_v<32>(gs + 32)).template to_vector<float>());
         }
     }
 {% elif LS == 8 %}
@@ -103,8 +103,8 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yl)).template to_vector<bfloat16>());
             aie::store_v(gs + 32, aie::accum<accfloat, 32>(aie::load_v<32>(yl + 32)).template to_vector<bfloat16>());
             {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
-            aie::store_v(yl, al::mulc<32>(aie::load_v<32>(yl + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
-            aie::store_v(yl + 32, al::mulc<32>(aie::load_v<32>(yl + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
+            aie::store_v(yl, al::mulc(aie::load_v<32>(yl + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
+            aie::store_v(yl + 32, al::mulc(aie::load_v<32>(yl + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
         }
 {% endfor %}
     }
@@ -113,7 +113,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         bfloat16 *__restrict gs = ws->gs.h;
         aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt)).template to_vector<bfloat16>());
         {{ lut }}<32>(gs, gs + 32);
-        aie::store_v(yt, al::mulc<32>(aie::load_v<32>(yt + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
+        aie::store_v(yt, al::mulc(aie::load_v<32>(yt + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
     }
 {% else %}
     bfloat16 *__restrict gs = ws->gs.h;
@@ -122,7 +122,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         for (int h = 0; h < {{ "nf" if rg else YT }}; h += 64) {
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h)).template to_vector<bfloat16>());
             {{ lut }}<32>(gs, gs + 32);
-            aie::store_v(yt + h, al::mulc<32>(aie::load_v<32>(yt + h + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
+            aie::store_v(yt + h, al::mulc(aie::load_v<32>(yt + h + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
         }
     }
 {% endif %}
@@ -226,7 +226,7 @@ template <unsigned N>
     for (int i = 0; i < n; i++, pl += 8, ps += 8) {  // (block i / 2's rows 8 (i & 1) ..: half i)
         const bfloat16 *__restrict pw = ws + 32 * (i >> 30);
         aie::vector<bfloat16, 32> yh, yl;
-        al::split2<32>(aie::load_v<32>(y), yh, yl);
+        al::split2(aie::load_v<32>(y), yh, yl);
         const aie::vector<bfloat16, 32> wh = aie::load_v<32>(pw), wl = aie::load_v<32>(pw + 32);
         const aie::vector<float, 32> v = aie::mac(aie::mac(aie::mul(yh, wh), yh, wl), yl, wh).template to_vector<float>();
         const aie::vector<float, 32> vg = aie::sub(aie::add(v, m), m);
@@ -264,7 +264,7 @@ template <int S0>
     alignas(64) bfloat16 wsp[64];  // (the slots' weights split: mulff's halves of wsc [slot][8])
     {
         aie::vector<bfloat16, 32> wh, wl;
-        al::split2<32>(aie::load_v<32>(ws->wsc + 8 * S0), wh, wl);
+        al::split2(aie::load_v<32>(ws->wsc + 8 * S0), wh, wl);
         aie::store_v(wsp, wh);
         aie::store_v(wsp + 32, wl);
     }
@@ -341,7 +341,7 @@ __attribute__((noinline)) int {{ p }}_qguw({{ p }}_mw *__restrict ws, int G, int
         const float *__restrict g = yt + bs * w;
         aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(g)).template to_vector<bfloat16>());
         {{ lut }}<32>(gs, gs + 32);
-        aie::store_v(yt + {{ YB }} * w, al::mulc<32>(aie::load_v<32>(g + uo), aie::load_v<32>(gs + 32)).template to_vector<float>());
+        aie::store_v(yt + {{ YB }} * w, al::mulc(aie::load_v<32>(g + uo), aie::load_v<32>(gs + 32)).template to_vector<float>());
     }
     return nw;
 }
@@ -648,11 +648,11 @@ __attribute__((noinline)) int {{ p }}_gusplit({{ p }}_mw *__restrict ws, int S, 
 {% if LS == 8 %}
         aie::store_v(gs, aie::concat(aie::accum<accfloat, 32>(g).template to_vector<bfloat16>(), aie::zeros<bfloat16, 32>()));
         {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));  // (``rows``' one)
-        const aie::vector<float, 32> v = al::mulc<32>(y, aie::load_v<32>(gs + 64)).template to_vector<float>();
+        const aie::vector<float, 32> v = al::mulc(y, aie::load_v<32>(gs + 64)).template to_vector<float>();
 {% else %}
         aie::store_v(gs, aie::accum<accfloat, 32>(g).template to_vector<bfloat16>());
         {{ lut }}<32>(gs, gs + 32);
-        const aie::vector<float, 32> v = al::mulc<32>(y, aie::load_v<32>(gs + 32)).template to_vector<float>();
+        const aie::vector<float, 32> v = al::mulc(y, aie::load_v<32>(gs + 32)).template to_vector<float>();
 {% endif %}
         aie::store_v(yt + 8 * s, v.template extract<8>(0));
         aie::store_v(yt + {{ 8 * SLOTS }} + 8 * s, v.template extract<8>(1));

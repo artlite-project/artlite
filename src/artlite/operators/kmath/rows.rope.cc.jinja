@@ -10,14 +10,14 @@
         const aie::vector<float, 32> a = aie::load_v<32>(row + i), b = aie::load_v<32>(row + {{ dist }} + i);
 {% if T == "bfloat16" %}
         aie::vector<bfloat16, 32> ah, al, bh, bl;
-        al::split2<32>(a, ah, al);
-        al::split2<32>(b, bh, bl);
+        al::split2(a, ah, al);
+        al::split2(b, bh, bl);
         const aie::vector<bfloat16, 32> c = aie::load_v<32>(cs + i), s = aie::load_v<32>(cs + {{ rot }} + i);
         aie::store_v(row + i, aie::msc(aie::msc(aie::mac(aie::mul(ah, c), al, c), bh, s), bl, s).template to_vector<float>());
         aie::store_v(row + {{ dist }} + i, aie::mac(aie::mac(aie::mac(aie::mul(ah, s), al, s), bh, c), bl, c).template to_vector<float>());
 {% else %}
         aie::accum<accfloat, 32> o0, o1;
-        al::rot2<32>(a, b, aie::load_v<32>(cs + i), aie::load_v<32>(cs + {{ rot }} + i), o0, o1);
+        al::rot2(a, b, aie::load_v<32>(cs + i), aie::load_v<32>(cs + {{ rot }} + i), o0, o1);
         aie::store_v(row + i, o0.template to_vector<float>());
         aie::store_v(row + {{ dist }} + i, o1.template to_vector<float>());
 {% endif %}

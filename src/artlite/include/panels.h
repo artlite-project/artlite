@@ -1,0 +1,152 @@
+// bfp16 panels, the operands of the 8x8x8 MMULs (namespace al): in memory, as streams, encoded from fp32, and their sums.
+#pragma once
+
+#include <aie_api/aie.hpp>
+
+#include "mem.h"
+
+namespace al {
+
+// ---------------------------------------------------------------------------------------------
+// bfp16ebs8 MMUL operands
+// ---------------------------------------------------------------------------------------------
+
+using BV = aie::block_vector<bfp16ebs8, 64>;  // one 8x8 panel
+using MM8 = aie::mmul<8, 8, 8, bfp16ebs8, bfp16ebs8>;
+
+// One 8x8 panel in memory, as the block streams read and write it: 72 bytes, per row of 8 values a block of 9 bytes
+// (the shared exponent, then 8 mantissas). A buffer of panels is an array of panel: p + n is the panel n after p.
+// (aie_api's bfp16ebs8 only tags the block vectors and the MMUL's operands; on Peano its sizeof is 9.)
+struct panel {
+    uint8_t bytes[72];
+    // the shared exponent of row r's block
+    [[clang::always_inline]] uint8_t &exponent(int r) { return bytes[9 * r]; }
+    // row r's block (its exponent, then its 8 mantissas)
+    [[clang::always_inline]] uint8_t *block(int r) { return bytes + 9 * r; }
+    [[clang::always_inline]] const uint8_t *block(int r) const { return bytes + 9 * r; }
+};
+
+// N panels from a 64-byte boundary on (where a panel stream may start), padded to the next one: one slot of a buffer
+// that holds groups of panels in turn
+template <int N>
+struct alignas(64) panels {
+    panel p[N];
+};
+
+// N panels from src to dst, and N panels of zeros, in vectors of V bytes (V 16 where a panel's address is a multiple of
+// 16 bytes only)
+template <int N, int V = 32>
+[[clang::always_inline]] inline void copy_panels(panel *__restrict dst, const panel *__restrict src)
+{
+    copy_bytes<72 * N, V>(dst, src);
+}
+template <int N, int V = 32>
+[[clang::always_inline]] inline void zero_panels(panel *__restrict dst)
+{
+    zero<72 * N, V>(dst->bytes);
+}
+
+// One panel from src to dst in 18 words: panels every 72 bytes are 8-byte aligned only (no vectors)
+[[clang::always_inline]] inline void copy_panel(panel *__restrict dst, const panel *__restrict src)
+{
+    uint32_t *__restrict d = reinterpret_cast<uint32_t *>(dst);
+    const uint32_t *__restrict s = reinterpret_cast<const uint32_t *>(src);
+    AIE_LOOP_UNROLL_FULL
+    for (int k = 0; k < 18; k++)
+        d[k] = s[k];
+}
+
+// Panel streams: BV values popped or pushed in order from a panel pointer on, through bank R (BInR: its loads may move
+// across other accesses)
+template <aie_dm_resource R = aie_dm_resource::none>
+struct BIn : aie::block_vector_input_buffer_stream<bfp16ebs8, 64, R> {
+    [[clang::always_inline]] BIn(const panel *p)
+        : aie::block_vector_input_buffer_stream<bfp16ebs8, 64, R>(reinterpret_cast<const bfp16ebs8 *>(p)) {}
+};
+template <aie_dm_resource R = aie_dm_resource::none>
+struct BInR : aie::block_vector_restrict_input_buffer_stream<bfp16ebs8, 64, R> {
+    [[clang::always_inline]] BInR(const panel *p)
+        : aie::block_vector_restrict_input_buffer_stream<bfp16ebs8, 64, R>(reinterpret_cast<const bfp16ebs8 *>(p)) {}
+};
+template <aie_dm_resource R = aie_dm_resource::none>
+struct BOut : aie::block_vector_output_buffer_stream<bfp16ebs8, 64, R> {
+    [[clang::always_inline]] BOut(panel *p)
+        : aie::block_vector_output_buffer_stream<bfp16ebs8, 64, R>(reinterpret_cast<bfp16ebs8 *>(p)) {}
+};
+
+// The 8 block exponents of a panel, all e (a mantissa m then has the value m 2^(e - 133))
+[[clang::always_inline]] inline v8int8 e8(int e)
+{
+    v2int32 v;
+    v[0] = e * 0x01010101;
+    v[1] = e * 0x01010101;
+    return (v8int8)v;
+}
+
+// -I as a bfp16 panel (diagonal mantissa -64 at exponent 127: value m 2^(E - 133) = -1). The mantissas are an array
+// that a load reads: a v64int8 constant would be built lane by lane (64 vpush).
+[[clang::always_inline]] inline BV neg_eye()
+{
+    alignas(64) static const int8_t d_[64] = {
+        -64, 0, 0, 0, 0, 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0, 0, -64, 0, 0, 0, 0,
+        0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0, 0, -64,
+    };
+    static const v8int8 e_ = {127, 127, 127, 127, 127, 127, 127, 127};
+    v64bfp16ebs8 n;
+    n.mantissa = aie::load_v<64>(d_);
+    n.exponent = e_;
+    return BV(n);
+}
+
+// +I as a bfp16 panel
+[[clang::always_inline]] inline BV eye()
+{
+    alignas(64) static const int8_t d_[64] = {
+        64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0,
+        0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64,
+    };
+    static const v8int8 e_ = {127, 127, 127, 127, 127, 127, 127, 127};
+    v64bfp16ebs8 n;
+    n.mantissa = aie::load_v<64>(d_);
+    n.exponent = e_;
+    return BV(n);
+}
+
+// x -> hi = bfp16(x), lo = bfp16(x - hi); x - hi is exact on the MMUL as x + hi (-I)^T
+[[clang::always_inline]] inline void split_hilo(aie::accum<accfloat, 64> x, const BV &nI, BV &hi, BV &lo)
+{
+    hi = x.template to_vector<bfp16ebs8>();
+    MM8 t(x);
+    t.mac(hi, aie::op_transpose(nI));
+    lo = t.to_accum().template to_vector<bfp16ebs8>();
+}
+
+// x (32 lanes: rows 0 .. 3 of 8) -> the MMUL A panel [bfp16(x); bfp16(x - bfp16(x))]: rows 4 .. 7 the lo parts, ~14
+// bits below each block's maximum (decode inputs of 4 token slots, attention queries)
+[[clang::always_inline]] inline BV hilo4(aie::accum<accfloat, 32> x, const BV &nI)
+{
+    const aie::accum<accfloat, 64> xx = aie::concat(x, x);
+    MM8 t(xx);
+    t.mac(xx.template to_vector<bfp16ebs8>(), aie::op_transpose(nI));  // xx - hi exactly
+    return aie::concat(x, t.to_accum().template extract<32>(1)).template to_vector<bfp16ebs8>();
+}
+
+// C += A (hi + lo) B (hi + lo)^T: three products (a, b: hi and lo panels)
+[[clang::always_inline]] inline void mm3(MM8 &c, const BV &ah, const BV &al_, const BV &bh, const BV &bl)
+{
+    c.mac(ah, aie::op_transpose(bh));
+    c.mac(ah, aie::op_transpose(bl));
+    c.mac(al_, aie::op_transpose(bh));
+}
+
+// x (64 fp32) -> the panels hi, lo (bfp16 of the 8 x 8 block, 8 values per block along the lanes' fast axis) pushed at out
+[[clang::always_inline]] inline void push2(aie::accum<accfloat, 64> x, const BV &nI, panel *out)
+{
+    BV h, l;
+    split_hilo(x, nI, h, l);
+    BOut<> po(out);
+    po.push(h);
+    po.push(l);
+}
+
+}  // namespace al

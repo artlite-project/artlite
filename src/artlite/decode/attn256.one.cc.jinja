@@ -47,7 +47,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rope(const bfloat16 *__restrict 
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::vector<bfloat16, 32> sh, sl;
-    al::bf16_hilo<32>(scale, sh, sl);
+    al::bf16_hilo(scale, sh, sl);
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ HD }}; i += 32) {
         const aie::vector<bfloat16, 32> xb = aie::load_v<32>(x + i);
@@ -579,8 +579,8 @@ void {{ p }}_aemit({{ p }}_ws *__restrict ws, {{ p }}_r *__restrict r)
     const int o = e >> 5, db = e & 31;
     const float *__restrict y = ws->y + {{ 64 * (ND + 1) }} * o + 32 * db;
     const float *__restrict il = ws->ml + 128 * o + 32;
-    aie::store_v(r->o, al::mulff<32>(aie::load_v<32>(y), aie::load_v<32>(il)));
-    aie::store_v(r->o + 32, al::mulff<32>(aie::load_v<32>(y + {{ 32 * (ND + 1) }}), aie::load_v<32>(il + 64)));
+    aie::store_v(r->o, al::mulff(aie::load_v<32>(y), aie::load_v<32>(il)));
+    aie::store_v(r->o + 32, al::mulff(aie::load_v<32>(y + {{ 32 * (ND + 1) }}), aie::load_v<32>(il + 64)));
 }
 
 }  // extern "C"

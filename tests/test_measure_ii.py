@@ -80,7 +80,7 @@ __attribute__((noinline)) void inv(int32_t *__restrict ws, float *__restrict out
     float *__restrict tmp = WS(float, 26176);  // (free between phases)
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < 2; h++) {
-        aie::accum<accfloat, 16> ms(al::mulff<16>(aie::load_v<16>(s + 16 * h), aie::broadcast<float, 16>(0.000390625f)));
+        aie::accum<accfloat, 16> ms(al::mulff(aie::load_v<16>(s + 16 * h), aie::broadcast<float, 16>(0.000390625f)));
         ms = aie::add(ms, aie::accum<accfloat, 16>(aie::broadcast<float, 16>(9.999999974752427e-07f)));
         aie::store_v(tmp + 16 * h, aie::invsqrt(ms.template to_vector<float>()));
     }
@@ -132,7 +132,7 @@ __attribute__((noinline)) void caller(const float *__restrict x, float *__restri
         rows(x + 64 * p, y + 64 * p);
 }
 
-// kernel_lib.h's loops inlined into an if-chain: the loops' code comes from deeper headers (aie_api), the statement
+// mem.h's loops inlined into an if-chain: the loops' code comes from deeper headers (aie_api), the statement
 // and the call site from the inlining chains of the .loc directives
 __attribute__((noinline)) void init(float *__restrict y, const float *__restrict x, int k)
 {
@@ -349,9 +349,7 @@ def test_inlined_header_loops(measured: tuple[KernelReport, str]) -> None:
     report, printed = measured
     loops = _loops(report, "init")
     assert len(loops) == 3, loops
-    assert {loop.source_ref for loop in loops} == {loops[0].source_ref} and loops[0].source_ref.startswith(
-        "kernel_lib.h:"
-    )
+    assert {loop.source_ref for loop in loops} == {loops[0].source_ref} and loops[0].source_ref.startswith("mem.h:")
     assert {loop.call_site for loop in loops} == {f"kernel.cc:{_line(f'copy {k}')}" for k in range(3)}
     for loop in loops:
         assert f"@{loop.source_ref} via {loop.call_site}: " in printed
@@ -663,10 +661,9 @@ def test_remarks_offline(tmp_path: Path) -> None:
 def test_inlining_chain_offline() -> None:
     """A .loc's comment lists the call sites it is inlined at, innermost first; a comment of another location (or
     none) leaves the .loc's own."""
-    comment = (" .venv/x/aie_api/vector.hpp:1098:29 @[ src/artlite/include/kernel_lib.h:41:27 @[ "
+    comment = (" .venv/x/aie_api/vector.hpp:1098:29 @[ src/artlite/include/mem.h:51:27 @[ "
                "/tmp/k/kernel.cc:0:3 @[ /tmp/k/kernel.cc:315:9 ] ] ]")
-    assert inlining_chain("vector.hpp", 1098, comment) == (("vector.hpp", 1098), ("kernel_lib.h", 41),
-                                                             ("kernel.cc", 315))
+    assert inlining_chain("vector.hpp", 1098, comment) == (("vector.hpp", 1098), ("mem.h", 51), ("kernel.cc", 315))
     assert inlining_chain("kernel.cc", 12, comment) == (("kernel.cc", 12),)
     assert inlining_chain("kernel.cc", 12, "") == (("kernel.cc", 12),)
 

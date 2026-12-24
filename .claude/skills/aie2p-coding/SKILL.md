@@ -199,7 +199,7 @@ Code generation:
 - **Constants live from a function's entry**: Peano's GlobalISel runs no Localizer pass, so every constant a function
   uses is materialized in its entry block. One used after a call stays live across the call and is spilled (an fp32
   vector constant that feeds an add goes in accumulator form: 4 stores and 4 loads per 16 lanes); a call-free function
-  with many constants spills them too. `al::late<N>(c)` (`kernel_lib.h`) builds a broadcast where it is used, from a
+  with many constants spills them too. `al::late<N>(c)` (`fp32.h`) builds a broadcast where it is used, from a
   volatile scalar: kmath's out-of-line softplus 1248 -> 960 B (frame 2560 -> 576 B), sigmoid_32 frame 1216 -> 448 B.
   Use it in out-of-line functions only (in a loop it is rebuilt every iteration), and only where it measures smaller:
   expm1, whose polynomial runs before its call, grew by 16-32 B.

@@ -12,8 +12,8 @@ namespace {
         const aie::vector<bfloat16, 32> xb = aie::load_v<32>(x + d), kb = aie::load_v<32>(k + d);
         const aie::vector<bfloat16, 32> vb = aie::load_v<32>(v + d);
         aie::vector<bfloat16, 32> hi, lo;
-        al::split2<32>(al::mulff<32>(aie::accum<accfloat, 32>(xb).template to_vector<float>(), aie::load_v<32>(g + d)),
-                       hi, lo);
+        al::split2(al::mulff(aie::accum<accfloat, 32>(xb).template to_vector<float>(), aie::load_v<32>(g + d)),
+                   hi, lo);
         dot = aie::mac(aie::mac(dot, hi, kb), lo, kb);
         kk = aie::mac(kk, kb, kb);
         xx = aie::mac(xx, xb, xb);

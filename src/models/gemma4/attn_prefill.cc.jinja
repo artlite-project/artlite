@@ -321,10 +321,10 @@ void {{ p }}_fin({{ p }}_ws *__restrict ws, float *__restrict wo, al::panel *__r
         const aie::vector<float, 8> ls = al::row8_reduce<false>(aie::load_v<64>(ws->l + 64 * bq));
         const aie::vector<float, 16> inv = aie::inv(aie::concat(ls, aie::broadcast<float, 8>(1.0f)));
         aie::vector<bfloat16, 64> ih, il;
-        al::split2<64>(al::rep8_t(inv.template extract<8>(0)), ih, il);
+        al::split2(al::rep8_t(inv.template extract<8>(0)), ih, il);
         const float *__restrict o = wo + {{ 64 * ND }} * bq;
         for (int db = 0; db < {{ ND }}; db++) {
-            po.push(aie::accum<accfloat, 64>(al::mulff<64>(aie::load_v<64>(o), ih, il)).template to_vector<bfp16ebs8>());
+            po.push(aie::accum<accfloat, 64>(al::mulff(aie::load_v<64>(o), ih, il)).template to_vector<bfp16ebs8>());
             o += 64;
         }
     }

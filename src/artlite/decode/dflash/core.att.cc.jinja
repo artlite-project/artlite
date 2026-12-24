@@ -341,8 +341,8 @@ void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict r)
     const int o = e >> 4, db = e & 15;
     const float *__restrict y = ws->y + {{ 64 * (ND + 1) }} * o + 32 * db;
     const float *__restrict il = ws->ml + 128 * o + 32;
-    const aie::vector<float, 32> a = al::mulff<32>(aie::load_v<32>(y), aie::load_v<32>(il));
-    const aie::vector<float, 32> b = al::mulff<32>(aie::load_v<32>(y + {{ 32 * (ND + 1) }}), aie::load_v<32>(il + 64));
+    const aie::vector<float, 32> a = al::mulff(aie::load_v<32>(y), aie::load_v<32>(il));
+    const aie::vector<float, 32> b = al::mulff(aie::load_v<32>(y + {{ 32 * (ND + 1) }}), aie::load_v<32>(il + 64));
     aie::store_v(r, aie::accum<accfloat, 64>(aie::concat(a, b)).template to_vector<bfloat16>());
 }
 

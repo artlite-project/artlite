@@ -563,13 +563,13 @@ __attribute__((noinline)) void {{ p }}_oset(const float *__restrict y, {{ "float
     AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_REG_REWRITE_SWPAWARE
     AIE_LOOP_MIN_ITERATION_COUNT({{ ND }})
     for (int db = 0; db < {{ ND }}; db++) {
-        const aie::vector<float, 16> v0 = al::mulff<16>(aie::load_v<16>(y), i0), v1 = al::mulff<16>(aie::load_v<16>(y + 16), i1);
+        const aie::vector<float, 16> v0 = al::mulff(aie::load_v<16>(y), i0), v1 = al::mulff(aie::load_v<16>(y + 16), i1);
 {% if GATE_MAIN %}
         aie::store_v(o, v0);
         aie::store_v(o + 16, v1);
 {% else %}
-        aie::store_v(o, al::mulc<16>(v0, al::concat(aie::load_v<8>(g), aie::load_v<8>(g + {{ HD }}))).template to_vector<bfloat16>());
-        aie::store_v(o + 16, al::mulc<16>(v1, al::concat(aie::load_v<8>(g + {{ 2 * HD }}), aie::load_v<8>(g + {{ 3 * HD }})))
+        aie::store_v(o, al::mulc(v0, al::concat(aie::load_v<8>(g), aie::load_v<8>(g + {{ HD }}))).template to_vector<bfloat16>());
+        aie::store_v(o + 16, al::mulc(v1, al::concat(aie::load_v<8>(g + {{ 2 * HD }}), aie::load_v<8>(g + {{ 3 * HD }})))
                                  .template to_vector<bfloat16>());
         g += 8;
 {% endif %}

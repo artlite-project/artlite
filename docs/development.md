@@ -98,16 +98,19 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - Reuse the shared pieces instead of copying (`artlite/operators/`, the headers in `artlite/include/`): `kmath/`
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
-  `km.p_pass1`, `km.p_pass2`), `kernel_lib.h` (`inv_rms`; bfp16 panels: `al::panel` arrays, the panel streams
-  `al::BIn` / `al::BInR` / `al::BOut`, `al::copy_panels`; an fp32 value's bf16 hi / lo parts: `al::split2`, its product
-  with another: `al::mulff`; fp32 compares, max / min and powers of two from the bits, which aie_api emulates:
-  `al::fmax`, `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`; the attention preps' stage rows and panels:
-  `al::stage_row`, `al::encode_hilo`, `al::vpan`), `shuffles.h` (lane permutations, named by what the lanes become:
+  `km.p_pass1`, `km.p_pass2`), `fp32.h` (`inv_rms`; an fp32 value's bf16 hi / lo parts: `al::split2`, its product with
+  another: `al::mulff`; fp32 compares, max / min and powers of two from the bits, which aie_api emulates: `al::fmax`,
+  `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`), `panels.h` (bfp16 panels: `al::panel` arrays, `al::copy_panels`,
+  the panel streams `al::BIn` / `al::BInR` / `al::BOut`), `attn.h` (the attention preps'
+  stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`; V records), `mem.h` (copies, banks and
+  addresses: `al::copy`, `al::bank`, `al::step`), `shuffles.h` (lane permutations, named by what the lanes become:
   vectors from 128-bit pieces `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes
   `al::row8_max`, `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`, `ROWS`, `range32`:
   Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8 conversions and panels),
   `l1_layout.py` (`pin_l1_buffers`; a memtile object as a ring: `ring_pools`), `util.py`
   (template `Attr`, workspace `regions` and their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
+  A size that an argument's type carries is the helper's last template parameter and is left out of the call
+  (`al::mulff(a, b)`, `al::mul_hilo<Hi, Lo>(x)`), as `aie::mul` does.
   A kernel reads its buffers through types, never through byte offsets cast to pointers. A workspace is a
   `region_struct` (`ws->sc`), an object of mixed contents is a small struct or union (a record that holds its panels
   and then its gates), and a buffer of panels is an `al::panel` array. A parameter takes the type its buffer holds;
@@ -242,7 +245,7 @@ shapes, without the weights), so every app's rows refresh on any machine; a new 
 the models dir, else from the Hugging Face repository by range requests, a few MB), its drafters' too.
 `record --model-files` builds the apps present from their files instead (the same rows).
 `record` alone prints the differences worst first (lost pipelining, II / spills up, cores below 256 B free): a
-toolchain bump's survey; loops that only moved (a header's lines above them changed) come last, as "loops moved".
+toolchain bump's survey; loops that only moved (lines above them in their function changed) come last, as "loops moved".
 `rank APP` (`-p 1024`: the chunk's length): a prefill chunk's kinds of items by their busiest
 cores' static cycles and its loops by weight and by slack (II above the resource bound): which kernel work a
 session can win back.
@@ -260,7 +263,7 @@ shims' channel stalls (`--shim`). Production code carries none of it.
   `python tests/design_diff.py BEFORE AFTER --asm` (identical MLIR; changed kernel sources compile to the same
   asm). The apps' full designs are dumped too (`test_app_designs.py`); the slow tests are not (`--run-slow`: they
   are), and the tests marked `npu_subprocess` (the NPU in a subprocess, no design in the test's process) never are. A
-  change of shared kernel code (`kmath/`, `include/kernel_lib.h`) re-renders only the tests it touches: `--affected
+  change of shared kernel code (`kmath/`, `include/`) re-renders only the tests it touches: `--affected
   REGEX --compile` on BEFORE before the change, `--partial --asm` after (`design_diff.py`'s docstring); on the NPU then only the tests of
   the designs whose code changed. A dump renders in `ARTLITE_COMPILE_JOBS` processes (default: one per CPU) of up to a
   few GB each: put DIR on a disk, not a tmpfs, and lower the jobs on a machine with less memory; where available memory

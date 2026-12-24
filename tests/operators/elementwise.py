@@ -162,7 +162,7 @@ extern "C"
 void {{ name }}(bfloat16 *__restrict input, bfloat16 *__restrict output)
 {
     for (int j = 0; j < {{ ts }}; j += 32)
-        aie::store_v(output + j, al::tanh_acc<32>(aie::accum<accfloat, 32>(aie::load_v<32>(input + j))));
+        aie::store_v(output + j, al::tanh_acc(aie::accum<accfloat, 32>(aie::load_v<32>(input + j))));
 }
 """)
 

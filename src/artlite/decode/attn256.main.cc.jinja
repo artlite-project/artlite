@@ -68,7 +68,7 @@ __attribute__((minsize)) void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bflo
         }
         const aie::vector<bfloat16, 16> g = al::concat(gk[0], gk[1]);
         // (g bf16: mulff's products less g's lo part, 0)
-        aie::store_v(o + 8 * i, al::mulc<16>(aie::load_v<16>(r->o + 8 * i), g).template to_vector<bfloat16>());
+        aie::store_v(o + 8 * i, al::mulc(aie::load_v<16>(r->o + 8 * i), g).template to_vector<bfloat16>());
     }
 }
 

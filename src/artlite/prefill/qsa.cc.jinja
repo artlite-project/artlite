@@ -8,8 +8,8 @@ namespace {
                                                                       aie::vector<float, 32> y)
 {
     aie::vector<bfloat16, 32> xh, xl, yh, yl;
-    al::split2<32>(x, xh, xl);
-    al::split2<32>(y, yh, yl);
+    al::split2(x, xh, xl);
+    al::split2(y, yh, yl);
     return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
 }
 }  // namespace
@@ -45,8 +45,8 @@ void {{ p }}_pool(const bfloat16 *__restrict in, const bfloat16 *__restrict wc, 
             aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())), {{ eps16 }}f).get(0);
         AIE_LOOP_NO_UNROLL
         for (int d = 0; d < {{ D }}; d += 32)
-            aie::store_v(kb + d, al::mulff<32>(al::mulff<32>(aie::load_v<32>(kb + d), aie::broadcast<float, 32>(r)),
-                                               aie::load_v<32>(w + d)));
+            aie::store_v(kb + d, al::mulff(al::mulff(aie::load_v<32>(kb + d), aie::broadcast<float, 32>(r)),
+                                           aie::load_v<32>(w + d)));
         {{ krope }}(kb, cs + 64 * b);
     }
     al::BOut<> o(rec);

@@ -95,7 +95,7 @@ Small differences of a feature or of the slot count stay inline (``{% if moe %}`
         const aie::vector<bfloat16, 32> wh = h8.template grow_replicate<32>(), wl = l8.template grow_replicate<32>();
         const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
         aie::vector<bfloat16, 32> ch, cl;
-        al::split2<32>(c, ch, cl);
+        al::split2(c, ch, cl);
         const aie::vector<bfloat16, 32> pv = aie::load_v<32>(pl + 32 * g);
         const aie::accum<accfloat, 32> y = aie::mac(aie::mac(aie::mul(aie::load_v<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
                                                              pv, ch), pv, cl);

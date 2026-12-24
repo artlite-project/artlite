@@ -623,7 +623,7 @@ void {{ p }}_fin({{ p }}_ws *__restrict ws, const {{ p }}_slot *__restrict sg, i
     const aie::vector<float, 8> ls = al::row8_reduce<false>(aie::load_v<64>(ws->l + 64 * h));
     const aie::vector<float, 16> inv = aie::inv(aie::concat(ls, aie::broadcast<float, 8>(1.0f)));
     aie::vector<bfloat16, 64> ih, il;
-    al::split2<64>(al::rep8_t(inv.template extract<8>(0)), ih, il);
+    al::split2(al::rep8_t(inv.template extract<8>(0)), ih, il);
 {% if GH %}
     const bfloat16 *__restrict gq = {{ "sg + 72 * h" if TWO else "sg[h].g" }} + {{ GATE_AT }};  // (the slot's gates)
     aie::vector<bfloat16, 8> g8;
@@ -646,9 +646,9 @@ void {{ p }}_fin({{ p }}_ws *__restrict ws, const {{ p }}_slot *__restrict sg, i
         const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g, 8);
         g += {{ 144 if TWO else 72 }};
 {% endif %}
-        const aie::vector<float, 64> y = al::mulff<64>(aie::load_v<64>(o), ih, il);
+        const aie::vector<float, 64> y = al::mulff(aie::load_v<64>(o), ih, il);
         o += 64;
-        po.push(al::mulc<64>(y, gv).template to_vector<bfp16ebs8>());
+        po.push(al::mulc(y, gv).template to_vector<bfp16ebs8>());
     }
 }
 

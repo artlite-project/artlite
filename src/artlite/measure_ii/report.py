@@ -1,6 +1,7 @@
 """The report's data: loops, blocks, source loops, the kernel report, and how a loop is named and ordered."""
 
 import functools
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,6 +193,13 @@ def loop_name(loop: LoopReport) -> str:
     return f"{block_label(loop.block)}{loop_where(loop)}"
 
 
+def _source_line(loop: LoopReport) -> float:
+    """A loop's line in the measured file: its statement's, or the call's of the header helper it was inlined from."""
+    if loop.kernel_line is not None:
+        return loop.kernel_line
+    return int(loop.call_site.rpartition(":")[2]) if loop.call_site else math.inf
+
+
 def tree_order(loops: list[LoopReport], *, by_layout: bool = False) -> list[LoopReport]:
     """Loops as a depth-first walk of the nesting, siblings by source line (which a schedule does not move) or, by_layout,
     in the order of the code (``KernelReport.loops``'s)."""
@@ -200,7 +208,7 @@ def tree_order(loops: list[LoopReport], *, by_layout: bool = False) -> list[Loop
     for loop in loops:
         children.setdefault(loop.parent if loop.parent in headers else None, []).append(loop)
     for siblings in children.values() if not by_layout else []:
-        siblings.sort(key=lambda item: (item.kernel_line is None, item.kernel_line or 0, item.source_ref, item.mbb or 0))
+        siblings.sort(key=lambda item: (_source_line(item), item.mbb or 0))
     order: list[LoopReport] = []
     seen: set[int] = set()
 

@@ -22,7 +22,7 @@ alignas(64) static const uint32_t {{ name }}_cd[{{ words | length }}] __attribut
                                 0xCCCC);
 {% endif %}
 {% if full %}
-    const aie::vector<float, 32> t = al::fclamp<32>(x, {{ t_max }}f);
+    const aie::vector<float, 32> t = al::fclamp(x, {{ t_max }}f);
     const aie::vector<bfloat16, 32> v = aie::add(k, t).template to_vector<bfloat16>();  // t on the grid
 {% else %}
     const aie::vector<bfloat16, 32> t = aie::min(aie::abs(x), aie::broadcast<bfloat16, 32>({{ t_max }}f));

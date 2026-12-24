@@ -8,7 +8,7 @@ __attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, {{ p 
     float *__restrict r = ws->res + j0;
     const float *__restrict v = ws->pend + j0;
     aie::vector<bfloat16, 32> ivh, ivl;
-    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
+    al::split2(aie::load_v<32>(ws->ivv), ivh, ivl);
     const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(
         __builtin_bit_cast(bfloat16, (uint16_t)ws->st->scale));
     AIE_LOOP_NO_UNROLL
@@ -19,10 +19,10 @@ __attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, {{ p 
                                                       aie::load_v<8>(v + {{ 2 * RES_PITCH }} + j), aie::load_v<8>(v + {{ 3 * RES_PITCH }} + j));
         const aie::vector<bfloat16, 8> w8 = aie::load_v<8>(wp + j);
         aie::vector<bfloat16, 32> ah, al;  // (a = v wp; res + a ivv: al::mulff's three products onto res)
-        al::split2<32>(al::mulc<32>(vv, w8.template grow_replicate<32>()).template to_vector<float>(), ah, al);
+        al::split2(al::mulc(vv, w8.template grow_replicate<32>()).template to_vector<float>(), ah, al);
         const aie::vector<float, 32> n = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(rv), ah, ivh), ah, ivl), al, ivh)
                                              .template to_vector<float>();
-        const aie::vector<float, 32> rn = al::mulc<32>(n, sc).template to_vector<float>();
+        const aie::vector<float, 32> rn = al::mulc(n, sc).template to_vector<float>();
         aie::store_v(r + j, rn.template extract<8>(0));
         aie::store_v(r + {{ RES_PITCH }} + j, rn.template extract<8>(1));
         aie::store_v(r + {{ 2 * RES_PITCH }} + j, rn.template extract<8>(2));
@@ -35,7 +35,7 @@ __attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, {{ p 
                                                                   aie::vector<bfloat16, 32> iv_hi, aie::vector<bfloat16, 32> iv_lo)
 {
     aie::vector<bfloat16, 32> a_hi, a_lo;
-    al::split2<32>(a, a_hi, a_lo);
+    al::split2(a, a_hi, a_lo);
     return aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(r), a_hi, iv_hi), a_hi, iv_lo), a_lo, iv_hi).template to_vector<float>();
 }
 
@@ -71,8 +71,8 @@ template <int SP, bool MIR>
         const aie::vector<float, 32> n0 = {{ p }}_rvw(r0, aie::mul(v0, wp0).template to_vector<float>(), iv_hi, iv_lo);
         const aie::vector<float, 32> n1 = {{ p }}_rvw(r1, aie::mul(v1, wp1).template to_vector<float>(), iv_hi, iv_lo);
         aie::vector<bfloat16, 32> h0, l0, h1, l1;
-        al::split2<32>(n0, h0, l0);
-        al::split2<32>(n1, h1, l1);
+        al::split2(n0, h0, l0);
+        al::split2(n1, h1, l1);
         sq = aie::mac_square(aie::mac_square(sq, h0), h1);
         aie::store_v(nb, h0);
         aie::store_v(nb + 32, l0);
@@ -134,7 +134,7 @@ __attribute__((noinline)) void {{ p }}_hpstrip(const bfloat16 *__restrict x, con
     if constexpr (MIR)
         iv = aie::concat(iv.template extract<8>(0), iv.template extract<8>(0), iv.template extract<8>(0), iv.template extract<8>(0));
     aie::vector<bfloat16, 32> iv_hi, iv_lo;
-    al::split2<32>(iv, iv_hi, iv_lo);
+    al::split2(iv, iv_hi, iv_lo);
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < {{ POST_K // 128 }}; g++) {
         {{ p }}_hpn<SP, MIR>(al::bank<aie_dm_resource::a>(x + 256 * SP * g), al::bank<aie_dm_resource::b>(wp + 128 * g),

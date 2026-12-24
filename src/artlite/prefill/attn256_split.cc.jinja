@@ -137,7 +137,7 @@ __attribute__((noinline)) void {{ p }}_rescale(float *__restrict o, float *__res
 {
     const aie::vector<float, 64> a = aie::load_v<64>(pa);
     al::scale<{{ ND }}>(o, o, a);
-    aie::store_v(pl, al::mulff<64>(aie::load_v<64>(pl), a));
+    aie::store_v(pl, al::mulff(aie::load_v<64>(pl), a));
 }
 
 // o += P V of row panels 2 t, 2 t + 1 (their 8 P panels in pp) over 16 d-blocks of V (v: [d-block 16][record 4]); o in
@@ -360,8 +360,8 @@ void {{ p }}_bfin(const bfloat16 *__restrict glo, const bfloat16 *__restrict ghi
             const bfloat16 *__restrict g = (half ? ghi : glo) + 72 * s;
             for (int db = 0; db < {{ ND // 2 }}; db++) {
                 const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g + 144 * db, 8);
-                const aie::vector<float, 64> y = al::mulff<64>(aie::load_v<64>(oi), iv);
-                po.push(al::mulc<64>(y, gv).template to_vector<bfp16ebs8>());
+                const aie::vector<float, 64> y = al::mulff(aie::load_v<64>(oi), iv);
+                po.push(al::mulc(y, gv).template to_vector<bfp16ebs8>());
                 oi += 64;
             }
         }

@@ -16,7 +16,7 @@ void {{ p }}_q(const float *__restrict qf, {{ p }}_ws *__restrict ws)
     AIE_PREPARE_FOR_POSTPIPELINING  // (II 6 against 7)
     for (int i = 0; i < {{ H }}; i += 16) {
         aie::vector<bfloat16, 16> h, l;
-        al::split2<16>(aie::load_v<16>(qf + i), h, l);
+        al::split2(aie::load_v<16>(qf + i), h, l);
         aie::store_v(qh + i, h);
         aie::store_v(ql + i, l);
     }
@@ -36,7 +36,7 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ CH }}; i += 16) {
             aie::vector<bfloat16, 16> h, l;
-            al::split2<16>(aie::load_v<16>(xf + {{ CH }} * b + i), h, l);
+            al::split2(aie::load_v<16>(xf + {{ CH }} * b + i), h, l);
             ss = aie::mac(aie::mac(aie::mac_square(ss, h), aie::add(h, h), l), l, l);
             const aie::vector<bfloat16, 16> a = aie::load_v<16>(qh + i), c = aie::load_v<16>(ql + i);
             dt = aie::mac(aie::mac(aie::mac(dt, h, a), l, a), h, c);
@@ -58,7 +58,7 @@ void {{ p }}_c({{ p }}_ws *__restrict ws)
         dt[b] = aie::reduce_add(aie::load_v<16>(acc + 32 * b + 16));
     }
     const aie::vector<float, 16> ir = al::inv_rms<{{ H }}, {{ N }}>(ss, {{ eps }}f);  // (1 / r_b, lanes past N 0)
-    aie::vector<float, 16> sc = al::mulff<16>(al::mulff<16>(dt, ir), aie::broadcast<float, 16>({{ SC }}f));
+    aie::vector<float, 16> sc = al::mulff(al::mulff(dt, ir), aie::broadcast<float, 16>({{ SC }}f));
     // (the maximum over b < N in every lane: the lanes past N below any score)
     const aie::mask<16> past = aie::mask<16>::from_uint32({{ 65536 - 2 ** N }}u);
     const aie::vector<float, 16> mx = al::lanes_max<{{ 2 if N <= 2 else 4 if N <= 4 else 8 if N <= 8 else 16 }}>(
@@ -68,7 +68,7 @@ void {{ p }}_c({{ p }}_ws *__restrict ws)
     for (int b = 0; b < {{ N }}; b++)
         m[b] = e[b];
     const aie::vector<float, 16> inv = aie::broadcast<float, 16>(aie::inv(aie::reduce_add(m)));
-    aie::store_v(ws->cf, al::mulff<16>(al::mulff<16>(m, inv), ir));
+    aie::store_v(ws->cf, al::mulff(al::mulff(m, inv), ir));
 }
 
 // Pass B, chunk k: x = sum_b c_b s_b (fp32 products, hi + lo) -> bf16 into the token's row out at {{ CH }} k
@@ -79,9 +79,9 @@ void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws, bflo
     // (more than two states: the inner loop's II is 19 against 25; two states: no inner loop, II 27 against 34)
     AIE_LOOP_NO_UNROLL AIE_LOOP_SUBTREE_PRESSURE AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0
     for (int i = 0; i < {{ CH }}; i += 16) {
-        aie::vector<float, 16> y = al::mulff<16>(aie::load_v<16>(xf + i), aie::broadcast<float, 16>(cf[0]));
+        aie::vector<float, 16> y = al::mulff(aie::load_v<16>(xf + i), aie::broadcast<float, 16>(cf[0]));
         for (int b = 1; b < {{ N }}; b++)
-            y = aie::add(y, al::mulff<16>(aie::load_v<16>(xf + {{ CH }} * b + i), aie::broadcast<float, 16>(cf[b])));
+            y = aie::add(y, al::mulff(aie::load_v<16>(xf + {{ CH }} * b + i), aie::broadcast<float, 16>(cf[b])));
         aie::store_v(out + {{ CH }} * k + i, aie::accum<accfloat, 16>(y).template to_vector<bfloat16>());
     }
 }
@@ -122,7 +122,7 @@ __attribute__((noinline)) void {{ p }}_conv(const float *__restrict wt, const bf
         a = aie::mac(aie::mac(a, aie::load_v<32>(r1 + j), w1), aie::load_v<32>(r1 + {{ C }} + j), w1);
         a = aie::mac(aie::mac(a, aie::load_v<32>(r2 + j), w2), aie::load_v<32>(r2 + {{ C }} + j), w2);
         a = aie::mac(aie::mac(a, aie::load_v<32>(r3 + j), w3), aie::load_v<32>(r3 + {{ C }} + j), w3);
-        aie::vector<float, 32> y = al::mulff<32>(a.template to_vector<float>(), aie::broadcast<float, 32>({{ SC }}f));
+        aie::vector<float, 32> y = al::mulff(a.template to_vector<float>(), aie::broadcast<float, 32>({{ SC }}f));
 {% if not BLOCK %}
         y = aie::add(y, aie::load_v<32>(cur + j));
 {% endif %}
@@ -146,7 +146,7 @@ void {{ p }}_prm(const {{ p }}_cst *__restrict b, {{ p }}_ws *__restrict ws)
         al::copy<{{ C }}, 16>(win + {{ C }} * (r + 1), h);
         for (int j = 0; j < {{ C }}; j += 32) {
             aie::vector<bfloat16, 32> hi, lo;
-            al::split2<32>(aie::load_v<32>(h + j), hi, lo);
+            al::split2(aie::load_v<32>(h + j), hi, lo);
             aie::store_v(hl + {{ 2 * C }} * (r + 1) + j, hi);
             aie::store_v(hl + {{ 2 * C }} * (r + 1) + {{ C }} + j, lo);
         }
@@ -292,8 +292,8 @@ void {{ p }}_run(const {{ p }}_in *__restrict x, {{ p }}_ws *__restrict ws, bflo
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < 9; j++) {  // (lane 8 token + o of output tile j)
         aie::vector<bfloat16, 64> fh, fl, gh, gl;
-        al::split2<64>({{ sig }}(aie::load_v<64>(cc + 64 * j)), fh, fl);
-        al::split2<64>({{ sig }}(aie::load_v<64>(cc + 576 + 64 * j)), gh, gl);
+        al::split2({{ sig }}(aie::load_v<64>(cc + 64 * j)), fh, fl);
+        al::split2({{ sig }}(aie::load_v<64>(cc + 576 + 64 * j)), gh, gl);
         const aie::vector<bfloat16, 64> m = al::load_rows<8, 8>(ms + 8 * j, {{ C }});
         const aie::vector<bfloat16, 64> c2 = aie::mul(al::load_rows<8, 8>(cs + 8 * j, {{ C }}), two).template to_vector<bfloat16>();
         const aie::vector<bfloat16, 64> m2 = aie::mul(m, two).template to_vector<bfloat16>();

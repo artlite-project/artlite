@@ -11,6 +11,6 @@
 // through al::log2e (~2^-16 relative: e^x off by ~1.6e-5 |x|)
 {{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
 {
-    return {{ exp2 }}(al::log2e<{{ N }}>(x));
+    return {{ exp2 }}(al::log2e(x));
 }
 {% endif %}

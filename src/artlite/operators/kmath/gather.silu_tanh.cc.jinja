@@ -19,7 +19,7 @@ template <int N>
             {{ wg.step }}
             aie::accum<accfloat, 32> a_acc = aie::mul(x, kh);
             aie::vector<bfloat16, 32> a = a_acc.template to_vector<bfloat16>();
-            aie::vector<bfloat16, 32> t = al::tanh_acc<32>(a_acc);
+            aie::vector<bfloat16, 32> t = al::tanh_acc(a_acc);
             aie::vector<bfloat16, 32> body = aie::mac(a_acc, a, t).template to_vector<bfloat16>();
             aie::vector<bfloat16, 32> a1t = aie::msc(a_acc, a, t).template to_vector<bfloat16>();
             aie::vector<bfloat16, 32> tail = aie::mul(a1t, {{ chord }}(aie::mul(x, kl))).template to_vector<bfloat16>();

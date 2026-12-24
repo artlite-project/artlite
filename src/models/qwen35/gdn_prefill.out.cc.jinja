@@ -33,7 +33,7 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
         for (int i = 0; i < {{ D }}; i += 32)
             ss = aie::mac_square(ss, aie::load_v<32>(po + i));
         aie::vector<bfloat16, 32> h, l;
-        al::bf16_hilo<32>(al::inv_rms<{{ D }}>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f), h, l);
+        al::bf16_hilo(al::inv_rms<{{ D }}>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f), h, l);
         aie::store_v(pv, h);
         aie::store_v(pv + 32, l);
         po += {{ D }};
@@ -61,11 +61,11 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
         const aie::vector<float, 32> v1 =
             aie::mac(aie::mul(ov, aie::load_v<32>(piv)), ov, aie::load_v<32>(piv + 32)).template to_vector<float>();
         aie::vector<bfloat16, 32> v1h, v1l;
-        al::split2<32>(v1, v1h, v1l);
+        al::split2(v1, v1h, v1l);
         const aie::vector<bfloat16, 32> wh = aie::load_v<32>(pn), wl = aie::load_v<32>(pn + 32);
         const aie::vector<float, 32> v2 = aie::mac(aie::mac(aie::mul(v1h, wh), v1h, wl), v1l, wh).template to_vector<float>();
         aie::vector<bfloat16, 32> v2h, v2l;
-        al::split2<32>(v2, v2h, v2l);
+        al::split2(v2, v2h, v2l);
         aie::store_v(py, aie::mac(aie::mul(v2h, sv), v2l, sv).template to_vector<float>());
         po += 32;
         ps += 32;
@@ -91,7 +91,7 @@ void {{ p }}_pair(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, al::p
     for (int i = 0; i < {{ D // 32 }}; i++) {
         const aie::vector<float, 32> w = aie::load_v<32>(nw + 32 * i);
         aie::vector<bfloat16, 32> h, l;
-        al::split2<32>(w, h, l);
+        al::split2(w, h, l);
         aie::store_v(nwt + 64 * i, h);
         aie::store_v(nwt + 64 * i + 32, l);
     }

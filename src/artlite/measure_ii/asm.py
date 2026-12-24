@@ -96,7 +96,7 @@ def _note_block_comment(block: _AsmBlock, comment: str) -> None:
 
 def inlining_chain(file: str, line: int, comment: str) -> tuple[tuple[str, int], ...]:
     """A .loc's location and the call sites it is inlined at, innermost first, from the asm printer's comment
-    (``a.hpp:1098:29 @[ kernel_lib.h:41:27 @[ kernel.cc:315:9 ] ]``); call sites of line 0 are dropped."""
+    (``a.hpp:1098:29 @[ mem.h:51:27 @[ kernel.cc:315:9 ] ]``); call sites of line 0 are dropped."""
     frames = [(Path(path).name, int(number)) for path, number in _ASM_FRAME.findall(comment)]
     if not frames or frames[0] != (file, line):
         return ((file, line),)

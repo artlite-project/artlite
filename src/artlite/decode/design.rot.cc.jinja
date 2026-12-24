@@ -143,7 +143,7 @@ __attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p
         const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
                                                      aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
         aie::vector<bfloat16, 32> vh, vl;
-        al::split2<32>(v, vh, vl);
+        al::split2(v, vh, vl);
         sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
     }
     return sq.template to_vector<float>();
@@ -180,7 +180,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rote(
             const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
                                                          aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
             aie::vector<bfloat16, 32> vh, vl;
-            al::split2<32>(v, vh, vl);
+            al::split2(v, vh, vl);
             {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
         }
         {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S{{ ", h" if LS == 8 else "" }});
@@ -210,7 +210,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
     const int ls = (sp == 1 ? 0 : (sp == 2 ? 1 : 2)) + ((fl & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
     // (F_RPOST: the slots' 1 / rms(v) as bf16 hi + lo, the scale, w_post of the object's two groups)
     aie::vector<bfloat16, 32> ivh, ivl;
-    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
+    al::split2(aie::load_v<32>(ws->ivv), ivh, ivl);
     const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(__builtin_bit_cast(bfloat16, (uint16_t)st->scale));
     const bfloat16 *__restrict wpg = (g & 1) ? a->wpg[1] : a->wpg[0];  // (selects, as ro below)
 {% else %}
@@ -236,7 +236,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
             aie::store_v(gs, {{ p }}_kbr(pk));
             {{ lut }}<32>(gs, gs + 32, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
-            al::split2<32>(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
         } else {
             vh = {{ p }}_kbr(pk);
             vl = aie::zeros<bfloat16, 32>();
@@ -257,13 +257,13 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
             aie::store_v(gs, {{ p }}_kbr(pk));
             {{ lut }}<32>(gs, gs + 32);
-            al::split2<32>(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
 {% if post %}
         } else if (rp) {  // n = (r + v w_post ivv) scale (v w_post exact in fp32: a product of two bf16)
             const aie::vector<bfloat16, 32> wv = aie::load_v<8>(wpg + 8 * k).template grow_replicate<32>();
             const aie::vector<float, 32> n = {{ p }}_rvw({{ p }}_kbr(pk + 8 * sp),
                                                      aie::mul({{ p }}_kbr(pk), wv).template to_vector<float>(), ivh, ivl);
-            al::split2<32>(al::mulc<32>(n, sc).template to_vector<float>(), vh, vl);
+            al::split2(al::mulc(n, sc).template to_vector<float>(), vh, vl);
 {% endif %}
         } else {
             vh = {{ p }}_kbr(pk);
