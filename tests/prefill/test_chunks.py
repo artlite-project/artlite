@@ -155,6 +155,20 @@ def test_exhaustive_small() -> None:
     assert worst < 1.01
 
 
+def test_plan_steps() -> None:
+    """``plan`` of a model that prices decode steps (``step_seconds``) and chunks by their valid tokens
+    (``valid_seconds``): a tail runs as steps where they take less than a chunk of it, and a padded chunk is chosen where
+    its valid tokens make it the cheaper one; a readout's plan has no steps. Without the prices only the last ``SLOTS``
+    tokens are steps'."""
+    pf = _Fake(SIZES, fixed=1.0, tok=1e-3)
+    assert pf.plan(0, 20) == [64] and pf.plan(0, 4) == [] and pf.plan(0, 1044) == [2048]
+    pf.step_seconds = lambda n, p0: 0.15 * -(-n // 4)
+    assert pf.plan(0, 20) == [] and pf.plan(0, 40) == [64]  # (5 steps 0.75 s, 10 steps 1.5 s, a chunk of 64 1.06 s)
+    assert pf.plan(0, 1044) == [1024] and sum(pf.plan(0, 1044, steps=False)) >= 1044
+    pf.valid_seconds = lambda T, p0, n: 1.0 + 1e-3 * n
+    assert pf.plan(0, 1044) == [2048]
+
+
 @pytest.mark.parametrize("halts", [False, True])
 def test_halt(halts: bool) -> None:
     """A ``HALTS`` prefill's ``halt`` runs before each host step of a chunk, and what it raises stops the chunk there;

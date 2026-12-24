@@ -13,7 +13,9 @@ in pieces of whole layers (dispatches of one HW context), each well within the d
 
 Chunks start at multiples of ``group`` positions (whole cache groups: ``GROUP``, or a model's own, Llama's 64 / 128);
 ``plan`` covers a prompt with full chunks of the largest size that fits, then the tail with the sizes of the least
-estimated time, but a prompt's last few tokens (a decode step's slots at most) for one decode step. The padding tokens
+estimated time, but a prompt's last few tokens (a decode step's slots at most) for one decode step; a model that
+estimates its decode steps (``step_seconds``) and its chunks by their valid tokens (``valid_seconds``) runs a longer
+tail as steps where they take less. The padding tokens
 after a chunk's valid ones write cache records that later tokens overwrite (masked until then).
 
 Packed chunks (a readout model's: several inputs, segments, in one chunk; ``pack_sizes``) run their own programs,
@@ -445,30 +447,47 @@ class ChunkPrefill:
 
     def plan(self, p0: int, n: int, *, steps: bool = True) -> list[int]:
         """The chunk sizes (in order) that run the first tokens of n from position p0 (each its ``take``): full chunks
-        of the largest size that fits, then the tail as the sizes of the least estimated time; tokens left (the
-        overlay's ``SLOTS`` at most: one decode step, which streams the weights once as a chunk does, without its
-        ConfigureOps and the LM head's dispatch, unless ``steps`` is False: a readout, which needs no LM head; fewer
-        than ``MIN_TOKENS``; or no size fits) are for decode steps."""
+        of the largest size that fits, then the tail as the sizes of the least estimated time (``valid_seconds``); tokens
+        left (the overlay's ``SLOTS`` at most: one decode step, which streams the weights once as a chunk does, without
+        its ConfigureOps and the LM head's dispatch, unless ``steps`` is False: a readout, which needs no LM head; fewer
+        than ``MIN_TOKENS``; a tail that decode steps run in less than its chunks, ``step_seconds``; or no size fits) are
+        for decode steps."""
         out: list[int] = []
         while n >= (max(self.MIN_TOKENS, self.ov.SLOTS + 1) if steps else self.MIN_TOKENS):
             first = next((T for T in self.sizes if self.fits(T, p0)), 0)
             if not first:
                 break
             ok = [first, *(T for T in self.sizes if T > first and self.fits(T, p0))] if n > first else [first]
-            if n >= ok[-1] or n <= first:  # (or the smallest size holds them all: the cheapest cover)
-                T = ok[-1]
-            else:  # (the tail in units of the sizes' gcd: the cheapest cover)
-                cost = {T: self.chunk_seconds(T, p0) for T in ok}
-                unit = math.gcd(*ok)
-                u = -(-n // unit)
-                best = [(0.0, 0)] + [(math.inf, 0)] * u
-                for k in range(1, u + 1):
-                    best[k] = min((cost[T] + best[max(0, k - T // unit)][0], T) for T in ok)
-                T = best[u][1]
+            T = ok[-1] if n >= ok[-1] else self._tail(ok, p0, n, steps=steps)
+            if not T:  # (the rest as decode steps)
+                break
             m = self.take(T, p0, n)
             out.append(T)
             p0, n = p0 + m, n - m
         return out
+
+    def _tail(self, sizes: list[int], p0: int, n: int, *, steps: bool) -> int:
+        """The first chunk's size of the cheapest cover of the last n tokens (fewer than the largest of ``sizes``) in
+        chunks, in units of the sizes' gcd, and where ``steps`` a rest in decode steps (0: all n of them)."""
+        unit = math.gcd(*sizes)
+        u = -(-n // unit)
+        best = [(0.0, 0)] + [(math.inf, 0)] * u
+        for k in range(1, u + 1):
+            left = n - (u - k) * unit  # (the tokens left where k units are)
+            options = [(self.valid_seconds(T, p0, min(T, left)) + best[max(0, k - T // unit)][0], T) for T in sizes]
+            if steps:
+                options.append((self.step_seconds(left, p0), 0))
+            best[k] = min(options)
+        return best[u][1]
+
+    def valid_seconds(self, T: int, p0: int, n: int) -> float:
+        """Estimated time of a chunk of size T at p0 of n valid tokens (this default: the size's, whatever n)."""
+        return self.chunk_seconds(T, p0)
+
+    def step_seconds(self, n: int, p0: int) -> float:
+        """Estimated time of decode steps of n tokens at p0, which ``plan`` weighs against chunks (this default:
+        unknown, so that only ``plan``'s own rule leaves tokens to steps)."""
+        return math.inf
 
     def take(self, T: int, p0: int, n: int) -> int:
         """The tokens of n that a chunk of size T at p0 takes (the rest: the next chunks')."""
@@ -484,8 +503,8 @@ class ChunkPrefill:
         if key not in self._est:
             out, p, left = 0.0, p0, n
             for T in self.plan(p0, n, steps=False):
-                out += self.chunk_seconds(T, p)
                 m = self.take(T, p, left)
+                out += self.valid_seconds(T, p, m)
                 p, left = p + m, left - m
             self._est[key] = out
         return self._est[key]

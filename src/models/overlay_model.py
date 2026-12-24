@@ -445,7 +445,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         raise NotImplementedError
 
     def prompt_seconds(self, n: int, position: int = 0) -> float | None:
-        """(its prefill chunks' estimates, ``ChunkPrefill.chunk_seconds``; the tokens left for decode steps not
+        """(its prefill chunks' estimates, ``ChunkPrefill.valid_seconds``; the tokens left for decode steps not
         counted)"""
         if self.prefill is None:
             return None
@@ -454,8 +454,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             return self.prefill.chunk_seconds(T, position) if T else None
         p, out = position, 0.0
         for T in self.prefill.plan(position, n, steps=False):
-            out += self.prefill.chunk_seconds(T, p)
             m = self.prefill.take(T, p, n)
+            out += self.prefill.valid_seconds(T, p, m)
             p, n = p + m, n - m
         return out
 

@@ -43,6 +43,7 @@ layer's cache: the records the drafter's injections would write (a 32K prompt's 
 7.8 s). ``last_tap``: the last position's taps (taps + 1, hidden) fp32 (the drafter's next round reads its mix).
 """
 
+import collections
 import functools
 from types import SimpleNamespace
 
@@ -80,15 +81,20 @@ SIZES = SMALL + tuple(range(SUB, 1024 + 1, SUB)) + (1536, 2048, 4096, 6144, 8192
 PREP_T = 512  # tokens of a prep item at most (its chained fills)
 CG = 64  # positions of a cache group (the overlay's ``pg``)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
-# the time model's constants (``layer_seconds``; fitted to chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at
-# 30720, Strix Halo): a ConfigureOp; per sub-chunk a visit's attention side (its GEMMs, mixes, norms, prep, gate, post
-# convs) and a loop visit's controllers; per cache group an attention pass streams, the near part's (the relative bias:
-# the cores bind) and a full layer's far part's (~52 GB/s); the experts per expert chunk of the busiest column; per token
-# the gathered norm and the combine, the host's routing (and per visit its fixed part)
-CFG_S = 0.12e-3
-SUB_S, CTL_S = 2.1e-3, 2.6e-3
-NEAR_S, FAR_S = 7.5e-6, 4.2e-6
-CHUNK_S, MOE_TOK_S, ROUTE_TOK_S, ROUTE_S = 1.29e-3, 2.6e-6, 0.7e-6, 1.5e-3
+# the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
+# chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk a
+# visit's attention side (its GEMMs, mixes, norms, prep, gate, post convs) and a loop visit's controllers; per cache group
+# an attention pass streams, the near part's (the relative bias: the cores bind) and a full layer's far part's
+# (~52 GB/s); the experts per expert chunk of the busiest column; per valid token the gathered norm, the combine and the
+# host's routing (and per visit its fixed part)
+TIME = {"CFG_S": 0.12e-3, "SUB_S": 2.1e-3, "CTL_S": 2.6e-3, "NEAR_S": 7.5e-6, "FAR_S": 4.2e-6,
+        "CHUNK_S": 1.29e-3, "TOK_S": 3.3e-6, "ROUTE_S": 1.5e-3}
+# the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
+# tokens': llama.cpp's to 8 tokens, the NPU's from 512 on; between them interpolated in log n)
+HIT_N = (1, 2, 3, 4, 6, 8, 512, 1024, 2048, 4096, 8192)
+HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 98.6, 111.0, 116.0, 120.0, 123.0)
+# a decode step of 1 .. 4 tokens (seconds, position 0; measured), and what each cached position adds to it
+STEP_S, STEP_POS_S = (0.0854, 0.1153, 0.1374, 0.1531), 0.55e-6
 
 
 class InklingPrefill(ChunkPrefill):
@@ -104,7 +110,6 @@ class InklingPrefill(ChunkPrefill):
     # (an 8192-token chunk's pieces: ~260 MB a parity; assembled while the long pieces run, cached or not: a 24K prompt
     # 41.8 s, a 1K prompt 2.29 s with the cache emptied before it)
     PIECES_KEPT = 128 << 20
-    CFG_S = CFG_S
     CHUNKS = SIZES
     HALTS = True  # (an 8192-token chunk: ~13 s; its host steps come twice a visit at least)
 
@@ -756,35 +761,66 @@ class InklingPrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
-        """(module constants: per sub-chunk the attention side and a loop visit's controllers, the ConfigureOps, the
-        attention by the cache groups its passes stream, the MoE by its busiest column's expert chunks: the experts hit
-        by T tokens' routing, or ~0.62 of them plus a chunk per CHUNK pairs (the routing statistics of 8192 essay tokens:
-        the busiest column within ~6%), per token the gathered norm, the combine and the routing)"""
+        """(``_visit_terms`` of a chunk of S sub-chunks, all of its tokens valid)"""
         x = self.vis[L]
-        T = S * SUB
-        out = S * (SUB_S + (CTL_S if x.messages else 0)) + self.layer_configs(L) * CFG_S + self._attn_seconds(x.kind, p0, T)
-        E, k = self.cfg.n_experts, self.cfg.n_experts_used
-        chunks = max(E * (1 - (1 - k / E) ** T), 0.62 * E + T * k / CHUNK)
-        return out + chunks / COLS * CHUNK_S + T * (MOE_TOK_S + ROUTE_TOK_S) + ROUTE_S
+        T = round(S * SUB)
+        return sum(c * TIME[name] for name, c in self._visit_terms(x.kind, bool(x.messages), p0, T, T).items())
 
-    def _attn_seconds(self, kind: str, p0: int, T: float) -> float:
-        """A visit's attention over T tokens at p0: per pass of 32 queries its near part's groups (the window and the
-        pass's own; a full layer's also the item's groups before the pass) and a full layer's far part's (from position
-        0 to 16 groups before the item: at least one)."""
+    def chunk_terms(self, T: int, p0: int, n: int) -> dict[str, float]:
+        """The count of each constant of ``TIME`` in a chunk of size T at p0 of n valid tokens (its estimate: their
+        products' sum; a fit of the constants to measured chunks reads these)."""
+        out = dict.fromkeys(TIME, 0.0)
+        for (kind, loop), visits in collections.Counter((x.kind, bool(x.messages)) for x in self.vis.values()).items():
+            for name, c in self._visit_terms(kind, loop, p0, T, n).items():
+                out[name] += visits * c
+        return out
+
+    def valid_seconds(self, T: int, p0: int, n: int) -> float:
+        key = ("valid", T, p0, n)
+        if key not in self._est:
+            self._est[key] = sum(c * TIME[name] for name, c in self.chunk_terms(T, p0, n).items())
+        return self._est[key]
+
+    def step_seconds(self, n: int, p0: int) -> float:
+        """(steps of ``SLOTS`` tokens, then one of the rest)"""
+        full, rest = divmod(n, len(STEP_S))
+        steps = [STEP_S[-1]] * full + ([STEP_S[rest - 1]] if rest else [])
+        return sum(steps) + len(steps) * p0 * STEP_POS_S
+
+    def _visit_terms(self, kind: str, loop: bool, p0: int, T: int, n: int) -> dict[str, float]:
+        """A visit of a chunk of size T at p0 with n valid tokens (``loop``: a visit with controllers): the row
+        operators, the dense GEMMs and the attention run over all T; the experts run over the n tokens' pairs, in chunks
+        of CHUNK pairs: a chunk an expert hit (``HIT``) at least, else ~0.62 of them plus one per CHUNK pairs."""
+        S, E = T / SUB, self.cfg.n_experts
+        hit = float(np.interp(np.log2(n), np.log2(HIT_N), HIT)) * E / 128
+        chunks = max(hit, min(hit, 0.62 * E) + n * self.cfg.n_experts_used / CHUNK)
+        near, far = self._attn_groups(kind, p0, T)
+        return {"CFG_S": self._configs(loop), "SUB_S": S, "CTL_S": S if loop else 0, "NEAR_S": near,
+                "FAR_S": far, "CHUNK_S": chunks / COLS, "TOK_S": n, "ROUTE_S": 1}
+
+    def _attn_groups(self, kind: str, p0: int, T: float) -> tuple[float, float]:
+        """The cache groups that the passes of a visit's attention over T tokens at p0 stream: per pass of 32 queries its
+        near part's (the window and the pass's own; a full layer's also the item's groups before the pass) and a full
+        layer's far part's (from position 0 to 16 groups before the item: at least one)."""
         pg, items = self.shape.pg, max(1, round(T / ATTN_T))
         t = T / items  # (an item's tokens)
-        out = 0.0
+        near = far = 0.0
         for j in range(items):
             passes, ng = t / 32, t / pg
             if kind == "swa":
-                out += passes * (self.guard + 1) * NEAR_S
+                near += passes * (self.guard + 1)
             else:
-                far = max(1.0, (p0 + j * t) / pg - self.guard)
-                out += passes * ((self.guard + 1 + (ng - 1) / 2) * NEAR_S + far * FAR_S)
-        return out
+                near += passes * (self.guard + 1 + (ng - 1) / 2)
+                far += passes * max(1.0, (p0 + j * t) / pg - self.guard)
+        return near, far
 
     def layer_configs(self, L: int) -> int:
-        return 12 + (16 if self.vis[L].messages else 0) + 10
+        return self._configs(bool(self.vis[L].messages))
+
+    @staticmethod
+    def _configs(loop: bool) -> int:
+        """ConfigureOps of a visit (``loop``: one with controllers)."""
+        return 12 + (16 if loop else 0) + 10
 
 
 __all__ = ["SIZES", "InklingPrefill"]
