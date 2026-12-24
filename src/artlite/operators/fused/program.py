@@ -25,7 +25,7 @@ configuration only where the previous item is of another design:
   design's cores outside the next one held in reset, its cores that wait on a neighbour's locks too and those locks
   flushed (``locks``), each tile of the design quiesced by its packets (``ctrlpkt.Loader(reused=True)``). The reset
   stays where a design could still disturb the next one (``Assembler._quiet``: a stale stream switch master on a slave
-  the next design uses, a memory tile DMA of the previous one on a neighbour's locks, a channel of the next one that
+  the next design uses, a memory tile DMA of either one on a neighbour's locks, a channel of the next one that
   sends before any lock release) and at a piece's first configuration (another context may have run before it). It
   is built on the control packets: none without them (``ctrlpkt.PACKETS``).
 """
@@ -177,6 +177,9 @@ class Assembler:
         for e, v in (census or {}).items():
             cores, held = self._neighbours.get(d := self.blocks[e].design, (frozenset(), frozenset()))
             self._neighbours[d] = (cores | {t for t, _, _ in v}, held | {(lt, k) for _, lt, k in v})
+        # (the designs with a memory tile DMA on a neighbour's lock: in the configuration, or in the RunOp of any of its
+        # entries, which run one after another on it)
+        self._far = {blk.design for blk in self.blocks if blk.quiet is not None and blk.quiet.far}
         self._pre: dict[tuple[int, int], tuple[np.ndarray, int]] = {}
         self._variants: dict[tuple[int, int], int] = {}  # ((entry, copies) -> its block: ``variant``)
         self._lock = threading.Lock()
@@ -294,14 +297,16 @@ class Assembler:
         """Whether entry ``e``'s configuration after entry ``p``'s goes without the array reset (``ports``: the stream
         switch port configurations since the last reset): not where ``p`` leaves an acquire pending that no flush
         reaches (a memory tile DMA's on a neighbour's lock, a core's on a neighbour's lock its tile's DMA also takes),
-        where a channel of ``e`` sends before any lock release (the previous routes would take it), or where a master
-        port enabled since the last reset that ``e`` does not configure would take a stream of ``e`` (its slave enabled)
-        or packets (in packet mode)."""
+        where a memory tile DMA of ``e`` takes a neighbour's lock (it can start before that tile's column is quiesced,
+        and the flush's value would grant its acquire), where a channel of ``e`` sends before any lock release (the
+        previous routes would take it), or where a master port enabled since the last reset that ``e`` does not
+        configure would take a stream of ``e`` (its slave enabled) or packets (in packet mode)."""
         if not self.reuse or p is None or self.blocks[p].quiet is None or self.blocks[e].quiet is None:
             return False
         qp, qe = self.blocks[p].quiet, self.blocks[e].quiet
         _, locks = self._neighbours.get(self.blocks[p].design, ((), ()))
-        if qp.far or qe.early or any(k in qp.dma_locks.get(t, ()) for t, k in locks):
+        if self._far & {self.blocks[p].design, self.blocks[e].design} or qe.early or \
+                any(k in qp.dma_locks.get(t, ()) for t, k in locks):
             return False
         for tile, regs in qe.ports.items():
             old = ports.get(tile)

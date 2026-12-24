@@ -154,6 +154,22 @@ def test_neighbour_locks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [asm._quiet(e, 1, {}) for e in (0, 2, 3)] == [False, False, True]
 
 
+def test_far_designs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The array reset stays before and after a design with a memory tile BD on a neighbour's lock, in its configuration
+    or in the RunOp of any of its entries (one whose own RunOp has none may run last)."""
+    monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
+    bd = (txn.tile_address(0, 1, MEM_TILE.bds[0]), [0] * 7 + [1 << 31 | 1 << 15 | 10])  # (acquires the west's lock 10)
+    near, away = txn.Txn(), txn.Txn()
+    near.write32(core(CORE_TILE.locks[0]), 1)
+    away.blockwrite(*bd)
+    entries = [(two_cores(1), away), (two_cores(1), near), (two_cores(2), near), (two_cores(3), near),
+               (two_cores(4, bd), near)]
+    asm = program.Assembler(library(*entries), [], [], {})
+    assert [b.design for b in asm.blocks] == [0, 0, 2, 3, 4]
+    assert [asm._quiet(p, e, {}) for p, e in ((0, 2), (1, 2), (2, 1), (2, 3), (3, 4), (4, 2))] == \
+        [False, False, False, True, False, False]
+
+
 def test_piece_cache() -> None:
     cache = PieceCache(100)
     items = [(0, [1])]
