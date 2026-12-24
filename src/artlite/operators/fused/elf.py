@@ -3,7 +3,6 @@ ELF (``design.render``; cached on disk), and on the NPU the ELF's PDIs, its cont
 parameters) and its hardware context, created at the first dispatch (on XRT at the load: ``backend``).
 """
 
-import contextlib
 import gc
 import os
 import threading
@@ -72,14 +71,13 @@ class FusedElf:
         work_dir = os.path.dirname(self.elf_path)
         if entry is None:
             return [coredump.Design(work_dir)]
-        op = self.runlist[entry][0]
-        name = design.device_names(self.operators)[id(op)]
-        if self.LIBRARY:  # (the device main configures for the entry: an equal operator's)
-            with contextlib.suppress(OSError, IndexError):
-                configured = coredump.configured(work_dir)[entry]
-                if configured.endswith(f"_{type(op).__name__}"):
-                    name = configured
-        return [coredump.Design(work_dir, devices=(name,))]
+        op = self.runlist[self._configured(entry)][0]
+        return [coredump.Design(work_dir, devices=(design.device_names(self.operators)[id(op)],))]
+
+    def _configured(self, entry: int) -> int:
+        """The runlist entry whose operator's device runlist entry ``entry`` runs on: itself (``Library``: its design's
+        first)."""
+        return entry
 
     @property
     def artifacts(self) -> tuple[str, ...]:

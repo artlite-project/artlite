@@ -213,6 +213,10 @@ class Library(FusedElf):
             self._cache.put(a, b, parity, hit)
         return hit
 
+    def _configured(self, entry: int) -> int:
+        """(the design's first entry: the one with a device, and so ELFs, of its own)"""
+        return self._asm.blocks[entry].design
+
     def __contains__(self, op: ArtcOperator) -> bool:
         return id(op) in self._entry
 

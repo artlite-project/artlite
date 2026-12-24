@@ -47,7 +47,7 @@ def without_sequences(mlir: str) -> str:
 
 def device_names(ops: Sequence[ArtcOperator]) -> dict[int, str]:
     """Each distinct operator's device in the fused design (by id): ``op<i>_<class>``, in the runlist's order of first
-    use (a library's operator may run on an equal operator's device: ``coredump.configured``)."""
+    use (a library's operator may run on an equal operator's device: ``Library._configured``)."""
     return {id(op): f"op{i}_{type(op).__name__}" for i, op in enumerate(ops)}
 
 

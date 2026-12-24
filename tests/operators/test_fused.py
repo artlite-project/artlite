@@ -388,6 +388,8 @@ def test_library_shared_design_locks(monkeypatch):
     lib.compile().load()
     asm = lib._asm
     assert [b.design for b in asm.blocks] == [0, 0, 2] and asm.reuse
+    assert [d.devices for e in range(3) for d in lib.designs(e)] == \
+        [("op0_ChainOperator",), ("op0_ChainOperator",), ("op2_ChainOperator",)]  # (a hang report's: ``coredump``)
     dev = artlite.Device()
     x = torch.randn(2 * n * rounds).bfloat16()
     bx = artlite.from_numpy(to_numpy(x), dev)

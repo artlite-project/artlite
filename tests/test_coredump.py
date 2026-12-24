@@ -126,7 +126,7 @@ def probe() -> tuple:
 
 def test_resolve(probe: tuple) -> None:
     """The paging probe's cores (compile only): a PC in a function of the page the state word names, the stack, the
-    loaded page; a dump's program memory against the ELF."""
+    loaded page; a dump's program memory against the ELF, and the buffers of a core that shares the pages."""
     op, pg = probe
     wd = os.path.dirname(op.program.insts_path)
     design = coredump.Design(wd, pages=(coredump.Pages.of(pg),))
@@ -154,6 +154,13 @@ def test_resolve(probe: tuple) -> None:
     text = coredump.report(coredump.State(dump=dump), [design], note="t")
     core = next(ln for ln in text.splitlines() if ln.startswith("core (0, 2)"))
     assert "the slot holds page a, not page b" in core and "program memory differs" not in core, core
+    # core (1, 2) runs page a too: its own buffers, not the ones of the core whose link the page is
+    base = (coredump.ROWS + 2) * coredump.TILE_BYTES // 4
+    dump[base + (npu_regs.CORE_TILE.program[0] + pg.slot) // 4:][:page.size] = page
+    dump[base + pg.state // 4] = pg.page_id("a")
+    assert pg.cores[0] == (0, 2)
+    lines = coredump._buffer_words(coredump.State(dump=dump), [design], "pgt_st1_0", 1)
+    assert f"core (1, 2) pgt_st1_0 at {0x70000 + pg.state:#x} (tile (1, 2) {pg.state:#x}): 00000001" in lines, lines
 
 
 @pytest.mark.slow  # (a hang detection: ~6 s, dmesg's "TDR timeout detected")

@@ -37,7 +37,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
@@ -148,15 +148,7 @@ class Design:
         return next((p for p in self.pages if (col, row) in p.cores), None)
 
 
-_CONFIGURE = re.compile(r"aiex\.configure @(\w+)")
 _ELFS = re.compile(r"elfs_(\w+)_core_(\d+)_(\d+)")
-
-
-@functools.lru_cache(maxsize=8)
-def configured(work_dir: str) -> tuple[str, ...]:
-    """The devices a fused design's main configures, in order (one per runlist entry of a library: ``fused.library``)."""
-    with open(os.path.join(work_dir, "design.mlir")) as f:
-        return tuple(_CONFIGURE.findall(f.read()))
 
 
 @functools.lru_cache(maxsize=8)
@@ -233,14 +225,10 @@ def core_elf(prj: str, device: str, col: int, row: int) -> str:
 
 
 def page_image(design: Design, pages: Pages, name: str) -> Image | None:
+    """A code page's functions and code (its ELF: the first core's link with the page; the cores that share it place
+    their own buffers)."""
     c, r = pages.cores[0]
-    img = read_image(os.path.join(design.prj, f"page_{c}_{r}_{name}.elf"), section=".ptxt")
-    if img is not None and img.stack is None:  # (a page's link is the core's: its stack and buffers)
-        devs = core_devices(design.prj).get((c, r), ())
-        core = next((i for d in devs if (i := read_image(core_elf(design.prj, d, c, r)))), None)
-        if core is not None:
-            img.stack, img.buffers = core.stack, core.buffers
-    return img
+    return read_image(os.path.join(design.prj, f"page_{c}_{r}_{name}.elf"), section=".ptxt")
 
 
 def _demangle(names: Iterable[str]) -> None:
@@ -276,7 +264,8 @@ class Core:
     pc: int | None
     sp: int | None
     lr: int | None
-    image: Image | None = None  # (its ELF, or the ELF of the code page it runs)
+    image: Image | None = None  # (its ELF; on a code page, that page's functions and code)
+    resident: Image | None = None  # (on a code page: its own ELF, the code below the page)
     device: str | None = None
     page: str | None = None  # (the code page it runs: ``Pages``)
     where: list[str] = field(default_factory=list)  # (which configuration, which page)
@@ -445,8 +434,9 @@ def _page(state: State, design: Design, pages: Pages, core: Core) -> None:
             core.notes.append(f"the slot holds {f'page {held[0]}' if held else 'none of the pages'}, not page {name}")
             name = held[0] if held else None
     core.page = name
-    if name is not None and (img := page_image(design, pages, name)) is not None:
-        core.image = img  # (its link holds the resident code too)
+    if name is not None and (img := page_image(design, pages, name)) is not None:  # (its functions: the resident ones
+        # too, at the same addresses on every core that shares the page)
+        core.resident, core.image = core.image, replace(img, stack=core.image.stack, buffers=core.image.buffers)
 
 
 # --- the report -------------------------------------------------------------------------------------------------------
@@ -558,12 +548,13 @@ def report(state: State, designs: Sequence[Design] = (), *, note: str = "") -> s
     out += _group(held, "locks of tile", "locks of tiles")
     shown = set()
     for c in stalled:
-        if c.image is None or c.pc is None or (c.image.path, c.pc) in shown or len(shown) >= _DISASSEMBLE:
+        img = c.resident if c.resident is not None and c.pc is not None and c.pc < c.image.code_at else c.image
+        if img is None or c.pc is None or (img.path, c.pc) in shown or len(shown) >= _DISASSEMBLE:
             continue
-        shown.add((c.image.path, c.pc))
+        shown.add((img.path, c.pc))
         try:
-            out += [f"core ({c.col}, {c.row}) at PC {c.pc:#x} ({os.path.basename(c.image.path)}):",
-                    *_disassembly(c.image, c.pc)]
+            out += [f"core ({c.col}, {c.row}) at PC {c.pc:#x} ({os.path.basename(img.path)}):",
+                    *_disassembly(img, c.pc)]
         except Exception as e:  # noqa: BLE001 (no toolchain: no disassembly)
             out.append(f"(no disassembly: {e!r})")
     return "\n".join(out)
