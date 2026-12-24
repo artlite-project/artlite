@@ -113,11 +113,11 @@ def input_k(image: TileImage, names: tuple[str, ...]) -> int:
     return ks.pop()
 
 
-def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOperator] | None = None
-            ) -> GemmQOperator:
+def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOperator] | None = None, *,
+            res_margin: float = 1.0) -> GemmQOperator:
     """GemmQ or GemmQd of the operator keywords ``kw`` by the tokens and format (``planar.gemm_mac_rows``), paced as its
-    role and tile kind (``pacing.pace_class``); with ``ops``, one object per distinct GEMM (``GemmSpec``: the layers of a
-    fused prefill share them: one design each in the ELF)."""
+    role and tile kind (``pacing.pace_class``; ``res_margin``: ``planar.planar_gemm``'s); with ``ops``, one object per
+    distinct GEMM (``GemmSpec``: the layers of a fused prefill share them: one design each in the ELF)."""
     key = (GemmSpec(**kw), T, which)
     if ops is not None and key in ops:
         return ops[key]
@@ -131,7 +131,7 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     if kw.get("w_res") and not (is_planar and mac_rows == 3 and T >= 256):  # (``planar_gemm``'s option only)
         kw = {**kw, "w_res": False}
     if is_planar and mac_rows == 3 and T >= 256:
-        op = planar_gemm(kw, T)
+        op = planar_gemm(kw, T, res_margin=res_margin)
     else:
         op = GemmQdOperator(mac_rows=mac_rows, periodic=True, **kw) if mac_rows else \
             GemmQOperator(nrows=2 if T <= 64 else 4, periodic=True, **kw)
@@ -488,7 +488,8 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
-               a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0) -> PhasePlan:
+               a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0,
+               res_margin: float = 1.0) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
@@ -564,7 +565,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             kw = _kw(region, [0], T, K, COLS * pitch, oc, few=name == "down", plan_T=TL)
             if mc_param:
                 kw.update(mc_param=mc_param, mc_unit=mc_unit)
-            op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops)
+            op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops, res_margin=res_margin)
             assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
             return PhasePlan([Gemm(op, region.offset - op.hdr_skip)], None)
         # K parts of whole chunk groups (chunks outer: any split), at most k_part chunks each (else what a chained fill

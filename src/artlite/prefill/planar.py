@@ -118,12 +118,14 @@ def _choose_planar_plan(block_rows: tuple[int, ...], R: int, *, few_passes: bool
     return plans[1] if est(plans[1]) < 0.85 * est(plans[0]) else plans[0]
 
 
-def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
+def planar_gemm(kw: dict[str, object], T: int, *, res_margin: float = 1.0) -> GemmQdOperator:
     """A planar GemmQd of T >= 256 tokens on 3 MAC rows with the tokens per MAC row that fit L1 and need the least
     time: a weight sweep per 3 m tokens, per k-tile the slower of the dequant and the MAC cores (3B Q6_K down T = 2048
     at 96 instead of 64: 7.39 instead of 9.24 ms, V 1.07 instead of 1.26). ``w_res`` in kw: the passes outer with
     their weights resident where that fits and ``planar_seconds`` finds it faster (Qwen4's output projections at
-    T = 4096: 2.45 ms against 4.11 with the weights streamed per chunk), else the chunks outer."""
+    T = 4096: 2.45 ms against 4.11 with the weights streamed per chunk), else the chunks outer. ``res_margin``: resident
+    up to that multiple of the other form's estimate (for a caller that measured its GEMM: ``planar_seconds`` rates
+    some resident forms too slow, Inkling 2's o at T = 4096 2.52 against 2.50 ms, measured 2.14 against 2.50)."""
     best = None
     # (a weight-resident GemmQd reads no ``mc_param``, ``Geometry`` refuses it: those candidates stay a device per T)
     cand_kw = {k: v for k, v in kw.items() if k not in ("mc_param", "mc_unit")} if kw.get("w_res") else kw
@@ -138,7 +140,7 @@ def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
             best = (cost, cand)
     if kw.get("w_res"):
         plain = planar_gemm({**kw, "w_res": False}, T)
-        return best[1] if best is not None and planar_seconds(best[1]) < planar_seconds(plain) else plain
+        return best[1] if best is not None and planar_seconds(best[1]) < res_margin * planar_seconds(plain) else plain
     assert best is not None, "no tokens per MAC row fit L1"
     return best[1]
 

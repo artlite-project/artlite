@@ -16,7 +16,8 @@ the bind writes once (QS, DS). A pooled buffer's stale rows can hold any bits: t
 row of the chunk's own experts (``moe.InkMoE.host_route``).
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
-tokens where the operator works row by row:
+tokens where the operator works row by row (the o projection of a chunk of several sub-chunks: one item over the
+chunk, ``_whole_plans``, its weights then resident in the memtile where that is faster):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v; ``InkMixOperator``) -> XM rows; a loop visit after the first pass: per stream s
@@ -59,7 +60,7 @@ from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn.ink import RING_BYTES, InkPrepOperator, ink_shape
 from artlite.prefill.attn.shape import P_CS
-from artlite.prefill.chunks import ChunkPrefill, heads_ref, positions_bound
+from artlite.prefill.chunks import CHUNK_T, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.ink_stream import InkBlendOperator, InkGateOperator, InkMixOperator, InkResidOperator
 from artlite.prefill.norm import PrefillNormOperator
 
@@ -68,6 +69,10 @@ from .moe import InkMoE
 from .overlay import HIST_ROWS, KV_PAD, InklingOverlay
 
 SUB = 256  # tokens per sub-chunk (the row operators' and GEMMs' T)
+# (o's GEMM over a chunk with its weights resident in the memtile from 1.1x the streamed form's estimate on,
+# ``planar.planar_gemm``: measured per visit, resident against streamed, 0.72 / 0.68 ms at T = 1024, 1.23 / 1.34 at 2048,
+# 2.14 / 2.50 at 4096, 4.03 / 4.79 at 8192; estimated 0.78 / 0.66, 1.41 / 1.34, 2.52 / 2.50, 4.73 / 4.84)
+O_RES = 1.1
 # (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's)
 POOLS = (("Y01", "Y2"),
          ("EB", "XM0", "XM1", "XM2", "MS", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "DP", "GA", "GB", "GQ", "GK", "GV",
@@ -263,13 +268,45 @@ class InklingPrefill(ChunkPrefill):
         lq = plans[(self.vis[self.layers[0]].layer, "q")].layout
         dl = next((p.layout for (_, n), p in plans.items() if n == "dqa"), None)
         return SimpleNamespace(
-            plans=plans, d_pitch=dp, mixes=mixes,
+            plans=plans, whole=self._whole_plans(t, plans, dp), d_pitch=dp, mixes=mixes,
             norm=PrefillNormOperator(T=t, add=False, E=H, eps=eps, cols=cols),
             norm1=PrefillNormOperator(T=t, add=False, E=H, eps=InklingConfig.MIX_EPS, cols=cols),
             norm_lo=PrefillNormOperator(T=t, add=False, E=H, eps=eps, cols=cols, lo=True),
             gate=InkGateOperator(T=t, lq_pitch=lq.pitch, gate_off=lq.off["gate"]),
             blend=InkBlendOperator(T=t, d_pitch=dl.pitch, w_stride=img.region(self._loop_layer(), "ctl_q").col_stride // 2)
             if dl is not None else None)
+
+    def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dp: int
+                     ) -> dict[tuple[int, int, str], PG.PhasePlan]:
+        """The o projection of each chunk size T of several sub-chunks of t, planned at T: one item over the chunk
+        (``_gemm_items``), its weights resident where that is faster (``planar.planar_gemm``; per visit at T = 4096
+        2.97 -> 2.14 ms against items of ``SUB`` tokens). Keyed (T, L, projection); each at its sub-chunks' output
+        layout."""
+        out: dict[tuple[int, int, str], PG.PhasePlan] = {}
+        if t != SUB:
+            return out
+        img = self.img
+        for T in (T for T in self.sizes if T > t):
+            for (L, n), p in plans.items():
+                if n != "o":
+                    continue
+                wp = PG.plan_phase(img, img.region(L, n), T, pitch=dp, ops=self._gemms, layout_T=t, w_res=True,
+                                   res_margin=O_RES, mc_param=CHUNK_T, mc_unit=1)
+                if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
+                                                                              for g in p.gemms]:
+                    out[(T, L, n)] = wp
+        return out
+
+    def _gemm_items(self, T: int, L: int, name: str, tok: object, a: str, c: str, row: int = 0) -> list[tuple]:
+        """Layer L's GEMMs of projection ``name`` over a chunk of T: one item each over the chunk where it has a plan at
+        T (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: the input's and output's buffers (``row``: the
+        output's bytes per token, default ``rb``'s)."""
+        t = self._t(T)
+        o = self.sz[t]
+        wp = o.whole.get((T, L, name))
+        gemms, S = (wp.gemms, 1) if wp is not None else (o.plans[(L, name)].gemms, T // t)
+        return [(g.op, tok(a, jj, g.op, i=0), self._w(g), tok(c, jj, g.op, i=2, row=row))
+                for g in gemms for jj in range(S)]
 
     @property
     def ctl(self) -> tuple[str, ...]:
@@ -324,6 +361,10 @@ class InklingPrefill(ChunkPrefill):
         self.rb |= self.moe.rows(t)
         if self.taps:
             self.rb["XF"] = 2 * H
+        # (a token buffer's rows: the largest chunk and the GEMMs' padding rows; a GEMM over a chunk writes whole MAC
+        # tiles of them, ``_whole_plans``)
+        self.n_rows = max([self.sizes[-1] + 64] + [arg_bytes(g.op, 2) // (2 * g.op.N)
+                                                  for p in o.whole.values() for g in p.gemms])
         if self.ds is not None:  # (FMX: per drafter layer its mix's rows, bf16)
             self.rb |= {"DXN": 9 * H // 8, "DG": max(2 * p.layout.N for p in self.dsz[t].plans.values())}
             self.fmx_l = (self.sizes[-1] + 64) * 2 * H
@@ -340,8 +381,8 @@ class InklingPrefill(ChunkPrefill):
 
     def _pool(self) -> None:
         """The pooled buffers' offsets in TMP (``pool``; module docstring): each group of ``POOLS`` from TMP's start, a
-        buffer 4 KB aligned at its largest (a token buffer: the largest chunk and the GEMMs' padding rows)."""
-        size = {name: (self.sizes[-1] + 64) * r for name, r in self.rb.items()} | self.moe.fixed()
+        buffer 4 KB aligned at its largest (a token buffer: ``n_rows`` rows)."""
+        size = {name: self.n_rows * r for name, r in self.rb.items()} | self.moe.fixed()
         if self.ds is not None:
             size |= {"FMX": len(self.ds.layers) * self.fmx_l,
                      "DQS": max(arg_bytes(pr, 2) for d in self.dsz.values() for pr in d.prep.values())}
@@ -442,8 +483,7 @@ class InklingPrefill(ChunkPrefill):
                            sl("A", j * at.T * self.rb["A"], at, i=2), self._eb(L, at)))
             gt = o.gate
             rl += [(gt, tok("A", jj, gt, i=0), tok("GQ", jj, gt, i=1, row=gr["GQ"]), tok("A", jj, gt, i=2)) for jj in range(S)]
-            (g,) = o.plans[(L, "o")].gemms
-            rl += [(g.op, tok("A", jj, g.op, i=0), self._w(g), tok("Y", jj, g.op, i=2)) for jj in range(S)]
+            rl += self._gemm_items(T, L, "o", tok, "A", "Y")
             rs = self.resid[(T, bool(x.block))]
             hist = f"KV[{ov.hist[(v, 0)]}:{ov.hist[(v, 0)] + arg_bytes(rs, 2 if rs.block else 3)}]"
             dst = w.new if x.block else w.cur
@@ -554,7 +594,7 @@ class InklingPrefill(ChunkPrefill):
     def _own_sizes(self, own: dict[str, int]) -> None:
         for name, r in self.rb.items():  # (the GEMMs' padding rows past the last sub-chunk)
             if name in own:
-                own[name] = max(own[name], (self.sizes[-1] + 64) * r)
+                own[name] = max(own[name], self.n_rows * r)
         n = len(self.phys)
         own["NP"] = max(own.get("NP", 0), n * self.np_w)
         own["QR"] = max(own.get("QR", 0), n * self.qr_w)
@@ -673,7 +713,7 @@ class InklingPrefill(ChunkPrefill):
             out[P_CS] = 0
         a = p0 - 3 - self.ov._hbase[self.ov.seq]  # (the conv histories' first row in the windows)
         out |= self.resid[(T, False)].params(n, a)
-        return out
+        return out | self.chunk_params(T)
 
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
         """(the routes; the drafter's taps and mixes)"""
