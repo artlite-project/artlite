@@ -157,6 +157,7 @@ class GemmQOperator(ArtcOperator):
         a_split: int = 0,
         c_u8: bool = False,
         w_res: bool = False,
+        c_brick: int = 0,
         periodic: bool = False,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
@@ -208,7 +209,9 @@ class GemmQOperator(ArtcOperator):
         packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains. ``w_res``
         (GemmQd): passes outer, token chunks inner: each column's memtile holds a pass's weights and sends them once
         per chunk, A comes per pass and chunk in K chunks (the weights once per GEMM where the token chunks would
-        stream them each: an output projection whose A strip is not resident over a whole prompt chunk). ``periodic``
+        stream them each: an output projection whose A strip is not resident over a whole prompt chunk). ``c_brick``
+        (``c_u8``): drain sigmoid bytes in pass-major token bricks [M / B][COLS][passes][B][pass_bytes], keeping each
+        pass's writes contiguous within a column's brick instead of striding across all columns per token. ``periodic``
         (a library's GEMM): the token-chunk loops' middles as periodic regions of the runtime sequence (``_chunks``).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
@@ -221,7 +224,7 @@ class GemmQOperator(ArtcOperator):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res, c_brick=c_brick)
         self.situ_lb, self.periodic = situ_lb, periodic
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -235,6 +238,7 @@ class GemmQOperator(ArtcOperator):
         def fit(g: Geometry) -> list[int]:
             return [m_ for m_ in ((m,) if m else (64, 48, 32, 16))
                     if (m or m_ <= M_MAX) and g.M % (g.nrows * m_) == 0
+                    and (not g.c_brick or (g.nrows * m_) % g.c_brick == 0)
                     and self._l1_bytes(gm := g.with_m(m_), self._plan_l1(gm)) <= L1_BUDGET]
 
         geo, ms = (lines or plain), fit(lines or plain)

@@ -52,14 +52,20 @@ def up_pitch(region: Region) -> int:
     return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
 
 
-def up(region: Region, T: int, *, pitch: int, ops: dict | None = None,
+def up_pass_bytes(region: Region) -> int:
+    """Bytes of one ``up`` pass per token (``HcMixOperator``'s ``g_pass`` for ``c_brick=8``)."""
+    b, _ = row_group_block(region)
+    return UP_TILES * b.G * b.R
+
+
+def up(region: Region, T: int, *, pitch: int, ops: dict | None = None, c_brick: int = 0,
        mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
     one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
     for m in UP_M:
         try:
             return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m, tiles=UP_TILES,
-                                  slots=row_group_block(region)[0].G, c_u8=True,
+                                  slots=row_group_block(region)[0].G, c_u8=True, c_brick=c_brick,
                                   mc_param=mc_param, mc_unit=mc_unit)
         except L1Error:
             if m == UP_M[-1]:

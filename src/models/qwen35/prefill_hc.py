@@ -141,6 +141,7 @@ class HcPrefill(QwenPrefill):
         self.pu = max(HG.up_pitch(r) for r in up + dm[1:])  # (HG's: the ups' C)
         self.g_blk = {(L, m): r.blocks[0].tiles * r.blocks[0].G * r.blocks[0].R for (L, m), r in zip(self.mixers, up,
                                                                                                     strict=True)}
+        self.g_pass = {(L, m): HG.up_pass_bytes(r) for (L, m), r in zip(self.mixers, up, strict=True)}
         self.gam_bytes = 2 * (self.hc * cfg.hidden_size + G_PAD)
         self.gam_off = {k: i * self.gam_bytes for i, k in enumerate(self.mixers)}
         self._qp: dict[tuple, QsaPoolOperator] = {}
@@ -164,9 +165,15 @@ class HcPrefill(QwenPrefill):
             sub = {"t_param": SUB_T} if n == t else {}
             lo = sub if n >= 2 * 8 * COLS else {}  # (HcLo below: one core a column, a design of its own)
 
-            def mix(m: str, **kw: object) -> HcMixOperator:
-                return HcMixOperator(T=n, g_pitch=self.pu, H=H, hc=self.hc,
-                                     g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)], **kw, **sub)
+            mix_kw = {"a": {}, "f": {"panels": 2, "rows": True}, "h": {"panels": 0, "rows": True},
+                      "tap": {"rows": True}}
+            mix: dict[tuple[str, int, int], HcMixOperator] = {}
+            for L, m in self.mixers:
+                mk = "tap" if m == "a" and L in self.taps else m
+                k = (mk, self.g_blk[(L, m)], self.g_pass[(L, m)])
+                if k not in mix:
+                    mix[k] = HcMixOperator(T=n, g_pitch=self.pu, H=H, hc=self.hc, g_blk=k[1], g_pass=k[2],
+                                           **mix_kw[mk], **sub)
 
             return SimpleNamespace(
                 init=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="init", **sub),
@@ -176,8 +183,7 @@ class HcPrefill(QwenPrefill):
                 norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm", **sub),
                 lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, **lo),
                 lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False, **lo),
-                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True),
-                     **({"tap": mix("a", rows=True)} if self.taps else {})})  # (a DFlash2 drafter's tap layer's)
+                mix=mix)
 
         big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
         down = {(L, m): HG.down(img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
@@ -190,7 +196,7 @@ class HcPrefill(QwenPrefill):
                         if (d := HG.down(img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms,
                                          mc_param=CHUNK_T, mc_unit=1)).op.out_cols == down[(L, m)].op.out_cols}
                     for T in self.sizes if self._t(T) == t and T > t},
-            up={T: {(L, m): HG.up(img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms,
+            up={T: {(L, m): HG.up(img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms, c_brick=8,
                                   mc_param=CHUNK_T, mc_unit=1)
                     for L, m in self.mixers} for T in self.sizes if self._t(T) == t})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
@@ -267,8 +273,9 @@ class HcPrefill(QwenPrefill):
                 rl.append((lo, ta("CD", a, lo, i=0), ta("HL", a, lo, i=1), *([ta("HW", a, lo, i=2)] if m != "h" else [])))
             gu = h.up[T][(L, m)]
             rl.append((gu.op, ta("HL", 0, gu.op, i=0), self._w(gu), ta("HG", 0, gu.op, i=2)))
-            rl += [(r.mix[mk], ta("XN", a, r.mix[mk], i=0), ta("HG", a, r.mix[mk], i=1),
-                    *(ta(b, a, r.mix[mk], i=i) for b, i in out)) for a, _, r in pieces]
+            mk_key = (mk, self.g_blk[(L, m)], self.g_pass[(L, m)])
+            rl += [(r.mix[mk_key], ta("XN", a, r.mix[mk_key], i=0), ta("HG", a, r.mix[mk_key], i=1),
+                    *(ta(b, a, r.mix[mk_key], i=i) for b, i in out)) for a, _, r in pieces]
             return rl
 
         def combine(L: int, m: str, ob: str, row: int) -> list[tuple]:  # (the block's output into x; the next norms)
@@ -728,10 +735,11 @@ class HcDraftPrefill(DraftPrefill):
             ne=PrefillNormOperator(T=t, add=False, E=H, eps=eps, t_param=SUB_T),
             add={n: HcNormOperator(T=n, H=H, hc=hc, eps=eps, d_pitch=dp, x_pitch=self.e_pitch,
                                    **({"t_param": SUB_T} if n == t else {})) for n in pf.sz[t].hc.rows},
-            mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk, **({"t_param": SUB_T} if n == t else {}))
+            mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk, g_pass=HG.up_pass_bytes(up),
+                                  **({"t_param": SUB_T} if n == t else {}))
                  for n in pf.sz[t].hc.rows},
             down=HG.down(img.region(L, "hcd_a"), t, pitch=pf.pd, ops=pf._gemms),
-            up={T: HG.up(up, T, pitch=pf.pu, ops=pf._gemms, mc_param=CHUNK_T, mc_unit=1)
+            up={T: HG.up(up, T, pitch=pf.pu, ops=pf._gemms, c_brick=8, mc_param=CHUNK_T, mc_unit=1)
                 for T in pf.sizes if pf._t(T) == t})
 
     def rows(self) -> dict[str, int]:

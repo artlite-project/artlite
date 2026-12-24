@@ -262,7 +262,8 @@ def test_shared_devices() -> None:
             [HcRowsOperator(T=T, H=2048, hc=4, t_param=SUB_T) for T in sizes],
             *([HcLoOperator(T=T, pitch=320, rank=256, hc=4, inject=inject, t_param=SUB_T) for T in sizes[1:]]
               for inject in (True, False)),
-            *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, panels=panels, rows=rows, t_param=SUB_T) for T in sizes]
-              for panels, rows in ((1, False), (2, True), (0, True)))]
+            *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, panels=panels, rows=rows, g_pass=gp, t_param=SUB_T)
+               for T in sizes]
+              for panels, rows in ((1, False), (2, True), (0, True)) for gp in (0, 176))]
     for ops in sets:
         assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)

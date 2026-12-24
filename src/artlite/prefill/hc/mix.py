@@ -40,12 +40,13 @@ class HcMixOperator(ArtcOperator):
     p = kernel_prefix("hm")
 
     def __init__(self, *, T: int, g_pitch: int, g_blk: int, H: int = 2048, hc: int = 4, panels: int = 1,
-                 rows: bool = False, t_param: str = ""):
+                 rows: bool = False, g_pass: int = 0, t_param: str = ""):
         self.R = H // COLS  # (a column's channels)
         assert T % (8 * COLS) == 0 and hc == 4 and panels in (0, 1, 2) and (panels or rows), (T, panels, rows)
         assert g_blk >= self.R and g_pitch >= hc * g_blk and g_blk % 4 == 0 and g_pitch % 4 == 0, (g_pitch, g_blk)
-        self.T, self.H, self.hc, self.g_pitch, self.g_blk, self.panels, self.rows = T, H, hc, g_pitch, g_blk, panels, rows
-        self.t_param = t_param
+        assert not g_pass or (g_pass % 4 == 0 and (hc * g_blk) % g_pass == 0), (g_pass, hc, g_blk)
+        self.T, self.H, self.hc, self.g_pitch, self.g_blk = T, H, hc, g_pitch, g_blk
+        self.panels, self.rows, self.g_pass, self.t_param = panels, rows, g_pass, t_param
         super().__init__()
 
     def item_params(self) -> dict[str, int]:
@@ -91,8 +92,12 @@ class HcMixOperator(ArtcOperator):
         k_o = Kernel(f"{p}_o", "kernel.o", [acc_ty, out_ty])
         # (a group's gates as per-stream objects: [8-channel block][token 8][8 bytes], bf16 units; the valid blocks)
         gwalk = stream_walk(gg, [(hc, gb // 2), (R // 8, 4), (8, hc * gb // 2), (4, 1)], [(0, 0)] * 4)
+        # (``g_pass``: the up's pass-major 8-token bricks [passes][8][g_pass / 2] reordered to token-major per segment)
+        g_in = stream_walk(gg, [(hc * gb // self.g_pass, self.g_pass // 2), (8, hc * gb // 2), (self.g_pass // 2, 1)]) \
+            if self.g_pass else None
         xm = [ObjectFifo(np.ndarray[(2 * xg,), bf], name=f"hm_x{c}", depth=2) for c in range(COLS)]
-        gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2) for c in range(COLS)]
+        gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2, from_stream_per_cons=g_in)
+              for c in range(COLS)]
         om = [ObjectFifo(np.ndarray[(2 * og,), bf], name=f"hm_o{c}", depth=2) for c in range(COLS)]
         x1 = [xm[c].cons().split([h * xg for h in range(2)], tile=Tile(c, 1), depths=[2] * 2, obj_types=[x1_ty] * 2,
                                  names=[f"hm_x{c}_{h}" for h in range(2)]) for c in range(COLS)]
@@ -128,8 +133,14 @@ class HcMixOperator(ArtcOperator):
             tg = TaskGroup()
             for c in range(COLS):
                 xh[c].fill(xn, TensorAccessPattern((self.xn_elems,), c * xg, [1, n_g, hc, pg], [0, xrow, pg, 1]), group=tg)
-                gh[c].fill(g, TensorAccessPattern((T * grow,), c * self.g_pitch // 2, [1, 1, T, hc * gb // 2],
-                                                  [0, 0, grow, 1]), group=tg)
+                if self.g_pass:
+                    np_, pw = hc * gb // self.g_pass, self.g_pass // 2
+                    gtap = TensorAccessPattern((T * grow,), c * 4 * self.g_pitch, [1, n_g, np_ * 8, pw],
+                                               [0, 8 * grow, pw, 1])
+                else:
+                    gtap = TensorAccessPattern((T * grow,), c * self.g_pitch // 2, [1, 1, T, hc * gb // 2],
+                                               [0, 0, grow, 1])
+                gh[c].fill(g, gtap, group=tg)
                 drains = []
                 if panels:  # (MoE: [hi | lo] rows of 2 H columns)
                     drains.append(ChainPart(outs[0], TensorAccessPattern((self.px_elems,), c * pg, [n_g, 1, panels, pg],

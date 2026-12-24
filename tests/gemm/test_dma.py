@@ -646,3 +646,48 @@ def test_gemm_half_plans(name: str, pairs: bool) -> None:
             _check_activations(op, df)
             _check_outputs(op, df)
     assert n >= (4 if name in ("embedding-4B", "kev") else 2)
+
+
+@pytest.mark.parametrize(("fmt", "R", "S", "passes", "pitch"), [
+    ("Q8_0", 8, 9280, 8, 1056),
+    ("Q5_K", 13, 9280, 5, 1056),
+])
+def test_gemm_c_u8_brick(fmt: str, R: int, S: int, passes: int, pitch: int) -> None:
+    """``c_u8`` pass-major 8-token bricks (Qwen4's HC up -> HcMixOperator): ``c_chain`` writes [M / 8][COLS][passes]
+    [8][pw] and ``HcMixOperator``'s shim read + memtile ``from_stream_per_cons`` reconstruct the exact token-major
+    objects of the plain layout."""
+    from aie.helpers.taplib import TensorAccessPattern
+
+    from artlite.operators.design import stream_walk
+
+    G, tiles, M = 4, 4, 288
+    step = tiles * G * R
+    out_cols = [[c * pitch + step * p for p in range(passes)] for c in range(COLS)]
+    kw = {"fmt": fmt, "rows": R, "M": M, "K": 1024, "N": COLS * pitch, "tile_bytes": S,
+          "col_bytes": passes * tiles * S, "passes": passes, "out_cols": out_cols, "kc": 1024, "kc_group": 1,
+          "tiles": tiles, "groups": G, "slots": G, "c_pack": True, "c_u8": True, "mac_rows": 3, "m": 32}
+    plain = GemmQdOperator(**kw)
+    brick = GemmQdOperator(**kw, c_brick=8)
+    assert plain.M == brick.M and plain.flow.c_elems == brick.flow.c_elems
+    cp = np.full((plain.M, plain.N // 2), -1, np.int64)
+    cb = np.full((brick.M, brick.N // 2), -1, np.int64)
+    pw = step // 2
+    for c in range(COLS):
+        for ch in range(plain.mc):
+            stream = np.arange(passes * plain.nrows * plain.m * pw, dtype=np.int64) + (c * 10_000_000 + ch * 1_000_000)
+            tp, tb = plain.flow.c_chain(ch, c)[0], brick.flow.c_chain(ch, c)[0]
+            dm.check_shim_tap(tb, 2)
+            dm.write(cp, tp, stream)
+            dm.write(cb, tb, stream)
+    # HcMixOperator reads 8-token segments (gg bf16 units) and reorders [passes][8][pw] -> [8][passes * pw]
+    T, grow = 256, COLS * pitch // 2
+    n_g, gb = T // 8, passes * step // G
+    gg = 8 * G * gb // 2
+    g_in = stream_walk(gg, [(passes, pw), (8, passes * pw), (pw, 1)])
+    dm.check_memtile_object(2 * gg * 2, g_in)
+    for c in range(COLS):
+        tp = TensorAccessPattern((T * grow,), c * pitch // 2, [1, 1, T, G * gb // 2], [0, 0, grow, 1])
+        tb = TensorAccessPattern((T * grow,), c * 4 * pitch, [1, n_g, passes * 8, pw], [0, 8 * grow, pw, 1])
+        sp, sb = dm.read(cp[:T].reshape(-1), tp), dm.read(cb[:T].reshape(-1), tb)
+        op_objs, ob_objs = dm.receive(sp, gg, None), dm.receive(sb, gg, g_in)
+        assert all(np.array_equal(a, b) for a, b in zip(op_objs, ob_objs, strict=True))

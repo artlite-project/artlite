@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from aie.helpers.taplib import TensorAccessPattern
 
 from ..formats import FORMATS, KT, slot
-from ..operators.design import MAX_BD_ITER, MAX_CHAIN_BDS, stream_walk
+from ..operators.design import COLS, MAX_BD_ITER, MAX_CHAIN_BDS, MAX_INNER_WORDS, stream_walk
 from .geometry import Geometry, MemtileError
 
 # Bytes of a core row's A strip kept in its memtile: a ring of ``a_pieces`` pieces (a BD each, whose locks count the
@@ -401,6 +401,13 @@ class Dataflow:
         assert (geo.slots * R) % 2 == 0 and (G * R) % 2 == 0, "C runs of whole 32-bit words"
         if geo.c_u8:  # (bytes: the same walk in bf16 units, two values a unit)
             assert (geo.slots * R) % 4 == 0 and (G * R) % 4 == 0 and step % 4 == 0 and cols[0] % 2 == 0, (cols, step)
+            if geo.c_brick:  # pass-major token bricks [M / B][COLS][passes][B][pw]
+                B, pu, pw = geo.c_brick, geo.N // (2 * COLS), geo.tiles * G * R // 2
+                assert geo.vp == 1 and (rows * m) % B == 0 and cols[0] == c * 2 * pu and step == 2 * pw, (cols, step)
+                assert geo.passes * pw <= pu and B * pw <= 2 * MAX_INNER_WORDS, (geo.passes, pw, pu)
+                return [TensorAccessPattern((geo.M, geo.N // 2), ch * rows * m * (COLS * pu) + c * B * pu,
+                                            [geo.passes, rows * m // B, B, pw],
+                                            [B * pw, COLS * B * pu, pw, 1])]
             N = geo.N // 2
             return [TensorAccessPattern((geo.M, N), ch * rows * m * N + (cols[0] + geo.slots * R * v) // 2,
                                         [geo.passes, rows * m, geo.tiles, geo.slots * R // 2],

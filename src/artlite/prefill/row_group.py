@@ -36,7 +36,7 @@ def row_group_tiles(region: object) -> int:
 
 
 def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
-                   m: int = 0, tiles: int = 0, slots: int = 0, c_u8: bool = False,
+                   m: int = 0, tiles: int = 0, slots: int = 0, c_u8: bool = False, c_brick: int = 0,
                    mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """A dense GEMM of T tokens on a region of row-group tiles (the shared down; a PARO Gemma's proj; Qwen4's HC up:
     consecutive blocks, ``row_group_block``): GemmQd, ``groups`` G, passes of ``tiles`` tiles (default
@@ -64,6 +64,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         kw["slots"] = slots
     if c_u8:
         kw["c_u8"] = True
+    if c_brick:
+        kw["c_brick"] = c_brick
     if planar(b.fmt, R, region.kc):
         kw["tiles"] = tiles
     elif tiles != 64 // R:  # (tile-major passes of other than 64 rows: a column's tiles in one pass; BFP16's 8-row
