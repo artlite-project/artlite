@@ -474,6 +474,60 @@ def test_moe_block(model: str, L: int) -> None:
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
 
 
+@pytest.mark.parametrize("ds_pitch", [0, 288])
+def test_combine(ds_pitch: int) -> None:
+    """The combine alone on Inkling's two outputs per slot (random bf16; chunk slots at random tokens), against fp64:
+    without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+    from artlite.moe.gather import ds_row, wt_row
+    from artlite.moe.plan import CHUNK
+    from artlite.operators.fused import Library
+    from artlite.txn import device_address
+
+    H, K, T, cap = 2304, 8, 256, 4
+    layouts = ((18, 1, 4, 32, 128), (6, 4, 3, 32, 96))  # (passes, vp, tiles, run, row)
+    op = CombineOperator(E=H, T=T, ds_pitch=ds_pitch, y_layout=layouts[0], K=K, y2=layouts[1])
+    other = CombineOperator(E=H, T=64, ds_pitch=ds_pitch, y_layout=layouts[0], K=K, y2=layouts[1])  # (a library's two)
+    lib = Library(f"t_combine{ds_pitch}", [op, other]).compile().load()
+    dev = lib.device
+    rng = np.random.default_rng(ds_pitch)
+    n = T - 3  # (the padding tokens' rows: the first token's first)
+    pos = rng.permutation(COLS * cap * CHUNK)[:n * K].astype(np.int32).reshape(n, K)
+    dr = ds_row(ds_pitch, K)
+
+    def random(size: int) -> np.ndarray:
+        return (rng.standard_normal(size).astype(np.float32) * 0.5).astype(bfloat16)
+
+    ys = [random(COLS * cap * p * v * CHUNK * row) for p, v, _, _, row in layouts]
+    ds = random(T * dr)
+    weights = ds.view(np.float32).reshape(T, -1)[:, COLS * ds_pitch // 2:]
+    assert weights.shape[1] == wt_row(K)
+    w, ws = (rng.random((T, K)) / 4).astype(np.float32), (rng.random(T)).astype(np.float32)
+    weights[:] = 0
+    weights[:, :K] = w
+    if ds_pitch:
+        weights[:, shared_w(K)] = ws
+    bufs = [artlite.from_numpy(a, dev) for a in
+            (np.zeros(COLS * op.cb_words * 2, bfloat16), ds, np.zeros(T * H, bfloat16), *ys)]
+    at = [device_address(b, 0, lib._ctx) for b in bufs]
+    out = bufs[0]._raw.map().view(np.uint32).reshape(COLS, -1)
+    op.streams(pos, y=tuple(at[3:]), out=out, at=at[0])
+    bufs[0]._raw.sync_to_device()
+    lib.run([(0, at[:3])], bufs=[b._raw for b in bufs])
+    bufs[2].sync_from_device()
+    got = bufs[2].numpy().astype(np.float64).reshape(T, H)
+    every = np.concatenate([pos, np.full((T - n, K), pos[0, 0])])
+    want = np.zeros((T, H))
+    if ds_pitch:
+        want += ds.reshape(T, dr)[:, :COLS * ds_pitch].astype(np.float64) * ws[:, None]
+    for y, (p, v, tiles, run, row) in zip(ys, layouts):  # (slot, pass, C object, token, tile, run -> pass, tile, object)
+        a = y.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
+        a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
+        want += (a[every] * w[:, :, None]).sum(1)
+    err = rel_max(got[:n], want[:n])
+    print(f"ds_pitch {ds_pitch}: err max {err:.2e}")
+    assert err < 8e-3
+
+
 @pytest.mark.parametrize("K", [8, 16])
 def test_combine_shared_device(K: int) -> None:
     """With ``t_param``, the combine's chunk sizes share one device (the designs differ in their runtime sequences

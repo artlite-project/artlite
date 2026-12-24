@@ -87,14 +87,12 @@ class InkMoE:
                                    UNITS01 // 2 * u + part * q, "XP", "H01") for u in (0, 1) for q in range(parts)] + \
                 [("CBU2", "gu2", r["exp_gu2"].offset, 0, "XP", "H2"), ("CBD01", "dn01", r["exp_dn0"].offset, 0, "H01", "Y01"),
                  ("CBD2", "dn2", r["exp_dn2"].offset, 0, "H2", "Y2")]
-        self.ds_pitch = self.H // COLS
         self.comb = {}
         for _, u in self.units.values():
             for T in sizes:
                 key = (T, u["dn01"].y_layout, u["dn2"].y_layout)
                 if key not in self.comb:
-                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=self.ds_pitch, y_layout=key[1], K=self.K,
-                                                     y2=key[2])
+                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K, y2=key[2])
         # the host's tables per layer: exp_probs_b, the downs' scales times expert_weights_scale, the gate / up scales
         g = image.gguf
 
@@ -132,9 +130,9 @@ class InkMoE:
 
     def rows(self, t: int) -> dict[str, int]:
         """Bytes per token of the per-token buffers (LG: the router's rows at sub-chunks of t; DS: the combine's
-        zero ds rows and the weights; DL: the delta)."""
+        weights; DL: the delta)."""
         lg = 2 * self.router(self.layers[0], t).layout.N
-        return {"XR": 2 * self.H * 9 // 8, "LG": lg, "LG2": lg, "DS": 2 * ds_row(self.ds_pitch, self.K),
+        return {"XR": 2 * self.H * 9 // 8, "LG": lg, "LG2": lg, "DS": 2 * ds_row(0, self.K),
                 "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:
@@ -214,9 +212,8 @@ class InkMoE:
         for name, op, slab, col0, a, c in self.gemm_items[L]:
             write(name, u[op], plan, slab=addr("W") + slab, half_bytes=uo[1], stride=uo[3], col0=col0, a=addr(a), c=addr(c))
         write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, y=(addr("Y01"), addr("Y2")))
-        row = 2 * ds_row(self.ds_pitch, self.K)
-        _native.moe_weights(wts, T, dev.view("DS")[2 * COLS * self.ds_pitch:T * row].view(np.float32), row // 4,
-                            wt_row(self.K))
+        row = 2 * ds_row(0, self.K)
+        _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
         counts = plan.counts | g.groups(plan) << N_GROUPS
         lib.set_params({f"{N_PARAM}{c}": int(v) for c, v in enumerate(counts)})
 

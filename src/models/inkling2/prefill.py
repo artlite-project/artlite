@@ -11,8 +11,8 @@ the prelude's blocks).
 The temporaries that are never alive at once share one buffer (TMP, ``POOLS``): the experts' outputs (Y01, Y2: within
 a visit's MoE, after its gathered norm), a visit's attention side (its inputs' rows and panels, the GEMMs' outputs, the
 attention's, the controllers'; dead once the gathered norm read the FFN's input) and the drafter's (at the chunk's end).
-Not the buffers the host writes before the chunk (FCS) or reads while it writes another (XF), nor those whose zeros
-the bind writes once (QS, DS). A pooled buffer's stale rows can hold any bits: the combine's padding tokens read a
+Not the buffers the host writes before or during the chunk (FCS, DS) or reads while it writes another (XF), nor QS,
+whose zeros the bind writes once. A pooled buffer's stale rows can hold any bits: the combine's padding tokens read a
 row of the chunk's own experts (``moe.InkMoE.host_route``).
 
 Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``prefill.gemm``), in sub-chunks of ``SUB``
@@ -704,11 +704,9 @@ class InklingPrefill(ChunkPrefill):
         dev.view("TAU")[:tau.nbytes] = tau.view(np.uint8)
         for name in ("NP", "QR", "PRM", "ET", "TP", "TAU"):
             dev.flush(name)
-        # (QS: the INK unit's slot of a query block's fourth row block, zero where nothing writes; DS: the combine's ds
-        # rows, zero but the weights the host writes)
-        for name in ("QS", "DS"):
-            dev.view(name)[:] = 0
-            dev.flush(name)
+        # (QS: the INK unit's slot of a query block's fourth row block, zero where nothing writes)
+        dev.view("QS")[:] = 0
+        dev.flush("QS")
 
     # ------------------------------------------------------------------
     # Run

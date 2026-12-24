@@ -13,11 +13,18 @@ struct {{ p }}_wt {
     float s[{{ NG }}];
 };
 {% endif %}
+{% if shared %}
 // A token's combine object: ds as {{ COLS }} blocks of {{ E // COLS }}, {{ DP }} apart, then the weights
 struct {{ p }}_cobj {
     bfloat16 ds[{{ COLS * DP }}];
     float w[{{ WT }}];
 };
+{% else %}
+// A token's combine object (no shared expert): the weights
+struct {{ p }}_cobj {
+    float w[{{ WT }}];
+};
+{% endif %}
 
 namespace {
 // st's sums -> its inv (lane 8 t + e: token t's 1 / rms{{ " times the group's scale" if scales else "" }})
@@ -139,6 +146,7 @@ void {{ p }}_b(const bfloat16 *__restrict g, {{ ("const " ~ p ~ "_wt *__restrict
     }
 }
 
+{% if shared %}
 // the combine: acc (fp32 [E]) = w_s ds (the object: ds as {{ COLS }} blocks of {{ E // COLS }}, {{ DP }} apart, then
 // the {{ WT }} fp32 weights); then acc += w_i y (slot i)
 void {{ p }}_cs(const {{ p }}_cobj *__restrict obj, float *__restrict acc)
@@ -159,6 +167,18 @@ void {{ p }}_cs(const {{ p }}_cobj *__restrict obj, float *__restrict acc)
         pa += 32;
     }
 }
+{% else %}
+// the combine (no shared expert): acc (fp32 [E]) = 0; then acc += w_i y (slot i)
+void {{ p }}_cs(const {{ p }}_cobj *__restrict obj, float *__restrict acc)
+{
+    const aie::vector<float, 32> z = aie::zeros<float, 32>();
+    float *__restrict pa = acc;
+    for (int j = 0; j < {{ E // 32 }}; j++) {
+        aie::store_v(pa, z);
+        pa += 32;
+    }
+}
+{% endif %}
 
 void {{ p }}_cy(const bfloat16 *__restrict y, const {{ p }}_cobj *__restrict obj, float *__restrict acc, int32_t i)
 {

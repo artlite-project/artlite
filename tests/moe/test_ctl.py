@@ -220,7 +220,7 @@ def test_combine_streams(K: int, two: bool) -> None:
     token's i-th row with its i-th weight), each in its layout's runs; ``two`` (Inkling's): per token its rows of Y, then
     of Y2; the tokens past the chunk's: the first token's first row."""
     layouts = [(18, 1, 4, 32, 128), (6, 4, 3, 32, 96)] if two else [(8, 2, 4, 32, 128)]  # (passes, vp, tiles, run, row)
-    op = CombineOperator(E=2304 if two else 2048, T=256, ds_pitch=288 if two else 256, y_layout=layouts[0], K=K,
+    op = CombineOperator(E=2304 if two else 2048, T=256, ds_pitch=0 if two else 256, y_layout=layouts[0], K=K,
                          **({"y2": layouts[1]} if two else {}))
     n = 250
     pos = np.random.default_rng(K).permutation(40 * CHUNK)[:n * K].astype(np.int32).reshape(n, K)
