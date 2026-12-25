@@ -966,12 +966,14 @@ class QwenPrefill(ChunkPrefill):
                 hooks[at[2]] = functools.partial(self.moe.host_streams, L, n=ch.n, T=ch.T, dev=dev, lib=lib)
         pool.chunk(list(marks[0]), min(ch.n for ch in cs), routings=len(cs))
         self.ov.ready()
-        self.dispatches = lib.run(items, splits=[*splits, *hooks], bufs=list({id(b): b for bs in bufs
-                                                                              for b in bs.values()}.values()),
-                                  hooks=hooks, synced={s for s, *_ in slices}, guest=self.guest)
+        try:
+            self.dispatches = lib.run(items, splits=[*splits, *hooks], bufs=list({id(b): b for bs in bufs
+                                                                                  for b in bs.values()}.values()),
+                                      hooks=hooks, synced={s for s, *_ in slices}, guest=self.guest)
+        finally:
+            dev.stale = True  # (another hardware context ran: ``ChunkPrefill._launch``, also where a host step failed)
         self._leave(*last)
         pool.finish()
-        dev.stale = True
         self.ov.vring.from_prefill.update(self.kv_layers)
         self._last_copy = cs[-1].c
 
