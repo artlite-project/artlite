@@ -26,13 +26,17 @@ of that length without it. The context's drafts take a round for ``MARGIN`` time
 drafter's round (a context round also leaves the drafter the rows of its kept tokens to run), from a drafter only
 after a match of ``DRAFTER_MATCH`` tokens
 (shorter ones' estimates are too noisy to beat a drafter round by round), and for up to ``MARGIN`` times a step of
-one's (as their bucket's rounds are counted, less); where nothing pays, the round is a step of one token. A bucket's
-drafter rounds below a step of one's tokens per second stop the drafter there (a text it cannot guess: a block
-drafter's dispatch costs ~10% of a round, and a round keeps nothing of it), for ``PAUSE`` rounds at first and twice as
-long each time it comes back no better, up to ``RETRY``; a bucket's rate is a slow average (``EWMA_RATE``): at the
-step times' weight the rate of a drafter that gives a quarter more tokens per second fell below a step of one's after
-two or three rounds that kept nothing, and stops of ``RETRY`` rounds cost Qwen3.6-35B-A3B and Occamy 5 - 13% of a
-generation."""
+one's (as their bucket's rounds are counted, less); where nothing pays, the round is a step of one token.
+
+A drafter stops where it costs more than it gives (a text it cannot guess: a block drafter's dispatch takes ~10% of a
+round, and a round may keep nothing of it): its rounds' tokens less the steps of one token that their time is worth add up
+to a balance, and ``LOSS`` steps below the balance's best point it stays out, ``PAUSE`` rounds at first and twice as long
+each time it comes back no better, up to ``RETRY``. Each generation starts a balance (``begin``): its text may be one that
+the drafter guesses better or worse than the last one's. A round's tokens vary by more (1 .. S) than the edge the drafter
+is judged on (15 - 25% over a step of one), so a test of its running rate stops it after a few unlucky rounds: with Inkling
+2's DSpark drafts of seven answers, replayed in random orders, the balance gives 3 - 4% more tokens per second than the
+rate over 20 rounds across generations (1% more than with a rate per generation), about as many as a drafter that never
+stops, and a text the drafter never guesses loses 5 - 6% where that one's loses 15%."""
 
 from collections.abc import Sequence
 
@@ -55,16 +59,15 @@ PRIOR = np.pad(np.array([(0.46, 0.55), (0.54, 0.62), (0.59, 0.65), (0.64, 0.70),
                          (0.91, 0.92)]), ((0, 0), (0, 4)), mode="edge")
 PRIOR_N = 8  # the priors' weight in rounds
 EWMA = 0.2  # a new measurement's weight in a running average
-# ... of a drafter's round in its bucket's tokens and seconds while it drafts, after its first 1 / EWMA_RATE rounds' plain
-# mean: a round's tokens vary by more (1 .. S) than the edge the drafter is judged on (15 - 25% over a step of one), which
-# a rate of few rounds loses to two rounds that keep nothing. A round after a stop counts with EWMA: a text the drafter
-# guesses again brings it back at once (Gemma 4 E4B at 32K: its first rounds keep little, the later ones pay 14%)
+# ... of a drafter's round in its bucket's tokens and seconds, after its first 1 / EWMA_RATE rounds' plain mean (a round's
+# tokens vary by more, 1 .. S, than the rates that it compares)
 EWMA_RATE = 0.05
 SPAN = 2048  # the step times' spans of positions: [0, SPAN), then [SPAN 2^(i - 1), SPAN 2^i) (a step's attention runs
 # per cached position: at 32K a step of 4 costs ~2x one of 1, at 1K a few percent)
-WARM = 4  # a drafter's rounds before its rate competes (its drafts until then)
+WARM = 4  # a drafter's rounds before its rate competes with the context's drafts (its drafts until then)
 RETRY = 32  # rounds without the drafter after which it drafts again (its rate is measured again)
-PAUSE = 4  # ... the first time its rounds fall below a step of one's rate (doubled each time it returns no better)
+PAUSE = 4  # ... the first time its balance stops it (doubled each time it returns no better)
+LOSS, PROBE = 2.0, 1.0  # the steps of one token its rounds may lose before it stops, and once it is back
 DRAFTER_MATCH = 6  # with a drafter, the context's drafts compete after matches of this many tokens (agent sessions:
 # their first draft accepted 23-62% after shorter ones, 72-89% from 6 on)
 MARGIN = 1.1  # the context's drafts take a round for this many times the tokens per second of a drafter's round, and of
@@ -141,12 +144,16 @@ class Planner:
         self.tried1, self.kept1 = np.full(FIRST.shape, float(PRIOR_N)), FIRST * PRIOR_N
         self.tried, self.kept = np.full(PRIOR.shape, float(PRIOR_N)), PRIOR * PRIOR_N
         n = len(PRIOR) + 1  # (per context-match bucket, ``_mtp_bucket``: a drafter round's count, and its tokens and
-        # seconds as running averages; the rounds since its last)
+        # seconds as running averages; the rounds that the context's drafts took since its last)
         self.mtp_rounds, self.mtp_tokens, self.mtp_s = np.zeros(n, np.int64), np.zeros(n), np.zeros(n)
         self.since_mtp = np.zeros(n, np.int64)
-        # (the rounds a bucket's drafter stays out, and whether its last rounds were below a step of one's rate)
-        self.wait, self.lost = np.full(n, RETRY, np.int64), np.zeros(n, bool)
+        self.begin()
         self.rate_n, self.rate_tokens, self.rate_s = 0, 0.0, 0.0  # (every drafter round's, running averages)
+
+    def begin(self) -> None:
+        """A generation begins, with a balance of its own (module docstring): the steps of one token that the drafter's
+        rounds are below their best point, the rounds it still stays out, and those of its next stop."""
+        self.balance, self.out, self.wait = 0.0, 0, PAUSE
 
     def place(self, position: int) -> None:
         """The round's position: its span's step times (``SPAN``)."""
@@ -206,21 +213,14 @@ class Planner:
             r = self.expected(m, j, agree) / self.step_time(j + 1)
             if r > best:
                 best_k, best = j, r
-        if drafter:
+        if drafter and self.out:  # (stopped: ``drafted``)
+            self.out -= 1
+        elif drafter:
             b = _mtp_bucket(m)
-            if self.mtp_rounds[b] < WARM or self.since_mtp[b] >= self.wait[b]:
+            if (m < DRAFTER_MATCH or self.mtp_rounds[b] < WARM or self.since_mtp[b] >= RETRY
+                    or MARGIN * self.mtp_tokens[b] / self.mtp_s[b] >= best):
                 return None
-            rate = self.mtp_tokens[b] / self.mtp_s[b]
-            pays = rate * self.step_time(1) >= 1
-            if pays and (m < DRAFTER_MATCH or MARGIN * rate >= best):
-                self.lost[b] = False
-                return None
-            if pays:  # (the context's drafts are worth more)
-                self.wait[b], self.lost[b] = RETRY, False
-            elif not self.since_mtp[b]:  # (its last round left it below a step of one: out, longer if it was out before)
-                self.wait[b] = min(2 * self.wait[b], RETRY) if self.lost[b] else PAUSE
-                self.lost[b] = True
-            self.since_mtp[b] += 1
+            self.since_mtp[b] += 1  # (the context's drafts are worth more)
         margin = 1 + (MARGIN - 1) * PRIOR_N / self.tried1[bucket(m), agree] if m else 1.0
         return best_k if best >= margin / self.step_time(1) else 0
 
@@ -254,8 +254,13 @@ class Planner:
         self.rate_tokens = (1 - w) * self.rate_tokens + w * tokens
         self.rate_s = (1 - w) * self.rate_s + w * seconds
         b = _mtp_bucket(m)
-        w = EWMA if self.lost[b] else max(EWMA_RATE, 1.0 / (self.mtp_rounds[b] + 1))
+        w = max(EWMA_RATE, 1.0 / (self.mtp_rounds[b] + 1))
         self.mtp_rounds[b] += 1
         self.since_mtp[b] = 0
         self.mtp_tokens[b] = (1 - w) * self.mtp_tokens[b] + w * tokens
         self.mtp_s[b] = (1 - w) * self.mtp_s[b] + w * seconds
+        self.balance = min(self.balance + tokens - seconds / self.step_time(1), 0.0)
+        if self.balance <= -LOSS:  # (out, longer each time)
+            self.balance, self.out, self.wait = PROBE - LOSS, self.wait, min(2 * self.wait, RETRY)
+        elif not self.balance:  # (at its best: the next stop is a short one again)
+            self.wait = PAUSE

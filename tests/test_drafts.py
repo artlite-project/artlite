@@ -20,11 +20,13 @@ from models.drafts import (
     DRAFTER_MATCH,
     FEW,
     FIRST,
+    LOSS,
     MOST,
     NMAX,
     ONE,
     PAUSE,
     PRIOR,
+    PROBE,
     RETRY,
     WARM,
     Lookup,
@@ -117,31 +119,52 @@ def test_planner() -> None:
 
 
 def test_planner_stop() -> None:
-    """A text the drafter cannot guess: rounds under a step of one's tokens per second stop it in that bucket, a step of one or the
-    context's drafts run instead, and it drafts again after ``PAUSE`` rounds, then after twice as many each time it comes
-    back no better, up to ``RETRY``; back above a step of one's rate it stays, and its next stop is a short one again; a
-    drafter that pays stays however few it keeps."""
+    """A text the drafter cannot guess: ``LOSS`` steps of one token lost, it stops, whatever the match (a step of one or the
+    context's drafts run instead), and drafts again after ``PAUSE`` rounds, then after twice as many each time it loses ``PROBE``
+    steps more, up to ``RETRY``; back at its best, its next stop is a short one again; a drafter that pays stays, through
+    rounds that keep nothing."""
+
+    def lose(p: Planner, steps: float) -> None:
+        """Rounds that keep nothing, each a quarter of a step dearer than a step of one, until ``steps`` are lost."""
+        for _ in range(round(4 * steps)):
+            assert p.choose(0, 0, agree=ONE, drafter=True) is None
+            p.drafted(0, 1, 1.25 * 0.320)
+
     p = Planner((1.0, 1.002, 1.006, 1.008))
-    p.ran(1, 0.300)
-    for _ in range(WARM):
-        p.drafted(0, 1, 0.330)  # (a block's 30 ms for nothing)
+    p.ran(1, 0.320)
+    lose(p, LOSS)
     for wait in (PAUSE, 2 * PAUSE, 4 * PAUSE, RETRY, RETRY):
-        assert [p.choose(0, 0, agree=ONE, drafter=True) for _ in range(wait + 1)] == [0] * wait + [None]
-        p.drafted(0, 1, 0.330)
+        assert [p.choose(i % 3, 0, agree=ONE, drafter=True) for i in range(wait)] == [0] * wait
+        lose(p, PROBE)
     assert p.choose(0, 0, agree=ONE, drafter=True) == 0
-    for _ in range(RETRY):
+    for _ in range(RETRY - 1):
         p.choose(0, 0, agree=ONE, drafter=True)
-    for _ in range(3 * WARM):  # (a text it guesses again)
+    for _ in range(2):  # (a text it guesses again)
         assert p.choose(0, 0, agree=ONE, drafter=True) is None
-        p.drafted(0, 3, 0.330)
-    for _ in range(64):  # (its running average back under a step of one's: a slow one)
-        p.drafted(0, 1, 0.330)
+        p.drafted(0, 3, 1.25 * 0.320)
+    lose(p, LOSS)
     assert [p.choose(0, 0, agree=ONE, drafter=True) for _ in range(PAUSE + 1)] == [0] * PAUSE + [None]
     q = Planner((1.0, 1.002, 1.006, 1.008))
-    q.ran(1, 0.340)
-    for _ in range(3 * WARM):
-        q.drafted(0, 2, 0.353)  # (prose at 32K: ~2.4 tokens a round, against 1 token in 340 ms)
-    assert q.choose(0, 0, agree=ONE, drafter=True) is None
+    q.ran(1, 0.320)
+    for _ in range(50):  # (a sixth more tokens per second than steps of one, in rounds of 1, 1, 1, 1, 3, 1, 1, 3)
+        for tokens in (1, 1, 1, 1, 3, 1, 1, 3):
+            assert q.choose(0, 0, agree=ONE, drafter=True) is None
+            q.drafted(0, tokens, 1.28 * 0.320)
+
+
+def test_planner_begin() -> None:
+    """A generation judges the drafter by its own rounds; the step times and the drafter's rate stay."""
+    p = Planner((1.0, 1.002, 1.006, 1.008))
+    p.ran(1, 0.320)
+    while p.choose(0, 0, agree=ONE, drafter=True) is None:  # (a text it cannot guess)
+        p.drafted(0, 1, 1.25 * 0.320)
+    rate = p.rate()
+    p.begin()
+    for _ in range(round(4 * LOSS)):
+        assert p.choose(0, 0, agree=ONE, drafter=True) is None
+        p.drafted(0, 1, 1.25 * 0.320)
+    assert [p.choose(0, 0, agree=ONE, drafter=True) for _ in range(PAUSE + 1)] == [0] * PAUSE + [None]
+    assert p.step_time(1) == 0.320 and np.isclose(p.rate(), rate)
 
 
 def test_planner_crossing() -> None:
@@ -512,7 +535,11 @@ def test_greedy(path: str) -> None:
         npu.DRAFTS = drafts
         if context_first:
             pl = npu.planner
-            pl.mtp_rounds[:], pl.mtp_tokens[:], pl.mtp_s[:] = WARM, 1.0, 1.0
+
+            def slow() -> None:  # (each generation's drafter: out)
+                pl.balance, pl.out, pl.wait = 0.0, 1 << 30, PAUSE
+
+            pl.begin = slow
         d0, a0 = npu.dispatches, npu.accepted_ctx
         out = list(npu.generate(npu.forward(ids), 96, GREEDY, ids))
         steps = npu.dispatches - d0

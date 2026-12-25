@@ -252,6 +252,7 @@ class SpeculativeMixin:
             ctx.extend([token])
         self._begin()
         plan = self.planner
+        plan.begin()
         self._abandon()
         tag = object()
         self.rounds, self._rounds_of = True, tag
