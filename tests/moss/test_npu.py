@@ -3,11 +3,14 @@ model on Llama's path) transcribing a LibriSpeech clip with the model's instruct
 on the CPU: the float64 tower (tests/moss/ref.py) and the fp32 language model (tests/llama/cpu.py), teacher-forced over
 the official model's transcript (transformers on the checkpoint's own code, greedy). With the reference's rows the
 language model is tested alone, as decode steps; the app's path adds the NPU tower and the prefill, and its greedy
-transcript is the official one; transcribe.cpp's Q4_K_M file gives the same words."""
+transcript is the official one, through artlite-server too; transcribe.cpp's Q4_K_M file gives the same words."""
+
+import json
 
 import numpy as np
 import pytest
 import torch
+from fastapi.testclient import TestClient
 
 from artlite.hf_model import open_weights
 from artlite.model_config import moss_gguf
@@ -15,10 +18,13 @@ from models.audio import load_audio
 from models.moss import host as H
 from models.moss.moss import Moss
 from models.sequence import Sequence
+from models.server.api import create_app
+from models.server.settings import ModelInfo, Options
 
 from ..llama.cpu import LlamaCpu
 from ..model_files import require
 from ..numerics import kl_report, rel_rows
+from ..server.fakes import engine_of, wait_ready
 from . import ref as R
 from .files import MODEL, clip
 
@@ -29,6 +35,19 @@ NAME = "6930-75918-0001"
 ANSWER = ("[0.19][S01] The english forwarded to the french baskets of flowers, of which they had made a plentiful[4.91]"
           "[4.91][S01] provision to greet the arrival of the young princess. The french, in return, invited the[10.31]"
           "[10.31][S01] english to a supper, which was to be given the next day.[14.01]")
+
+
+def words(text: str) -> list[str]:
+    return "".join(c for c in H.plain(text).lower() if c.isalnum() or c == " ").split()
+
+
+def check_transcript(text: str) -> None:
+    """``text`` is the official transcript: its words, its segments' speakers and their times within 0.06 s. (Not its
+    characters: at the comma of "a supper, which" the exact model's two largest logits are 0.006 apart.)"""
+    got, want = H.segments(text), H.segments(ANSWER)
+    assert words(text) == words(ANSWER) and [s.speaker for s in got] == [s.speaker for s in want], text
+    times = [[t for s in segs for t in (s.start, s.end)] for segs in (got, want)]
+    assert times[0] == pytest.approx(times[1], abs=0.0601), text
 
 
 @pytest.fixture(scope="module")
@@ -87,8 +106,40 @@ def test_transcription(app: Moss, case: tuple) -> None:
         model.reset()
         text = app.tokenizer.decode([t for t in model.generate(model.forward(prompt), 200, app.sampling(), prompt,
                                                                drafts=drafts) if t not in app.eos_token_ids])
-        assert text.strip() == ANSWER, drafts
+        check_transcript(text)
     assert app.transcript(ANSWER)[0] == H.plain(ANSWER) and len(app.transcript(ANSWER)[1]) == len(H.segments(ANSWER))
+
+
+def test_server(app: Moss) -> None:
+    """artlite-server's transcriptions of a recording's parts, a request each: the official transcript as segments
+    (diarized_json) and as text (json, a stream); a chat's answer held to a JSON schema."""
+    engine = engine_of(lambda: (app, app.load(capacity=4096)))
+    engine.start()
+    try:
+        with TestClient(create_app(engine, Options(alias="moss", n_ctx=4096), ModelInfo.from_gguf(MODEL))) as client:
+            assert wait_ready(engine, 300)
+
+            def ask(name: str, **form: str) -> str:
+                with open(clip(name), "rb") as f:
+                    r = client.post("/v1/audio/transcriptions", files={"file": (f"{name}.wav", f, "audio/wav")}, data=form)
+                assert r.status_code == 200, r.text
+                return r.text
+
+            first, second = (json.loads(ask(n, response_format="diarized_json")) for n in (NAME, "6930-75918-0002"))
+            check_transcript("".join(f"[{s['start']}][{s['speaker']}]{s['text']}[{s['end']}]" for s in first["segments"]))
+            assert words(second["text"]) == words("Congratulations were poured in upon the princess everywhere during "
+                                                  "her journey.") and len(second["segments"]) == 1
+            check_transcript(json.loads(ask(NAME))["text"])
+            events = [json.loads(e[6:]) for e in ask(NAME, stream="true").split("\n\n") if e.startswith("data: {")]
+            check_transcript("".join(e["delta"] for e in events if e["type"] == "transcript.text.delta"))
+            schema = {"type": "object", "properties": {"city": {"type": "string", "maxLength": 20}}, "required": ["city"]}
+            r = client.post("/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": "Name a city."}], "max_tokens": 60,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "city", "schema": schema}}})
+            assert r.status_code == 200 and "city" in json.loads(r.json()["choices"][0]["message"]["content"]), r.text
+    finally:
+        engine.stop()
+        engine.join(30)
 
 
 def test_transcribe_cpp_file() -> None:
@@ -100,5 +151,4 @@ def test_transcribe_cpp_file() -> None:
     model = app.load(capacity=1024)
     text = app.tokenizer.decode([t for t in model.generate(model.forward(prompt), 200, app.sampling(), prompt)
                                  if t not in app.eos_token_ids])
-    words = lambda t: "".join(c for c in H.plain(t).lower() if c.isalnum() or c == " ").split()
     assert words(text) == words(ANSWER) and len(H.segments(text)) == len(H.segments(ANSWER)), text

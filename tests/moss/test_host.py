@@ -1,6 +1,6 @@
 """MOSS-Transcribe-Diarize's host side (models/moss/host.py): a recording's chunks and tokens, the log-mel spectrogram
 against Whisper's recipe in torch, the audio span against the checkpoint's processor rule, a transcript's segments and
-the drafts its form gives."""
+the drafts its form gives; the model object's marks (no NPU: the files and the tower are fakes)."""
 
 from types import SimpleNamespace
 
@@ -9,8 +9,11 @@ import pytest
 import torch
 
 from models.audio import N_FFT, SR, mel_filters
+from models.detokenizer import StreamDecoder
 from models.drafts import ALL, NMAX
+from models.llama.qwen3 import Qwen3
 from models.moss import host as H
+from models.moss import moss
 from models.sequence import MEDIA
 
 
@@ -116,6 +119,28 @@ def test_marks() -> None:
     assert np.array_equal(mk.number, MARKS.number) and np.array_equal(mk.opens, MARKS.opens)
     with pytest.raises(ValueError, match="single tokens"):
         H.Marks.of(gguf, SimpleNamespace(encode=lambda t: [0, 1]))
+
+
+def test_model_marks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model object keeps the transcript's marks apart from its markers (``Model.marks``), which the server's
+    stream of the generated text and a grammar's vocabulary read: a transcript's brackets pass the stream as they are."""
+    texts = [*"0123456789", ".", "[", "]", "][", "[S", ".[", " the"]
+    tok = SimpleNamespace(encode=lambda t: [texts.index(t)],
+                          decode_bytes=lambda ids: "".join(texts[i] for i in ids).encode())
+
+    def opened(self: Qwen3, path: str, *, kv_k: str = "hilo") -> None:
+        self.gguf = SimpleNamespace(path=path, strings=lambda key: texts, meta={
+            "moss.audio.tokens_per_second": 12.5, "moss.audio.time_marker_seconds": 5})
+        self.cfg, self.tokenizer = SimpleNamespace(hidden_size=1024), tok
+
+    monkeypatch.setattr(Qwen3, "__init__", opened)
+    monkeypatch.setattr(moss, "NpuAudio", lambda path: SimpleNamespace(
+        cfg=SimpleNamespace(projector="moss", projection_dim=1024)))
+    model = moss.Moss("x")
+    dec = StreamDecoder(model.tokenizer, marks=model.marks)
+    assert "".join(dec.feed(t) for t in (OPEN, 0, DOT, 1, CLOSE, TAG, 0, 1, CLOSE, WORD)) == "[0.1][S01] the"
+    assert model.marks.ids == {}  # (no markers: ``Moss.markers``)
+    assert (model.transcript_marks.join, model.transcript_marks.close) == (JOIN, CLOSE)
 
 
 def test_drafts() -> None:

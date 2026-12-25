@@ -53,7 +53,7 @@ class Moss(Qwen3):
         self.audio = NpuAudio(path)
         check_tower(path, self.audio.cfg, PROJECTORS, what="audio projector", hidden=self.cfg.hidden_size)
         self.span = host.Span.of(self.gguf, self.tokenizer)
-        self.marks = host.Marks.of(self.gguf, self.tokenizer)
+        self.transcript_marks = host.Marks.of(self.gguf, self.tokenizer)  # (not ``Model.marks``)
 
     def chat(self, messages: list[dict[str, object]], *, think: bool = False,
              tools: list[dict[str, object]] | None = None, preserve: bool = False,
@@ -93,5 +93,5 @@ class Moss(Qwen3):
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuLlama:
         self._npu = npu = super().load(capacity=capacity, prefill=prefill, sequences=sequences)
         for lane in npu.lanes:  # (the transcripts' drafts: ``host.Drafts``)
-            lane.context = functools.partial(host.Drafts, self.marks)
+            lane.context = functools.partial(host.Drafts, self.transcript_marks)
         return npu
