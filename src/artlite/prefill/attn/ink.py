@@ -100,7 +100,7 @@ class InkPrepOperator(ArtcOperator):
 
     @property
     def unit(self) -> int:
-        """bf16 of a stream B unit."""
+        """bf16 of a unit of QS (a head's Q panels of 8 tokens, or the INK rows)."""
         return self.shape.unit // 2
 
     @property

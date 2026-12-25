@@ -50,7 +50,7 @@ of up to 4 tiles of at most 64 rows (21-row tiles 3: 9 passes instead of 13 of 2
 formats: Q4_K, Q4_1_64 and BFP16 (tile-major; a header expanded per super-block, or the halves' headers straight into
 their scale workspaces), the planar ones (Q6_K, Q5_K, Q3_K, IQ3_XXS's units: ``formats.Slot.unit_bytes``).
 
-An expert of other parts (``expert_halves``, a part's bytes ``half_bytes`` apart, the experts ``expert_stride``; Inkling's
+An expert of other parts (``expert_halves``, a part's bytes ``half_bytes`` apart, the experts ``stride``; Inkling's
 units of 512, 512 and 128 channels): a gate / up over a ``decode.image.Region.qt`` input (the hidden 2304:
 per group of 4 row tiles their 2 full chunks each, then the group's tail tile) in passes of one group (its whole
 [8 gate | 8 up] windows: 64 rows, Q8_0's 32, Q5_K's 48 of 52; a weight task of 3 BDs, a K chunk's units over the group's
@@ -525,8 +525,7 @@ class ExpertGemmOperator(GemmQdOperator):
                                        B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
         k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty, nbr]) if self.pingpong else
                 Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, D_ty, acc_ty, nbr]))
-        k_pack = (Kernel(f"{p}_pack2", "kernel.o", [acc_ty, acc_ty, C_l1_ty, nbr]) if self.slots == 2 else
-                  Kernel(f"{p}_pack", "kernel.o", [acc_ty, C_l1_ty])) if self.c_pack else None
+        k_pack = Kernel(f"{p}_pack2", "kernel.o", [acc_ty, acc_ty, C_l1_ty, nbr]) if self.c_pack else None
         pn = [ScratchpadParameter(f"{N_PARAM}{c}", i32) for c in range(COLS)]
         fl_ty = np.ndarray[(16,), np.dtype[i32]]
         k_chk = Kernel(f"{p}_chk", "kernel.o", [A_l1_ty, fl_ty])
@@ -565,7 +564,7 @@ class ExpertGemmOperator(GemmQdOperator):
 
         passes, planes, nsb = self.passes, self.hdr_units, self.nsb
         assert not self.third or dk.units, "a third part: tiles of units"
-        two = down and self.eh == 2  # (the down: the halves' headers both held, ``hb`` / ``ws`` per half)
+        two = down  # (the halves' headers both held, ``hb`` / ``ws`` per half)
 
         halves = self.halves
 

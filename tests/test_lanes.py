@@ -211,7 +211,7 @@ def test_save_at() -> None:
     model.save_at, model.on_saved = (12, 20, 40), lambda cp: model.took.append((cp.state, cp.position))
     model.prompt(model.text[:48])
     assert model.took == [("inside", 12), ("own", 20), ("own", 40)] and model.position == 48
-    chunks = [q.position for (q,) in model.overlay.ran[::1] if q.n == 16]
+    chunks = [q.position for (q,) in model.overlay.ran if q.n == 16]
     assert chunks == [0, 0, 24, 24]  # (two pieces each; 16 .. 23 decode steps: 20 is inside no chunk's reach)
 
 

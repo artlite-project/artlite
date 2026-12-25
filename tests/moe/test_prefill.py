@@ -361,19 +361,19 @@ def test_expert_gemms(model: str, L: int) -> None:
         for k in range(int(ns[c])):
             rows = CHUNK if plan.sizes[c, k] > M or k == ns[c] - 1 else M
             gate, up, down = (np.asarray(m, np.float64) for m in ex_w(int(plan.experts[c, k])))
-            r, ry = computed(gu, plan, c, k), computed(dn, plan, c, k)
+            r = computed(plan, c, k)
             aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[r]
             hg, hu = aq @ gate.T, aq @ up.T
             g = rows // 8 * F // 8 * 36  # (H: the rows' token groups' panels first)
             assert (hr[c, k, :g] != UNSET).any() and (hr[c, k, g:] == UNSET).all(), (c, k, rows)
             assert (yr[c, k, rows:] == UNSET).all() and not (yr[c, k, :rows] == UNSET).all(axis=1).any(), (c, k)
             assert np.array_equal(*(h.reshape(CHUNK // 8, -1)[r[::8] // 8] for h in (hr[c, k], ho[c, k]))), (c, k)
-            assert np.array_equal(yr[c, k, ry], yo[c, k, ry]), (c, k)
+            assert np.array_equal(yr[c, k, r], yo[c, k, r]), (c, k)
             got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)
             with np.errstate(over="ignore"):  # (NVFP4's random scales: gates below -709)
                 act = hg / (1 + np.exp(-hg)) * hu
             for name, x, want in (("H", got_h[r], act),
-                                  ("down", yv[c, k, ry].astype(np.float64), got_h[ry] @ down.T)):
+                                  ("down", yv[c, k, r].astype(np.float64), got_h[r] @ down.T)):
                 errs[name].append((rel_max(x, want), np.sqrt(((x - want) ** 2).mean() / (want ** 2).mean())))
     worst = {name: np.max(e, 0) for name, e in errs.items()}
     print(f"layer {L}: chunks {ns.tolist()}, {plan.shared.tolist()} of pairs; "

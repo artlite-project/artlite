@@ -183,9 +183,9 @@ class InkMoE:
         dev.fetch("LG", 0, n * rb)
         return dev.view("LG")[:n * rb].view(np.float32).reshape(n, -1)
 
-    def host_route(self, L: int, *, n: int, T: int, xf: str, dev: object, lib: object,
+    def host_route(self, L: int, *, n: int, xf: str, dev: object, lib: object,
                    buf: Callable[[str], tuple[str, int]] | None = None) -> None:
-        """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs
+        """Route the n valid tokens of a chunk from layer L's logits (LG) and write what the gathered norm needs
         (module docstring's step 2): the plan, its control streams (the gathered norm reads XF's rows, ``xf``: its
         buffer), the row groups' scales and the chunk counts; ``host_streams`` writes the rest. ``buf``: a buffer name's
         device buffer and offset (the prefill's pooled buffers)."""

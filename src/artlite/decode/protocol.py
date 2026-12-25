@@ -189,9 +189,9 @@ B_QM = 24
 B_G8 = PHASE.flag("B_G8", 17, of="format")
 
 # (``states`` designs: Inkling's, ``models.inkling2``) a phase whose input is fp32 states: per k range of 1024 / sp k
-# (sp: the step's packed slots) M_NR objects, one per state b < M_NR, its range [k block][slot sp][8] fp32 (the state
-# array's, ``models.inkling2.overlay``), mixed by the slots' coefficients of set M_CSET (-1: one state, coefficient 1) into
-# the x panels (the helper's ``hsacc`` / ``hspan``)
+# (sp: the step's packed slots) nr objects (M_NR: ``nr_word(nr)``), one per state b < nr, its range [k block][slot sp][8]
+# fp32 (the state array's, ``models.inkling2.overlay``), mixed by the slots' coefficients of set M_CSET (-1: one state,
+# coefficient 1) into the x panels (the helper's ``hsacc`` / ``hspan``)
 INK = XMETA.kind("ink", extends=(PHASE,))
 F_STATES = INK.flag("F_STATES", 8)
 # its first X object after the metadata is a partial sums object (the 8 columns' [slot 4][32] fp32 at 512 c: lanes b < 8
@@ -353,8 +353,8 @@ ROT_STATE = STATE.kind("rot")
 S_NPQ, S_NRA, S_NGA, S_NRX, S_NRP, S_RC, S_RG, S_RN = ROT_STATE.words("S_NPQ S_NRA S_NGA S_NRX S_NRP S_RC S_RG S_RN",
                                                                       at=S_WORDS)
 S_NWP = ROT_STATE.word("S_NWP", at=S_WORDS + 9)
-# (``states``) an F_STATES phase's states per k range (M_NR) and coefficient set (M_CSET): past S_WORDS, in a states
-# design's longer state
+# (``states``) an F_STATES phase's states per k range (M_NR: ``nr_word``) and coefficient set (M_CSET): past S_WORDS, in a
+# states design's longer state
 STATES_STATE = STATE.kind("states", exclusive_with=(ROT_STATE,))
 # (S_NCF: a trip count, F_COEF; S_CQN: M_NQ | M_NMIX << 8)
 S_NST, S_CSET, S_NCF, S_CQN = STATES_STATE.words("S_NST S_CSET S_NCF S_CQN", at=S_WORDS + 10)
@@ -416,8 +416,8 @@ K_PSQ, K_ROTE, K_ROTX, K_HROT = CMD.common.values("K_PSQ K_ROTE K_ROTX K_HROT", 
 C_SP = CMD.common.word("C_SP")  # (K_STRIP, K_PSTRIP) the input's slots per k block
 C_MIRROR = CMD.common.flag("C_MIRROR", 3, of="sp")  # (K_PSTRIP: C_SP + C_MIRROR: strip 0 into slot 1, F_KPAIR)
 # (``states``) an fp32 state object: words 0 .. 2 its payload, the norm weights of its range (0: none), its index d in the
-# phase's objects; C_NST the states per range (M_NR), C_CSET the coefficient set (-1: unit), C_XC0 the phase's first panel
-# chunk, C_ACC the main core's res region (the range's sum)
+# phase's objects; C_NST the states per range (M_NR: ``nr_word``), C_CSET the coefficient set (-1: unit), C_XC0 the
+# phase's first panel chunk, C_ACC the main core's res region (the range's sum)
 K_SSTRIP, K_COEF = CMD.common.values("K_SSTRIP K_COEF", of="kind", start=13)
 C_NST, C_CSET, C_XC0, C_ACC = CMD.common.words("C_NST C_CSET C_XC0 C_ACC", at=6)
 # (``states``) the residual stream's step (F_INK): words 0 .. 2 the history's payload, the A object, res (as the helper sees

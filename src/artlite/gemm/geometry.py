@@ -403,8 +403,8 @@ class Geometry:
         assert not tail or ((2 * tail == nsb or spec.qt) and K > kc and (spec.k_rep == 1 or spec.qt) and groups == 1
                             and spec.kc_group in (0, -(-K // kc))), (K, kc, spec.kc_group)
         # (a ``Region.qt`` region: groups of nsb / tail row tiles share a tail tile; a pass's tiles one group's, or two
-        # groups' (``Geometry.qt_groups``), its first row tile at a group's start; a tile-major pass may run past its group's row tiles: tiles after them read
-        # whatever follows, its padding rows)
+        # groups' (``Geometry.qt_groups``), its first row tile at a group's start; a tile-major pass may run past its
+        # group's row tiles: tiles after them read whatever follows, its padding rows)
         assert not spec.qt or (tail and nsb % tail == 0 and not spec.ptail and spec.ptail_part < 0 and not spec.dual
                                and (spec.tiles or 64 // rows) % (nsb // tail) == 0 or (spec.tiles or 64 // rows) <= nsb // tail), \
             (spec.qt, tail, spec.tiles)

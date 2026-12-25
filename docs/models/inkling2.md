@@ -119,7 +119,7 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
   rows of 65,536 tokens (those with the longest previous-token term in its Markov head; the model's image lays them out
   first), while the host patches the model's step of the round; its Markov head on the host over each row's candidates
   (their logits exact from the file's rows), then the model's step of the token and the drafts that pay at its step
-  times. A step of S tokens costs ~1.35, 1.6, 1.8 times a step of one for S = 2, 3, 4 (each token routes to different
+  times. A step of S tokens costs ~1.3, 1.6, 1.7 times a step of one for S = 2, 3, 4 (each token routes to different
   experts), so drafting pays off only when the drafter guesses well: the rounds' planner leaves the drafter out for a
   while when its rounds have lost the time of two steps of one.
 

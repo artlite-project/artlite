@@ -8,8 +8,8 @@
 // at an address the compiler cannot hoist (t + 32 (j >> 30) = t): held in x registers across the loop they leave the
 // chain too few (II 50 per 32 values). A 64-lane constant loads its halves from two such addresses (t2 = t + 32
 // (j >> 29) the second): one load and a copy to both halves take the port that the conversions bind (unpipelined, vs.
-// II 52). One pass of the whole chain does not pipeline: each 32- or 64-lane product takes a
-// 2048-bit accumulator, of which there are 5, and the post-pipeliner renames none (_nd: II ~52 per 64 values; _q: ~12
+// II 53). One pass of the whole chain does not pipeline: each 32- or 64-lane product takes a
+// 2048-bit accumulator, of which there are 5, and the post-pipeliner renames none (_nd: II 53 per 64 values; _q: ~12
 // per 64 inside its caller's loop).
 {# (``hold``: the constants held all the same, spilled: II 53 with any step count, 1.3 KB of stack. Without it a constant
    count lets the compiler hoist the loads itself, and with a run-time count the loop does not pipeline) #}

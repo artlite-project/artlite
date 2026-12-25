@@ -157,7 +157,7 @@ def test_ink_prep(T: int, p0: int, n: int, full: bool) -> None:
 
 # (chunk, position, a full layer)
 ATTN = [(256, 0, False), (512, 1088, False), (256, 0, True), (512, 1536, True), (128, 2048, False), (2048, 0, False),
-        (2048, 0, True), (512, 512, False)]
+        (2048, 0, True), (512, 512, False), (512, 1024, True)]
 
 
 @pytest.mark.parametrize(("T", "p0", "full"), ATTN, ids=[f"T{a}-p{b}-{'full' if c else 'swa'}" for a, b, c in ATTN])

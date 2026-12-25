@@ -106,14 +106,14 @@ def test_expert_gemms(quant: str, L: int) -> None:
     for c in range(COLS):
         for k in range(int(ns[c])):
             e = int(ex[c][k])
-            rows, ry = (computed(ops[name], plan, c, k) for name in (moe.gemm_items[L][0][1], "dn"))
+            rows = computed(plan, c, k)
             gu = np.asarray(g.rows(b + "ffn_gate_up_exps.weight", np.arange(2 * F * e, 2 * F * (e + 1))), np.float64)
             dn = np.asarray(g.rows(b + "ffn_down_exps.weight", np.arange(H * e, H * (e + 1))), np.float64)
             aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[rows]
             hg, hu = aq @ gu[:F].T, aq @ gu[F:].T
             got = bfp16.from_panels(hv[c, k], CHUNK, width).astype(np.float64)[:, :F]
             errs["EH"].append(rel_max(got[rows], _situ(hg, hu, lb)))
-            errs["EY"].append(rel_max(yv[c, k, ry].astype(np.float64), got[ry] @ dn.T))
+            errs["EY"].append(rel_max(yv[c, k, rows].astype(np.float64), got[rows] @ dn.T))
     print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
     # rms error is 0.8%; the downs up to 1.8e-2)

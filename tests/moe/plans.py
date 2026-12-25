@@ -27,7 +27,7 @@ def rows_of(size: int, whole: int = 1) -> np.ndarray:
     return np.concatenate([s * STRIP + np.arange(-(-n // whole) * whole) for s, n in enumerate(strip_rows(size))])
 
 
-def computed(op: object, plan: Plan, c: int, k: int) -> np.ndarray:
+def computed(plan: Plan, c: int, k: int) -> np.ndarray:
     """The rows of column c's chunk k that an expert GEMM computes: its pairs' bands."""
     return rows_of(plan.sizes[c, k], BAND)
 

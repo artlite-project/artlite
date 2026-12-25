@@ -372,7 +372,7 @@ class InklingPrefill(ChunkPrefill):
                     out[(T, L, n)] = wp
         return out
 
-    def _gemm_items(self, T: int, L: int, name: str, tok: object, a: str, c: str, *, row: int = 0,
+    def _gemm_items(self, T: int, L: int, name: str, *, tok: object, a: str, c: str, row: int = 0,
                     extra: int = 0) -> list[tuple]:
         """Layer L's GEMMs of projection ``name`` over a chunk of T: one item each over the chunk where it has a plan at
         T (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: the input's and output's buffers (``extra``: the
@@ -465,7 +465,7 @@ class InklingPrefill(ChunkPrefill):
         self._pool()
         # static: per physical layer its norm weights (NP: [attn or q, k, v inputs, ones, ffn] x H bf16), its queries (QR: the
         # attention's 3 rows (one used by a sliding-window layer), the FFN's, the 4 messages' x H fp32), its prep's PRM,
-        # its E table (EB), its post convs' taps (TP: [2][COLS][4][C] bf16); TAU per position
+        # its E table (ET), its post convs' taps (TP: [2][COLS][4][C] bf16); TAU per position
         phys = sorted({x.layer for x in self.vis.values()})
         self.phys = {L: i for i, L in enumerate(phys)}
         prep = next(iter(self.preps.values()))[0]
@@ -552,7 +552,7 @@ class InklingPrefill(ChunkPrefill):
             if x.messages:
                 if w.bank != bank:  # (a pass's first visit: the coefficients of all its messages)
                     bank = w.bank
-                    rl += self._bank(o, S, tok, bank)
+                    rl += self._bank(o, S, tok, bank=bank)
                 m, c0 = o.message, coef_offset(self._loop_layers().index(L))
                 rl += [(m, tok(bank[0], jj, m, i=0), tok(bank[1], jj, m, i=1), tok("CF", jj, m, i=2, extra=c0),
                         *(tok(b, jj, m, i=i + k, extra=k * T * self.rb[b]) for i, b in ((3, "MS"), (7, "MP"))
@@ -583,7 +583,7 @@ class InklingPrefill(ChunkPrefill):
             for n, g_buf in (("q", "GQ"), ("k", "GK"), ("v", "GV")):
                 xn = f"XN{min('qkv'.index(n), len(inputs) - 1)}"
                 gr[g_buf] = 2 * o.plans[(L, n)].layout.N
-                rl += self._gemm_items(T, L, n, tok, xn, g_buf, row=gr[g_buf])
+                rl += self._gemm_items(T, L, n, tok=tok, a=xn, c=g_buf, row=gr[g_buf])
             ring = f"KV[{ov.raw[v]}:{ov.raw[v] + COLS * RING_BYTES}]"
             for b, prep in enumerate(self.preps[(x.kind, T)]):  # (its parts in order: each reads the ring before it)
                 pt = prep.T
@@ -595,14 +595,14 @@ class InklingPrefill(ChunkPrefill):
             gt = r.gate
             rl += [(gt, r.tok("A", jj, gt, i=0), r.tok("GQ", jj, gt, i=1, row=gr["GQ"]), r.tok("A", jj, gt, i=2))
                    for jj in r.items]
-            rl += self._gemm_items(T, L, "o", tok, "A", "Y")
+            rl += self._gemm_items(T, L, "o", tok=tok, a="A", c="Y")
             rs = self.resid[(T, bool(x.block))]
             hist = f"KV[{ov.hist[(v, 0)]}:{ov.hist[(v, 0)] + arg_bytes(rs, 2 if rs.block else 3)}]"
             dst = w.new if x.block else w.cur
             args = [sl("Y", 0, rs, i=0)] + ([] if rs.block else [sl(w.cur, 0, rs, i=1)])
             pts.resids[v] = len(rl)
             rl.append((rs, *args, self._tp(L, 0, rs), hist, sl(dst, 0, rs, i=len(args) + 2)))
-            pts.marks.append(self._ffn(rl, o, r, tok, v, T))
+            pts.marks.append(self._ffn(rl, r, tok, v, T))
         if self.taps:  # (the final states' mix: the drafter's last tap, normed on the host)
             mx = r.mixes[len(self.final)]
             rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(self.final)), f"QO[0:{4 * self.H}]",
@@ -613,7 +613,7 @@ class InklingPrefill(ChunkPrefill):
         pts.starts.append(len(rl))
         return rl
 
-    def _bank(self, o: SimpleNamespace, S: int, tok: object, bank: list[str]) -> list[tuple]:
+    def _bank(self, o: SimpleNamespace, S: int, tok: object, *, bank: list[str]) -> list[tuple]:
         """The coefficients CF of a pass's messages from its bank (module docstring)."""
         q0 = self.phys[self._loop_layers()[0]] * self.qr_w + 4 * 4 * self.H  # (a layer's message queries: its rows 4 .. 7)
         q = f"QR[{q0}:{q0 + arg_bytes(o.score, 2)}]"
@@ -630,15 +630,14 @@ class InklingPrefill(ChunkPrefill):
         if not normed:  # (XN0: the visit's norms write it only after its controllers)
             rl += [(nm, r.tok(xs, jj, nm, i=0), self._np(L, 3), r.tok("XN0", jj, nm, i=2)) for jj in r.items]
         for h, src, x0 in (("a", "XN0", 0), ("b", "MP", si * T * self.rb["MP"])):  # (MP, MS: [stream][token])
-            rl += self._gemm_items(T, L, f"d{s}{h}", tok, src, f"G{h.upper()}", extra=x0)
+            rl += self._gemm_items(T, L, f"d{s}{h}", tok=tok, a=src, c=f"G{h.upper()}", extra=x0)
         reg = self.img.region(L, f"ctl_{s}")
         wsl = f"W[{reg.offset}:{reg.offset + arg_bytes(bl, 4)}]"
         rl += [(bl, r.tok("GA", jj, bl, i=0), r.tok("GB", jj, bl, i=1), r.tok(xs, jj, bl, i=2),
                 r.tok("MS", jj, bl, i=3, extra=si * T * self.rb["MS"]), wsl, r.tok(out, jj, bl, i=5)) for jj in r.items]
         return out
 
-    def _ffn(self, rl: list[tuple], o: SimpleNamespace, r: SimpleNamespace, tok: object, v: int,
-             T: int) -> tuple[int, int, str]:
+    def _ffn(self, rl: list[tuple], r: SimpleNamespace, tok: object, v: int, T: int) -> tuple[int, int, str]:
         """Visit v's FFN (module docstring) after its attention's residual; returns its host steps' mark (the visit, the
         gathered norm's item, which the first one precedes and the second one follows, the FFN input's rows)."""
         x, w, sl = self.vis[v], self.walk[v], self._sl
@@ -751,7 +750,7 @@ class InklingPrefill(ChunkPrefill):
         own["TMP"] = max(own.get("TMP", 0), self.pool_bytes)
 
     def _bind(self) -> None:
-        """The norm weights (NP), queries (QR), the preps' constants (PRM), the E tables (EB), the post convs' taps (TP),
+        """The norm weights (NP), queries (QR), the preps' constants (PRM), the E tables (ET), the post convs' taps (TP),
         tau per position (TAU)."""
         dev, H, g, cfg = self.ov.dev, self.H, self.ov.gguf, self.cfg
         C = H // COLS
@@ -886,9 +885,9 @@ class InklingPrefill(ChunkPrefill):
         key = self._program_key(T, p0, n)
         at = self._at[key]
         for v, i, xf in at.marks:  # (the MoE's host steps: module docstring)
-            kw = {"n": n, "T": T, "dev": dev, "lib": self.lib, "buf": self._buf}
+            kw = {"n": n, "dev": dev, "lib": self.lib, "buf": self._buf}
             hooks[i] = functools.partial(self.moe.host_route, self.vis[v].layer, xf=xf, **kw)
-            hooks[i + 1] = functools.partial(self.moe.host_streams, self.vis[v].layer, **kw)
+            hooks[i + 1] = functools.partial(self.moe.host_streams, self.vis[v].layer, T=T, **kw)
             ahead.add(i + 1)
         if self.ds is not None:
             self._taps = np.empty((len(self.taps), n, H), np.float32)
@@ -1010,14 +1009,14 @@ class InklingPrefill(ChunkPrefill):
         """(``_visit_terms`` of a chunk of S sub-chunks, all of its tokens valid)"""
         x = self.vis[L]
         T = round(S * SUB)
-        return sum(c * TIME[name] for name, c in self._visit_terms(x.kind, bool(x.messages), p0, T, T).items())
+        return sum(c * TIME[name] for name, c in self._visit_terms(x.kind, bool(x.messages), p0=p0, T=T, n=T).items())
 
     def chunk_terms(self, T: int, p0: int, n: int) -> dict[str, float]:
         """The count of each constant of ``TIME`` in a chunk of size T at p0 of n valid tokens (its estimate: their
         products' sum; a fit of the constants to measured chunks reads these)."""
         out = dict.fromkeys(TIME, 0.0)
         for (kind, loop), visits in collections.Counter((x.kind, bool(x.messages)) for x in self.vis.values()).items():
-            for name, c in self._visit_terms(kind, loop, p0, T, n).items():
+            for name, c in self._visit_terms(kind, loop, p0=p0, T=T, n=n).items():
                 out[name] += visits * c
         return out
 
@@ -1039,7 +1038,7 @@ class InklingPrefill(ChunkPrefill):
         steps = [STEP_S[-1]] * full + ([STEP_S[rest - 1]] if rest else [])
         return sum(steps) + len(steps) * p0 * STEP_POS_S
 
-    def _visit_terms(self, kind: str, loop: bool, p0: int, T: int, n: int) -> dict[str, float]:
+    def _visit_terms(self, kind: str, loop: bool, *, p0: int, T: int, n: int) -> dict[str, float]:
         """A visit of a chunk of size T at p0 with n valid tokens (``loop``: a visit with controllers): the dense GEMMs,
         the post convs and the attention run over all T, the row items over R (``_program_key``), the experts over the n
         tokens' pairs (``_expert_chunks``)."""
@@ -1055,9 +1054,6 @@ class InklingPrefill(ChunkPrefill):
         E = self.cfg.n_experts
         hit = float(np.interp(np.log2(n), np.log2(HIT_N), HIT)) * E / 128
         return max(hit, min(hit, 0.62 * E) + n * self.cfg.n_experts_used / CHUNK)
-
-    def layer_configs(self, L: int) -> int:
-        return self._configs(bool(self.vis[L].messages))
 
     @staticmethod
     def _configs(loop: bool) -> int:

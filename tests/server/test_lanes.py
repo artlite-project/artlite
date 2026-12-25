@@ -94,6 +94,7 @@ def test_lane_of_a_model_that_saves() -> None:
         assert _ran(b) == 0 and ("restore", low, True) in a.calls and r["timings"]["cache_n"] == low
         assert low < 0.5 * r["usage"]["prompt_tokens"] < held
 
+
 def test_call_beside_a_job() -> None:
     """Work that is no job (a tokenizer route's call on the worker: lane 0's) runs while another lane generates; a job
     on lane 0 waits for it."""

@@ -33,17 +33,11 @@ struct alignas(64) panels {
     panel p[N];
 };
 
-// N panels from src to dst, and N panels of zeros, in vectors of V bytes (V 16 where a panel's address is a multiple of
-// 16 bytes only)
+// N panels from src to dst, in vectors of V bytes (V 16 where a panel's address is a multiple of 16 bytes only)
 template <int N, int V = 32>
 [[clang::always_inline]] inline void copy_panels(panel *__restrict dst, const panel *__restrict src)
 {
     copy_bytes<72 * N, V>(dst, src);
-}
-template <int N, int V = 32>
-[[clang::always_inline]] inline void zero_panels(panel *__restrict dst)
-{
-    zero<72 * N, V>(dst->bytes);
 }
 
 // One panel from src to dst in 18 words: panels every 72 bytes are 8-byte aligned only (no vectors)

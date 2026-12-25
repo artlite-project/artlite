@@ -201,6 +201,13 @@ def test_chat_effort(model: Inkling) -> None:
     assert ids == llama_tokenize(MODEL, RENDERS["effort_none"]["text"]) and ids[0] == 200002  # (no BOS)
 
 
+def test_kv_k() -> None:
+    """A K precision that the prefill does not read is refused at the load, before anything is built."""
+    require(MODEL)
+    with pytest.raises(ValueError, match="hilo"):
+        Inkling(MODEL, kv_k="single").load(capacity=1024)
+
+
 def test_blocks(model: Inkling) -> None:
     """The turn the model writes as blocks (``Model.blocks``): its markers are text in a generation (llama.cpp's
     preserved tokens; another control token is not, and ``decode(special=True)`` writes it), one token each; a prompt

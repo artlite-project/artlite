@@ -465,7 +465,7 @@ __attribute__((noinline)) void {{ p }}_hblend(const float *__restrict x, const b
 {% elif part == "entries" %}
 {% if LS == 8 %}
 // The helper's K_SSTRIP of an hcd (``htask``), 8 slots (``hc``; the HCD page of the helper, ``hcs_page``): object d,
-// stream d / nr's x gamma of half d % nr (M_NR 2: the halves of a step of more than 4 slots, each its own acc: res,
+// stream d / nr's x gamma of half d % nr (nr 2: the halves of a step of more than 4 slots, each its own acc: res,
 // hres), its range's panels after its last; a step of one slot's one object of the column's streams (``decode.hc``)
 void {{ p }}_pgr_hcd(const int32_t *__restrict cmd, float *__restrict sq, al::panel *__restrict xp, float *__restrict t,
                      float *__restrict hres, const int8_t *__restrict oh)
