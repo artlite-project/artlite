@@ -17,8 +17,9 @@
    up)) in items of equal passes over the units' tail groups in order, as few as a chunk's drains fit their lock's range
    (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one design; UD-Q4_K_M's
    Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; the
-   experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part); the combine (DL: per token sum_i w_i EY_i,
-   bf16 rows; one per size and the downs' layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
+   experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part; rows of bfp16ebs8 blocks of 8 values, as
+   reading them bounds the combine); the combine (DL: per token sum_i w_i EY_i, bf16 rows; one per size and the downs'
+   layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
 
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""
@@ -65,7 +66,7 @@ class InkMoE:
             ops = {f"gu{n}": self._op(ExpertGemmOperator.of("gu", gu, cap=self.cap, out=width, expert_halves=1, act="situ",
                                                             situ_lb=lb, row_tiles=n)) for n, *_ in gus}
             ops["dn"] = self._op(ExpertGemmOperator.of("down", dn, cap=self.cap, out=self.H, third=third,
-                                                       a_pitch=width if width != cfg.expert_ffn else 0))
+                                                       a_pitch=width if width != cfg.expert_ffn else 0, y_bfp16=True))
             self.units[L] = ops
             # (per item: its control stream, its operator, its slab's offset in the image, where its weights and columns
             # are (``ExpertGemmOperator.streams``), A, C)
@@ -81,7 +82,7 @@ class InkMoE:
             for T in sizes:
                 key = (T, u["dn"].y_layout)
                 if key not in self.comb:
-                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K)
+                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K, y_bfp16=True)
         # the host's tables per layer: exp_probs_b, the downs' scales times expert_weights_scale, the gate / up scales
         g = image.gguf
 

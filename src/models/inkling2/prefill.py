@@ -146,7 +146,7 @@ CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the busiest column; per valid token the gathered norm, the combine and the host's routing (and per visit its fixed
 # part)
 TIME = {"CFG_S": 0.07e-3, "SUB_S": 0.83e-3, "CTL_S": 0.38e-3, "ROW_S": 0.4e-3, "CTL_ROW_S": 1.39e-3, "ATTN_S": 0.91,
-        "CHUNK_S": 0.725e-3, "TOK_S": 1.4e-6, "ROUTE_S": 1.2e-3}
+        "CHUNK_S": 0.725e-3, "TOK_S": 0.95e-6, "ROUTE_S": 1.2e-3}
 # the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
 # tokens': llama.cpp's to 8 tokens, the NPU's from 16 on; between them interpolated in log n)
 HIT_N = (1, 2, 3, 4, 6, 8, 16, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
