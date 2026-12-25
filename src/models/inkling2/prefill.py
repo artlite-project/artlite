@@ -139,7 +139,7 @@ CG = 64  # positions of a cache group (the overlay's ``pg``)
 RAW_ROWS = 8  # rows of a raw K / V ring (position % 8)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
-# chunks of 64 .. 8192 tokens at p0 0 (within 5%) and of 64 and 2048 at 30720 (9% over, within 1%; Strix Halo): a
+# chunks of 64 .. 8192 tokens at p0 0 (within 4%) and of 64 .. 2048 at 768 .. 30720 (within 5%; Strix Halo): a
 # ConfigureOp; per sub-chunk of the chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop
 # visit's (its downs); per sub-chunk of its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop
 # visit's (messages, blends, norms); the attention operator's own estimate (seconds); the experts per expert chunk of
@@ -152,7 +152,7 @@ TIME = {"CFG_S": 0.07e-3, "SUB_S": 0.83e-3, "CTL_S": 0.38e-3, "ROW_S": 0.4e-3, "
 HIT_N = (1, 2, 3, 4, 6, 8, 16, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
 HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 42.3, 71.3, 81.2, 93.6, 102.2, 108.4, 115.4, 119.4, 122.6)
 # a decode step of 1 .. 4 tokens (seconds, position 0; measured), and what each cached position adds to it
-STEP_S, STEP_POS_S = (0.0743, 0.0961, 0.1192, 0.128), 0.58e-6
+STEP_S, STEP_POS_S = (0.0743, 0.0961, 0.1192, 0.128), 0.35e-6
 
 
 def _written(plan: PG.PhasePlan) -> list[list[int]]:
@@ -300,9 +300,9 @@ class InklingPrefill(ChunkPrefill):
     @classmethod
     def _row_t(cls, T: int) -> int:
         """Tokens of a mix's, norm's, blend's or gate's item in a chunk of T: ``ROW_T`` where it divides T, else the
-        sub-chunk's. Per 1024 tokens one item against four: a two-state mix 348 us against 376, a norm 111 against 158,
-        the router's 160 against 256, a blend 274 against 356, a gate 190 against 255 (at 256 tokens the items' starts
-        hide the kernels)."""
+        sub-chunk's. Per 1024 tokens one item against four: a mix of two fp32 states 348 us against 376, a norm 111
+        against 158, the router's 160 against 256, a blend 274 against 356, a gate 190 against 255 (at 256 tokens the
+        items' starts hide the kernels)."""
         return ROW_T if T % ROW_T == 0 else cls._t(T)
 
     def _attn(self, kind: str, T: int, *, first: bool) -> PA.InkGroupAttnOperator:

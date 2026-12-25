@@ -157,7 +157,7 @@ class InkGroupAttnOperator(ArtcOperator):
     def l1_layout(self) -> dict[str, int | list[int]]:
         """Core byte addresses by 16 KB region: the stack, Q (R behind it) and P in the first, the streams' objects and
         the workspace in the second, the output object with the bias tiles, o's first half in the third, o's second half
-        and the tiles in the last; the ring's halves in what is left of the last three."""
+        and the tiles in the last; the ring's halves in what is left of the first three."""
         s = self.shape
         q = self.STACK
         pp = q + NB * (s.qunit + 4 * PANEL)

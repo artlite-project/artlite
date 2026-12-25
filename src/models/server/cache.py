@@ -43,7 +43,7 @@ the saved entries' checkpoints between their first and last go first, the oldest
 latest ones, and the others only serve an earlier message edited or asked again. Then the least recently used entry is
 cut back to its first checkpoint (the prefix later sessions share), then dropped; the device's own checkpoints go last.
 A sequence that this would drop at once, or cut back to what RAM holds already, is not saved (Inkling 2 Mini at 35K
-positions with 512 MB: ~1 GB of records copied for nothing, 0.4 s, at every switch).
+positions with 512 MB: ~0.8 GB of records copied for nothing at every switch).
 """
 
 import logging

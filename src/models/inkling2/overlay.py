@@ -841,9 +841,10 @@ class InklingOverlay(AttentionOverlay):
         ring back (D), the tail objects (A, patched), the records (D, patched) and o into o's input (D), then the weights
         of the GEMV phases after it. A host wait on A (a task waiting for one of the stream's 3 BDs) must find the
         outputs it depends on drained: the attention core holds the raw ring while it sends it back, and a range of more
-        cache objects than the A stream's memtile FIFO holds completes its fill only as the cores take them (a step from
-        position 192 on, 14 A objects a sub-step against 11, deadlocked otherwise); so the raw ring's drain goes before
-        the tails' fills (a ring's range in two fills: the tails' then wait for the raw ring's).
+        cache objects than the A stream's memtile FIFO holds completes its fill only as the cores take them (a full
+        visit's from ~22 cache groups on, 2 objects each against the FIFO's 43 to 45: a deadlock otherwise); so the raw
+        ring's drain goes before the tails' fills (a ring's range in two fills: the tails' then wait for the raw
+        ring's).
 
         The weights go after the last sub-step's first 4 D drains (the raw ring and 3 records: as many as the channel
         queues), before the others, which wait for room in that queue until the attention is nearly done: the weights

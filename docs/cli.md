@@ -80,7 +80,7 @@ is `single`: its q / k norm weights stay below 2.5, and at 32K `single` costs a 
 a third less of the cache. MiniCPM5's default is `single`: it has no q / k norms, and over 32 essays of 512 tokens the
 next tokens are as likely with either. Inkling 2's default is `single`, the only one its prompt prefill takes: its q and
 k are clipped to one norm, and over 32 texts of 1024 tokens the next tokens are as likely as with `hilo`, which makes a
-step 1.07x as long at 32K and 1.13x at 64K.
+step 1.07x as long at 32K and 1.12x at 64K.
 
 Generation runs in steps of up to 4 tokens (Qwen3.8 27B, Qwen4 with its DFlash2 drafter: 8): the next token and
 draft tokens after it, which a step checks at a fraction of what separate steps would cost (the weights stream once).

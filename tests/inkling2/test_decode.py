@@ -157,14 +157,16 @@ def test_ring(ink: tuple[GGUFFile, InklingConfig]) -> None:
         assert np.array_equal(step(q, S), got), q
 
 
-@pytest.mark.parametrize(("v", "wrap", "T"), [(0, 18, 1400), (5, 0, 160)])
-def test_attn_core(ink: tuple[GGUFFile, InklingConfig], v: int, wrap: int, T: int) -> None:
+@pytest.mark.parametrize(("v", "wrap", "T", "kv_k"), [(0, 18, 1400, "single"), (0, 18, 1400, "hilo"),
+                                                       (5, 0, 160, "single")])
+def test_attn_core(ink: tuple[GGUFFile, InklingConfig], v: int, wrap: int, T: int, kv_k: str) -> None:
     """The attention cores alone against their host model (``decode.attn_ink_ref``) from the q and raw K / V objects the
     q, k, v phases wrote: a sliding-window visit over 1400 positions (past its window; its cache a ring of 18 groups,
-    across a turn) and a full one (tau, the taps' deltas), steps of 1 to 4: o of every step and KV head within 4e-3 of
-    the host model's (relative RMS; it leaves out what ``attn_ref`` does)."""
+    across a turn; its K as one block per 8 dims and as hi + lo) and a full one (tau, the taps' deltas), steps of 1 to
+    4: o of every step and KV head within 4e-3 of the host model's (relative RMS; it leaves out what ``attn_ref``
+    does)."""
     g, cfg = ink
-    ov = InklingOverlay(g, visits=[v], max_positions=2048, wrap=wrap)
+    ov = InklingOverlay(g, visits=[v], max_positions=2048, wrap=wrap, kv_k=kv_k)
     ov.load()
     P, hd, nq = ov.layer(v), ov.hd, ov.q_heads
     full = cfg.kinds[P] == "full"
