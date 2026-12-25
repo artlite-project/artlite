@@ -31,6 +31,7 @@ not help.
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import overload
 
 import numpy as np
 
@@ -122,6 +123,10 @@ def pad_heads(w: Wt | np.ndarray, dim: int = 0, vt: Vit = VIT) -> Wt | np.ndarra
     return take(w, vt.head_rows(), dim)
 
 
+@overload
+def pad(w: Wt, rows: int, cols: int = 0) -> Wt: ...
+@overload
+def pad(w: np.ndarray, rows: int, cols: int = 0) -> np.ndarray: ...
 def pad(w: Wt | np.ndarray, rows: int, cols: int = 0) -> Wt | np.ndarray:
     """w's rows (and columns) zero-padded to rows (cols)."""
     out = take(w, pad_index(rows, w.shape[0]))

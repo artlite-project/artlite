@@ -46,11 +46,14 @@ would double the error (hence hi + lo).
 
 import dataclasses
 import math
+from collections.abc import Sequence
 from concurrent.futures import Future
+from typing import Any
 
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite.decode.image import Region, TileImage
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import gemm as PG
@@ -84,7 +87,7 @@ PARO_BIG = 1024  # (PARO: most operators' block where a chunk is made of them, `
 PARO_MID = 512  # (PARO: down's, its norm's and the prep's)
 
 
-def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[str, object] | None = None
+def plan_gemm(img: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, Any] | None = None
               ) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with the GELU epilogue, down in K parts of
     ``DOWN_CHUNKS`` chunks."""
@@ -117,7 +120,7 @@ class GemmaPrefill(ChunkPrefill):
             hd = cfg.head_dim(L)
             r = img.region(L, "qkv")
             self.pitch[hd] = max(self.pitch.get(hd, 0), plan_gemm(img, r, SUB).layout.pitch)
-        gemms: dict[str, object] = {}  # (one object per distinct GEMM)
+        gemms: dict[tuple, Any] = {}  # (one object per distinct GEMM)
         self.plans = {(L, name): plan_gemm(img, img.region(L, name), SUB, ops=gemms, pitch=dp if name in PG.OUT else
                                            self.pitch[cfg.head_dim(L)] if name == "qkv" else 0)
                       for L in own for name in PHASES}
@@ -262,7 +265,7 @@ class GemmaPrefill(ChunkPrefill):
             rots[f"o{hd}"] = PrefillRotOperator(T=u, K=img.region(L, "o").K_in)
         return rots
 
-    def _rot_tensors(self, L: int, kind: str) -> list[tuple[str, str | None]]:
+    def _rot_tensors(self, L: int, kind: str) -> Sequence[tuple[str, str | None]]:
         """(PARO) The linears of a rotation of layer L (its copies in turn) and the norm weight folded into each."""
         b = f"blk.{L}."
         return {"qkv": [(f"{b}attn_{n}.weight", b + "attn_norm.weight") for n in "qkv"],
@@ -287,7 +290,7 @@ class GemmaPrefill(ChunkPrefill):
                    "HPL": 9 * cfg.per_layer_dim // 8, "HPR": 9 * cfg.per_layer_dim // 8, "P": 2 * COLS * self.d_pitch,
                    "E": 2 * cfg.per_layer_dim, "QS": COLS * max(k.qp for k in self.kind.values()) // 8,
                    "PXR": 9 * H // 8, "PP": 2 * self.ple_plan.layout.N}
-        self.np_off = {"in": 0, "raw": 16 * H}
+        self.np_off: dict[str | tuple[int, str], int] = {"in": 0, "raw": 16 * H}
         k = 2
         for L in self.layers[:-1]:
             for n in NORMS:

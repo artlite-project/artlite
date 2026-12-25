@@ -236,7 +236,7 @@ class DSparkOverlay(AttentionOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def load(self) -> None:
+    def load(self) -> None:  # ty: ignore[incompatible-method-override]  # (no ``also``: none of others')
         """The design in a separate hardware context on the model's device, the image packed, the model's weight buffer
         adopted ("MW"), the static objects written."""
         img, tgt = self.image, self.target
@@ -360,7 +360,8 @@ class DSparkOverlay(AttentionOverlay):
         if self._lm:
             super()._fill_loadr(seq, S)
 
-    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]], **kw: object) -> None:
+    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]] | tuple[tuple[int, str], ...],
+                   **kw: object) -> None:
         """(consecutive phases: one run of the image per column, from the first one's norm-weight objects to the last one's
         F_INK objects; lm: its norm-weight objects, then the model's tiles from MW)"""
         img = self.image

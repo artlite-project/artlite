@@ -2,7 +2,9 @@
 16 GB LPDDR5 8000 MT/s, Linux 7.3.5-gentoo-dist-bin, amdxdna_accel_driver 0.19.0, firmware 1.1.2.65,
 platform profile performance, the fabric clock held at its top, plugged in (artlite-probe --diagnose)."""
 
-HALO: dict[str, dict] = {
+from . import Json
+
+HALO: Json = {
     "dma": {
         "2 MB": {
             "DDR read, 1 channel (GB/s)": 13.9,

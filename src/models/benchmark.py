@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import gguf
 import numpy as np
@@ -18,6 +19,9 @@ from artlite.hf_model import open_weights
 
 from .hostenv import cpu_name, git, read_text
 from .npu_model import NpuModel
+
+if TYPE_CHECKING:
+    from artlite.prefill.chunks import ChunkPrefill
 
 
 @dataclass(frozen=True)
@@ -119,7 +123,7 @@ def measure(npu: NpuModel, test: Test, tokens: Callable[[int, int], list[int]], 
     return samples
 
 
-def loop_ms(pf: object, prog: list, seconds: float) -> float:
+def loop_ms(pf: "ChunkPrefill", prog: list, seconds: float) -> float:
     """The median ms of a library program run for ``seconds`` (after one run), in pieces of at most 400 items."""
     bufs = list(pf.ov.dev.buffers.values())
     splits = list(range(400, len(prog), 400))

@@ -10,14 +10,14 @@ from __future__ import annotations
 import re
 import statistics
 
-from . import reference
+from . import Json, reference
 from .telemetry import PROCHOT_WARN
 
 V0, V1, V2, V3, V4, V5 = "V0", "V1", "V2", "V3", "V4", "V5"
 PROMPTS = re.compile(r"V[0-4]: .*, round \d+$")  # (the telemetry tags of the unpaced runs' prompts, not their load, kinds)
 
 
-def _pp_ms(data: dict[str, object]) -> dict[str, list[float]]:
+def _pp_ms(data: Json) -> dict[str, list[float]]:
     """Each variant's prompt times (ms) over both rounds."""
     out: dict[str, list[float]] = {}
     for r in data["model"]["runs"]:
@@ -28,7 +28,7 @@ def _pp_ms(data: dict[str, object]) -> dict[str, list[float]]:
 NOISE_FLOOR = 0.03  # (Strix Halo: one variant's medians 1.7-3.6% apart between its loads)
 
 
-def _noise(data: dict[str, object]) -> float:
+def _noise(data: Json) -> float:
     """The relative noise of a variant's median: the larger of the samples' spread (1.4826 median absolute deviations
     over the median: a stdev that one stray sample does not set) and the rounds' difference of one variant, at least
     NOISE_FLOOR."""
@@ -59,13 +59,13 @@ def _v(cause: str, verdict: str, evidence: str) -> dict[str, str]:
     return {"cause": cause, "verdict": verdict, "evidence": evidence}
 
 
-def prochot_shares(tel: dict[str, dict[str, object]]) -> dict[str, float]:
+def prochot_shares(tel: dict[str, Json]) -> dict[str, float]:
     """Each telemetry step's share of time under PROCHOT (its residency increment, ms, over the step's length)."""
     return {t: e["throttle"]["prochot"] / (e["seconds"] * 1e3) for t, e in tel.items()
             if (e.get("throttle") or {}).get("prochot") is not None and e.get("seconds")}
 
 
-def power_state(ident: dict[str, object]) -> str:
+def power_state(ident: Json) -> str:
     """Plugged in or on battery and through what (a USB-C source's PD contract), the system battery's state (not a
     mouse's), Lenovo's conservation mode."""
     sup = ident.get("power_supplies", {})
@@ -84,7 +84,7 @@ def power_state(ident: dict[str, object]) -> str:
     return out
 
 
-def prochot(data: dict[str, object]) -> dict[str, str]:
+def prochot(data: Json) -> dict[str, str]:
     """H12: the platform holds the SoC's external PROCHOT input during the (unpaced) prompts (its EC, charger or a
     voltage regulator), which kinds set it off alone."""
     tel = data["telemetry"]
@@ -109,7 +109,7 @@ def prochot(data: dict[str, object]) -> dict[str, str]:
               f"{power_state(data['identity'])}")
 
 
-def pacing(data: dict[str, object]) -> dict[str, str]:
+def pacing(data: Json) -> dict[str, str]:
     """H13: pacing the dense GEMMs (``prefill.pace``) lets them run unthrottled: the largest paced kind at each level
     (its time, PROCHOT's share), the calibration's levels, V5 (V0 at them) against V0."""
     cause = "H13 the dense GEMMs run faster paced (prefill.pace: the platform throttles them at full rate)"
@@ -133,7 +133,7 @@ def pacing(data: dict[str, object]) -> dict[str, str]:
               f"calibrated: {cal['levels'] or 'every level 0'} ({cal['table']['seconds']:.1f} s){v5}")
 
 
-def evaluate(data: dict[str, object]) -> list[dict[str, str]]:
+def evaluate(data: Json) -> list[dict[str, str]]:
     ref = reference.HALO
     out = []
     code = data["code"]

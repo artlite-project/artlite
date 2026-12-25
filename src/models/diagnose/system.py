@@ -13,9 +13,13 @@ import re
 import struct
 import subprocess
 from importlib import metadata
+from typing import TYPE_CHECKING
 
 from ..hostenv import git, read_text, stale_install
 from .telemetry import soc_gpu
+
+if TYPE_CHECKING:
+    from artlite._native import Device
 
 
 def _run(*cmd: str) -> str | None:
@@ -394,7 +398,7 @@ QUERY_SENSORS, QUERY_FIRMWARE_VERSION = 4, 8  # (DRM_AMDXDNA_QUERY_*)
 _SENSOR = struct.Struct("<64s4I64s16sbB6x")  # (struct amdxdna_drm_query_sensor: 168 bytes)
 
 
-def npu_info(dev: object) -> dict[str, object]:
+def npu_info(dev: Device) -> dict[str, object]:
     """What the driver reports about the NPU: its version, the firmware's, the power mode, the clocks it reports (Linux
     7.0's: its DPM table, not a measurement), its sensors (power, column utilization: Linux 7.1+ and Ubuntu's 7.0),
     the device heap."""
@@ -421,7 +425,7 @@ def npu_info(dev: object) -> dict[str, object]:
     return out
 
 
-def npu_sample(dev: object) -> dict[str, float]:
+def npu_sample(dev: Device) -> dict[str, float]:
     """One reading of the driver's sensors and clocks for the telemetry sampler: power (mW), the busiest column's
     utilization (%), the MP-NPU and H clocks (MHz; live on Linux 7.2+ and xdna-driver)."""
     out: dict[str, float] = {}

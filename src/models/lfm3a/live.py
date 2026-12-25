@@ -23,6 +23,7 @@ Language model and encoder take turns on the NPU (two hardware contexts): a chun
 
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import jinja2
 import numpy as np
@@ -33,6 +34,9 @@ from ..sampling import Penalties, Sampling
 from ..sequence import Sequence
 from . import host
 from .encoder import FRAMES_BAND, ROWS_BAND, Encoder
+
+if TYPE_CHECKING:
+    from ..lfm.lfm import Lfm
 
 CHUNK_ROWS = 12  # (rows of a chunk: 0.96 s)
 CHUNK_TOKENS, FINAL_TOKENS = 48, 96  # (a chunk's text tokens at most; the last chunk's)
@@ -158,7 +162,7 @@ class LiveAsr:
     they continue from (the server's prompt cache: other requests run between chunks) and returns the tokens it holds,
     ran(sequence) tells what the device holds after a chunk; without it the stream owns the language model's caches."""
 
-    def __init__(self, model: object, npu: NpuModel, encoder: Encoder, *,
+    def __init__(self, model: "Lfm", npu: NpuModel, encoder: Encoder, *,
                  sync: tuple[Callable[[Sequence], int], Callable[[Sequence], None]] | None = None):
         self.model, self.npu = model, npu
         meta = model.gguf.meta

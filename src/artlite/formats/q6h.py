@@ -33,7 +33,7 @@ class Q6HSlot(Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", "mmv/q2mm", f"mmv/{fmt}")
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         """(Q2_K's variables: its tiles' rows and words, which ``mmv/q2mm`` takes)"""
         R = self.format(fmt).rows(tile_bytes, nsb)
         assert 24 < R <= 32, (fmt, R)  # (4 row groups: the kernels' layout)

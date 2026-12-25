@@ -34,14 +34,21 @@ Memory-tile DMA (AM029 MEMORY_TILE_MODULE; the words aiecc writes for its runtim
 - every memory tile's task-complete tokens go to controller ``MEM_CONTROLLER_ID`` (as aiecc routes them).
 """
 
+from __future__ import annotations
+
 import functools
 from array import array
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from . import settings
 from .npu_regs import CORE_TILE, MEM_TILE
+
+if TYPE_CHECKING:
+    from ._native import Buffer, HwContext
+    from .runtime import Tensor
 
 DDR_AIE_ADDR_OFFSET = 0x80000000  # device address of a host buffer = its paddr + this
 
@@ -424,7 +431,7 @@ def bd_packet_bits(packet: int) -> int:
     return BD_PACKET | packet << 19
 
 
-def device_address(buffer: object, offset: int = 0, context: object = None) -> int:
+def device_address(buffer: Buffer | Tensor, offset: int = 0, context: HwContext | None = None) -> int:
     """The address the shim DMA uses for byte ``offset`` of a host buffer (an ``artlite``
     Buffer or Tensor) in the hardware context ``context`` (on XRT an instruction buffer has a separate
     address in each context: ``backend``; None: any context of the process)."""

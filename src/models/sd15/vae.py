@@ -499,7 +499,8 @@ def conv_out(bd: Builder, w: dict, x: DTensor, *, C: int, eps: float, name: str)
         if nxt is None:
             nxt = img.rows(bd, band)
             bd.op(nxt[2], {})
-        x, kw, _, cb = (*nxt, None) if len(nxt) == 3 else nxt
+        # (from here on x is the band's rows)
+        x, kw, _, cb = (*nxt, None) if len(nxt) == 3 else nxt  # ty: ignore[invalid-assignment]
         cb = cb or alloc(bd, lv, ch.P)
         nxt = prefetch(bd, lambda band=band: (*img.rows(bd, band + 1), alloc(bd, lv, ch.P))) if band + 1 < lv.nb else None
         conv(bd, x, kw, wp, bp, ch=ch, name=name + ".c", band=band, nb=lv.nb, out=cb, extra=nxt[2] if nxt else None)

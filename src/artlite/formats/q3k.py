@@ -45,7 +45,7 @@ class Q3KSlot(k23.PlanarK23, Slot):
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [cb_ty]), collect=True, unit=True,
                          ex_ty=cb_ty)
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         v = super().mmv_vars(fmt, tile_bytes, nsb)
         assert 16 < v["R3"] <= 24, v  # (3 row groups: the kernels' layout)
         return {**v, "NW3": header_words(nsb)}

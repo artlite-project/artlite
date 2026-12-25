@@ -92,6 +92,7 @@ import math
 from collections.abc import Callable
 from concurrent.futures import Future
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -115,6 +116,7 @@ from artlite.prefill.rotate import PrefillRotOperator, row_floats
 from . import gdn as GD
 from . import gdn_prefill as GP
 from .conv_state import CS_OFF
+from .draft import QwenDraft
 from .draft_prefill import DraftPrefill
 from .overlay import KV_PAD, PREP_PAD, QwenOverlay
 from .paro_steps import gdn_in_rows
@@ -158,8 +160,8 @@ class QwenPrefill(ChunkPrefill):
     CHUNKS: tuple[int, ...] = ()
     gu_dual: set[bool] | None = None  # (a PARO checkpoint's: whether its gate / up GEMMs are dual, for every size's)
 
-    def __init__(self, overlay: QwenOverlay, *, draft: object = None, dflash: object = None, precise: bool = False,
-                 pack: bool = False):
+    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: object = None,
+                 precise: bool = False, pack: bool = False):
         """draft, dflash: an MTP drafter, a DFlash2 drafter whose records a chunk writes; precise: the attention's P as
         hi + lo panels (``prefill.attn256.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
         output's own rounding: the readout models); pack: packed chunks of every size (``run_packed``)."""
@@ -194,12 +196,12 @@ class QwenPrefill(ChunkPrefill):
         # expert's, the gathered norm's, the expert GEMMs'))
         self.moe = MoEPrefill(img, layers=self.layers, sizes=self.sizes, sub=SUB, eps=cfg.rms_norm_eps,
                               paro=9 * self.kh // 4 if self.paro else 0, plain=bool(cfg.hc)) if cfg.moe else None
-        self._moe_marks: dict[int | tuple[str, int], list[tuple[int, tuple[int, int, int]]]] = {}
-        self._gemms: dict[str, object] = {}  # (one object per distinct GEMM)
+        self._moe_marks: dict[int | tuple[str, int], list[tuple[int, tuple[int, ...]]]] = {}
+        self._gemms: dict[tuple, Any] = {}  # (one object per distinct GEMM)
         self._k_parts: dict[tuple, int] = {}  # (per region shape and size: output projections in resident K parts)
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.sz[SUB].plans if SUB in self.sz else self.sz[max(self.sz)].plans
-        self._ops: dict[tuple, object] = {}
+        self._ops: dict[tuple, Any] = {}
         # (the attention's and the preps' KV arguments past a layer's caches: SHARED_KV_RANGE)
         self.kv_pad, self.prep_pad = KV_PAD // 32 * AP.GROUP, PREP_PAD // 32 * AP.GROUP
         assert max(SUB, SPLIT_PREP) - self.sizes[0] <= PREP_PAD
@@ -409,7 +411,7 @@ class QwenPrefill(ChunkPrefill):
         mixer = ("attn_in", "attn_out") if self.cfg.attention[L] else ("gdn_in", "gdn_out")
         return mixer if self.cfg.moe else mixer + ("gate_up", "down")
 
-    def _op(self, cls: type, lay: PG.Layout | None = None, **kw: object) -> object:
+    def _op[O](self, cls: type[O], lay: PG.Layout | None = None, **kw: object) -> O:
         """One operator object per class, layout and arguments (the layers share them: one design each in an ELF)."""
         key = (cls, None if lay is None else lay.key, tuple(sorted(kw.items())))
         if key not in self._ops:
@@ -637,7 +639,7 @@ class QwenPrefill(ChunkPrefill):
         self._moe_marks[T] = marks
         return rl
 
-    def _draft(self, draft: object) -> DrafterPrefill:
+    def _draft(self, draft: QwenDraft) -> DrafterPrefill:
         """An MTP drafter's part of the chunks (``draft_prefill``)."""
         return DraftPrefill(draft, self)
 
@@ -646,7 +648,8 @@ class QwenPrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def _block_items(self, L: int, T: int, p_in: PG.PhasePlan, *, packed: bool = False, tree: bool = False,
-                     fresh: bool = False, attn: AP.PrefillAttnOperator | None = None) -> list[tuple]:
+                     fresh: bool = False,
+                     attn: AP.PrefillAttnOperator | SPA.SplitAttnOperator | None = None) -> list[tuple]:
         """Layer L's attention or GDN block of a chunk of size T after its input projections (``p_in``'s GEMMs into G):
         its ops over the sub-chunks, the output in A (``_runlist_of``'s ``packed``, ``tree``, ``fresh``; ``attn``: a
         QSA attention, its masks from BM: ``prefill_hc``)."""

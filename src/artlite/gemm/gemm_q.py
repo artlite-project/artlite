@@ -345,7 +345,7 @@ class GemmQOperator(ArtcOperator):
         k1 = Kernel(f"{self.p}_pace1", "kernel.o", [st_ty, np.int32])
         return {(c, r): (prm, Buffer(st_ty, name=f"gq_pace_{c}_{r}"), k0, k1) for c, r in self.pace_cores()}
 
-    def _buffers(self, g: Geometry, plan: L1Plan) -> dict[str, tuple[int, int]]:
+    def _buffers(self, g: Geometry, lp: L1Plan) -> dict[str, tuple[int, int]]:
         """(count, bytes) of each core buffer with g.m tokens per core row: the FIFO objects A
         (one k-tile), B (one k-tile of the pass's tiles) and C, the MAC target ``acc`` (silu
         only), the scale workspace ``ws``, the core's half of a dequantized k-tile ``X`` (its FIFO to the partner) and
@@ -362,19 +362,19 @@ class GemmQOperator(ArtcOperator):
                     "st": (1, max(m * g.n * 2, 16 * g.b_l1_words if slot(g.fmt).gemm_q_collects else 0)),
                     "X": (2, g.n // 2 * KT * 9 // 8), "lut": lut, "lutb": lut}
         return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
-                "C": (plan.c_depth, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
+                "C": (lp.c_depth, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                 "acc": (1 if g.silu or g.c_pairs else 0, m * g.n * (4 if g.c_pairs else 2)),
                 "st": (1, max(64, m * g.n if g.silu else 0)), "lut": lut, "lutb": lut}
 
-    def _l1_bytes(self, g: Geometry, plan: L1Plan) -> int:
+    def _l1_bytes(self, g: Geometry, lp: L1Plan) -> int:
         """Core data memory of the design with g.m tokens per core row (buffers and the 2 KB stack)."""
-        return sum(n * b for n, b in self._buffers(g, plan).values()) + 2048
+        return sum(n * b for n, b in self._buffers(g, lp).values()) + 2048
 
     def _l1_layout(self) -> dict[str, list[int]] | None:
         """The pinned layout of the chosen geometry (``_layout``)."""
         return self._layout(self.geo, self.plan)
 
-    def _layout(self, g: Geometry, plan: L1Plan) -> dict[str, list[int]] | None:
+    def _layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
         """Byte addresses of a core's buffers, or None (automatic placement) if they do not fit.
 
         Core data memory behaves like four 16 KB regions of two interleaved banks. The MAC
@@ -383,7 +383,7 @@ class GemmQOperator(ArtcOperator):
         at 0. A BFP16 C tile larger than a region (``c_pairs``' fp32 tile of 80 outputs) runs from region 2 into 3, B
         after it (its last rows' blocks share B's region).
         """
-        sizes = self._buffers(g, plan)
+        sizes = self._buffers(g, lp)
         target = "acc" if g.silu or g.c_pairs or g.dual else "C"  # the MAC's C tile
         if g.pair and g.m > 32 and (lay := self._pair_layout(sizes, target)) is not None:
             return lay

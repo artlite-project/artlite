@@ -186,7 +186,7 @@ class Planner:
             if spans:
                 t = self._t[min(spans, key=lambda b: abs(b - self.span))]
         if t[S - 1] is not None:
-            return t[S - 1]
+            return t[S - 1]  # ty: ignore[invalid-explicit-return]  # (checked above)
         known = [s for s in range(len(t)) if t[s] is not None]
         if not known:
             return self.cost[S - 1]

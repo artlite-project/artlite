@@ -20,7 +20,7 @@ The DFlash2 drafter's: ``models.dflash.DFlashDrafting``.
 """
 
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -53,7 +53,7 @@ class MtpDrafting:
             out["carry"] = (m.prefill.dp.carry if self.carry is None else self.carry).copy()
         return out
 
-    def set_state(self, state: dict[str, object]) -> None:
+    def set_state(self, state: dict[str, Any]) -> None:
         m = self.model
         self.pend, self.dpos, self.h, self.carry_at = list(state["pend"]), state["dpos"], state["h"], state["carry_at"]
         if m.prefill is not None and m.prefill.dp is not None:

@@ -1,4 +1,4 @@
-name: python 3.12
+name: python 3.12, ty
 on:
   push:
     branches: [main]
@@ -9,6 +9,7 @@ jobs:
   # Python 3.12 (requires-python's oldest) evaluates a module's annotations as it defines its functions and classes,
   # 3.14 when they are read: a module that imports on the venv's 3.14 can fail on 3.12, so every module of artlite and
   # models is imported there (tests/test_no_torch.py). Syntax newer than 3.12 is ruff's (target: requires-python).
+  # ty reads the types of the venv's packages and the native module's stub, which its build writes: it runs here too.
   imports:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -26,3 +27,6 @@ jobs:
           --no-install-package llvm-aie --no-install-package torch
       - name: every module imports on Python 3.12
         run: uv run --no-sync pytest --noconftest tests/test_no_torch.py
+      - name: ty check (the version uv.lock pins)
+        if: success() || failure()
+        run: uv run --no-sync ty check --output-format github

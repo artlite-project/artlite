@@ -185,7 +185,7 @@ class SparkPrefill(ChunkPrefill):
         split = [r for r in self.img.regions if r.name == "gate_up" and r.blocks[0].fmt2]
         if split:  # (split gate / up blocks: their GEMMs' rows, ``prefill.gemm``)
             self.rb["GU"] = max(2 * PG.gu_columns(self.img, r) for r in split)
-        self.np_off = {"in": 0}
+        self.np_off: dict[str | tuple[int, str] | tuple[str, int], int] = {"in": 0}
         k = 1
         for L in self.layers:
             for n in ("o", "d"):

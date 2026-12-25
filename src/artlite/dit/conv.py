@@ -260,12 +260,12 @@ class Conv:
         w[K.V_OUT] = self.out
         return w.view(np.uint8)
 
-    def header(self, r: int, bias: np.ndarray | None) -> np.ndarray:
-        """Core row r's header slot: its slice's bias (fp32 [96] from byte 0)."""
+    def header(self, r: int, vec: np.ndarray | None) -> np.ndarray:
+        """Core row r's header slot: its slice of the bias ``vec`` (fp32 [96] from byte 0)."""
         out = np.zeros(D.Q, np.uint8)
-        if bias is not None:
+        if vec is not None:
             sig = self.sig_j(r)[0]
-            out[:4 * SLICE] = np.asarray(bias, np.float32)[SLICE * sig:SLICE * (sig + 1)].view(np.uint8)
+            out[:4 * SLICE] = np.asarray(vec, np.float32)[SLICE * sig:SLICE * (sig + 1)].view(np.uint8)
         return out
 
     def w_bytes(self) -> int:
@@ -486,11 +486,11 @@ class GnApply(Conv):
         w[[K.G_INVN, K.G_EPS]] = np.array([1 / (self.gs * self.lv.h * self.lv.w), self.eps], np.float32).view(np.int32)
         return w.view(np.uint8)
 
-    def header(self, r: int, gb: np.ndarray | None) -> np.ndarray:
-        """Core row r's header slot: its slice's gamma, beta (fp32 [96] each; gb (2, C)), the SiLU table."""
+    def header(self, r: int, vec: np.ndarray | None) -> np.ndarray:
+        """Core row r's header slot: its slice's gamma, beta (fp32 [96] each; ``vec``: (2, C)), the SiLU table."""
         out = np.zeros(D.Q, np.uint8)
         sig = self.sig_j(r)[0]
-        g = np.asarray(gb, np.float32)[:, SLICE * sig:SLICE * (sig + 1)]
+        g = np.asarray(vec, np.float32)[:, SLICE * sig:SLICE * (sig + 1)]
         out[:8 * SLICE] = np.ascontiguousarray(g).view(np.uint8).reshape(-1)
         t = SILU.table_words()
         out[8 * SLICE:8 * SLICE + 4 * t.size] = t.view(np.uint8)

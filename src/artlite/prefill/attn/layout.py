@@ -51,7 +51,7 @@ def l1_layout(op: "AttnOperator") -> dict[str, list[int]]:
     workspace in the last), P there too where it fits, O from the second on (P V: O against P and V in stream B's
     objects after O)."""
     if op.oc == 2:
-        return two_copies(op)
+        return two_copies(op)  # ty: ignore[invalid-explicit-return]  # (oc 2: it fits)
     s, R = op.shape, REGION
     rows, u = op.qb * s.qh, s.unit
     q, wo, ws, out = rows * s.qunit, 64 * s.nd * rows * 4, op.workspace()["size"], op.qb * s.nd * 72

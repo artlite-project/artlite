@@ -34,7 +34,7 @@ class Q8HSlot(Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/dtab", "mmv/q4mm", "mmv/q4s", f"mmv/{fmt}")
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)
         assert R <= 16, (fmt, R)
         return {"R8H": R}

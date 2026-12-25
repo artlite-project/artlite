@@ -28,6 +28,7 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from collections.abc import Sequence as Seq
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import numpy as np
 
@@ -140,6 +141,7 @@ class Lfm(Model):
     markers = QWEN_MARKERS
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = vl_npu.PROJECTORS + a_npu.PROJECTORS
+    _npu: NpuLfm | None
 
     def __init__(self, path: str, *, kv_k: str = "single", mmproj: str | None = None, image_min_tokens: int | None = None,
                  image_max_tokens: int | None = None):
@@ -153,7 +155,7 @@ class Lfm(Model):
         self.eos_token_ids = self.cfg.eos_token_ids
         self.bos = int(self.gguf.meta["tokenizer.ggml.bos_token_id"])
         self.kv_k = kv_k
-        self._npu: NpuLfm | None = None
+        self._npu = None
         self._videos: OrderedDict[bytes, Sequence] = OrderedDict()  # (``video_sequence``'s last videos)
         toks = self.gguf.strings("tokenizer.ggml.tokens")
         self.banned = tuple(toks.index(t) for t in a_host.TEXT_ONLY_BANNED if t in toks)
@@ -177,7 +179,7 @@ class Lfm(Model):
                 shared_device("lfm3omni", mmproj, {"vision": self.vision, "audio": self.audio})
 
     @property
-    def parallel(self) -> bool:  # type: ignore[override]
+    def parallel(self) -> bool:
         """(a chat model's: several sequences generate at once; a readout or non-causal model's requests are calls)"""
         return self.generates and self.cfg.causal
 
@@ -274,7 +276,7 @@ class Lfm(Model):
                                    "enable_thinking": think, "preserve_thinking": preserve, "bos_token": bos,
                                    **variables})
 
-    def media_tokens(self, data: bytes, kind: str) -> list[int] | Sequence:
+    def media_tokens(self, data: bytes, kind: str) -> Sequence:
         """A media file as a decision prompt reads it where its text has ``MEDIA_MARKER`` (llama.cpp's mtmd): an image
         (``image_tokens``) or a video's frames, without its soundtrack (d1's runner's), between the vision markers; a
         clip between them where the mmproj has a vision tower (LFM3-Omni's), bare otherwise."""
@@ -305,7 +307,8 @@ class Lfm(Model):
         images = [p["image"] for p in parts if p.get("type") == "image"]
         clips = [part_audio(p) for p in parts if p.get("type") in AUDIO_PARTS]
         videos = [p["video"] for p in parts if p.get("type") == "video"]
-        frames = [p["row"] for p in parts if p.get("type") == "audio_out" and "row" in p]  # (a spoken reply as said)
+        # (a spoken reply as said)
+        frames: list[Any] = [p["row"] for p in parts if p.get("type") == "audio_out" and "row" in p]
         if not images and not clips and not videos and not frames:
             return self.tokenizer.encode(text)
         if (images or videos) and self.vision is None:

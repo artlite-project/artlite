@@ -13,9 +13,9 @@ generation ends at ``</s>`` or ``<|im_end|>``."""
 
 import json
 import re
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from artlite.decode.image import TileImage
+from artlite.decode.image import NormedImage
 from artlite.decode.kv import kv_precision
 from artlite.hf_model import open_weights
 from artlite.model_config import LlamaConfig, MiniCPM5Config
@@ -41,7 +41,7 @@ def _joined(message: dict[str, object]) -> dict[str, object]:
     return {**message, "content": "\n".join(str(p.get("text", "")) for p in content)}
 
 
-def _without_thoughts(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+def _without_thoughts(messages: list[dict[str, Any]]) -> list[dict[str, object]]:
     """The messages without their thoughts: every ``reasoning_content``, and a thought written at the start of an
     assistant's content (the template would read it from there)."""
     return [{**m, "content": _INLINE_THOUGHT.sub("", m["content"])}
@@ -63,7 +63,7 @@ def _json_values(call: dict[str, object]) -> dict[str, object]:
     return {**call, "function": function} if call.get("function") else function
 
 
-def json_arguments(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+def json_arguments(messages: list[dict[str, Any]]) -> list[dict[str, object]]:
     """The messages with every argument of their tool calls a string (module docstring). ValueError: ``tool_calls`` that
     are not a list of calls."""
     for m in messages:
@@ -101,7 +101,7 @@ class MiniCPM5Chat(Model):
         self.bos_token = self.tokenizer.decode([self.bos], special=True)
         self.kv_k = kv_k
 
-    def _image(self) -> TileImage:
+    def _image(self) -> NormedImage:
         """The file's weight image, laid out (its ``cfg``: the model's configuration). NotImplementedError: a file whose
         shapes or formats the model does not take."""
         raise NotImplementedError

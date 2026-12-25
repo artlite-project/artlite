@@ -33,13 +33,17 @@ import os
 import threading
 import time
 import weakref
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from typing import Any, ClassVar, Protocol
+from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 import numpy as np
 
 from . import _native, admission, backend, coredump, planning, portable, txn
-from ._native import Buffer, Device, DispatchError, HeapFullError
+from ._native import Buffer, Device, DispatchError, HeapFullError  # ty: ignore[missing-module-member]  # (not stubbed)
+
+if TYPE_CHECKING:
+    from .decode.image import TileImage
+    from .runtime import Program
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
 # A device's dispatches this far apart: the NPU may have been powered down in between (the driver suspends it 5 s after
@@ -105,7 +109,7 @@ def alloc_weights(device: Device, nbytes: int) -> Buffer:
 
 
 @contextlib.contextmanager
-def npu_turn() -> Iterator[None]:
+def npu_turn() -> Generator[None]:
     """This process's turn on the NPU meanwhile: no other process's dispatch runs between the dispatches inside (each
     pending dispatch holds it too, until a wait retires it)."""
     _native.turn_enter()
@@ -120,8 +124,9 @@ class OverlayOperator(Protocol):
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]]
     BD_BASE: ClassVar[dict[str, int]]
-    BD_COUNT: ClassVar[dict[str, int]]  # (``Sequence``'s, as ``BD_BASE``; empty unless a design sets them, with PACKET)
-    PACKET: ClassVar[dict[str, int]]
+    BD_COUNT: dict[str, int]  # (``Sequence``'s, as ``BD_BASE``; empty unless a design sets them, with PACKET)
+    PACKET: dict[str, int]
+    program: Program | None  # (``compile`` sets it)
 
     def compile(self, device: object = None) -> object: ...
 
@@ -508,6 +513,7 @@ class OverlayDevice:
 
     _last_prog: ClassVar[object] = None  # (the hardware context of this process's last overlay dispatch: ``set_prologue``)
     after: Callable[[], None] | None = None  # (run after each dispatch that ended: ``decode.pages``' ARTLITE_PAGE_CHECK)
+    _prog: Program  # (the op's)
 
     def __init__(self, op: OverlayOperator, *, device: object = None):
         """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). An op that
@@ -519,10 +525,10 @@ class OverlayDevice:
         prog = op.program
         prog.ensure_loaded()
         op.check_endpoints(np.fromfile(prog.insts_path, np.uint32))
-        self.device, self._prog = prog.device, prog
+        self.device, self._prog = prog.device, prog  # ty: ignore[invalid-assignment]  # (``compile`` set it)
         if backend.ADDRESSES_NEED_CONTEXT:
             prog.kernel()
-        self.buffers: dict[str, object] = {}
+        self.buffers: dict[str, Buffer] = {}
         # (names that stand for other buffers: a model's selected sequence's, ``decode.model.ModelOverlay.select``)
         self.alias: dict[str, str] = {}
         # (``submit``: the running one, its start, whether the prologue was queued ahead of it)
@@ -575,7 +581,7 @@ class OverlayDevice:
         timed dispatch, as the first context of a process wakes the NPU (~40 ms)."""
         return self._prog.kernel()
 
-    def _fresh(self, kernel: Any, bufs: list[object]) -> bool:
+    def _fresh(self, kernel: Any, bufs: list[Buffer]) -> bool:
         """Queue the prologue (in the NPU's turn, before a dispatch) when the array may have lost the design's state
         (``set_prologue``); returns whether it did. After an idle gap, all of its wake dispatches but the last run
         first, blocking (``portable.WAKE_DISPATCHES``)."""
@@ -629,13 +635,13 @@ class OverlayDevice:
         small = [i for i, name in enumerate(new) if name in SMALL_PAGES]
         self.buffers |= zip(new, self.device.alloc_host_buffers(list(new.values()), small))
 
-    def adopt(self, name: str, buffer: object) -> np.ndarray:
+    def adopt(self, name: str, buffer: Buffer) -> np.ndarray:
         """A buffer allocated elsewhere on this device (e.g. in a thread); returns its uint8 view."""
         assert name not in self.buffers, name
         self.buffers[name] = buffer
         return buffer.map()
 
-    def named(self, name: str) -> object:
+    def named(self, name: str) -> Buffer:
         """The buffer a name stands for (another name's buffer where ``alias`` maps it, else the name's own)."""
         return self.buffers[self.alias.get(name, name)]
 
@@ -761,8 +767,9 @@ class OverlayDevice:
     def _note(self, e: DispatchError, transaction: Transaction, *, what: str = "a transaction") -> None:
         """Add where the firmware was to a DispatchError (``txn.hang_note``): in the transaction ``transaction`` (a
         step's, or the prologue's). Never raises: a note failing would mask the error."""
+        # (errors.cpp sets the error's ``health``: the stub does not declare it)
         try:
-            e.add_note(txn.hang_note(transaction.words, e.health, what=what))
+            e.add_note(txn.hang_note(transaction.words, e.health, what=what))  # ty: ignore[missing-attribute]
         except Exception as note_error:  # noqa: BLE001 (the dispatch's error is the one to see)
             e.add_note(f"(no transaction position: {note_error!r})")
 
@@ -956,7 +963,7 @@ class WeightBuffer:
     (``admission.LOAD_BUILDS``): the thread starts at ``start`` (or ``buffer``, ``wait``), which the model calls
     once its designs are built (``models.overlay_model``'s ``_open``)."""
 
-    def __init__(self, image: object):
+    def __init__(self, image: TileImage):
         self.image = image
         threads = max(1, (os.cpu_count() or 2) * 3 // 8)
         free = portable.available_memory()

@@ -142,7 +142,8 @@ class GemmQdOperator(GemmQOperator):
             ((2, 1), (2, 2), (1, 1), (1, 2)) if g.silu else ((2, 1), (1, 1), (1, 2))
         base = L1Plan(b_depth=self._dq_pick(g), pingpong=self._want_pingpong)  # (the layouts place the weight objects too)
         cands = [replace(base, c_depth=cd, sxp=sxp) for cd, sxp in auto]
-        fits = [c for c in cands if super()._l1_bytes(g, c) <= L1_BUDGET]
+        fits = [c for c in cands
+                if super()._l1_bytes(g, c) <= L1_BUDGET]  # ty: ignore[unavailable-implicit-super-arguments]  # (3.12+)
         pinned = [c for c in fits if g.planar and c.c_depth == fits[0].c_depth and self._planar_layout(g, c) is not None]
         return (pinned or fits or cands[-1:])[0]
 

@@ -4,6 +4,7 @@ of the norm roles.
 The i-th core of its rows normalizes the 80-channel blocks [blk0 + i nblk, ..) for the column's tokens.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -139,7 +140,7 @@ class Apply:
                                                 self.nblk)])]
         return co
 
-    def row_ops(self, img: int, records: list[tuple] = (), nslots: int = 0) -> RowOps:
+    def row_ops(self, img: int, records: Sequence[tuple] = (), nslots: int = 0) -> RowOps:
         """img: the row's command and gamma / beta slots (one run); records (GroupNorm): the runs of its ``nslots``
         record slots after them (``core.REC_SLOT`` records each, the last one's rest anything). (Only the op's ``rows``
         have a B stream.)"""

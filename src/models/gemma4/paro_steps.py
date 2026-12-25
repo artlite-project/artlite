@@ -63,6 +63,7 @@ from artlite.decode.protocol import (
 )
 from artlite.decode.rotated import RotatedOverlay, XFill
 from artlite.decode.step import StepPlan
+from artlite.model_config import GemmaConfig
 from artlite.operators.design import COLS
 from artlite.operators.util import bf16_bits, rup
 from artlite.overlay import Sequence
@@ -94,6 +95,7 @@ class GemmaParo(RotatedOverlay):
 
     paro = False
     image: GemmaImage
+    cfg: GemmaConfig
 
     # ------------------------------------------------------------------
     # The phases
@@ -115,10 +117,10 @@ class GemmaParo(RotatedOverlay):
     def paro_flags(self: "GemmaOverlay", L: int, name: str) -> int:
         return F_ROTX | F_RPOST if name in R_OF else FLAGS[name]
 
-    def rot_kind(self: "GemmaOverlay", name: str) -> str | None:
+    def rot_kind(self, name: str) -> str | None:
         return KINDS.get(name) if self.paro else None
 
-    def rot_slice(self: "GemmaOverlay", L: int, name: str) -> tuple[int, int]:
+    def rot_slice(self, L: int, name: str) -> tuple[int, int]:
         if name == "rot_o":  # (a column's head)
             return self.cfg.head_dim(L), 1
         if name == "rot_down":
@@ -126,10 +128,10 @@ class GemmaParo(RotatedOverlay):
         assert name == "rot_proj", name
         return ROT_GROUP, 2  # (a group of the 64-slot input: two k blocks' room a k block, as [gate | up]'s)
 
-    def rot_start(self: "GemmaOverlay", L: int, name: str, c: int) -> int:
+    def rot_start(self, L: int, name: str, c: int) -> int:
         return ROT_GROUP * (c % 2) if name == "rot_proj" else super().rot_start(L, name, c)
 
-    def rot_objects(self: "GemmaOverlay", L: int, name: str) -> int:
+    def rot_objects(self, L: int, name: str) -> int:
         d = DATA.get(name)
         return self.image.rot_groups(L, d) if d is not None else 0
 

@@ -17,6 +17,8 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 
+from . import Json
+
 _u16, _u32, _u64 = C.c_uint16, C.c_uint32, C.c_uint64
 
 
@@ -181,7 +183,7 @@ class Sampler:
         self.irq_cpu = irq_cpu
         self.tag = "setup"
         self.samples: dict[str, list[dict[str, float]]] = defaultdict(list)
-        self._marks: dict[str, dict[str, object]] = {}
+        self._marks: dict[str, Json] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="diagnose-telemetry", daemon=True)
 
@@ -205,7 +207,7 @@ class Sampler:
         start["end"] = self._mark()
         self.tag = "between"
 
-    def _mark(self) -> dict[str, object]:
+    def _mark(self) -> Json:
         m = read_gpu_metrics(self.path) if self.path else None
         return {"t": time.perf_counter(), "cpu": _cpu_times(), "own": _own_cpu(), "vmstat": vmstat(),
                 "throttle": {k: getattr(m, f"throttle_residency_{k}") for k in THROTTLE} if m else None}
@@ -231,10 +233,10 @@ class Sampler:
                 s.update(self.extra())
             self.samples[self.tag].append(s)
 
-    def summary(self) -> dict[str, dict[str, object]]:
-        out: dict[str, dict[str, object]] = {}
+    def summary(self) -> dict[str, Json]:
+        out: dict[str, Json] = {}
         for tag, mark in self._marks.items():
-            entry: dict[str, object] = {}
+            entry: Json = {}
             rows = self.samples.get(tag, [])
             for name in sorted({k for r in rows for k in r}):
                 v = [r[name] for r in rows if name in r]

@@ -204,7 +204,7 @@ class DSparkOverlay(SparkOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def load(self) -> None:
+    def load(self) -> None:  # ty: ignore[incompatible-method-override]  # (no ``also``: none of others')
         """The buffers on the model's device and context, the image packed, the model's weight and activation buffers
         adopted ("MW", "MACT"), the static objects written."""
         img, tgt = self.image, self.target

@@ -1,5 +1,7 @@
 """Llama 3's chat template (the GGUF file's ``tokenizer.chat_template``); its tokenizer is ``models.tokenizer``'s."""
 
+from typing import Any
+
 from artlite.gguf_model import GGUFFile
 
 from ..templating import render_chat
@@ -7,7 +9,7 @@ from ..templating import render_chat
 BOS = "<|begin_of_text|>"
 
 
-def chat_prompt(gguf: GGUFFile, messages: list[dict[str, object]], *, date: str | None = None,
+def chat_prompt(gguf: GGUFFile, messages: list[dict[str, Any]], *, date: str | None = None,
                 tools: list[dict[str, object]] | None = None, template: str | None = None, **variables: object) -> str:
     """The prompt text of a conversation, rendered with the file's chat template (``template``: another in its place;
     it begins with the BOS: encode it as it is) up to the assistant's turn; ``date`` ("26 Jul 2024") replaces today's

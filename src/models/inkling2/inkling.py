@@ -24,8 +24,9 @@ sequence goes back to a checkpoint (``recurrent``)."""
 
 import functools
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 
@@ -74,9 +75,9 @@ class NpuInkling(OverlayModel):
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "_tn", "dspark", "chain")
     LANE_OWN = (*OverlayModel.LANE_OWN, "_pend", "_shadow", "_hist", "_round_s", "_catch_up")
     # (the drafter's rows and drafts (``__init__``); the lanes of several sequences, which have no drafter, read these)
-    _pend: Mapping[int, np.ndarray] = MappingProxyType({})
+    _pend: dict[int, np.ndarray] = MappingProxyType({})  # ty: ignore[invalid-assignment]  # (read-only)
     _shadow: list[tuple[int, list[int], list[float]]] | tuple[()] = ()
-    _hist: Mapping[int, int] = MappingProxyType({})
+    _hist: dict[int, int] = MappingProxyType({})  # ty: ignore[invalid-assignment]  # (read-only)
     _round_s = 1  # (the last round's step: its tokens, ``_mtp``'s guess of the next one's)
     _catch_up = 0.0  # (the last round's injections of earlier rows: ``_drafter_once``)
     STEP_COST = (1.0, 1.28, 1.56, 1.71)  # (steps of S on essay tokens: each slot's own experts)
@@ -149,7 +150,7 @@ class NpuInkling(OverlayModel):
         self._pend, self._shadow, self._hist = {}, [], {}
         self.position = 0
 
-    def _overlays(self) -> list[InklingOverlay]:
+    def _overlays(self) -> list[InklingOverlay | DSparkOverlay]:
         return [self.overlay] + ([self.dspark] if self.dspark is not None else [])
 
     # ------------------------------------------------------------------
@@ -168,12 +169,13 @@ class NpuInkling(OverlayModel):
         return np.concatenate([ov.tap_rows(S), fin[:, None]], 1)
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | None:
+    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | Screened | None:
         """(the step's taps wait for the drafter: ``_pend``)"""
         p = self.position
         out = super().steps(tokens, logits=logits, **step)
         if self.dspark is not None:
-            self.dspark.dev.stale = True  # (another hardware context ran: the drafter's code pages again)
+            # (another hardware context ran: the drafter's code pages again)
+            self.dspark.dev.stale = True  # ty: ignore[invalid-assignment]  # (dev: set by ``load``)
             if self.DRAFTS > 0:
                 for i, row in enumerate(self._rows_of(len(tokens), out)):
                     self._pend[p + i] = row
@@ -289,7 +291,7 @@ class NpuInkling(OverlayModel):
     def _state(self) -> dict[str, object]:
         return {"pend": dict(self._pend), "next": self.dspark.next} if self.dspark is not None else {}
 
-    def _set_state(self, state: dict[str, object]) -> None:
+    def _set_state(self, state: dict[str, Any]) -> None:
         if self.dspark is not None:
             self._pend, self.dspark.next = dict(state["pend"]), state["next"]
             self._shadow, self._hist = [], {}

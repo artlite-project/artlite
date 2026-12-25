@@ -146,7 +146,8 @@ class BpeTokenizer:
     user-defined ones are."""
 
     def __init__(self, gguf: GGUFFile, *, preserved: Sequence[str] = (), pre: str | None = None):
-        pre = pre or gguf.meta.get("tokenizer.ggml.pre")  # (``pre``: the model's, whatever its files name it)
+        # (``pre``: the model's, whatever its files name it; the file's value is a string)
+        pre = pre or gguf.meta.get("tokenizer.ggml.pre")  # ty: ignore[invalid-assignment]
         if pre not in PATTERNS and pre not in SPLITS:
             raise NotImplementedError(f"{gguf.path}: pre-tokenizer {pre!r} (supported: {', '.join([*PATTERNS, *SPLITS])})")
         self.tokenizer = gigatoken.Tokenizer.from_json(bpe_tokenizer_json(gguf, PATTERNS.get(str(pre)),
@@ -230,7 +231,7 @@ class BpeTokenizer:
         vocab = self.tokenizer.vocab
         return [vocab.get(i, b"") for i in range(len(self.types))], special_ids(self.types)
 
-    def decode_bytes(self, ids: list[int], *, special: bool = False) -> bytes:
+    def decode_bytes(self, ids: list[int] | np.ndarray, *, special: bool = False) -> bytes:
         """The UTF-8 bytes of the tokens (control tokens only when ``special``)."""
         ids = np.asarray(ids, np.int64)
         return self.tokenizer.decode(ids[self._decoded[special][ids]].astype(np.uint32))
@@ -257,7 +258,7 @@ def as_data[T](gguf: GGUFFile, value: T) -> T:
         if isinstance(v, list | tuple):
             return type(v)(mark(x) for x in v)
         return v
-    return mark(value)  # type: ignore[return-value]
+    return mark(value)  # ty: ignore[invalid-explicit-return]  # (``mark`` keeps each value's type)
 
 
 def chat_prompt(gguf: GGUFFile, messages: list[dict[str, object]], *, enable_thinking: bool = False,

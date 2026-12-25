@@ -12,6 +12,7 @@ transactions, which later loads restore from the cache (``load``; the design's c
 import json
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
@@ -24,6 +25,11 @@ from .host import resnet_time_biases
 from .model import UNet
 from .vae import EPS, Decoder, latent_conv_in
 from .weights import load_safetensors
+
+if TYPE_CHECKING:
+    class _Nets(TypedDict, total=False):
+        unet: "NpuUNet"
+        vae: "NpuVae"
 
 FILE = "diffusion_pytorch_model.safetensors"
 VAE_PREFIXES = ("decoder.", "post_quant_conv.")  # (the VAE decoder's tensors)
@@ -105,7 +111,7 @@ def load(path: str) -> tuple[NpuUNet, NpuVae]:
     their shim addresses by image; keyed by the model's files and the code; the weights packed from the files), else
     built and cached (one entry per model)."""
     files = [os.path.join(path, sub, f) for sub in ("unet", "vae") for f in ("config.json", FILE)]
-    nets: dict[str, NpuUNet | NpuVae] = {}
+    nets: _Nets = {}
 
     def build(npu: VisionDevice, st: dict | None) -> list:
         nets["unet"] = NpuUNet(os.path.join(path, "unet"), npu=npu, state=st and st["unet"])

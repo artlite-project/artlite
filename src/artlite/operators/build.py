@@ -25,7 +25,7 @@ import functools
 import glob
 import os
 import shutil
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -217,7 +217,7 @@ def _kernel_and_checks(spec: BuildSpec, *, work_dir: str, pch_path: str, measure
 
 
 @contextlib.contextmanager
-def _in_progress(work_dir: str) -> Iterator[None]:
+def _in_progress(work_dir: str) -> Generator[None]:
     """``IN_PROGRESS`` in ``work_dir`` while the body runs; removed only when it succeeds, its files on the disk."""
     marker = os.path.join(work_dir, IN_PROGRESS)
     with open(marker, "w"):

@@ -56,6 +56,7 @@ from ml_dtypes import bfloat16
 from artlite.decode.hc import hc_name
 from artlite.decode.qsa import records
 from artlite.operators import bfp16
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
@@ -144,7 +145,7 @@ class HcPrefill(QwenPrefill):
         self.gam_bytes = 2 * (self.hc * cfg.hidden_size + G_PAD)
         self.gam_off = {k: i * self.gam_bytes for i, k in enumerate(self.mixers)}
         self._qp: dict[tuple, QsaPoolOperator] = {}
-        self._qs: dict[tuple, object] = {}  # (QSA chunks' operators: ``_qsa_ops``)
+        self._qs: dict[int | tuple[int, str], SimpleNamespace] = {}  # (QSA chunks' operators: ``_qsa_ops``)
         self.qsa_sizes: tuple[int, ...] = ()  # (sizes with QSA chunks past ``dense``: ``_more_runlists``)
         self.windows = 0  # (the masks' windows: the positions' of QSA_POS, the library's)
         self.taps = frozenset(dflash.cfg.taps) if dflash is not None else frozenset()  # (``_size_ops``' mixers)
@@ -446,8 +447,7 @@ class HcPrefill(QwenPrefill):
         c = self._qsa_ops(T, k).attn.copies(p0)
         return (k, T, c) if c else (k, T)
 
-    def _repeats(self, key: int | tuple[str, int] | tuple[str, int, int]
-                 ) -> tuple[int | tuple[str, int], dict[object, int] | None]:
+    def _repeats(self, key: int | tuple) -> tuple[int | tuple[str, int], dict[ArtcOperator, int] | None]:
         """(a QSA chunk's copies of its attention's bands: ``PrefillAttnOperator.copies``)"""
         if isinstance(key, tuple) and len(key) == 3:
             k, T, c = key
@@ -524,7 +524,8 @@ class HcPrefill(QwenPrefill):
             out |= o.prep.params(p0, cs_row) | o.score.params(p0) | o.select.params(p0) | o.attn.params(p0, n)
         return out
 
-    def run(self, x: np.ndarray, p0: int, T: int = 0, *, engram: np.ndarray | Future | None = None) -> None:
+    def run(  # ty: ignore[incompatible-method-override]  # (no ``hooks``: the chunk's are its own)
+            self, x: np.ndarray, p0: int, T: int = 0, *, engram: np.ndarray | Future | None = None) -> None:
         """(``engram``: the Engram's gathered rows of the chunk's positions (n, heads x dim), ``artlite.engram.Engram.
         embed``, or their Future: the chunk starts without them, its first Engram item waits for them; QSA's rings after
         it: ``_qsa_rings``)"""

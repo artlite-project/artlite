@@ -9,7 +9,7 @@ import dataclasses
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import numpy as np
 
@@ -82,7 +82,6 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     # (4B) against no block; with four lanes (0.3 - 0.5): -30%. None: a drafter whose cost follows its drafts
     BLOCK_MARGIN: ClassVar[float | None] = None
     _follows = False  # (a drafter's records follow the model's steps: a model with one overrides it)
-    _table: HeadTable  # (the drafter's head, where ``_follows``)
     _lanes: "tuple[OverlayModel, ...] | None" = None  # (``lanes``; None: the model alone)
     _rounds: Rounds | None = None  # several lanes: what joins their rounds and gives one the device (``lanes.Rounds``)
     _threads: ThreadPoolExecutor | None = None  # (``_pool``, once read)
@@ -99,6 +98,10 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         "dispatches",
         "drafted", "accepted", "drafted_ctx", "accepted_ctx", "forced", "blocks", "t_draft", "_t_row", "_kept_at",
         "_chain_at", "_chains", "_made")
+
+    if TYPE_CHECKING:  # (a model with a drafter's)
+        @property
+        def _table(self) -> HeadTable: ...  # (the drafter's head, where ``_follows``)
 
     def cap(self, logits: np.ndarray | Screened | ScreenedRow) -> np.ndarray:
         """The model's logits (fp32) of the overlay's (bf16 or fp32): the soft cap, if any. A screened head's
@@ -139,7 +142,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return self._lanes or (self,)
 
     @property
-    def failed(self) -> bool:  # type: ignore[override]
+    def failed(self) -> bool:
         """(several lanes: a dispatch failed, under any lane's work, and this lane has not started over)"""
         return self._rounds is not None and self._rounds.down(self.seq)
 
@@ -171,12 +174,12 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             lane._lanes = tuple(lanes)
 
     @property
-    def budget(self) -> int | None:  # type: ignore[override]
+    def budget(self) -> int | None:  # ty: ignore[incompatible-property-override]  # (read only: nothing sets it)
         """(several lanes: the slots a round of the lane can get, ``lanes.Rounds.budget``)"""
         return None if self._rounds is None else self._rounds.budget(self.seq)
 
     @property
-    def share(self) -> int | None:  # type: ignore[override]
+    def share(self) -> int | None:  # ty: ignore[incompatible-property-override]  # (read only: nothing sets it)
         """(several lanes: ``lanes.Rounds.share``; a block drafter's: no slot for its guesses in a round whose block
         does not pay, ``_block_pays``)"""
         if self._rounds is None:
@@ -283,7 +286,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return self.overlay.SLOTS
 
     @property
-    def capacity(self) -> int:
+    def capacity(self) -> int:  # ty: ignore[incompatible-property-override]  # (read only: nothing sets it)
         """The positions the KV caches hold."""
         return self.overlay.max_positions
 
@@ -306,7 +309,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         """The overlay step's arguments before the position for the tokens (their embeddings, ...)."""
         return (self._embed(tokens),)
 
-    def _chunk_inputs(self, tokens: list[int], *, first: bool) -> tuple:
+    def _chunk_inputs(self, tokens: list[int] | Tokens, *, first: bool) -> tuple:
         """The prefill run's arguments before the position for a chunk's tokens (``first``: the prompt's first chunk,
         whose inputs nothing prepared ahead)."""
         return (self._embed(tokens),)
@@ -339,7 +342,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return args
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: Any) -> np.ndarray | None:
+    def steps(self, tokens: list[int], *, logits: bool = True, **step: Any) -> np.ndarray | Screened | None:
         """Run up to ``step_slots`` tokens at the next positions in one dispatch: the overlay's logits (n, vocab)
         bf16 after each of them (a view of the NPU's buffer, valid until the next dispatch; a model of several lanes:
         copies), or None (``logits=False``: prompt tokens); ``step``: the overlay step's other keywords."""
@@ -358,11 +361,11 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         lane's alone."""
         rounds = self._rounds
         if rounds is None:
-            return self.steps(tokens)
+            return self.steps(tokens)  # ty: ignore[invalid-explicit-return]  # (with logits: not None)
         offer, self._offer = self._offer or (), None  # (this round's)
         if rounds.mine():  # (the caller holds the device: no round could run)
             self._round = None
-            return self.steps(tokens)
+            return self.steps(tokens)  # ty: ignore[invalid-explicit-return]  # (with logits: not None)
         args = self._step_inputs_of(tokens)
         r = self._round = rounds.join(self.seq, args, self.position, len(tokens) - len(offer), offer,
                                       self._step_kw(tokens))
@@ -398,7 +401,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             raise NotImplementedError(f"{type(self).__name__}: a readout model's (embeddings, rerank, decisions: no LM "
                                       f"head on the NPU), no text generation: its rows through outputs / readouts")
 
-    def step(self, token: int, *, logits: bool = True) -> np.ndarray | None:
+    # (None only with logits=False, which a caller through ``NpuModel`` does not pass)
+    def step(self, token: int, *, logits: bool = True) -> np.ndarray | None:  # ty: ignore[incompatible-method-override]
         """Run ``token`` at the next position: the logits (vocab,) fp32 of the next token, or None (``logits=False``)."""
         if logits:
             self._generating()
@@ -563,8 +567,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             ov.write_records(r, start, end)
 
     @alone
-    def prompt(self, tokens: list[int], *, logits: bool = False, progress: Callable[[int], None] | None = None,
-               readout: Readout | None = None, sets: Sequence[int] | None = None) -> np.ndarray | None:
+    def prompt(self, tokens: list[int] | Tokens, *, logits: bool = False,
+               progress: Callable[[int], None] | None = None, readout: Readout | None = None,
+               sets: Sequence[int] | None = None) -> np.ndarray | None:
         """Run tokens after the cached positions (prefill chunks, else decode steps); ``logits``: return the last
         token's (vocab,) fp32; ``progress``: as ``forward``'s, after each chunk and each group of steps; ``readout``:
         gathers output rows (``outputs``: every token a chunk can take in chunks); ``sets``: a non-causal prompt's
@@ -662,9 +667,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 self._rounds.breathe(self.seq)
         return out
 
-    def forward(self, tokens: list[int], *, progress: Callable[[int], None] | None = None) -> np.ndarray:
+    def forward(self, tokens: list[int] | Tokens, *, progress: Callable[[int], None] | None = None) -> np.ndarray:
         """Run the tokens after the cached positions: the logits (vocab,) of the last."""
-        return self.prompt(tokens, logits=True, progress=progress)
+        return self.prompt(tokens, logits=True, progress=progress)  # ty: ignore[invalid-explicit-return]  # (logits)
 
     def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *,
                 progress: Callable[[int], None] | None = None, sets: Sequence[int] | None = None) -> np.ndarray:
@@ -691,7 +696,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return self.prefill is not None and bool(self.prefill.pack_sizes)
 
     @property
-    def lead_tokens(self) -> int:  # type: ignore[override]
+    def lead_tokens(self) -> int:
         """(the prefill's packed chunks' lead: ``ChunkPrefill.lead``)"""
         return self.prefill.lead if self.packs else 0
 

@@ -111,7 +111,7 @@ def functions(tools: object) -> list[dict[str, Any]]:
     return out
 
 
-def customs(tools: object) -> dict[str, Custom]:
+def customs(tools: list[Any] | None) -> dict[str, Custom]:
     """A request's custom tools' formats by name (its tools checked: ``functions``)."""
     return {n: c for n, _, c in (_custom(t) for t in tools or [] if isinstance(t, dict) and t.get("type") == "custom")}
 
@@ -298,6 +298,7 @@ class Parser:
     grammars write them: ``call_grammar``)."""
 
     NAME_HEAD, NAME_END = "", ""
+    OPEN: str  # the text a call begins with (not ``LlamaParser``'s: none)
 
     def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
         self.functions = {f["function"]["name"]: f["function"] for f in functions}

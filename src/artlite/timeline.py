@@ -269,7 +269,7 @@ def _site(kind: str = "") -> tuple[types.FrameType, str]:
         if f.f_code.co_filename in _INFRA and f.f_code.co_filename != _THIS:
             kind = f.f_code.co_name
         f = f.f_back
-    return f, kind
+    return f, kind  # ty: ignore[invalid-explicit-return]  # (a frame outside: the script's at least)
 
 
 def _name(f: types.FrameType, *, short: bool = False) -> str:
@@ -1012,7 +1012,7 @@ class Timeline:
                 continue
             sm = shape.samples[self.args.skip:] or shape.samples  # (the first ones where later ones remain)
             seconds = statistics.median(s.seconds for s in sm)
-            classes = []
+            classes: list[dict[str, Any]] = []
             for name in dict.fromkeys(shape.names):
                 v = np.median(np.array([s.classes[name] for s in sm], np.float64), 0)
                 nseg = shape.names.count(name)

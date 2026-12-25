@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import structured
 from ..sampling import TOP_K_ALL, Sampling
-from ..sequence import token_ids
+from ..sequence import Sequence, token_ids
 from ..templating import chat_template, effort_levels, thought_end
 from . import agents, call_grammar
 from .ahead import RunAhead
@@ -214,7 +214,7 @@ class ApiContext:
     def ping_of(self, req: GenerationRequest) -> float:
         return self.options.sse_ping_interval if req.sse_ping_interval is None else req.sse_ping_interval
 
-    def fits(self, ids: list[int], api: str = "chat") -> None:
+    def fits(self, ids: list[int] | Sequence, api: str = "chat") -> None:
         """A prompt that fits the KV cache (and its first token); an overflow in the words of ``api``'s clients."""
         capacity = self.engine.npu.capacity
         if not ids:
@@ -240,7 +240,7 @@ class ApiContext:
     # Jobs
     # ------------------------------------------------------------------
 
-    def job(self, req: GenerationRequest, ids: list[int], *, think: bool, reasoning: bool = False,
+    def job(self, req: GenerationRequest, ids: list[int] | Sequence, *, think: bool, reasoning: bool = False,
             max_tokens: int | None = None, conv_id: str | None = None, tools: Calls | None = None,
             answer_mark: bool = False, grammar: structured.Compiled | None = None, ban: tuple[int, ...] = (),
             opened: bool | None = None, budget: tuple[int, str, str, bool] = (-1, "", "", False), cid: str = "",
@@ -270,8 +270,10 @@ class ApiContext:
             req.n_predict if req.n_predict is not None else options.n_predict
         if isinstance(req, ChatRequest) and not req.logprobs and req.top_logprobs is not None:
             raise bad_request("top_logprobs requires logprobs to be set to true")
-        n_probs = (req.top_logprobs if req.top_logprobs is not None else 20) if getattr(req, "logprobs", None) is True \
-            else req.n_probs if req.n_probs is not None else int(getattr(req, "logprobs", None) or 0)
+        # (logprobs True: a ``ChatRequest``, which has ``top_logprobs``)
+        n_probs = ((req.top_logprobs if req.top_logprobs is not None else 20)  # ty: ignore[missing-attribute]
+                   if getattr(req, "logprobs", None) is True
+                   else req.n_probs if req.n_probs is not None else int(getattr(req, "logprobs", None) or 0))
         if n_probs < 0:
             raise bad_request("n_probs (top_logprobs, logprobs) must be >= 0")
         if req.spec_n_max is not None and req.spec_n_max < 0:

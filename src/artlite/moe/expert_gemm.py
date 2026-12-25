@@ -176,6 +176,7 @@ class ExpertGemmOperator(GemmQdOperator):
         self.d_mac = D_DEPTH + (kind == "gu" and act == "situ")
         self._blocks: dict[tuple, _native.CtlBlocks] = {}
         eh = expert_halves
+        kw: dict[str, object]
         if kind == "gu":
             if qt:  # (passes of one tail group's row tiles: their whole [8 gate | 8 up] windows, 64 rows, Q8_0's 8-row
                 # tiles 32, Q5_K's 13-row ones 48)
@@ -382,7 +383,7 @@ class ExpertGemmOperator(GemmQdOperator):
         return [TensorAccessPattern((1, 1 << 30), r * self.a_strip, [n, kts // n, M // 8, 8 * 36],
                                     [kts // n * 8 * 36, 8 * 36, self.a_width // 8 * 36, 1]) for r in range(MAC_ROWS)]
 
-    def drain_taps(self, col0: int = 0) -> tuple[TensorAccessPattern, TensorAccessPattern]:
+    def drain_taps(self, col0: int = 0) -> tuple[TensorAccessPattern, ...]:
         """A chunk's C drains (bf16 units from its slot), row 0's and rows 1 and 2's: a BD iterating over the chunk's C
         objects (per pass and object ``vp``): "gu" H panels [group][N / 8][36] (a pass: its 4 panels of the rows'
         groups; ``col0``: its outputs from that column of H's ``N``), "down" ``y_layout``'s mini-blocks (an object: its

@@ -168,7 +168,7 @@ class Slot:
         """Planar tiles whose gathered rows hold tile row r's header at row r too."""
         return False
 
-    def tile_major_dims(self, op: object) -> tuple[list, list] | None:
+    def tile_major_dims(self, op: object) -> tuple[list | None, list] | None:
         """(memtile write, read dims) of the tile-major permutation (write dims None: the slices as they come, a
         word-major tile's); None: gemm_q's 16-row row-major nibble tiles."""
         return None
@@ -194,7 +194,7 @@ class Slot:
         """The dequantizing core's kernels (declared in this order)."""
         return DqKernels(hdr=kernel("hdr", [B_l1_ty, ws_ty, i32, i32]), dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty))
 
-    def qd_template_vars(self, op: object) -> dict[str, int]:
+    def qd_template_vars(self, op: object) -> dict[str, object]:
         """Extra variables of GemmQd's kernel template."""
         return {}
 
@@ -218,7 +218,7 @@ class Slot:
         once per kernel)."""
         return (f"mmv/{fmt}",)
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         """Variables of the ``mmv/<fmt>`` source for tiles of tile_bytes over nsb super-blocks."""
         return {}
 

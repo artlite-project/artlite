@@ -54,7 +54,7 @@ class Kind:
     def words(self, names: str, *, at: int | None = None) -> tuple[int, ...]:
         """Declare the words of the blank-separated ``names`` one after the other (from word ``at``, else from the next
         free one): their indices."""
-        names = names.split()
+        names = names.split()  # ty: ignore[invalid-assignment]  # (the words take the string's name)
         first = self.next_free(len(names)) if at is None else at
         for i, name in enumerate(names):
             self.block(name, 1, at=first + i)

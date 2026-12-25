@@ -119,6 +119,7 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     AHEAD = True
     SEQ = ("KV",)
     NORMED = frozenset({"qkv", "gate_up", "lm"})
+    image: LlamaImage
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "single", weights: WeightBuffer | None = None,

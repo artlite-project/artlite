@@ -119,7 +119,7 @@ def choose_tile_bytes(formats: dict[str, int], nsb: int, gu: dict[str, int]) -> 
     fixed = {FORMATS[f].tile_bytes(nsb) for f in formats} - {None}
     if fixed:
         assert len(fixed) == 1, f"formats with different fixed tile sizes: {formats}"
-        return fixed.pop()
+        return fixed.pop()  # ty: ignore[invalid-explicit-return]  # (None is taken out above)
     best = None
     lo, hi = 2304 * nsb, 2568 * nsb  # 9216 .. 10272 for 1024-column tiles
     for fmt in formats:

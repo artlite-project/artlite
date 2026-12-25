@@ -229,7 +229,7 @@ class HfModel(GGUFFile):
     def is_paro(self, name: str) -> bool:
         return bool(self._entries[name].paro)
 
-    def _sources(self, name: str) -> list[tuple[np.ndarray, int, int]]:
+    def _sources(self, name: str) -> list[tuple[np.ndarray, int, int | None]]:
         e = self._entries[name]
         if e.compute is not None:  # (the checkpoint tensor it is computed from)
             s = e.source
@@ -1075,7 +1075,8 @@ class _Qwen3VLVision(_Adapter):
             if os.path.isfile(p := os.path.join(hf.path, name)):
                 with open(p) as f:
                     cfg = json.load(f)
-                self.pre |= cfg | cfg.get(sub, {})
+                # (here the preprocessor's config, not the base's tokenizer.ggml.pre: an mmproj writes no vocabulary)
+                self.pre |= cfg | cfg.get(sub, {})  # ty: ignore[invalid-assignment]
 
     def write_metadata(self, w: gguf.GGUFWriter) -> None:
         v = self.v

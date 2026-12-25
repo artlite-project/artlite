@@ -31,7 +31,7 @@ transaction ``_transaction`` (``_build`` per ``StepKey``) and its patches ``_set
 import contextlib
 import functools
 import time
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NamedTuple
 
@@ -72,7 +72,7 @@ from .protocol import (
     staged_fill,
     staged_region_bytes,
 )
-from .screen import Screen, Screened
+from .screen import Screen, Screened, ScreenedRow
 from .step import Part
 from .vring import VRing
 
@@ -234,11 +234,11 @@ class ModelOverlay:
     layers and vocabulary), ``image``: an image laid out already (a drafter's view of its model's image: ``w_of``)."""
 
     CONFIG: ClassVar[Any]  # the model's config class (``from_gguf``)
-    IMAGE: ClassVar[type[TileImage]]  # its image class: (gguf, cfg, layers=, vocab=)
+    IMAGE: ClassVar[Callable[..., TileImage]]  # its image class: (gguf, cfg, layers=, vocab=)
     # (the next step's position patched into a second transaction while a step runs: ``_run``. The model's ``_set_position``
     # takes ``ahead`` and returns False when it did not patch the step, its ``_build`` the buffer ``b`` of the two
     # transactions)
-    AHEAD: ClassVar[bool] = False
+    AHEAD: bool = False
     AHEAD_PREPARED: ClassVar[bool] = True  # (``prepare`` builds both buffers' transactions; else the second at its first use)
     # what selects a step's transaction besides its slots, LM head and sub-steps (``StepKey.variant``): the attributes that
     # ``_build`` reads, which are the running step's: its first layer (``_mode``), a model's own after it
@@ -745,7 +745,7 @@ class ModelOverlay:
         return tuple([getattr(self, name) for name in self.VARIANT])
 
     @contextlib.contextmanager
-    def _as(self, variant: tuple) -> Iterator[None]:
+    def _as(self, variant: tuple) -> Generator[None]:
         """The attributes of ``VARIANT`` as another step's than the running one (a step built ahead of its run)."""
         running = self._variant()
         try:
@@ -916,7 +916,8 @@ class ModelOverlay:
         self._once_t += time.perf_counter() - t0
 
     def _run(self, S: int, position: int | tuple[Part, ...], logits: bool, *,
-             meanwhile: Callable[[], None] | None = None, again: Callable[[], None] | None = None) -> np.ndarray | None:
+             meanwhile: Callable[[], None] | None = None,
+             again: Callable[[], None] | None = None) -> np.ndarray | Screened | None:
         """Dispatch the step of S slots at ``position`` (its inputs written; several sequences' slots: its parts, the
         slots in their order): its transaction (built at its first use), patched (or patched ahead, while the previous
         step ran: ``AHEAD``); then, while it runs, the next step's (S slots at position + S, each part's after its
@@ -997,7 +998,7 @@ class ModelOverlay:
         """The LM head's phase alone for one slot (``logits_of``): its weights, input fills, logits drains."""
         raise NotImplementedError
 
-    def logits_of(self, x: np.ndarray) -> np.ndarray:
+    def logits_of(self, x: np.ndarray) -> np.ndarray | ScreenedRow:
         """The LM head alone (one dispatch): the logits (vocab) bf16 of a last layer's output x (hidden), e.g. a
         prompt's last token from the prefill (a view of the NPU's buffer, valid until the next dispatch)."""
         rg = self.inp[(-1, "lm")][0]

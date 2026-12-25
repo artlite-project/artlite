@@ -128,7 +128,7 @@ def _block_out(bd: Builder, w: dict, p: str, h: Tensor, qt: Tensor, *, kv: int, 
              out=h if k == 0 else h4, res=h, kind="bf16" if k == 0 else "bfp16")
         free(bd, g)
     free(bd, h)
-    return h4
+    return h4  # ty: ignore[invalid-explicit-return]  # (set on the loop's second pass)
 
 
 def transformer(bd: Builder, w: dict, p: str, x: Tensor, *, kv: int, ctx_kv: int, nctx: int,

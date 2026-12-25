@@ -18,7 +18,8 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -30,6 +31,13 @@ from artlite.prefill import pace as pacing
 
 from .. import open_model
 from ..benchmark import Test, file_info, loop_ms, measure, token_source
+from . import Json
+
+if TYPE_CHECKING:
+    from artlite.prefill.chunks import ChunkPrefill
+
+    from ..llama.prefill import LlamaPrefill
+    from ..npu_model import NpuModel
 
 MB = 1 << 20
 CHUNK = 1024  # the prefill chunk the kinds are timed in (the prefill's smallest size of at least it)
@@ -55,7 +63,7 @@ def default_file() -> str:
 
 
 @contextlib.contextmanager
-def variant(pages: str, lines: bool) -> Iterator[None]:
+def variant(pages: str, lines: bool) -> Generator[None]:
     """Models loaded meanwhile get host buffers of ``pages`` pages and drains of whole lines or not."""
     native.set_user_bo_bytes(2 * MB if pages == "2 MB" else 64 * MB)
     prefill_gemm.LINES = lines
@@ -107,7 +115,7 @@ def huge_pages_mb() -> tuple[float, float]:
 
 
 @contextlib.contextmanager
-def busy_cpu(on: bool, avoid: int) -> Iterator[None]:
+def busy_cpu(on: bool, avoid: int) -> Generator[None]:
     """A process spinning on one CPU other than ``avoid`` (the NPU's interrupts') meanwhile, if ``on``."""
     if not on:
         yield
@@ -124,7 +132,7 @@ def busy_cpu(on: bool, avoid: int) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def timed_lookups(into: list[float]) -> Iterator[None]:
+def timed_lookups(into: list[float]) -> Generator[None]:
     """Each GGUFFile.rows call's seconds into ``into`` meanwhile (the host's embedding lookups of a prompt)."""
     rows = GGUFFile.rows
 
@@ -142,7 +150,7 @@ def timed_lookups(into: list[float]) -> Iterator[None]:
         GGUFFile.rows = rows
 
 
-def kind_of(pf: object, op: object) -> str:
+def kind_of(pf: LlamaPrefill, op: Any) -> str:
     """An operator's kind: a GEMM by its phase (where its plan names it), format and shape, else its class."""
     for (_, name), plan in pf.plans.items():
         for g in plan.gemms:
@@ -156,7 +164,7 @@ def kind_of(pf: object, op: object) -> str:
 KIND_SECONDS, IDLE_SECONDS = 1.5, 1.5  # (a kind looped alone; idle before it, so that a throttle it set off lets go)
 
 
-def _run_ms(pf: object, prog: list, reps: int) -> float:
+def _run_ms(pf: ChunkPrefill, prog: list, reps: int) -> float:
     """The median ms of a library program run ``reps`` times (after one), in pieces of at most 400 items."""
     bufs = list(pf.ov.dev.buffers.values())
     splits = list(range(400, len(prog), 400))
@@ -168,7 +176,7 @@ def _run_ms(pf: object, prog: list, reps: int) -> float:
     return statistics.median(t[1:]) * 1e3
 
 
-def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None], tag: str) -> dict[str, object]:
+def kinds(npu: NpuModel, *, step: Callable[[str], None], end: Callable[[str], None], tag: str) -> Json:
     """The chunk program's ms as a whole and per operator kind, with the items and configurations of each. Each
     kind's items run as a separate program (with wrong results and a configuration per design change) for KIND_SECONDS
     after IDLE_SECONDS idle, in a separate telemetry step (``{tag}: kinds: {kind}``), to show which kinds the platform
@@ -186,8 +194,8 @@ def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None
     def configurations(prog: list) -> int:
         return sum(1 for i, (e, _) in enumerate(prog) if i == 0 or blocks[e].design != blocks[prog[i - 1][0]].design)
 
-    out: dict[str, object] = {"T": T, "whole_ms": 0.0, "items": len(items), "configurations": configurations(items),
-                              "txn_ops": int(code[2]), "control_bytes": int(code[3]), "kinds": {}}
+    out: Json = {"T": T, "whole_ms": 0.0, "items": len(items), "configurations": configurations(items),
+                 "txn_ops": int(code[2]), "control_bytes": int(code[3]), "kinds": {}}
     progs = {"whole program": items} | {k: [it for it, kk in zip(items, names) if kk == k] for k in sorted(set(names))}
     for k, prog in progs.items():
         time.sleep(IDLE_SECONDS)
@@ -201,8 +209,8 @@ def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None
     return out
 
 
-def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Callable[[str], None], tag: str
-               ) -> dict[str, object]:
+def pace_sweep(npu: NpuModel, kind: str, *, step: Callable[[str], None], end: Callable[[str], None], tag: str
+               ) -> Json:
     """The items of one operator kind of the chunk (a paced GEMM's) as a separate program at each pace level
     (``pacing.PACE_IDLE``), each for KIND_SECONDS after IDLE_SECONDS idle (telemetry steps ``{tag}: pace {level}``): the
     level from which the platform lets the kind run unthrottled, and its time there."""
@@ -211,7 +219,7 @@ def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Call
     items = pf._program(T)
     pairs = [(it, op) for it, (op, *_) in zip(items, pf.runlists[T]) if kind_of(pf, op) == kind]
     cls = pairs[0][1].pace
-    out: dict[str, object] = {"kind": kind, "items": len(pairs), "class": cls, "levels": {}}
+    out: Json = {"kind": kind, "items": len(pairs), "class": cls, "levels": {}}
     for level in range(len(PACE_IDLE)):
         pf.lib.set_params({PACE: pace_word({cls: level})})
         time.sleep(IDLE_SECONDS)
@@ -223,7 +231,7 @@ def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Call
     return out
 
 
-def design_switch_us(npu: object) -> float | None:
+def design_switch_us(npu: NpuModel) -> float | None:
     """A design switch's cost inside a program (us): two GEMM items of different designs alternated 32 times against
     each repeated 64 times."""
     pf = npu.prefill
@@ -239,7 +247,7 @@ def design_switch_us(npu: object) -> float | None:
     return (tab - (ta + tb) / 2) / 63 * 1e3
 
 
-def paced_kinds(npu: object) -> set[str]:
+def paced_kinds(npu: NpuModel) -> set[str]:
     """The operator kinds of the chunk that are paced designs."""
     pf = npu.prefill
     T = min(s for s in pf.sizes if s >= CHUNK)
@@ -247,12 +255,12 @@ def paced_kinds(npu: object) -> set[str]:
 
 
 def run(path: str, *, step: Callable[[str], None], end: Callable[[str], None], irq_cpu: int, rounds: int = 2,
-        reps: int = 5) -> dict[str, object]:
+        reps: int = 5) -> Json:
     """Each variant ``rounds`` times in turn (V0 V1 V2 V3 V0 ...): its pp1024 samples (ms; a warmup first), its
     lookups, huge pages; per-kind times and the design switch for V0 and V1 (their first round), V0's largest paced kind
     at each pace level (``pace_sweep``) and the calibration (``prefill.pace.calibrate``), whose levels V5 runs at.
     ``step`` / ``end``: the telemetry sampler's (``Sampler.step``, ``Sampler.end``)."""
-    out: dict[str, object] = {"file": path, "resident_before": resident(path), "runs": []}
+    out: Json = {"file": path, "resident_before": resident(path), "runs": []}
     rng = np.random.default_rng(0)
     step("compile")  # (each design set once before anything is timed: whole-line drains and not)
     for lines in (True, False):
@@ -282,11 +290,11 @@ def run(path: str, *, step: Callable[[str], None], end: Callable[[str], None], i
             with timed_lookups(lookups), busy_cpu(busy, irq_cpu):
                 samples = measure(npu, Test(path, 1024, 0, 0), tokens, reps=reps, warmup=True, progress=None)
             huge, asked = huge_pages_mb()
-            entry: dict[str, object] = {"variant": name, "round": r + 1, "load_s": load_s,
-                                        "pp1024_ms": [s / 1e6 for s in samples],
-                                        "lookups_ms_per_prompt": sum(lookups) * 1e3 / (reps + 1),
-                                        "huge_mb": huge, "huge_asked_mb": asked, "holds": npu.describe(),
-                                        "pace_word": npu.prefill.pace}
+            entry: Json = {"variant": name, "round": r + 1, "load_s": load_s,
+                           "pp1024_ms": [s / 1e6 for s in samples],
+                           "lookups_ms_per_prompt": sum(lookups) * 1e3 / (reps + 1),
+                           "huge_mb": huge, "huge_asked_mb": asked, "holds": npu.describe(),
+                           "pace_word": npu.prefill.pace}
             end(tag)
             if r == 0 and lines and not busy and not paced:  # (V0 and V1: what the page size moves, per kind)
                 entry["kinds"] = kinds(npu, step=step, end=end, tag=tag)

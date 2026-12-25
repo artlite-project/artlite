@@ -104,7 +104,7 @@ def direct_reads(image: Any, gguf: GGUFFile) -> tuple[bool, bool]:
     holds exceed it too)."""
     mode = settings.DIRECT_IO.get()
     if mode in ("0", "1"):
-        return (mode == "1",) * 2
+        return mode == "1", mode == "1"
     if mode != "auto":
         raise ValueError(f"{settings.DIRECT_IO.name}={mode!r}: auto, 0 or 1")
     free = portable.available_memory()

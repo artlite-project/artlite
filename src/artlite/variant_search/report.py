@@ -199,16 +199,16 @@ def _fmt(value: float | None, digits: int = 0) -> str:
 def _print_npu(result: SearchResult) -> None:
     items = [item for item in result.variants if item.npu is not None]
     print("\nNPU: one dispatch, each variant in a separate process (median, p10 over the reps)")
-    rows = [[item.variant.name, _fmt(item.npu.median_us, 1), _fmt(item.npu.p10_us, 1), item.npu.error or ""]  # type: ignore[union-attr]
-            for item in sorted(items, key=lambda item: (item.npu.median_us is None, item.npu.median_us or 0))]  # type: ignore[union-attr]
+    rows = [[item.variant.name, _fmt(item.npu.median_us, 1), _fmt(item.npu.p10_us, 1), item.npu.error or ""]
+            for item in sorted(items, key=lambda item: (item.npu.median_us is None, item.npu.median_us or 0))]
     for line in _table(["variant", "median us", "p10 us", ""], rows):
         print(line)
-    regions = list(dict.fromkeys(region for item in items for region in item.npu.regions))  # type: ignore[union-attr]
+    regions = list(dict.fromkeys(region for item in items for region in item.npu.regions))
     for region in regions:
         print(f"\nNPU region {region}: cycles per event window (counters {COUNTERS}) vs static (measure_ii)")
         rows = []
         for item in items:
-            found = item.npu.regions.get(region)  # type: ignore[union-attr]
+            found = item.npu.regions.get(region)
             if found is None:
                 continue
             ratio = found.cycles / found.static if found.cycles and found.static else None

@@ -72,7 +72,8 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         if isinstance(prompt, list):
             if len(prompt) != 1:
                 raise bad_request("one prompt at a time")
-            prompt = prompt[0]
+            # (not all ints: the one item is a text)
+            prompt = prompt[0]  # ty: ignore[invalid-assignment]
         return engine.model.encode(prompt)
 
     @api.post("/v1/completions")

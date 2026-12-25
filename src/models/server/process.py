@@ -9,7 +9,7 @@ import signal
 import socket
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from types import FrameType
 from typing import NoReturn
 
@@ -61,7 +61,7 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
     @contextlib.contextmanager
-    def capture_signals(self) -> Iterator[None]:
+    def capture_signals(self) -> Generator[None]:
         """(as uvicorn's, but the signals are not raised again after the shutdown: SIGTERM's default action would end
         the process before the worker's dispatch; the callers' ``finally`` take the next signal)"""
         if threading.current_thread() is not threading.main_thread():

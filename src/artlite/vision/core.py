@@ -154,7 +154,7 @@ REC_GN = 256  # (bytes of a GroupNorm record)
 REC_SLOT = 22  # (GroupNorm records per B slot)
 
 
-def consts() -> dict[str, int]:
+def consts() -> dict[str, int | tuple[int, int]]:
     """The command words and values the core's kernels take."""
     return (CMD.consts(GEMM, ROPE, CONV, ATTN, APPLY, DW1)
             | {"C_KMASK": C_KMASK, "DW_STRIP": DW_STRIP, "DW_C": DW_C, "DW_MASK": DW_MASK, "DW1_STRIP": DW1_STRIP,

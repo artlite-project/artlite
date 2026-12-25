@@ -38,11 +38,15 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from . import npu_regs
 from .npu_regs import CORE_TILE, DmaStatus, tile_map
+
+if TYPE_CHECKING:
+    from .operators.paging import Pager
 
 TILE_BYTES = 1 << 20  # (a dump's tile: its address space from 0)
 ROWS = 6  # (a column's tiles: the shim, the memory tile, 4 core tiles)
@@ -121,7 +125,7 @@ class Pages:
     names: tuple[str, ...]
 
     @classmethod
-    def of(cls, pager: object) -> Pages:
+    def of(cls, pager: Pager) -> Pages:
         return cls(pager.slot, pager.state, tuple(tuple(t) for t in pager.cores), tuple(pager.pages))
 
 
@@ -630,7 +634,7 @@ def annotate(e: BaseException, designs: Sequence[Design] | Callable[[], Sequence
     if not note or getattr(e, "_coredump_noted", False):
         return
     try:
-        e._coredump_noted = True
+        e._coredump_noted = True  # ty: ignore[missing-attribute]  # (this function's own mark on the error)
         state = State.of(e)
         if state is None:
             e.add_note(f"array state: {note}")

@@ -40,6 +40,7 @@ row to keep or to sum: the tail's ~0.7 costs a whole distribution ~0.004 nats of
 import copy
 from collections.abc import Callable
 from dataclasses import replace
+from typing import overload
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -385,6 +386,12 @@ class Screened:
 
     def __len__(self) -> int:
         return self.shape[0]
+
+    @overload
+    def __getitem__(self, i: int) -> ScreenedRow: ...
+
+    @overload
+    def __getitem__(self, i: slice) -> np.ndarray: ...
 
     def __getitem__(self, i: int | slice) -> ScreenedRow | np.ndarray:
         if isinstance(i, slice):

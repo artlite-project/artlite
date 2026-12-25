@@ -44,7 +44,7 @@ class PlanarK23:
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", f"mmv/{fmt}")
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)
         assert R <= 32, (fmt, R)
         return {f"R{fmt[1]}": R, f"G{fmt[1]}": -(-R // 8)}
@@ -52,7 +52,7 @@ class PlanarK23:
     def hdr_direct(self, fmt: str, nsb: int) -> bool:
         return True
 
-    def _words(self, op: object) -> dict[str, int]:
+    def _words(self, op: object) -> dict[str, object]:
         """Words per k-tile W and per slice cw, header words nw, skipped words before the header (whole k-tile slots
         are not collected) and hpad, the junk words hb starts with."""
         f = self.format(op.fmt)
@@ -70,5 +70,5 @@ class PlanarK23:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty, unit=True)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True, unit=True)
 
-    def qd_template_vars(self, op: object) -> dict[str, int]:
+    def qd_template_vars(self, op: object) -> dict[str, object]:
         return self._words(op)

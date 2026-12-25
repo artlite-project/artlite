@@ -39,9 +39,11 @@ before the next decode step (the chunk's configurations replace them: ``OverlayD
 
 import itertools
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
+from artlite.decode.image import Region, TileImage
 from artlite.operators.design import COLS, MAX_BD_STEP_WORDS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
@@ -75,7 +77,7 @@ INPUTS = ("in", "qkv")  # (the input projections: SUB-token items)
 CFG_S, WEIGHT_S, RECORD_S = 0.097e-3, 3.75e-11, 0.288e-6
 
 
-def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[str, object] | None = None
+def plan_gemm(img: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, Any] | None = None
               ) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with the SiLU epilogue, down in K parts of
     ``DOWN_CHUNKS`` chunks."""
@@ -134,7 +136,7 @@ class LfmPrefill(ChunkPrefill):
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items, ``_layer_starts``)
         self._norm_ops: dict[tuple, ResidualNormOperator] = {}  # (one object per distinct norm)
         self.big = BIG if BIG * COLS * PG.d_pitch(self.img, BIG) <= D_STRIDE else BIG // 2
-        gemms: dict[str, object] = {}  # (one object per distinct GEMM)
+        gemms: dict[tuple, Any] = {}  # (one object per distinct GEMM)
         self.ops = {t: self._ops(t, gemms) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.ops[SUB].plans if SUB in self.ops else self.ops[max(self.ops)].plans
         self.attn = {(k, T): self._attn(k, T) for k in kinds for T in self.sizes}
@@ -164,7 +166,7 @@ class LfmPrefill(ChunkPrefill):
         """Layer L's GEMM phases."""
         return ("in", "out", "gate_up", "down") if self.ov.kind(L) == "conv" else ("qkv", "o", "gate_up", "down")
 
-    def _ops(self, t: int, gemms: dict[str, object]) -> _Ops:
+    def _ops(self, t: int, gemms: dict[tuple, Any]) -> _Ops:
         """The operators of sub-chunks of t tokens (the input projections' of qt: SUB in BIG ones)."""
         ov, cfg, img, H = self.ov, self.cfg, self.img, self.H
         qt = SUB if t == self.big else t
@@ -223,7 +225,7 @@ class LfmPrefill(ChunkPrefill):
         split = [self.img.region(L, "gate_up") for L in self.layers if self.img.region(L, "gate_up").blocks[0].fmt2]
         if split:  # (split gate / up blocks: their GEMMs' rows, ``prefill.gemm``)
             self.rb["GU"] = max(2 * PG.gu_columns(self.img, r) for r in split)
-        self.np_off = {"in": 0}
+        self.np_off: dict[str | tuple[int, str], int] = {"in": 0}
         k = 1
         for L in self.layers:
             for n in ("o", "d"):

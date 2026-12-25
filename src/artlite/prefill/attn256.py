@@ -159,7 +159,8 @@ def part_walk() -> TensorAccessPattern:
 def cs_rows(cfg: AttnConfig, positions: np.ndarray | range, kind: str = "full") -> np.ndarray:
     """(n, 2 rot) fp32: per position (text, or M-RoPE (T, H, W)) [cos rot | sin rot] of the rotated pairs
     (``cfg.rope_theta``; a windowed spec's sliding-window layer, ``kind`` "swa": its 128 pairs)."""
-    return cos_sin_rows(cfg.rope_theta(positions) if kind == "full" else cfg.rope_theta(positions, kind))
+    return cos_sin_rows(cfg.rope_theta(positions) if kind == "full"
+                        else cfg.rope_theta(positions, kind))  # ty: ignore[too-many-positional-arguments]  # (windowed)
 
 
 def cs_table(cfg: AttnConfig, n: int, kind: str = "full") -> np.ndarray:
@@ -301,7 +302,8 @@ class AttnPrepOperator(ArtcOperator):
         kv_ty = np.ndarray[(8 * HD,), bf]  # 8 rows of a KV head
         in_ty = np.ndarray[(qc * rq + 8 * HD,), bf]
         inq_ty = np.ndarray[(qc * rq,), bf]  # (a column without a KV job)
-        jobs = {c: self.kv_job(c) for c in range(COLS) if self.kv_job(c) is not None}
+        jobs: dict[int, tuple[str, int]] = {  # ty: ignore[invalid-assignment]  # (the Nones are filtered out)
+            c: self.kv_job(c) for c in range(COLS) if self.kv_job(c) is not None}
         cs_ty = np.ndarray[(8 * self.cs_row,), bf]  # 8 positions x 2 rot fp32 (the norms: 512 fp32)
         slot_ty = np.ndarray[(SLOT // 2,), bf]
         qs_ty = np.ndarray[(qc * SLOT // 2,), bf]

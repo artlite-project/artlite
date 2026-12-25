@@ -73,6 +73,7 @@ from artlite.decode.protocol import (
     packed_slots,
     post_region_bytes,
 )
+from artlite.decode.screen import ScreenedRow
 from artlite.decode.step import Part, PartBD, StepPlan
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LfmConfig
@@ -101,6 +102,7 @@ class LfmOverlay(AttentionOverlay):
     CHAIN = CHAIN
     OPS = ("att", "conv")  # (the operator cores' phases)
     SEQ = ("KV",)
+    image: LfmImage
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "single", weights: WeightBuffer | None = None,
@@ -276,7 +278,7 @@ class LfmOverlay(AttentionOverlay):
                     st.part_bds.append(PartBD(seq.drain("D", c, dev.address("KV", o + off), nbytes)[0], u, o + off,
                                               nbytes))
 
-    def logits_of(self, x: np.ndarray) -> np.ndarray:
+    def logits_of(self, x: np.ndarray) -> np.ndarray | ScreenedRow:
         """(its header's input: r = x, v and its partial sums zero, so the header's update adds nothing and its norm is
         the output norm of x, as a step's)"""
         rg = self.inp[(-1, "lm")][0]

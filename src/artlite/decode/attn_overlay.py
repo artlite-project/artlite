@@ -86,6 +86,7 @@ from .protocol import (
     interleave,
     packed_slots,
 )
+from .screen import Screened
 from .step import (
     Fill,
     FillTable,
@@ -647,7 +648,7 @@ class AttentionOverlay(ModelOverlay):
                 if not m and not before:  # (from the ring: the rows before p, or those of the step's positions too)
                     use = self.uses[L]
                     self.vrings[q.seq].check(use.ring, q.position, q.position if use.source == L else q.position + q.n)
-        act, words = self.dev.view("ACT").view(np.int32), []
+        act, words = self.dev.view("ACT").view(np.int32), []  # ty: ignore[invalid-assignment]  # (the name reused)
         for L, a, ma in changes:  # (the F_ATT objects of the sub-steps from slot a on)
             for h in range(self.kv_heads):
                 words.append((self.att_reg[(L, h)] + a * XB) // 4 + M_ATREC)
@@ -718,7 +719,8 @@ class AttentionOverlay(ModelOverlay):
     # Run
     # ------------------------------------------------------------------
 
-    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
+    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *,
+             logits: bool = True) -> np.ndarray | Screened | None:
         """One step of S = len(x) <= 4 token slots: x (S, hidden) the embeddings at positions position .. position + S
         - 1 of the selected sequence (the positions before are cached), or of several sequences' slots: ``position``
         their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that sequence's next

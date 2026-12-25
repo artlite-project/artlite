@@ -646,8 +646,9 @@ class GGUFFile:
         through separate views)."""
         return list(self.shards)
 
-    def _mapped(self, name: str) -> tuple[np.ndarray, int, int] | None:
-        """A tensor's (file mapping, file offset, bytes); None: a tensor of memory (``hf_model``'s computed ones)."""
+    def _mapped(self, name: str) -> tuple[np.ndarray, int, int | None] | None:
+        """A tensor's (file mapping, file offset, bytes); None: a tensor of memory (``hf_model``'s computed ones);
+        bytes None: of a type the reader does not support."""
         _, _, off, nbytes = self.tensor_info[name]
         return self._data(name), off, nbytes
 
@@ -669,7 +670,7 @@ class GGUFFile:
         reading it."""
         return False
 
-    def _sources(self, name: str) -> list[tuple[np.ndarray, int, int]]:
+    def _sources(self, name: str) -> list[tuple[np.ndarray, int, int | None]]:
         """The (file mapping, file offset, bytes) ranges a tensor is read from (``hf_model``'s PARO linears: their codes,
         every expert's)."""
         return [m] if (m := self._mapped(name)) is not None else []

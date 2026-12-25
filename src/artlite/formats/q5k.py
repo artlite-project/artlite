@@ -53,7 +53,7 @@ class Q5KSlot(Slot):
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty]), collect=True,
                          unit=False, ex_ty=ex_ty, qt=kernel("hqt", [hb_ty]) if op.qt else None)
 
-    def qd_template_vars(self, op: object) -> dict[str, int]:
+    def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"qt": int(bool(op.qt))}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
@@ -62,7 +62,7 @@ class Q5KSlot(Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return (f"mmv/{fmt}",)
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R5 = self.format(fmt).rows(tile_bytes, nsb)
         assert R5 <= 16, R5
         return {"R5": R5, "q5_codes": nsb // 2 * 32 * R5}

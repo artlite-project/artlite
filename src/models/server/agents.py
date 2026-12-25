@@ -547,13 +547,14 @@ class Store:
         """The items of the conversation up to response ``rid`` (its inputs and outputs, after its predecessors').
         KeyError: a response of the chain is not stored."""
         chain = []
-        while rid is not None:
-            prev, inputs, response = self._entries[rid]
-            chain.append((rid, inputs, response["output"]))
-            rid = prev
+        at: str | None = rid
+        while at is not None:
+            prev, inputs, response = self._entries[at]
+            chain.append((at, inputs, response["output"]))
+            at = prev
         out = []
-        for rid, inputs, output in reversed(chain):
-            self._entries.move_to_end(rid)
+        for at, inputs, output in reversed(chain):
+            self._entries.move_to_end(at)
             out += inputs + output
         return out
 

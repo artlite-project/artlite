@@ -69,9 +69,10 @@ WRITE_S, BLOCKWRITE_S, BLOCK_BYTE_S, POLL_S, STREAM_BYTE_S = 0.133e-6, 0.101e-6,
 
 # (the registers a tile's packets take, per row kind: core tile - program memory, DMA BDs, DMA channels, locks, core
 # control, data memory; memtile - DMA BDs and channels, locks, data memory)
-_MOVED = {2: (CORE_TILE.program, CORE_TILE.bds, CORE_TILE.dma, CORE_TILE.locks, CORE_TILE.control,
-              (0, CORE_TILE.data_bytes)),
-          1: ((MEM_TILE.bds[0], MEM_TILE.dma[1]), MEM_TILE.locks, (0, MEM_TILE.data_bytes))}
+_MOVED: dict[int, tuple[tuple[int, int], ...]] = {  # ty: ignore[invalid-assignment]  # (ranges these tiles have)
+    2: (CORE_TILE.program, CORE_TILE.bds, CORE_TILE.dma, CORE_TILE.locks, CORE_TILE.control,
+        (0, CORE_TILE.data_bytes)),
+    1: ((MEM_TILE.bds[0], MEM_TILE.dma[1]), MEM_TILE.locks, (0, MEM_TILE.data_bytes))}
 _DATA_END = {2: CORE_TILE.data_bytes, 1: MEM_TILE.data_bytes}  # (a tile's data memory: from 0)
 _CORE_CONTROL = CORE_TILE.control[0]
 _MEM_SOUTH0 = 7  # (the memtile's slave port number of South 0)

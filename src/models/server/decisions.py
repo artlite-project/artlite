@@ -440,11 +440,11 @@ class Decisions:
             out.append(Question(qid, kind, instructions, options))
         return out
 
-    def state(self, body: dict[str, Any]) -> tuple[Any, list[bytes]]:
+    def state(self, body: dict[str, Any]) -> tuple[Any, list[Media]]:
         """A request's state without its media, and its media (``Media``: bytes and kind), in order (``files`` /
         ``images``, then a chat message's ``image_url``, ``input_audio`` and (lfm3-d1) ``video_url`` parts;
         BadRequest: a bad one or too many)."""
-        media: list[bytes] = []
+        media: list[Media] = []
 
         def take(data: bytes, kind: str | None) -> None:
             if len(media) >= MAX_IMAGES:
@@ -634,7 +634,7 @@ class Decisions:
         return ids, np.array([*options, question])
 
     def prompts(self, state: Any, questions: list[Question], encode: Callable[[str], list[int]], *,
-                media: list[Sequence] = (), set_size: int = D1_SET_SIZE, max_tokens: int = 0,
+                media: list[Sequence] | tuple[()] = (), set_size: int = D1_SET_SIZE, max_tokens: int = 0,
                 spoken_media: dict[int, Sequence] | None = None) -> list[Prompt]:
         """Every question's variants as prompts (``encode``: the model's tokenizer, special tokens parsed; ``media``:
         the request's media as the model reads them, ``Model.image_tokens`` / ``media_tokens``: the prompts are then

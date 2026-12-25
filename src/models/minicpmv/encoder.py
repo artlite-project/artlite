@@ -165,7 +165,7 @@ def key_valid(entries: list[Entry], nb: int, slots: str) -> tuple[np.ndarray, np
     return ok[0].reshape(-1), ok[1].reshape(-1)
 
 
-def _attn_weights(get: Callable[[str], np.ndarray], p: str) -> dict[str, np.ndarray]:
+def _attn_weights(get: Callable[[str], Wt | np.ndarray], p: str) -> dict[str, Wt | np.ndarray]:
     """The padded q, k, v (rows by head; q x log2 e / sqrt 72), o (columns by head) of prefix p, their biases."""
     s = L.LOG2E / math.sqrt(HD)
     w = {}
@@ -180,7 +180,7 @@ def _attn_weights(get: Callable[[str], np.ndarray], p: str) -> dict[str, np.ndar
     return w
 
 
-def layer_weights(get: Callable[[str], np.ndarray], il: int) -> dict[str, np.ndarray]:
+def layer_weights(get: Callable[[str], Wt | np.ndarray], il: int) -> dict[str, Wt | np.ndarray]:
     """Layer il's padded weights (float32) by role: q, k, v (rows by head), o (columns by head), up, down and their
     biases (``*_b``), ln1 / ln2 gamma and beta (``*_g``, ``*_b``); ``get(name)``: a tensor of the mmproj as
     (rows, cols) or (cols,)."""
@@ -207,7 +207,7 @@ def pixel_map(mean: tuple[float, ...], std: tuple[float, ...]) -> tuple[np.ndarr
     return a, 128 * a - m / s
 
 
-def patch_weights(get: Callable[[str], np.ndarray], mean: tuple[float, ...], std: tuple[float, ...]) -> dict:
+def patch_weights(get: Callable[[str], Wt | np.ndarray], mean: tuple[float, ...], std: tuple[float, ...]) -> dict:
     """The patch embedding as a GEMM of the integer panels of ``patches`` (640 inputs -> C) with the pixels'
     normalization (``pixel_map``) folded in: input k < 588 the weights' column k times a_k, input 592 (the constant 1)
     their offset sum_k w_k o_k; the bias; "norm": the mean and std."""
@@ -317,7 +317,7 @@ def _blocks4(v: Wt | np.ndarray, axis: int = 0) -> Wt | np.ndarray:
     return take(f32(v), BLOCKS4, axis)
 
 
-def merger_weights(get: Callable[[str], np.ndarray]) -> dict[str, np.ndarray]:
+def merger_weights(get: Callable[[str], Wt | np.ndarray]) -> dict[str, Wt | np.ndarray]:
     """The ViT merger's padded weights: its attention's (``_attn_weights``) and ln1; ds_ln (4608 -> 5120, per source),
     up (5120 -> 17280) and down (17280 + 5120 -> 1280: the mean of the merged token's 4 sources as its last K, 1 / 4
     per source channel)."""
@@ -333,7 +333,7 @@ def merger_weights(get: Callable[[str], np.ndarray]) -> dict[str, np.ndarray]:
     return w
 
 
-def merger(bd: Builder, w: dict[str, np.ndarray], name: str, x: Bands) -> tuple[Tensor, int]:
+def merger(bd: Builder, w: dict[str, Wt | np.ndarray], name: str, x: Bands) -> tuple[Tensor, int]:
     """The ViT merger (module docstring) from the level before it (x: ``PRE``) into ``POST``'s band, left in the
     memtile: per source band LN1 -> Q, K, V^T panels (to DDR); per merged tile (two token panels: 8 windows of each
     image per column) the window attention of the 4 sources' rows -> o's rows (to DDR); per source band O + x (to DDR);
@@ -443,7 +443,7 @@ FUP = 4800  # (the final merger's hidden: 4608 padded to 15 passes a row)
 OUT = 1024  # (the language model's width)
 
 
-def final_weights(get: Callable[[str], np.ndarray]) -> dict[str, np.ndarray]:
+def final_weights(get: Callable[[str], Wt | np.ndarray]) -> dict[str, Wt | np.ndarray]:
     """The final merger's padded weights: post_ln, the identity (post_ln's panels back to C tiles), input_norm (4608 ->
     5120, per source), up (5120 -> 4800), down (4800 -> 1280: 1024 real)."""
     w = {"post_g": _pad(f32(get("v.post_ln.weight")).reshape(-1), C), "post_b": _pad(f32(get("v.post_ln.bias")).reshape(-1), C)}
@@ -456,7 +456,7 @@ def final_weights(get: Callable[[str], np.ndarray]) -> dict[str, np.ndarray]:
     return w
 
 
-def _post(bd: Builder, w: dict[str, np.ndarray], name: str, x: Tensor, rec: int) -> Tensor:
+def _post(bd: Builder, w: dict[str, Wt | np.ndarray], name: str, x: Tensor, rec: int) -> Tensor:
     """post_ln of a band's C tiles x (its records at rec; x freed), its panels back to C tiles by an identity GEMM."""
     n = alloc(bd, x.lv, C, "pn")
     ln(bd, x, n, w["post_g"], w["post_b"], name=name + ".post", rec=rec)
@@ -479,7 +479,7 @@ def _merged(bd: Builder, src: list[tuple[str, int]]) -> Tensor:
     return mc
 
 
-def _final_mlp(bd: Builder, w: dict[str, np.ndarray], name: str, mc: Tensor) -> Tensor:
+def _final_mlp(bd: Builder, w: dict[str, Wt | np.ndarray], name: str, mc: Tensor) -> Tensor:
     """The final merger's MLP on a tile of 16 merged tokens (mc, freed): their records, LayerNorm(4608), up + GELU
     (erf), down -> the embeddings' C tiles (m 16, 1280 channels: 1024 real)."""
     l16 = mc.lv
@@ -512,7 +512,7 @@ def out_name(name: str) -> str:
     return name + ".out"
 
 
-def final(bd: Builder, w: dict[str, np.ndarray], name: str, x: Tensor, rec: int) -> str:
+def final(bd: Builder, w: dict[str, Wt | np.ndarray], name: str, x: Tensor, rec: int) -> str:
     """The final merger of ``POST``'s band (x, its records at rec; freed): post_ln (``_post``, to DDR), the band's 4
     windows of each group as one tile of 16 merged tokens (``_merged``: a DDR round trip of block copies), the MLP
     (``_final_mlp``) -> the embeddings: DDR image ``name.out`` ([col][16 x 1280 channels as C tiles of 16];
@@ -527,7 +527,7 @@ def final(bd: Builder, w: dict[str, np.ndarray], name: str, x: Tensor, rec: int)
     return out_name(name)
 
 
-def final_bands(bd: Builder, w: dict[str, np.ndarray], name: str, x: Bands) -> str:
+def final_bands(bd: Builder, w: dict[str, Wt | np.ndarray], name: str, x: Bands) -> str:
     """The final merger of ``PRE``'s bands (the 4x file, without the ViT merger: an output token per window, its 4
     tokens in bands 0 .. 3): per band post_ln (``_post``, to DDR); per merged tile k (window k of both images' groups:
     token panels 2 k, 2 k + 1 of the bands) the 4 bands' rows as one tile of 16 merged tokens, the MLP -> the
@@ -563,7 +563,7 @@ def embeddings(npu: VisionDevice, image: str, entries: list[Entry], merge: int =
     return out
 
 
-def weights(get: Callable[[str], np.ndarray], layers: int, insert: int, mean: tuple[float, ...],
+def weights(get: Callable[[str], Wt | np.ndarray], layers: int, insert: int, mean: tuple[float, ...],
             std: tuple[float, ...]) -> dict:
     """Every padded weight of the encoder: "patch" (the pixels' normalization mean, std folded in), per layer il its
     ``layer_weights``, "merger" (after layer ``insert``; -1: none, the 4x file), "final"."""
@@ -658,7 +658,7 @@ class Encoder:
                 self.npu.run(self.tr[joint])
                 for i, e in zip(idx, embeddings(self.npu, self.out, ents, self.merge), strict=True):
                     out[i] = e
-        return out
+        return out  # ty: ignore[invalid-explicit-return]  # (every entry's set above)
 
 
 def positions(ph: int, pw: int) -> np.ndarray:

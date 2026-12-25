@@ -27,6 +27,11 @@ artlite-cache [list | clean -n]                  # the build cache: sizes, clean
   `artlite.Device` in a module that `import artlite` loads), or a module the class body rebinds (a dataclass field
   `np: int = 8` before `-> np.ndarray`). ruff refuses a torch import outside `tests/`, and `tests/test_no_torch.py`
   imports every module without it.
+- **Types**: `ty check` runs the rules of `pyproject.toml`'s `[tool.ty.rules]`, which says what it leaves out and why.
+  A report is fixed by the annotation that says what the code passes (the class, not `object`); `# ty: ignore[rule]`,
+  with its reason, only where the code is right and no annotation can say so. A cached value of a class that others
+  extend is a property over a private attribute, not a `functools.cached_property`: a subclass that uses the name
+  for something else then fails at once, instead of hiding it.
 - **Layers** (AGENTS.md): `tests/test_layers.py` reads the imports of `src/` and fails on one against the layers'
   order, its few exceptions named in it.
 - **Weights**: every load converts them from the model's files on the fly with the native AVX-512 packers
@@ -46,11 +51,13 @@ pytest tests -m smoke                                    # after a change: about
 pytest tests --run-slow ...                              # also the whole-model tests
 pytest tests --dump-designs DIR                          # render every design, no NPU
 ruff check <changed files>                               # the tree passes: fix whatever it reports
+ty check                                                 # the types of src/ (seconds): the tree passes too
 ```
 
-GitHub runs `ruff check` on each push to `main` and each pull request, and imports every module on Python 3.12
-(`requires-python`'s oldest, which evaluates annotations as it defines a function or class, where 3.14 defers them:
-`tests/test_no_torch.py`); the tests need an NPU, so they run on your machine. The full suite is slow: run the test file of what you changed, and the smoke set after a shared change. The
+GitHub runs `ruff check` and `ty check` on each push to `main` and each pull request, and imports every module on
+Python 3.12 (`requires-python`'s oldest, which evaluates annotations as it defines a function or class, where 3.14
+defers them: `tests/test_no_torch.py`); the tests need an NPU, so they run on your machine. The full suite is slow: run
+the test file of what you changed, and the smoke set after a shared change. The
 tests need no compile plumbing: pytest plans the selected tests' designs in a subprocess and builds them in the
 background while the tests run. Whole-model tests (`slow`) need the model files; the long-prompt tests need the essay
 corpus (`python tests/datasets/fetch_datasets.py`); the reference tests need a llama.cpp CPU build

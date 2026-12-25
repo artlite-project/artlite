@@ -4,12 +4,13 @@ decides: ``drafts.Planner``), the drafter's calibration (``_worth``, ``_keep``, 
 rounds. A model on a decode overlay (``overlay_model.OverlayModel``) takes it."""
 
 import time
-from collections.abc import Iterator, Sequence
-from typing import Any
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from artlite import _native
+from artlite.decode.screen import Screened
 from artlite.overlay import Transaction
 
 from .drafts import EWMA, ONE, Lookup, Planner
@@ -45,7 +46,8 @@ class SpeculativeMixin:
     budget: int | None = None
     share: int | None = None
     _offer: tuple[float, ...] | None = None
-    STEP_COST = (1.0, 1.05, 1.1, 1.15)  # a step of S = 1 .. SLOTS tokens' time relative to one's, until measured
+    # a step of S = 1 .. SLOTS tokens' time relative to one's, until measured
+    STEP_COST: tuple[float, ...] = (1.0, 1.05, 1.1, 1.15)
     P_MIN = 0.5  # a drafter's chain of drafts stops below this probability until its rounds are measured (``_worth``)
     # (a drafter step of one row's seconds; per draft depth the rounds that kept a draft there and their chains'
     # probabilities there: running averages)
@@ -58,13 +60,17 @@ class SpeculativeMixin:
     _rounds_of: object = None  # (the running generation's: ``_abandon``)
     carry: tuple[int, ...] = ()  # tokens kept, not run yet: a won sibling, which the next round's step runs before its token
     lookup = True  # drafts from the context
-    context = Lookup  # ... as this makes them of a generation's prompt ids (a model's own: a ``Lookup`` of its texts' form)
+    # ... as this makes them of a generation's prompt ids (a model's own: a ``Lookup`` of its texts' form)
+    context: Callable[[list[int] | np.ndarray], Lookup] = Lookup
     drafter: Any = None  # a multi-token-prediction drafter
     t_draft = 0.0  # seconds in the drafter's steps
     blocks = 0  # dispatches of a block drafter (its drafts of a round in one)
     drafted_ctx = accepted_ctx = 0  # the context's of them
     forced = 0  # draft tokens a grammar forced (``Mask.forced``: kept by construction)
     _planner: Planner | None = None  # (``planner``, once read)
+
+    if TYPE_CHECKING:  # (the host class's)
+        def _joined(self, tokens: list[int]) -> np.ndarray | Screened: ...
 
     @property
     def planner(self) -> Planner:
@@ -189,7 +195,7 @@ class SpeculativeMixin:
     def _begin(self) -> None:
         """A generation's rounds begin (after its prompt's last step)."""
 
-    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray:
+    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray | Screened:
         """A round's step of the sampled token and its drafts (``mtp``: the drafter's): their logits (S, vocab), or of
         the first of them where the step left drafts out (``_offer``)."""
         return self._joined(tokens)

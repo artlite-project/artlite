@@ -51,6 +51,7 @@ artlite-cache = "models.cache:main"
 dev = [
     "pytest>=9.0",
     "ruff>=0.16.2",
+    "ty>=1.5.0",  # the type checker (its rules: [tool.ty.rules])
     "openai>=1.60",  # tests/server: the API through the official clients
     "anthropic>=0.60",
     "scikit-build-core>=0.11",  # the rebuild without build isolation (docs/install.md)
@@ -114,3 +115,34 @@ mypy-init-return = true
 
 [tool.ruff.format]
 exclude = ["*"]  # the tree is not uniformly formatted: `ruff format` must not rewrite whole files
+
+[tool.ty.src]
+include = ["src"]  # (the tests annotate parameters and fixtures `object`, replace attributes and pass fakes)
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.rules]
+# ty's default rules, clean on the whole tree: `ty check` reports only what a change introduced (an attribute that hides
+# a base class's of another type, an override that its base's callers cannot call, an unknown attribute or argument
+# name, a return or a default that is not what the signature says, ...). One more:
+blanket-ignore-comment = "error"  # a `ty: ignore` names its rule
+# Not checked, since the tree does not follow them:
+missing-union-attribute = "ignore"  # attributes that are None until `load` or `compile` sets them (`overlay.dev`)
+invalid-argument-type = "ignore"  # the same, parameters annotated `object`, a StrEnum's value as a plain string
+no-matching-overload = "ignore"  # (this one and the next four: attributes None until set, `object`, IR values)
+not-callable = "ignore"
+not-iterable = "ignore"
+not-subscriptable = "ignore"
+unsupported-operator = "ignore"
+invalid-type-form = "ignore"  # aie.iron's array types: np.ndarray[(n,), np.dtype[bf16]]
+incompatible-mutable-override = "ignore"  # a narrower type of a base's attribute (an encoder's class, `_npu`)
+
+[[tool.ty.overrides]]
+# The NPU designs' packages: mixins that read the attributes of the class they are mixed into, operators whose geometry's
+# fields are set as properties (`gemm.geometry.expose`), values annotated `object`
+include = [
+    "src/artlite/decode", "src/artlite/formats", "src/artlite/gemm", "src/artlite/moe", "src/artlite/operators",
+    "src/artlite/prefill", "src/models/inkling2", "src/models/qwen35", "src/models/spark",
+]
+rules = { missing-attribute = "ignore" }

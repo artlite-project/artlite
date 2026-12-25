@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from .protocol import (
     F_COMB,
@@ -33,7 +34,7 @@ from .protocol import (
     lper_table,
 )
 
-Env = dict[str, object]  # (``run``) "m": a metadata object's words, "st": a core's state words by name, the locals
+Env = dict[str, Any]  # (``run``) "m": a metadata object's words, "st": a core's state words by name, the locals
 
 
 class Expr:

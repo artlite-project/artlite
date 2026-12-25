@@ -94,7 +94,7 @@ from artlite.decode.protocol import (
     max_k_of,
 )
 from artlite.decode.qsa import RING, QsaTransfers
-from artlite.decode.screen import Screen, Screened
+from artlite.decode.screen import Screen, Screened, ScreenedRow
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
@@ -733,12 +733,12 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
 
         def issued() -> tuple[int, int] | None:
             issue(*args)
-            return hc and hc.turn
+            return hc and hc.turn  # ty: ignore[invalid-explicit-return]  # (hc is never falsy: None or the object)
 
         rows = (st.panels, st.chains, st.ring, *((self.qsa.rows,) if self.qsa else ()))
         turn = seq.part(self._pieces, (issue.__name__, st.S, hc and hc.turn, args, key), issued, *rows)
         if hc:
-            hc.turn = turn
+            hc.turn = turn  # ty: ignore[invalid-assignment]  # (None only without hc)
 
     def _chain_key(self, st: Step) -> Hashable:
         """What besides the layer and the slots a step's GDN transfers follow from: whether they end their blocks, the
@@ -918,7 +918,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     # ------------------------------------------------------------------
 
     def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True, commit: bool = True,
-             branch: tuple[int, int] | None = None, engram: np.ndarray | None = None) -> np.ndarray | None:
+             branch: tuple[int, int] | None = None, engram: np.ndarray | None = None) -> np.ndarray | Screened | None:
         """One step of S = len(x) <= SLOTS (4; 8 where ``slots_of``) token slots: x (S, hidden) the first layer's inputs (embeddings) at positions
         position .. position + S - 1 (the positions before are in the caches, the GDN states hold the committed ones and
         the previous step's accepted tokens: ``accept``). ``commit``: the GDN states after the step's tokens are written
@@ -1000,7 +1000,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                 cur.nrep, cur.cshift = 0, S
         return out
 
-    def _step_parts(self, x: np.ndarray, parts: tuple[Part, ...], logits: bool) -> np.ndarray | None:
+    def _step_parts(self, x: np.ndarray, parts: tuple[Part, ...], logits: bool) -> np.ndarray | Screened | None:
         """``step`` of several sequences' slots (chunkwise cores: the states are written at the ends of the chains'
         blocks; each sequence's accepted tokens: ``accept``). A step of several parts has one transaction per number
         of parts (``prepare_joint`` builds them all: one takes 0.4 s per part on the 27B): it runs all the design's
@@ -1051,8 +1051,9 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         sel = slice(0, len(keep)) if keep[-1] == len(keep) - 1 else keep  # (the caller's rows: a view, else a copy)
         return out.rows(sel) if isinstance(out, Screened) else out[sel]
 
-    def _run(self, S: int, position: int | tuple[Part, ...], logits: bool, *,
-             again: Callable[[], None] | None = None) -> np.ndarray | None:
+    def _run(  # ty: ignore[incompatible-method-override]  # (its steps take no ``meanwhile``)
+            self, S: int, position: int | tuple[Part, ...], logits: bool, *,
+            again: Callable[[], None] | None = None) -> np.ndarray | Screened | None:
         """(QSA's variant from the step's positions, ``pools`` and ``longsel``, whichever ``step`` runs it, a drafter's
         too; a step of parts pools in any case. A step that ``patch_ahead`` patched patches none ahead itself:
         ``STEPS_AHEAD``)"""
@@ -1092,7 +1093,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         super()._lm_out(seq, S)
 
 
-    def logits_of(self, x: np.ndarray) -> np.ndarray:
+    def logits_of(self, x: np.ndarray) -> np.ndarray | ScreenedRow:
         """(PARO: the LM head's input as its F_PSQ copy, ``paro_logits_input``)"""
         if not self.paro:
             return super().logits_of(x)

@@ -177,7 +177,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     assert not rg or (nsb == 4 and (slots == 4 or (slots == 8 and lanes is None and not rg_all))), (rg, nsb, slots)
     assert slots == 4 or not any(row_split(f, nsb) for f in fmts), (fmts, nsb, slots)  # (row-split tiles: 4 slots)
     parts: list[str] = []
-    var: dict[str, int] = {}
+    var: dict[str, object] = {}
     for s in FORMAT_SLOTS:
         for f in s.formats:
             if f.name in fmts:

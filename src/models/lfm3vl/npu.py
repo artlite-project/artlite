@@ -50,6 +50,7 @@ class NpuVision(NpuImageEncoder):
     MODULES = ("models.lfm3vl.npu",)
     MOST_TOKENS = MAX_TOKENS  # (also a video's pairs' most)
     markup = ("<|vision_start|>", "<|vision_end|>")  # (around an image's tokens: llama.cpp's mtmd, the chat template's)
+    encoder: V.Encoder | None
 
     def __init__(self, path: str, *, min_tokens: int | None = None, max_tokens: int | None = None, load: bool = True):
         super().__init__(path)
@@ -61,7 +62,7 @@ class NpuVision(NpuImageEncoder):
         require_half_norm(path, c)
         self.min_tokens, self.max_tokens = token_bounds(c.min_pixels, c.max_pixels, min_tokens, max_tokens)
         require_token_bounds(self.min_tokens, self.max_tokens)
-        self.encoder: V.Encoder | None = None
+        self.encoder = None
         if load:  # (else ``build`` on a device of the caller's: ``shared_device``)
             self.load()
 

@@ -58,7 +58,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -760,7 +760,7 @@ def create_router_app(router: Router, options: RouterOptions) -> FastAPI:
     """The router's FastAPI app: its own routes, the models' routes proxied (module docstring), the web UI."""
 
     @contextlib.asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await router.start()
         yield
         await router.client.aclose()

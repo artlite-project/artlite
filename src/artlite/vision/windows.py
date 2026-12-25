@@ -412,7 +412,8 @@ class WindowEncoder:
         if pkey in self.programs:
             return self.programs[pkey]
         assert nb <= self.max_bands, (nb, self.max_bands)
-        embed = (lambda b, n: self.patch_embed(b, n, pair=True)) if pair else self.patch_embed
+        embed = ((lambda b, n: self.patch_embed(b, n, pair=True))  # ty: ignore[unknown-argument]  # (video networks')
+                 if pair else self.patch_embed)
         if nb == 1:
             def full(b: Builder) -> None:
                 embed(b, 1)

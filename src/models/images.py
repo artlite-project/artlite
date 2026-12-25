@@ -52,4 +52,5 @@ def marker_prompt(text: str, marker: str, images: list[object], encode: Callable
     it stay text."""
     if text.count(marker) != len(images):
         raise ValueError(f"{len(images)} image(s) for {text.count(marker)} place(s) in the prompt")
-    return splice(text, marker, [sequence(im) for im in images], encode)
+    # (``images``: not empty, ``Model.image_ids``; ``splice`` gives ids only without any)
+    return splice(text, marker, [sequence(im) for im in images], encode)  # ty: ignore[invalid-explicit-return]

@@ -205,7 +205,8 @@ class GdnShape(GdnDims):
                 c_len: int = 64, xpay: int = 4096, meta: int = 64, parts: bool = False) -> Self:
         if cls is GdnShape:
             assert slots in (SLOTS, 8)
-            return super().__new__(Gdn8 if slots == 8 else Gdn4Chunk if chunk else Gdn4)
+            return super().__new__(  # ty: ignore[invalid-explicit-return]  # (Self is GdnShape or a role's)
+                Gdn8 if slots == 8 else Gdn4Chunk if chunk else Gdn4)
         return super().__new__(cls)
 
     def __init__(self, cfg: QwenConfig, *, c_len: int = 64, xpay: int = 4096, meta: int = 64, slots: int | None = None,

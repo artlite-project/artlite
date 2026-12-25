@@ -86,18 +86,18 @@ class Pieces:
 
     def __init__(self) -> None:
         self._numbers: dict[Hashable, int] = {}
-        self._states: list[Hashable] = []
+        self._states: list[tuple[tuple, str | None, int]] = []
         self._pieces: dict[tuple[int, Hashable], Piece] = {}
         self.nbytes = 0  # (its pieces' words)
 
-    def number(self, state: Hashable) -> int:
+    def number(self, state: tuple[tuple, str | None, int]) -> int:
         """The state's number (``state``: its inverse)."""
         n = self._numbers.setdefault(state, len(self._states))
         if n == len(self._states):
             self._states.append(state)
         return n
 
-    def state(self, number: int) -> Hashable:
+    def state(self, number: int) -> tuple[tuple, str | None, int]:
         return self._states[number]
 
     def get(self, state: int, op: Hashable) -> Piece | None:

@@ -83,6 +83,6 @@ def xrt_tool(name: str) -> str | None:
     """An XRT command-line tool: on PATH, else in the directory of the XRT the module was built against."""
     found = shutil.which(name)
     if not found and XRT:
-        root = _native.XRT_DIR
+        root = _native.XRT_DIR  # ty: ignore[missing-attribute]  # (the XRT module's alone: the stub is xdna's)
         found = shutil.which(name, path=os.pathsep.join((root, os.path.join(root, "bin"))))
     return found

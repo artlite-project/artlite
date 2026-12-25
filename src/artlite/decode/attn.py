@@ -636,6 +636,7 @@ def page_calls(p: str, at: Attn) -> dict[str, tuple[str, ...]]:
     long one: read in the page that the chain's end left) and raw ring's kernels in the preparation's, its E objects' in
     the main page; the gate objects' in the preparation's (they come after the chain's end)."""
     conv, ink = at.conv is not None, at.ink
+    out: dict[str, tuple[str, ...]]
     out = {f"{p}_{k}": (f"{p}_pgprep",) for k in ("aq0", "aq", "aqpan", *(("abegin", "akvr", "aring") if ink else ("akv",)),
                                                    *(() if conv else ("aend", "aemit")), *(("agate",) if at.ogate else ()))}
     out |= {f"{p}_{k}": (f"{p}_pgmain",) for k in ("aobj", "arec", *(("aend", "aemit") if conv else ()),

@@ -86,7 +86,7 @@ class DraftImage(QwenImage):
         """(per column: its fixed tokens, then its table's)"""
         return np.concatenate([self.fixed.reshape(COLS, -1), self.table.reshape(COLS, -1)], 1)
 
-    def _layer(self, layer: int) -> None:
+    def _layer(self, layer: int) -> None:  # ty: ignore[incompatible-method-override]  # (no ``attention``: nextn_layers 0)
         H = self.cfg.hidden_size
         self._add(layer, "eh", [("eh", (f"blk.{layer}.nextn.eh_proj.weight",), column_rows(H))], 2 * H)
         super()._layer(layer)
@@ -280,8 +280,9 @@ class QwenDraft(QwenOverlay):
             return np.concatenate([np.broadcast_to(e[:, None], hn.shape), hn], -1)
         return np.concatenate([e, hn], -1)
 
-    def step(self, emb: np.ndarray, h: np.ndarray, position: int, *, logits: bool = True
-             ) -> np.ndarray | None:
+    def step(  # ty: ignore[incompatible-method-override]  # (a drafter's step: its rows' emb and h)
+            self, emb: np.ndarray, h: np.ndarray, position: int, *, logits: bool = True
+            ) -> np.ndarray | None:
         """A step of S = len(emb) <= SLOTS rows at positions position .. position + S - 1 (their cache records): emb (S,
         hidden) their tokens' embeddings, h (S, ``h_width``) the hidden states of the positions before them. Returns the
         head's logits (S, vocab) bf16 (the tokens ``ids``; a view of the NPU's buffer, valid until the next step), or
@@ -296,12 +297,12 @@ class QwenDraft(QwenOverlay):
             self._write_phase_input((self.L, "eh"), x[:, 0], S)
             for r in range(S):
                 self._write_phase_input(self._eh(r), x[r], self.cfg.hc)
-            return self._run(S, position, logits)
+            return self._run(S, position, logits)  # ty: ignore[invalid-explicit-return]  # (never screened)
         self._write_loadr(np.zeros((S, self.H), np.float32))
         for rg in self.inp[(self.L, "eh")]:
             xs = interleave(x[:, rg.k0:rg.k0 + rg.K], self.sp(S, (self.L, "eh")))
             self._write_input(rg, xs.view(np.uint8).reshape(-1))
-        return self._run(S, position, logits)
+        return self._run(S, position, logits)  # ty: ignore[invalid-explicit-return]  # (never screened)
 
     def hidden_state(self, slot: int = 0) -> np.ndarray:
         """The next draft's h of a slot of the last step (``h_width``,) fp32: its residual before the head, normed by

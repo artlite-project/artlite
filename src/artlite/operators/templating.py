@@ -31,14 +31,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 class _Loader(FileSystemLoader):
     """The packages' files by their path from ``ROOT``, each with one newline more (``{% include %}``: whole lines)."""
 
-    def get_source(self, environment: Environment, template: str) -> tuple[str, str, Callable[[], bool] | None]:
+    def get_source(self, environment: Environment, template: str) -> tuple[str, str, Callable[[], bool]]:
         text, filename, uptodate = super().get_source(environment, template)
         return text + "\n", filename, uptodate
 
 
 JINJA_ENV = Environment(loader=_Loader(ROOT), trim_blocks=True, lstrip_blocks=True, undefined=StrictUndefined)
-JINJA_ENV.globals["km"] = kmath
-JINJA_ENV.globals["region_struct"] = region_struct
+JINJA_ENV.globals.update(km=kmath, region_struct=region_struct)
 
 
 @functools.cache

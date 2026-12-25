@@ -24,8 +24,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any
 
 from artlite import settings
+
+Json = dict[str, Any]  # (a part of the diagnosis' data, as its JSON file holds it)
 
 
 def become_user(argv: list[str]) -> None:
@@ -85,8 +88,8 @@ def run(*, model_file: str, seconds: float, out_dir: str) -> str:
 
     from . import model, report, rows, system, telemetry, verdict
 
-    data: dict[str, object] = {"version": 1, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                               "platform": platform.system()}
+    data: Json = {"version": 1, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                  "platform": platform.system()}
     root_file = settings.DIAGNOSE_ROOT.take()
     if root_file:
         with open(root_file) as f:

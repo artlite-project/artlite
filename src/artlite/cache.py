@@ -56,7 +56,7 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from importlib import metadata
 
@@ -174,7 +174,7 @@ def touch_entry(directory: str) -> None:
 
 
 @contextlib.contextmanager
-def lock(name: str) -> Iterator[None]:
+def lock(name: str) -> Generator[None]:
     """The build lock ``name`` of this toolchain's directory (``locks/<name>.lock``), held meanwhile."""
     path = toolchain_dir("locks", f"{name}.lock")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -781,7 +781,7 @@ def adopt_legacy() -> None:
 
 
 @contextlib.contextmanager
-def _clean_lock(wait: bool) -> Iterator[bool]:
+def _clean_lock(wait: bool) -> Generator[bool]:
     with portable.file_lock(common("gc.lock"), wait=wait) as held:
         yield held
 

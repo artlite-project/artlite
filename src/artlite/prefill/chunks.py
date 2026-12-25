@@ -123,16 +123,16 @@ class ChunkPrefill:
     (after the overlay's ``load``) allocates the prefill's buffers on the overlay's device; ``plan`` splits a prompt
     into chunks, the model's ``run`` runs one."""
 
-    SUB: ClassVar[int]  # tokens per sub-chunk (the operators' T)
+    SUB: int  # tokens per sub-chunk (the operators' T)
     SMALL: ClassVar[tuple[int, ...]] = ()  # chunk sizes below SUB (one sub-chunk of operators built for that T)
-    MAX_T: ClassVar[int]  # the largest chunk
+    MAX_T: int  # the largest chunk
     MIN_TOKENS: ClassVar[int] = 1  # valid tokens of a chunk at least
     NAME: ClassVar[str]  # the library ELF's
     SHARED_KV_RANGE: ClassVar[bool] = False  # the chunk sizes' attention offsets are one runtime parameter
     KV_PAD: ClassVar[int]  # positions the overlay's KV arguments extend past the caches (its ``KV_PAD``)
     PIECES_KEPT: ClassVar[int] = Library.PIECES_KEPT  # bytes of its library's assembled pieces kept
     HALTS: ClassVar[bool] = False  # a chunk stops at its synced host steps where ``halt`` raises: chunks of seconds
-    CARRIED: ClassVar[tuple[str, ...]] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
+    CARRIED: tuple[str, ...] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
     # copy of each per chunk of a group (``together``)
     CFG_S: ClassVar[float]  # the time model's constants (``_layer_static``): a ConfigureOp,
     WEIGHT_S: ClassVar[float]  # a byte of a layer's weights per sub-chunk
@@ -177,10 +177,11 @@ class ChunkPrefill:
 
     def _library(self) -> None:
         """The runlists of the chunk sizes, the prefill's own buffers, the library of their operators."""
-        self.runlists: dict[int | tuple[str, int], list[tuple]] = {T: self._runlist_of(T) for T in self.sizes}
+        self.runlists: dict[int | tuple, list[tuple]] = {T: self._runlist_of(T) for T in self.sizes}
         self.runlists |= {("pack", T): self._runlist_of(T, packed=True) for T in self.pack_sizes}
         self.runlists |= {("tree", T): self._runlist_of(T, tree=True) for T in self.tree_sizes}
-        self.runlists |= {("ring", T): self._runlist_of(T, packed=True, ring=True) for T in self.ring_sizes}
+        self.runlists |= {("ring", T): self._runlist_of(T, packed=True, ring=True)  # ty: ignore[unknown-argument]
+                          for T in self.ring_sizes}  # (ring_sizes: a model's whose ``_runlist_of`` takes ring)
         self.runlists |= self._more_runlists()
         self._sizes()
         self.lib = Library(self.NAME, (op for rl in self.runlists.values() for op, *_ in rl),
@@ -252,12 +253,12 @@ class ChunkPrefill:
         """A GEMM's weights: its tiles in the overlay's image."""
         return f"W[{g.w_off}:{g.w_off + g.op.w_bytes}]"
 
-    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int]:
+    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int] | tuple[str, int, int]:
         """The runlist of a chunk of size T at p0 (``_program``'s key): its size's, or a model's variant for the
         position."""
         return T
 
-    def _split_key(self, T: int, key: int | tuple[str, int] | None) -> int | tuple[str, int]:
+    def _split_key(self, T: int, key: int | tuple[str, int] | tuple[str, int, int] | None) -> int | tuple[str, int]:
         """The runlist whose layers cut a chunk's program (``key``: its variant's, ``_program``) into pieces: its
         size's (a packed or tree chunk's: the same items per layer)."""
         return T
@@ -418,7 +419,8 @@ class ChunkPrefill:
         ahead of it, as a Future)."""
         return ()
 
-    def _cuts(self, T: int, p0: int, key: int | tuple[str, int] | None, budget: float) -> list[int]:
+    def _cuts(self, T: int, p0: int, key: int | tuple[str, int] | tuple[str, int, int] | None,
+              budget: float) -> list[int]:
         """The program items that start a chunk's pieces (``_splits``, kept per position and budget)."""
         sk = self._split_key(T, key)
         cut = ("splits", sk, p0, self.pace, budget)
@@ -591,7 +593,7 @@ class ChunkPrefill:
         return T
 
     def _launch(self, T: int, p0: int, params: dict[str, int], hooks: dict[int, Callable[[], None]] | None = None, *,
-                key: int | tuple[str, int] | None = None, synced: Collection[int] = ()) -> None:
+                key: int | tuple[str, int] | tuple[str, int, int] | None = None, synced: Collection[int] = ()) -> None:
         """Dispatch a chunk's program (its inputs written; ``key``: a packed or tree chunk's, ``_program``): the
         scratchpad ``params``, the pieces of ``_splits`` (and one from each item index of ``hooks`` on, its host
         function called before it); the cache layers' rings then hold no rows of the chunk's last record

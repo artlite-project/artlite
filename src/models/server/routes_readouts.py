@@ -134,7 +134,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                                                   for t in texts])
         out = await rows(inputs, [rows_of("rank", len(ids)) for ids in inputs], name="rerank", request=request)
         label = "score" if tei else "relevance_score"
-        results = [{"index": i, label: readouts.head.score(r[0])} for i, r in enumerate(out)]
+        results: list[dict[str, Any]] = [{"index": i, label: readouts.head.score(r[0])} for i, r in enumerate(out)]
         results.sort(key=lambda e: -e[label])
         results = results[:top_n]
         for e in results:

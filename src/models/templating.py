@@ -6,9 +6,9 @@ import argparse
 import functools
 import json
 from datetime import datetime
-from typing import ClassVar
 
 import jinja2.ext
+import jinja2.nodes
 import jinja2.parser
 import jinja2.sandbox
 
@@ -32,7 +32,7 @@ class _Generation(jinja2.ext.Extension):
     """``{% generation %} .. {% endgeneration %}``: transformers' marker of the assistant's tokens (its training masks;
     LFM3's template), rendered as its body."""
 
-    tags: ClassVar[set[str]] = {"generation"}
+    tags: set[str] = {"generation"}  # noqa: RUF012 (no ClassVar in Jinja2's ``Extension`` either)
 
     def parse(self, parser: jinja2.parser.Parser) -> list[jinja2.nodes.Node]:
         next(parser.stream)
@@ -45,8 +45,7 @@ def _compiled(template: str) -> jinja2.Template:
     env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
                                                        extensions=[jinja2.ext.loopcontrols, _Generation])
     env.filters["tojson"] = _tojson
-    env.globals["raise_exception"] = _raise
-    env.globals["strftime_now"] = lambda fmt: datetime.now().astimezone().strftime(fmt)
+    env.globals.update(raise_exception=_raise, strftime_now=lambda fmt: datetime.now().astimezone().strftime(fmt))
     return env.from_string(template)
 
 

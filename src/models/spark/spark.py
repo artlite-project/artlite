@@ -24,6 +24,7 @@ import numpy as np
 
 from artlite.decode.head import HeadTable
 from artlite.decode.model import build_ahead
+from artlite.decode.screen import Screened
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import SparkConfig, spark_dspark_of
@@ -33,6 +34,7 @@ from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import Penalties, Sampling
+from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -129,7 +131,7 @@ class NpuSpark(OverlayModel):
         self.position = 0
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | None:
+    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | Screened | None:
         """(the drafter's rows of the last step injected first; this step's after it)"""
         p = self.position
         self._inject()
@@ -140,7 +142,7 @@ class NpuSpark(OverlayModel):
             self._wait(p, self.overlay.tap_rows(self.dspark.cfg.taps, len(tokens)))
         return out
 
-    def _wait(self, p: int, rows: np.ndarray) -> None:
+    def _wait(self, p: int, rows: np.ndarray | tuple[np.ndarray, ...]) -> None:
         """(several lanes) The taps of a step's rows at p wait for the drafter: after the sequence's rows before p
         (a rejected draft's leave), as far back as a block's window reaches from a record's first position on."""
         kept = self._rows_at[:max(p - self._rows_from, 0)] if self._rows_at else ()
@@ -159,7 +161,7 @@ class NpuSpark(OverlayModel):
             self._wait(self.position - len(tokens), taken[0])
 
     @alone
-    def prompt(self, tokens: list[int], **kw: object) -> np.ndarray | None:
+    def prompt(self, tokens: list[int] | Tokens, **kw: object) -> np.ndarray | None:
         """(the prompt's end: the drafter's rows its chunks write, ``_prefill_run``)"""
         self._end = self.position + len(tokens)
         return super().prompt(tokens, **kw)

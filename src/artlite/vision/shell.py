@@ -18,7 +18,7 @@ import collections
 import hashlib
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import ClassVar
 
 import numpy as np
@@ -35,7 +35,7 @@ TOKENS_LIMIT = 16384  # (an image's merged tokens at most: transformers' default
 
 # -- configuration checks of an mmproj (NotImplementedError: what the encoders do not run; ValueError: a bad option)
 
-def _fmt(items: object) -> str:
+def _fmt(items: Iterable[tuple[str, object]]) -> str:
     return ", ".join(f"{k} {v}" for k, v in items)
 
 

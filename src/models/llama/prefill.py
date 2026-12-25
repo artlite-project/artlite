@@ -50,10 +50,12 @@ chunk leaves the caches valid up to its p0 only.
 import dataclasses
 import itertools
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite.decode.image import Region, TileImage
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
@@ -94,7 +96,7 @@ DOWN_CHUNKS = 4  # K chunks per down part (1B / 3B: 2 parts of 4; each part's A 
 # k-tiles in its bf16 C tile; the norm adds the parts in fp32)
 
 
-def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[str, object] | None = None,
+def plan_gemm(img: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, Any] | None = None,
               k_parts: dict[tuple, int] | None = None) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with the SiLU epilogue; down in K parts of
     ``DOWN_CHUNKS`` chunks where its chunk groups divide into them (1B, 3B: 2 x 4; its C tile's bf16 sums over fewer
@@ -176,7 +178,7 @@ class LlamaPrefill(ChunkPrefill):
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items, ``_layer_starts``)
         kv = {"shape": s, "kv_bytes": self.kv_bytes, "kv_pad": self.pad}
         self.attn = {T: self._attn(T, readout, kv) for T in self.sizes}
-        gemms: dict[str, object] = {}  # (one object per distinct GEMM)
+        gemms: dict[tuple, Any] = {}  # (one object per distinct GEMM)
         self.ops = {t: self._ops(t, gemms) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.ops[SUB].plans if SUB in self.ops else self.ops[max(self.ops)].plans
         self.pack_sizes = tuple(T for T in PACK_SIZES if T in self.sizes) if readout else ()
@@ -216,7 +218,7 @@ class LlamaPrefill(ChunkPrefill):
         """The sub-chunk of a chunk of size T: BIG where the chunk is made of them, else SUB (a short chunk: itself)."""
         return BIG if T % BIG == 0 else min(T, SUB)
 
-    def _ops(self, t: int, gemms: dict[str, object]) -> _Ops:
+    def _ops(self, t: int, gemms: dict[tuple, Any]) -> _Ops:
         """The operators of sub-chunks of t tokens (qkv's of qt: SUB in BIG ones)."""
         cfg, img, H = self.cfg, self.img, self.H
         qt = SUB if t == BIG else t
@@ -240,7 +242,9 @@ class LlamaPrefill(ChunkPrefill):
             # (a norm's copies: q, k, v and gate, up; o's; down's: of h, the dual GEMM's (``plan_gate_up_pair``'s
             # ``act``), or of GU, the activation on the way)
             (ko,) = {img.region(L, "o").K_in for L in self.layers}
-            dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual) for L in self.layers}
+            # (``dual``: a geometry field, ``gemm.geometry.expose``)
+            dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual)  # ty: ignore[missing-attribute]
+                    for L in self.layers}
             assert len(dual) == 1 and self.gu_dual in (None, dual), "one down rotation (its RO objects)"
             self.gu_dual = dual
             # (16-token items: a short chunk's groups over the cores)
@@ -327,7 +331,7 @@ class LlamaPrefill(ChunkPrefill):
                 for name in PARO_REGIONS:
                     self.ro_off[(L, name)] = k
                     k += self.img.region(L, name).K_in // 128 * ROT_OBJ
-        self.np_off = {"in": 0}  # (the norms' weights: H bf16 each)
+        self.np_off: dict[str | tuple[int, str], int] = {"in": 0}  # (the norms' weights: H bf16 each)
         k = 1
         for L in self.layers:
             for n in NORMS:
@@ -342,7 +346,8 @@ class LlamaPrefill(ChunkPrefill):
     def _runlist(self, S: int) -> list[tuple]:
         return self._runlist_of(S * SUB)
 
-    def _runlist_of(self, T: int, *, packed: bool = False, ring: bool = False) -> list[tuple]:
+    def _runlist_of(self, T: int, *, packed: bool = False,  # ty: ignore[incompatible-method-override]  # (no trees)
+                    ring: bool = False) -> list[tuple]:
         """(the sub-chunks of ``_t``, where a size below SUB runs on dedicated operators)"""
         t = self._t(T)
         return self._ops_runlist(T // t, self.ops[t], packed, ring)

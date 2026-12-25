@@ -48,7 +48,7 @@ class Q8Slot(Slot):
         return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
                          dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), units=True)
 
-    def qd_template_vars(self, op: object) -> dict[str, int]:
+    def qd_template_vars(self, op: object) -> dict[str, object]:
         # (a tile's unit: its sub-units back to back, 2176 B each)
         assert op.unit_pitch == 272 * op.R, op.unit_pitch
         return {"UP": 2176, "T8": op.TR // 8}
@@ -63,7 +63,7 @@ class Q8Slot(Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/dtab", f"mmv/{fmt}")
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb, self.mmv_split(fmt, nsb))
         assert R == (16 if nsb == 2 else 8), (R, nsb)
         return {"R80": R}

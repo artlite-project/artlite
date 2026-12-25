@@ -61,6 +61,7 @@ pytest tests/<package>/test_<module>.py -k <config-id>       # needs the NPU; wh
 pytest tests -m smoke                                        # after a change: ~1 min with cached designs (NPU)
 ARTLITE_BACKEND=xrt pytest tests -m smoke                    # the same on the XRT backend (Windows' code path)
 ruff check <changed files>                                   # the tree passes: fix all it reports
+ty check                                                     # the types of src/, a few seconds: the same
 ```
 
 First setup, the other tools (router mode, `artlite-probe`, `artlite-cache`), the build notes and the toolchain:

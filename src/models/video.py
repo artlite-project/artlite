@@ -202,7 +202,7 @@ class Frames:
     def _drain(self) -> None:
         """ffmpeg's messages (its error pipe read as they come: a verbose one cannot block it), the last 2 KB kept."""
         try:
-            while chunk := self.proc.stderr.read1(4096):
+            while chunk := self.proc.stderr.read1(4096):  # ty: ignore[missing-attribute]  # (a BufferedReader)
                 self.errors = (self.errors + chunk)[-2048:]
         except (OSError, ValueError):
             pass

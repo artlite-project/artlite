@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import NamedTuple, overload
 
 import numpy as np
 
@@ -292,13 +293,19 @@ def take(x: Wt | np.ndarray, idx: np.ndarray, dim: int = 0) -> Wt | np.ndarray:
     shape = list(x.shape)
     shape[dim] = len(idx)
     out = np.zeros(shape, x.dtype)
-    at = [slice(None)] * x.ndim
+    at: list[slice | np.ndarray] = [slice(None)] * x.ndim
     at[dim] = np.flatnonzero(idx >= 0)
     out[tuple(at)] = np.take(x, idx[idx >= 0], axis=dim)
     return out
 
 
-def cat(xs: list[Wt | np.ndarray], dim: int = 0) -> Wt | np.ndarray:
+@overload
+def cat(xs: Sequence[Wt], dim: int = 0) -> Wt: ...
+@overload
+def cat(xs: Sequence[np.ndarray], dim: int = 0) -> np.ndarray: ...
+@overload
+def cat(xs: Sequence[Wt | np.ndarray], dim: int = 0) -> Wt | np.ndarray: ...
+def cat(xs: Sequence[Wt | np.ndarray], dim: int = 0) -> Wt | np.ndarray:
     """The concatenation of arrays; matrices of which any is a Wt as one Wt (arrays as in-memory sources)."""
     if not any(isinstance(x, Wt) for x in xs):
         return np.concatenate([np.asarray(x) for x in xs], dim)

@@ -33,6 +33,8 @@ sequence's cache, its rows drained into the sequence's slots of attn_out's stage
 sequences"), and every slot's logits are those of a step of one of its sequence, bit for bit.
 """
 
+from collections.abc import Collection
+
 import numpy as np
 from ml_dtypes import bfloat16
 
@@ -55,6 +57,7 @@ from artlite.decode.protocol import (
     XB,
     interleave,
 )
+from artlite.decode.screen import Screened
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import SparkConfig
@@ -91,7 +94,7 @@ class SparkOverlay(Attn256Overlay):
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
-                 gu: tuple[int, ...] = (), head: bool = False, image: SparkImage | None = None, sequences: int = 1):
+                 gu: Collection[int] = (), head: bool = False, image: SparkImage | None = None, sequences: int = 1):
         if image is None and weights is None:
             image = SparkImage(gguf, layers=layers, vocab=vocab, head=head)
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
@@ -154,7 +157,7 @@ class SparkOverlay(Attn256Overlay):
         self.loadr = take("ACT", COLS * self.SLOTS * XB)  # [column][slot]
         for phase in self._phases():  # (several sequences: attn_out's x staged, the attention's passes write it)
             self._add_inputs(phase, staged=phase[1] == "attn_out" and ash.u > 1)
-        self.norm_off: dict[tuple[int, str], int] = {}
+        self.norm_off: dict[str | tuple[int, str] | tuple[str, int], int] = {}
         self.n_norm = -(-self.H // (NX_PER_NORM * OBJ_K))  # norm-weight A objects of a phase
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + T  # (the last object's extent)
         for L in self.layers:
@@ -246,7 +249,8 @@ class SparkOverlay(Attn256Overlay):
     # Run
     # ------------------------------------------------------------------
 
-    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
+    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *,
+             logits: bool = True) -> np.ndarray | Screened | None:
         """One step of S = len(x) <= 8 token slots: x (S, hidden) the first layer's inputs (embeddings) at positions
         position .. position + S - 1 of the selected sequence (the positions before are in the caches), or of several
         sequences' slots: ``position`` their parts (``decode.step.Part``: x's rows in the parts' order, each

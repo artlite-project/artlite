@@ -116,7 +116,7 @@ class Engine:
         return next((lane.current for lane in self.lanes if lane.current is not None), None)
 
     @property
-    def cached(self) -> list[int]:
+    def cached(self) -> list[int] | Sequence:
         """The tokens at lane 0's cached positions."""
         return self.cache.tokens if self.cache is not None else []
 
@@ -219,7 +219,7 @@ class Engine:
         request displaces it, as a conversation)."""
         self.cache.ran(seq)
 
-    def readouts(self, inputs: list[list[int]], rows: list[np.ndarray], *, cache_prompt: bool = True,
+    def readouts(self, inputs: list[list[int] | Sequence], rows: list[np.ndarray], *, cache_prompt: bool = True,
                  name: str = "readout", sets: list[tuple[int, ...] | None] | None = None) -> concurrent.futures.Future:
         """Output rows of prompts (``NpuModel.outputs``, output-normed) on the worker after the queued jobs: per input
         its tokens' rows at ``rows`` (indices). One input runs after what the prompt cache keeps of it before its first

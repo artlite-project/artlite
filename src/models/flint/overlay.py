@@ -55,6 +55,7 @@ class FlintOverlay(AttentionMoeOverlay):
     CONFIG, IMAGE = FlintConfig, FlintImage
     KV_PAD = KV_PAD
     CHAIN = CHAIN
+    image: FlintImage
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None, head: bool = False,

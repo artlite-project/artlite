@@ -21,7 +21,7 @@ from artlite.vision.weights import gguf_getter
 
 from ..sequence import Sequence
 from . import encoder as V
-from .host import load_image, slice_image
+from .host import Grid, load_image, slice_image
 
 PROJECTORS = ("minicpmv4_7",)  # the mmproj projector types (``clip.projector_type``) of the encoder
 
@@ -54,7 +54,7 @@ class NpuVision(MediaEncoder):
     def state(self) -> dict:
         return self.encoder.state()
 
-    def embeddings(self, im: Image.Image) -> tuple[np.ndarray, object]:
+    def embeddings(self, im: Image.Image) -> tuple[np.ndarray, Grid]:
         """An image's embeddings (its entries' tokens in order: the overview's, then the slices' row by row) and its
         token grid (``host.Grid``)."""
         pixels, grid = slice_image(im, self.clip, self.max_slices)

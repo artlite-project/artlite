@@ -40,6 +40,7 @@ from ml_dtypes import bfloat16
 
 from artlite.decode.kv import kv_precision
 from artlite.decode.protocol import SLOTS as BATCH  # tokens per dispatch
+from artlite.decode.screen import Screened
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import GemmaConfig, assistant_of
@@ -49,6 +50,7 @@ from ..model import Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import Penalties, Sampling
+from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
 from ..templating import switches
 from .draft import GemmaDraft, output_norm
@@ -164,7 +166,7 @@ class NpuGemma(OverlayModel):
                 self._p.popitem(last=False)
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | None:
+    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | Screened | None:
         """(a step of tokens whose per-layer projections are kept writes them instead of projecting the embeddings,
         ``GemmaOverlay.step(p=)``: 0.6 ms less; one that projects keeps its tokens'; with a drafter, a step with
         logits keeps its residual streams: ``hidden_state``)"""
@@ -197,7 +199,7 @@ class NpuGemma(OverlayModel):
     def _layer_rows(self, tokens: list[int]) -> np.ndarray:
         return self.host.layer_rows(tokens, len(self.prefill.layers)).astype(bfloat16)
 
-    def _chunk_inputs(self, tokens: list[int], *, first: bool) -> tuple:
+    def _chunk_inputs(self, tokens: list[int] | Tokens, *, first: bool) -> tuple:
         """A prefill chunk's inputs: the scaled embeddings (n, hidden) and the per-layer token rows (n, the prefill's
         layers, dim; ``GemmaHost.layer_rows``), bf16 values (the first chunk: its rows on the worker thread while its
         first operators run)."""
@@ -217,7 +219,7 @@ class NpuGemma(OverlayModel):
             self._resid = self.overlay.residuals(1)
         return out
 
-    def outputs(self, tokens: list[int], at: Sequence[int] | None = None, *,
+    def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *,
                 progress: Callable[[int], None] | None = None, sets: Sequence[int] | None = None) -> np.ndarray:
         """(none: a chunk runs the layers that share a KV cache for its last token alone, ``_chunk_logits``)"""
         raise NotImplementedError("Gemma 4 has no readouts")
@@ -297,6 +299,7 @@ class Gemma(Model):
     parallel = True
     thinks = True
     reasoning = ("<|channel>thought", "<channel|>")  # (a thought is the "thought" channel)
+    tokenizer: GemmaTokenizer
     markers = ("<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>", '<|"|>')  # (a call's strings between <|"|>)
 
     def __init__(self, path: str, *, kv_k: str = "hilo", spec_type: str = "auto", draft_model: str | None = None):

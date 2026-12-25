@@ -56,6 +56,7 @@ import time
 from collections import abc
 from collections.abc import Callable
 from concurrent.futures import Future
+from typing import Any
 
 import numpy as np
 
@@ -63,6 +64,7 @@ from artlite import portable
 from artlite.decode.dflash.core import MAX_CHUNK, MAX_PADDING
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.decode.model import build_ahead
+from artlite.decode.screen import Screened
 from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
@@ -365,7 +367,7 @@ class NpuQwen(OverlayModel):
             out |= self.mtp.state()
         return out
 
-    def _set_state(self, state: dict[str, object]) -> None:
+    def _set_state(self, state: dict[str, Any]) -> None:
         self.rope_next, self._etail = state["rope_next"], state["etail"]
         if self.flash is not None:
             self.flash.reset()
@@ -404,8 +406,9 @@ class NpuQwen(OverlayModel):
                               int(self.overlay.rope[self.position - 1].max()) + 1 if done else self.rope_next)
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, commit: bool = True,
-              branch: tuple[int, int] | None = None) -> np.ndarray | None:
+    def steps(  # ty: ignore[incompatible-method-override]  # (the step's keywords by name: no others)
+            self, tokens: list[int], *, logits: bool = True, commit: bool = True,
+            branch: tuple[int, int] | None = None) -> np.ndarray | Screened | None:
         """(tokens after a prompt: text from ``rope_next``; ``commit``, ``branch``: ``QwenOverlay.step``'s, else the caller
         ``accept``s)"""
         p, n = self.position, len(tokens)
@@ -536,19 +539,21 @@ class NpuQwen(OverlayModel):
     def _sibling(self) -> list[int] | None:
         return self.flash.sibling if self.flash is not None else None
 
-    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray:
+    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray | Screened:
         """(a step of drafts, or a drafter's round, commits no GDN state: ``_kept`` accepts its kept tokens, which the
         next step replays, ``QwenOverlay.accept``; a sibling in the last slot, after the round's token: ``QwenOverlay.step``'s
         branch)"""
         sibling = self._sibling()
         if sibling is not None:
-            return self.steps([*tokens, *sibling], commit=False, branch=(len(self.carry), len(sibling)))
+            return self.steps(  # ty: ignore[invalid-explicit-return]  # (with logits: not None)
+                [*tokens, *sibling], commit=False, branch=(len(self.carry), len(sibling)))
         if self._rounds is not None and not self._rounds.mine():
             return self._shared(tokens)
         self._round = None
-        return self.steps(tokens, commit=len(tokens) == 1 and not mtp)
+        return self.steps(  # ty: ignore[invalid-explicit-return]  # (with logits: not None)
+            tokens, commit=len(tokens) == 1 and not mtp)
 
-    def _shared(self, tokens: list[int]) -> np.ndarray:
+    def _shared(self, tokens: list[int]) -> np.ndarray | Screened:
         """(several lanes) A round's step in a dispatch with the other lanes' (``OverlayModel._joined``): the tokens'
         M-RoPE rows first (text from ``rope_next``); it commits no GDN state (``_kept`` accepts its kept tokens)."""
         p, n = self.position, len(tokens)
@@ -757,7 +762,7 @@ class Qwen(Model):
         return bool(self.cfg.nextn_layers) and (self.mtp == "" or self.dflash is not None)
 
     @property
-    def parallel(self) -> bool:  # type: ignore[override]
+    def parallel(self) -> bool:
         """(a dense chat model without hyper-connections: ``overlay.runs_eight``)"""
         return self.generates and self.cfg.causal and runs_eight(self.cfg)
 

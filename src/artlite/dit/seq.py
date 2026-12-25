@@ -443,7 +443,7 @@ class DitSeq:
                 if back is None:
                     self._shim_user.pop((c, b), None)
                 else:
-                    self._shim_user[c, b] = ref(back)
+                    self._shim_user[c, b] = ref(back)  # ty: ignore[invalid-assignment]  # (None only for None)
         self._tick = txn.MEM_BDS
         self._iters.clear()
         self._iters.update(dict(iters))

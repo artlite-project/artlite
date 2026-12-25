@@ -74,7 +74,7 @@ class ImageStore:
         if self._top + nbytes > self.CHUNK:
             self._chunk, self._top = self._fresh("_chunk"), 0
             self.dev.alloc(self._chunk, self.CHUNK)
-        self._images[name] = (self._chunk, self._top, nbytes)
+        self._images[name] = (self._chunk, self._top, nbytes)  # ty: ignore[invalid-assignment]  # (_top starts full)
         self._top += nbytes
         return self._view(name)
 

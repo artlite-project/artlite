@@ -30,7 +30,7 @@ class Q20Slot(k23.PlanarK23, Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", "mmv/q2mm", f"mmv/{fmt}")
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)
         assert 24 < R <= 32, (fmt, R)  # (4 row groups: the kernels' layout)
         return {"R20": R, "G20": -(-R // 8), "NW20": header_words(nsb)}

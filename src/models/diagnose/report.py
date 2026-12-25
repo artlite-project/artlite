@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import statistics
 
-from . import reference
+from . import Json, reference
 from .verdict import power_state, prochot_shares
 
 
@@ -21,11 +21,11 @@ def _table(head: list[str], rows: list[list[object]]) -> list[str]:
     return out
 
 
-def _pp(run: dict[str, object]) -> float:
+def _pp(run: Json) -> float:
     return 1024 / statistics.median(run["pp1024_ms"]) * 1e3
 
 
-def markdown(data: dict[str, object], path: str) -> str:
+def markdown(data: Json, path: str) -> str:
     ref = reference.HALO
     ident, code, npu = data["identity"], data["code"], data.get("npu_info", {})
     lines = ["## artlite-probe --diagnose", ""]

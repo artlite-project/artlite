@@ -19,6 +19,10 @@ class Tokenizer(Detokenizer, Protocol):
         """Token ids of ``text`` (special tokens written in it become their ids; no BOS)."""
         ...
 
+    def encode_plain(self, text: str) -> list[int]:
+        """Token ids of ``text`` with no special tokens (their text encodes as text)."""
+        ...
+
 
 def visible(text: str) -> str:
     """``text`` without its marks (``DATA``)."""

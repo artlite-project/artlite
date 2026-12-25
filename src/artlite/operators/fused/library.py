@@ -204,7 +204,7 @@ class Library(FusedElf):
         assembler's parity is not changed."""
         hit = self._cache.get(items, a, b, parity)
         if hit is None:
-            asm = self._asm
+            asm: Assembler = self._asm  # ty: ignore[invalid-assignment]  # (loaded: _load makes it)
             saved, asm.parity = asm.parity, parity
             try:
                 hit = _Piece(items, asm.assemble(items[a:b]), asm.parity, asm.item_ops, asm.params)
@@ -340,7 +340,7 @@ class Library(FusedElf):
     def _run(self, items: Sequence[Item], *, splits: Iterable[int], bufs: Sequence[Any],
              hooks: Mapping[int, Callable[[], None]] | None, cpu: int, synced: Collection[int] = (),
              guest: Guest | None = None) -> int:
-        asm = self.load()._asm
+        asm: Assembler = self.load()._asm  # ty: ignore[invalid-assignment]  # (load makes it)
         kern = self._kernel()
         limit = _PIECES.ensure(self._device)
         bounds = asm.bounds(items, set(splits), limit)

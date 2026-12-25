@@ -7,6 +7,7 @@ and the tests'); ``TokenLevel``: the ViTs' (one tile per column, ``vit``).
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..operators.design import COLS
 from . import layout as L
@@ -32,6 +33,14 @@ class Level(ABC):
     def np(self) -> int:
         """Token panels per kb of a band."""
 
+    if TYPE_CHECKING:  # an ``ImageLevel``'s: the networks whose tensors are all of images read them
+        @property
+        def H(self) -> int: ...
+        @property
+        def R(self) -> int: ...
+        @property
+        def Lg(self) -> int: ...
+
     def ct(self, C: int) -> int:
         """Bytes of a C-tile tensor of C channels (one band)."""
         return C // 80 * self.ntile * L.ct_bytes(self.m)
@@ -49,7 +58,7 @@ class ImageLevel(Level):
     row."""
 
     H: int
-    nb: int = 1
+    nb: int = 1  # ty: ignore[incompatible-attribute-override]  # (a level is frozen)
     half: bool = False
 
     @property
@@ -82,7 +91,7 @@ class TokenLevel(Level):
     """A ViT level: ``nb`` bands of one tile per column of ``tm`` tokens (64; 16: the merges' tiles of merged tokens;
     both images: token panel tp of image tp % 2)."""
 
-    nb: int
+    nb: int  # ty: ignore[incompatible-attribute-override]  # (a level is frozen)
     tm: int = 64
 
     @property

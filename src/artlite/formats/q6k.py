@@ -41,7 +41,7 @@ class Q6KSlot(Slot):
         return DqKernels(hdr=hdr, sb=sb, chunk=chunk, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True,
                          unit=False)
 
-    def qd_template_vars(self, op: object) -> dict[str, int]:
+    def qd_template_vars(self, op: object) -> dict[str, object]:
         """Where the header unit's parts land after the permutation ([h][j][row] chunks of 32 B = hj planes):
         d chunks n_d at rows R - n_d .. of hj_d, sc planes from hj_sc0 on."""
         R, nsb = op.R, op.nsb
@@ -55,7 +55,7 @@ class Q6KSlot(Slot):
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return (f"mmv/{fmt}",)
 
-    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
+    def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R6 = self.format(fmt).rows(tile_bytes, nsb)
         assert R6 <= 16, R6
         dpad = -(-2 * nsb * R6 // 32) * 32

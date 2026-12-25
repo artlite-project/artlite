@@ -68,6 +68,9 @@ class NpuModel:
     saves = False
     save_at: Collection[int] = ()
     on_saved: Callable[[Checkpoint], None] | None = None
+    lookup: bool  # drafts from the context (``configure``; a model on an overlay: ``SpeculativeMixin``'s)
+    # another hardware context ran on the device (``Model.vision_ran``; ``OverlayModel.stale``)
+    stale: Callable[[], None]
 
     @property
     def lanes(self) -> "tuple[NpuModel, ...]":
@@ -117,14 +120,14 @@ class NpuModel:
         self.reset()
         return 0
 
-    def forward(self, tokens: list[int], *, progress: Callable[[int], None] | None = None) -> np.ndarray:
+    def forward(self, tokens: list[int] | Tokens, *, progress: Callable[[int], None] | None = None) -> np.ndarray:
         """Run tokens after the cached positions: the logits (vocab,) fp32 of the last. ``progress``: called with the
         number of tokens done as they run (an exception it raises stops the prompt between dispatches, the positions
         run so far cached)."""
         raise NotImplementedError
 
-    def prompt(self, tokens: list[int], *, logits: bool = False, progress: Callable[[int], None] | None = None
-               ) -> np.ndarray | None:
+    def prompt(self, tokens: list[int] | Tokens, *, logits: bool = False,
+               progress: Callable[[int], None] | None = None) -> np.ndarray | None:
         """Run tokens after the cached positions (``forward``); ``logits``: return the last one's."""
         out = self.forward(tokens, progress=progress)
         return out if logits else None

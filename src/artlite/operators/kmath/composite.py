@@ -99,7 +99,7 @@ def expm1(lanes: int, *, exp_fn: Fn | None = None, inline: bool = False) -> Fn:
                 variables={"N": lanes, "exp": x.name, "c": [str(k) for k in EXPM1_C], "bound": bound(None, rel)})
 
 
-def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inline: bool, rel: float,
+def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inline: bool, rel: float | None,
               expneg_fn: Fn | None = None) -> Fn:
     check("lanes", lanes, LANES)
     t0 = expneg(lanes, exp_fn=exp_fn)

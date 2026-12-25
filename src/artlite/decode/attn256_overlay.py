@@ -34,7 +34,7 @@ class Attn256Overlay(ModelOverlay):
     qsa: Any = None  # (QSA's transfers: ``qsa.QsaTransfers``)
     ash: attn.AttnShape | None  # (None: an overlay without attention layers)
     attn_steps: AttentionSteps
-    norm_off: dict[tuple[int, str], int]
+    norm_off: dict[Any, int]  # (byte offsets in NORM, keyed as each model and drafter names its norms)
     n_norm: int  # (norm-weight A objects of a phase)
     # per attention layer: its F_ATT and q objects in ACT, the second transaction buffer's F_ATT objects, the raw K / V
     # objects, the caches and the rings in KV; the F_ATT objects' first words [buffer][layer][column][sub-step]

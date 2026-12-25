@@ -265,7 +265,7 @@ class InklingPrefill(ChunkPrefill):
         (a block visit's output state), ``bank`` (a pass after the first: the previous pass's [M, X])."""
         cfg = self.cfg
         cur, blocks, out = EMB, [], {}
-        prelude: tuple[str, list[str]] | None = None
+        prelude: tuple[str | None, list[str]] | None = None
         mid = cfg.core_start + cfg.block_size
         for v, x in enumerate(cfg.visits):
             bank = None
@@ -954,7 +954,7 @@ class InklingPrefill(ChunkPrefill):
             self.saved = {g: (parts, taps.get(g - 1 - p0)) for g, parts in conv.items()}
         ov._hbase[ov.seq] = p0 + n - 3  # (the windows' rows 0 .. 2: the chunk's last 3 valid tokens')
         if self.ds is not None:  # (its caches hold the positions; the open records' rows are the records', ``VRing``)
-            self.ds.dev.stale = True
+            self.ds.dev.stale = True  # ty: ignore[invalid-assignment]  # (dev: set by ``load``)
             self.ds.vring.from_prefill.update(self.ds.layers)
 
     def _cs(self, p0: int, T: int) -> None:
@@ -968,7 +968,8 @@ class InklingPrefill(ChunkPrefill):
     def _tap(self, name: str, j: int, n: int) -> None:
         """(a host step) tap j's rows: the chunk's n valid rows of state ``name``."""
         self.ov.dev.fetch(name, 0, 4 * n * self.H)
-        self._taps[j] = self.ov.dev.view(name)[:4 * n * self.H].view(np.float32).reshape(n, self.H)
+        self._taps[j] = self.ov.dev.view(name)[:4 * n * self.H].view(  # ty: ignore[invalid-assignment]  # (a hook: set)
+            np.float32).reshape(n, self.H)
 
     def _save_rows(self, conv: dict[int, list[np.ndarray]], k: int, *, p0: int, T: int) -> None:
         """Into ``conv`` (per position g of the chunk the convs' state that a chunk ending at g would leave,
@@ -1024,7 +1025,7 @@ class InklingPrefill(ChunkPrefill):
                         self.cfg.rms_norm_eps, ds.alpha[:L], fmx, rows, got)
         self.last_tap = got[-1].copy()
         for t, taps in zip(keep, got):
-            out[t] = taps.copy()
+            out[t] = taps.copy()  # ty: ignore[invalid-assignment]  # (``keep`` comes with ``out``)
         if n < T:  # (the mixes' rows went past the caches: tap_mix)
             fmx[:, n:T] = 0
             for i in range(L):

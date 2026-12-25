@@ -21,6 +21,7 @@ minutes into a recording (``kv_k="single"``).
 
 import functools
 from collections.abc import Sequence as Seq
+from typing import Any
 
 from ..audio import AUDIO_PARTS, part_audio
 from ..llama.llama import NpuLlama
@@ -55,7 +56,7 @@ class Moss(Qwen3):
         self.span = host.Span.of(self.gguf, self.tokenizer)
         self.transcript_marks = host.Marks.of(self.gguf, self.tokenizer)  # (not ``Model.marks``)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
+    def chat(self, messages: list[dict[str, Any]], *, think: bool = False,
              tools: list[dict[str, object]] | None = None, preserve: bool = False,
              variables: dict[str, object] | None = None) -> list[int] | Sequence:
         if think:

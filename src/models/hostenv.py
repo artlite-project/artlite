@@ -92,7 +92,7 @@ def xrt_smi(*args: str) -> str | None:
     fails."""
     smi = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "AMD", "xrt-smi.exe")
     smi = smi if os.path.exists(smi) else backend.xrt_tool("xrt-smi")
-    try:
+    try:  # (no ``xrt-smi``, smi None: the TypeError)
         return subprocess.run([smi, *args], capture_output=True, text=True, timeout=60, check=True).stdout
     except (OSError, TypeError, subprocess.SubprocessError):
         return None

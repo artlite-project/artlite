@@ -75,7 +75,8 @@ def _find(ids: list[int] | Sequence, pattern: list[int] | None, *, last: bool) -
 def common_prefix(a: list[int] | Sequence, b: list[int] | Sequence) -> int:
     """The length of the longest common prefix of two prompts' tokens (ids; a sequence's given rows by their bytes)."""
     if isinstance(a, Sequence) or isinstance(b, Sequence):
-        a, b = (x.cache_keys() if isinstance(x, Sequence) else x for x in (a, b))
+        # (the keys in the sequences' place)
+        a, b = (x.cache_keys() if isinstance(x, Sequence) else x for x in (a, b))  # ty: ignore[invalid-assignment]
         return next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
     n = min(len(a), len(b))
     d = np.flatnonzero(np.asarray(a[:n], np.int64) != np.asarray(b[:n], np.int64))

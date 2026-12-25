@@ -30,6 +30,7 @@ from .schemas import ROLES, ChatRequest, Message, TemplateRequest
 from .tools import Calls, call_arguments, customs, functions, tool_name
 
 if TYPE_CHECKING:
+    from ..sequence import Sequence
     from .context import ApiContext
 
 log = logging.getLogger("artlite.server")
@@ -64,7 +65,8 @@ def audio_clip(part: dict[str, Any]) -> bytes:
     """An ``input_audio`` part's clip (base64 data) or an ``audio_url`` part's (a data URI)."""
     from ..audio import part_audio  # (numpy only)
     try:
-        return part_audio(part)
+        # (``input_audio`` and ``audio_url`` parts' clips are bytes)
+        return part_audio(part)  # ty: ignore[invalid-explicit-return]
     except ValueError as e:
         raise bad_request(str(e)) from None
 
@@ -122,7 +124,7 @@ class PromptBuilder:
             role = "system" if m.role == "developer" else m.role
             content = m.content
             if isinstance(content, list):
-                parts: list[dict[str, object]] = []
+                parts: list[dict[str, Any]] = []
                 for part in content:
                     kind = part.get("type")
                     if kind == "text":
@@ -224,7 +226,7 @@ class PromptBuilder:
 
     async def render(self, messages: list[Message], kwargs: dict[str, Any] | None, *, effort: str | None = None,
                      media: bool = False, tools: list[dict[str, Any]] | None = None, cont: str | None = None,
-                     request: Request | None = None) -> tuple[list[int], bool]:
+                     request: Request | None = None) -> tuple[list[int] | Sequence, bool]:
         """The prompt's tokens through the chat template (with images: ids and embedding rows, the encoder run on the
         engine's worker between its jobs; ``media``: images as text, ``messages_of``; ``tools``: the functions the
         model may call; ``kwargs``, ``effort``: a request's ``chat_template_kwargs`` and ``reasoning_effort``,
@@ -243,8 +245,8 @@ class PromptBuilder:
             variables = {**variables, "continue_final_message": cont}
         tools = tools or None
 
-        async def run(variables: dict[str, Any]) -> list[int]:
-            def chat() -> list[int]:
+        async def run(variables: dict[str, Any]) -> list[int] | Sequence:
+            def chat() -> list[int] | Sequence:
                 return engine.model.chat(msgs, think=think, tools=tools, preserve=preserve, variables=variables)
 
             if any(p.get("type") in MEDIA_TYPES for m in msgs if isinstance(m["content"], list)
@@ -279,7 +281,7 @@ class PromptBuilder:
         return ids, prompt_thinks(engine.model.tokenizer, token_ids(ids), engine.model.reasoning, think,
                                   blocks=engine.model.blocks)
 
-    def inside(self, ids: list[int]) -> bool:
+    def inside(self, ids: list[int] | Sequence) -> bool:
         """Whether a prompt ends inside a thought (its last text is the model's open marker)."""
         model = self.ctx.engine.model
         return model.reasoning is not None and ends_inside(model.tokenizer, token_ids(ids), model.reasoning[0])

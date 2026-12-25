@@ -205,7 +205,7 @@ def read_preset(path: str, parser: argparse.ArgumentParser) -> dict[str, dict[st
     routers = {k.lstrip("-") for a in parser._actions if a.dest in ROUTER for k in a.option_strings}
     cp = configparser.ConfigParser(interpolation=None, default_section="\0", comment_prefixes=("#", ";"),
                                    inline_comment_prefixes=None, strict=True)
-    cp.optionxform = str  # type: ignore[assignment,method-assign] (keys keep their case: ARTLITE_ARG_...)
+    cp.optionxform = str  # ty: ignore[invalid-assignment]  # (keys keep their case: ARTLITE_ARG_...)
     try:
         with open(path) as f:
             cp.read_string("[\0top]\n" + f.read(), source=path)  # (a version = 1 line before the first section)
@@ -318,7 +318,7 @@ class Catalog:
         image = is_diffusers(path)
         st = os.stat(stamped(path))
         key = os.path.realpath(path)
-        c = self._cache.get(key)
+        c: dict[str, Any] | None = self._cache.get(key)
         if c is None or c.get("size") != st.st_size or c.get("mtime_ns") != st.st_mtime_ns:
             c = {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
                  "header": image_header(path) if image else header(path)}

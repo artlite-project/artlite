@@ -47,7 +47,7 @@ from .. import _native
 from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
 from ..txn import HardwareLimitError
-from ..vision.weights import Wt, as_wt
+from ..vision.weights import Part, Wt, as_wt
 from ..vision.weights.jobs import _runs
 from . import core as K
 from . import design as D
@@ -452,7 +452,7 @@ class Gemm:
         kw = w.shape[1] * w.inner
         assert w.shape[0] == self.N and kw <= self.K, (w.shape, self.N, self.K)
 
-        def runs(p: object, cols: np.ndarray) -> np.ndarray:  # (a part's runs over the slots' columns: W's or -1)
+        def runs(p: Part, cols: np.ndarray) -> np.ndarray:  # (a part's runs over the slots' columns: W's or -1)
             return _runs(np.where((cols >= 0) & (cols < kw), p.cols[np.clip(cols, 0, kw - 1)], -1))
         if self.f32:  # (per half h of the slots: its k-tiles, its 64 rows of the pass's 128)
             j = np.arange(self.nbs)

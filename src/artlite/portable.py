@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any
 
 WINDOWS = sys.platform == "win32"
@@ -63,7 +63,7 @@ def _same_file(fd: int, path: str) -> bool:
 
 
 @contextlib.contextmanager
-def file_lock(path: str, *, wait: bool = True) -> Iterator[bool]:
+def file_lock(path: str, *, wait: bool = True) -> Generator[bool]:
     """An exclusive lock between processes and threads (each holder opens the file itself): flock, on Windows a lock of
     the file's first byte (its position, which stays 0). The lock is taken only while ``path`` still names the locked
     file, so a holder may delete the file (``artlite.cache``'s cleaning): a waiter then opens the new one. Yields
@@ -128,7 +128,7 @@ def start_cpus() -> None:
 
 
 @contextlib.contextmanager
-def on_cpu(cpu: int) -> Iterator[None]:
+def on_cpu(cpu: int) -> Generator[None]:
     """The calling thread on CPU ``cpu`` meanwhile (Linux; if its affinity allows that CPU), its affinity restored
     after; else (cpu < 0, Windows) nothing changes."""
     get, put = getattr(os, "sched_getaffinity", None), getattr(os, "sched_setaffinity", None)

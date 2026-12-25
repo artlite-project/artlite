@@ -38,6 +38,7 @@ is within ~1.35 2^-9 sqrt(K / 64) of the exact product (relative rms; ``tests/pr
 """
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 from ..decode.image import Block, Region, TileImage
 from ..formats import FORMATS, gu_tiles, slot
@@ -50,7 +51,7 @@ from ..operators.util import arg_bytes
 from .gate_up import GateUpActOperator
 from .planar import PlanarPlan, choose_planar_plan, gemm_mac_rows, planar_gemm
 
-LINES = True  # packed C drains in whole 64-byte lines (GemmQOperator lines=; artlite-probe --diagnose measures both)
+LINES: bool = True  # packed C drains in whole 64-byte lines (GemmQOperator lines=; artlite-probe --diagnose: both)
 ROWS = 64  # rows of a tile-major pass (gemm_q: 4 tiles of 16 rows, 8 BFP16 tiles of 8)
 OUT = {"gdn_out", "attn_out", "down", "o", "proj", "eh", "fc", "out"}  # projections into the residual stream (eh: an MTP
 # drafter's, fc: a DFlash2 drafter's, out: LFM3's conv layers')
@@ -115,7 +116,7 @@ def input_k(image: TileImage, names: tuple[str, ...]) -> int:
     return ks.pop()
 
 
-def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOperator] | None = None, *,
+def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, Any] | None = None, *,
             res_margin: float = 1.0) -> GemmQOperator:
     """GemmQ or GemmQd of the operator keywords ``kw`` by the tokens and format (``planar.gemm_mac_rows``), paced as its
     role and tile kind (``pacing.pace_class``; ``res_margin``: ``planar.planar_gemm``'s); with ``ops``, one object per
@@ -142,7 +143,7 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     return op
 
 
-def gemm_qd_op(kw: dict[str, object], *, mac_rows: int, m: int, ops: dict[tuple, GemmQOperator] | None = None,
+def gemm_qd_op(kw: dict[str, object], *, mac_rows: int, m: int, ops: dict[tuple, Any] | None = None,
                pingpong: bool | None = None) -> GemmQdOperator:
     """The GemmQd of the operator keywords ``kw`` on ``mac_rows`` MAC rows of ``m`` tokens (one object per distinct GEMM,
     as ``gemm_op``); ``pingpong``: GemmQdOperator's."""
@@ -348,7 +349,7 @@ def resident_k_part(image: TileImage, region: Region, T: int, *, pitch: int, k_p
 
 
 def plan_down_parts(image: TileImage, region: Region, T: int, *, down_chunks: int, act: str, pitch: int = 0,
-                    ops: dict[tuple, GemmQOperator] | None = None) -> PhasePlan:
+                    ops: dict[tuple, Any] | None = None) -> PhasePlan:
     """``plan_phase`` of a prefill whose down projection runs in K parts of ``down_chunks`` chunks (each part's A strip
     in the memtile, its C tile summing fewer k-tiles) and whose gate / up has the ``act`` epilogue."""
     return plan_phase(image, region, T, pitch=pitch, ops=ops, act=act, k_part=down_chunks if region.name == "down" else 0)
@@ -373,7 +374,7 @@ def gu_columns(image: TileImage, region: Region) -> int:
     return COLS * image.cfg.intermediate_size // COLS // 64 * 2 * split_width(region.blocks[0])
 
 
-def _split_gate_up(image: TileImage, region: Region, T: int, ops: dict[tuple, GemmQOperator] | None,
+def _split_gate_up(image: TileImage, region: Region, T: int, ops: dict[tuple, Any] | None,
                    act: str) -> PhasePlan:
     """A split gate / up block (``decode.image.Block.fmt2``): a GEMM per part (passes of its tiles, a group apart: the pass
     step) of plain bf16 rows into GU ([column][group][gate W | up W], ``gate_up``), then the activation into the phase's
@@ -420,7 +421,7 @@ def joined_layout(regions: list[Region], T: int, pitch: int = 0) -> Layout:
     return Layout(max(-(-max(col, end) // 64) * 64, pitch), off)
 
 
-def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, GemmQOperator] | None,
+def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, Any] | None,
                       a_width: int = 0, *, act: str = "", dual_T: int = 0) -> PhasePlan:
     """Gate and up as separate regions (a PARO checkpoint's: their inputs differ, the GEMMs read their A arguments
     from the caller's slices, panels ``a_width`` columns wide: ``plan_phase``'s): one GEMM design for both (a pass of
@@ -470,7 +471,7 @@ def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: d
     return PhasePlan(gemms, None)
 
 
-def _gate_up_pairs(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, GemmQOperator] | None,
+def _gate_up_pairs(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, Any] | None,
                    a_width: int, act: str) -> PhasePlan:
     """``plan_gate_up_pair`` of blocks of row tile pairs: per region its pairs' even and odd row tiles (``act``: per
     parity a dual GEMM of both regions)."""
@@ -519,7 +520,7 @@ def gate_up_paired(gate: Region, up: Region) -> bool:
     return all(not planar(b.fmt, b.R, gate.kc) and _tp(b) * b.R == ROWS for b in (bg, bu))
 
 
-def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, GemmQOperator] | None,
+def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, Any] | None,
                       a_width: int = 0) -> PhasePlan:
     """Gate and up of a PARO checkpoint whose tiles ``plan_gate_up_pair`` does not take (P5_128's of 13 rows: passes
     that are not 64 outputs, their padding outputs past a column's): as input projections that write one buffer of rows
@@ -530,7 +531,7 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
                       for g in plan_phase(image, r, T, ops=ops, layout=lay, a_width=a_width).gemms], lay)
 
 
-def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
+def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, Any] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
                a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0,
                res_margin: float = 1.0, short: bool = False, two_groups: bool = False,

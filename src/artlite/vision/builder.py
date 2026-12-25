@@ -15,6 +15,7 @@ build keeps both (``state.save_state``), never the weights.
 """
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -94,7 +95,7 @@ class Builder:
     def __post_init__(self) -> None:
         self.s = self.npu.seq()
         self.tab: dict[int, str | None] = dict.fromkeys(range(ROWS))
-        self.tables: dict[str, np.ndarray] = {}
+        self.tables: dict[str, int] = {}
         self.zero = self.mem.alloc(ZERO_BYTES)  # (zeros: a conv's halo rows at the image's edges)
         self.tb_hooks: list[TimeBias] = []  # (the time-biased convs: ``TimeBias``)
         self.tb_used = 0
@@ -190,7 +191,7 @@ class Builder:
                 self.mem.release(a, nb)
         return n
 
-    def defer(self, cols: dict[int, ColOps], release: list[tuple[int, int]] = ()) -> None:
+    def defer(self, cols: dict[int, ColOps], release: Sequence[tuple[int, int]] = ()) -> None:
         """Drains (``spill``) with the next op (not synced: ``op``); release: memtile (addr, bytes) freed after it."""
         self._drains.append((cols, list(release), False))
 
@@ -362,7 +363,7 @@ class Builder:
         return Records(base, ch_off, nr, gsize)
 
     def apply(self, a: Apply, gamma: np.ndarray | None, beta: np.ndarray | None, *, name: str,
-              records: list[Records] = (), extra: dict[int, ColOps] | None = None) -> None:
+              records: Sequence[Records] = (), extra: dict[int, ColOps] | None = None) -> None:
         """An apply op (GroupNorm: its cores' records gathered from ``records``, after a DDR sync)."""
         runs, cmds, gbs, slots = {}, [], [], {}
         for i, r in enumerate(a.rows):

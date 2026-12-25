@@ -12,6 +12,7 @@ import numpy as np
 from artlite.decode.attn import Attn, score_bits
 from artlite.decode.attn import rope_tables as _rope_tables
 from artlite.decode.protocol import SLOTS
+from artlite.model_config import GemmaConfig
 from artlite.operators.design import COLS
 
 QH = 4  # query heads per KV head (one chain's columns)
@@ -23,7 +24,7 @@ class GemmaAttn(Attn):
     """The attention cores' sizes for a Gemma model (head dims 256 and 512, 4 query heads per KV head on 8 columns), the
     cache objects of 9216 bytes (one head_dim-512 K record each), K panels per record ``kp`` (2: hi + lo)."""
 
-    def __init__(self, cfg: object, *, kp: int = 2):
+    def __init__(self, cfg: GemmaConfig, *, kp: int = 2):
         hds = (cfg.head_dim_swa, cfg.head_dim_full)
         assert hds == (256, 512) and cfg.num_attention_heads == COLS and all(k == KV_HEADS for k in cfg.kv_heads), hds
         # rotated pairs: every pair of a SWA head; the full layers' with a frequency factor of 1 (the others: 1e30)
@@ -37,7 +38,7 @@ class GemmaAttn(Attn):
         self.window = cfg.sliding_window
 
 
-def rope_tables(cfg: object, positions: list[int], rot: tuple[int, int], *, swa: bool) -> np.ndarray:
+def rope_tables(cfg: GemmaConfig, positions: list[int], rot: tuple[int, int], *, swa: bool) -> np.ndarray:
     """(SLOTS, 2 rot) fp32: per slot [cos | sin] of the rotated pairs' angles (unused slots zero)."""
     return _rope_tables(cfg.rope_inv_freq(swa=swa), positions, rot[0] if swa else rot[1])
 

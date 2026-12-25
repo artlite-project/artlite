@@ -57,7 +57,8 @@ class FlintPrefill(FlashMoePrefill):
     def _kind(self, L: int) -> str:
         return self.cfg.kinds[L]
 
-    def _prep(self, kind: str, layout: PG.Layout, T: int) -> PA.PrepOperator:
+    def _prep(self, kind: str, layout: PG.Layout,  # ty: ignore[incompatible-method-override]  # (no options here)
+              T: int) -> PA.PrepOperator:
         return super()._prep(kind, layout, T, norm=True, eps=self.cfg.rms_norm_eps)
 
     def _moe_options(self) -> dict[str, Any]:

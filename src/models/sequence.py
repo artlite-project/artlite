@@ -18,7 +18,7 @@ import io
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -52,6 +52,12 @@ class Sequence:
 
     def __len__(self) -> int:
         return len(self.ids)
+
+    @overload
+    def __getitem__(self, i: int) -> int: ...
+
+    @overload
+    def __getitem__(self, i: slice) -> Sequence: ...
 
     def __getitem__(self, i: int | slice) -> int | Sequence:
         if not isinstance(i, slice):

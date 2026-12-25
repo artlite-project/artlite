@@ -256,7 +256,7 @@ class FlashMoePrefill(ChunkPrefill):
             self.rb |= self.moe.rows()
         for d in self.drafters:
             self.rb |= d.rows()
-        self.np_off = {"in": 0}
+        self.np_off: dict[str | tuple[int, str], int] = {"in": 0}
         k = 1
         for L in self.layers:
             for n in ("o", "d"):
@@ -457,7 +457,7 @@ class FlashMoePrefill(ChunkPrefill):
         for d in self.drafters:
             d.after(dev, p0, n, T)
 
-    def _splits(self, T: int, p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
+    def _splits(self, T: int | tuple[str, int], p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
         """(an MoE layer: pieces from its shared expert and from its experts on: ``moe``)"""
         out = super()._splits(T, p0, budget)
         return sorted({*out, *(i for _, at in self._moe_marks.get(T, ()) for i in at)})

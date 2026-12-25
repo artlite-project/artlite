@@ -10,10 +10,10 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import FunctionType
 
 from .. import parallel_compile, settings
 from ..measure_ii import KernelReport, call_cycles
@@ -29,7 +29,7 @@ _LABELS = {
 }
 
 
-def _importable(factory: Callable[..., Any]) -> str:
+def _importable(factory: type | FunctionType) -> str:
     """module:qualname of the factory, checked to import back to it (a worker process rebuilds the operator)."""
     path = f"{factory.__module__}:{factory.__qualname__}"
     module, _, qualname = path.partition(":")
@@ -146,7 +146,7 @@ def run_npu(
         if item.same_as is not None:
             continue
         for region in [None, *regions]:
-            directory = item.source.parent / ("npu" if region is None else f"npu_{region}")  # type: ignore[union-attr]
+            directory = item.source.parent / ("npu" if region is None else f"npu_{region}")
             build = _Build(item, region, directory)
             builds.append(build)
             directory.mkdir(parents=True, exist_ok=True)

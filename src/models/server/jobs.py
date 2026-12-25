@@ -15,6 +15,7 @@ from artlite import _native
 
 from ..detokenizer import Detokenizer
 from ..sampling import LogitsLike, Sampling, logit_bits, top_logits
+from ..sequence import Sequence
 from ..structured import Compiled
 from .tools import Calls
 
@@ -79,7 +80,7 @@ class Job:
     - ``error`` (``Failed``): ``message``, a failure in the model (the job ends);
     - ``cancelled``: the job ended early (``cancel`` set)."""
 
-    ids: list[int]  # (or a sequence of ids and embedding rows: an image's, ``Model.chat``)
+    ids: list[int] | Sequence  # (a sequence of ids and embedding rows: an image's, ``Model.chat``)
     emit: Emit
     sampling: Sampling
     max_tokens: int = -1  # < 0: until an end-of-sequence token or a full cache

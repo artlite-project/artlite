@@ -21,7 +21,7 @@ import statistics
 import sys
 import time
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -391,7 +391,7 @@ def kinds(path: str, *, tokens: int, seconds: float) -> tuple[list[str], list[tu
     npu.forward(token_source(file_info(path)[1], model.encode("")[:1], rng)(T, 0))
     items = pf._program(T)
 
-    def kind_of(op: object) -> str:
+    def kind_of(op: Any) -> str:
         """An operator's kind: a GEMM by its pace class (role and tile kind), format and shape; one with a mode by it
         (an attention's kind and window); else its class."""
         mode = getattr(op, "mode", None)

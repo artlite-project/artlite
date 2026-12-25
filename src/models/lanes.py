@@ -59,7 +59,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -91,7 +91,7 @@ def alone[F: Callable[..., Any]](method: F) -> F:
             return method(self, *args, **kw)
         with rounds.alone(self.seq):
             return method(self, *args, **kw)
-    return run  # type: ignore[return-value]
+    return run  # ty: ignore[invalid-explicit-return]  # (the wrapper has the method's signature)
 
 
 def kept(logits: np.ndarray | Screened, a: int = 0, b: int | None = None) -> np.ndarray | Screened:
@@ -281,7 +281,7 @@ class Rounds:
         return req
 
     @contextlib.contextmanager
-    def alone(self, seq: int) -> Iterator[None]:
+    def alone(self, seq: int) -> Generator[None]:
         """The device to the calling thread alone, lane ``seq``'s sequence selected (re-entrant: inside, the thread's
         own dispatches run directly); after the holders and the round that came before it. A ``DispatchError`` inside
         is every lane's failure."""
@@ -306,7 +306,7 @@ class Rounds:
             yield
 
     @contextlib.contextmanager
-    def before(self, seq: int) -> Iterator[bool]:
+    def before(self, seq: int) -> Generator[bool]:
         """The device to the calling thread for lane ``seq``'s own dispatches before its round's step (a drafter's, on
         the sequence's caches), its sequence selected: True, once it has it - ahead of the round that waits, which then
         waits for the lane's request as after its last rows. False, without the device, where another lane has it
@@ -342,7 +342,7 @@ class Rounds:
             yield True
 
     @contextlib.contextmanager
-    def _hold(self, seq: int) -> Iterator[None]:
+    def _hold(self, seq: int) -> Generator[None]:
         """(the calling thread has the device: ``_owner``, ``_depth``) Lane ``seq``'s sequence selected; the device
         given back at the end of the thread's outermost holder (one of ``before``: the next round waits for the lane's
         request from then on)."""

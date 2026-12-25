@@ -17,7 +17,9 @@ all fall on one DRAM channel (the interleave below 4 KB), larger rows on several
 from typing import NamedTuple
 
 import numpy as np
+from aie.ir import Module
 from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron.dataflow.objectfifo import ObjectFifoHandle
 from aie.iron.device import NPU2, Tile
 
 from . import txn
@@ -51,7 +53,7 @@ class ClockProbeOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.WORDS,), np.int32), ArgSpec("out", (self.WORDS,), np.int32)]
 
-    def get_mlir_artifact(self) -> object:
+    def get_mlir_artifact(self) -> Module:
         t = np.ndarray[(self.WORDS,), np.dtype[np.int32]]
         cols, rows = (range(COLS), range(2, 6)) if self.load else (range(1), range(2, 3))
         n_in = [ObjectFifo(t, name=f"n{c}", depth=1) for c in cols]
@@ -60,12 +62,13 @@ class ClockProbeOperator(ArtcOperator):
         spin = Kernel(f"{P}_spin", "kernel.o", [t, t])
         load = Kernel(f"{P}_load", "kernel.o", [t, d_ty, t])
 
-        def core(i: object, o: object, k: object) -> None:
+        def core(i: ObjectFifoHandle, o: ObjectFifoHandle, k: Kernel) -> None:
             k(i.acquire(1), o.acquire(1))
             i.release(1)
             o.release(1)
 
-        def busy(i: object, o: object, k: object, d: object) -> None:  # (o: the counted cycles' object, or scratch)
+        # (o: the counted cycles' object, or scratch)
+        def busy(i: ObjectFifoHandle, o: ObjectFifoHandle | Buffer, k: Kernel, d: Buffer) -> None:
             k(i.acquire(1), d, o.acquire(1) if not isinstance(o, Buffer) else o)
             i.release(1)
             if not isinstance(o, Buffer):

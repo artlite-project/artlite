@@ -134,7 +134,7 @@ def residual_order(get: Callable[[str], Wt | np.ndarray], kinds: tuple[str, ...]
 
 def rvec(get: Callable[[str], Wt | np.ndarray], name: str, order: np.ndarray) -> np.ndarray:
     """A residual-ordered vector of the file (``residual_order``)."""
-    return take(values(get(name)).reshape(-1), order)
+    return take(values(get(name)).reshape(-1), order)  # ty: ignore[invalid-explicit-return]  # (an array in and out)
 
 
 def layer_weights(get: Callable[[str], Wt | np.ndarray], il: int, kind: str, order: np.ndarray) -> dict:

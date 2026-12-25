@@ -225,9 +225,9 @@ class ParoTensor(QTensor):
     its rows (``rows_of``: output n is checkpoint column rows_of[n]) and groups (``groups_of``: group G is checkpoint
     group groups_of[G], its channels, rotation and codes moving with it); None: as stored."""
 
-    qweight: np.ndarray = field(default=None)  # type: ignore[assignment]
-    qzeros: np.ndarray = field(default=None)  # type: ignore[assignment]
-    scales: np.ndarray = field(default=None)  # type: ignore[assignment]
+    qweight: np.ndarray = field(default=None)  # ty: ignore[invalid-assignment]  # (every constructor passes it)
+    qzeros: np.ndarray = field(default=None)  # ty: ignore[invalid-assignment]  # (every constructor passes it)
+    scales: np.ndarray = field(default=None)  # ty: ignore[invalid-assignment]  # (every constructor passes it)
     group: int = 128
     rotation: Rotation | None = None
     qweight_hi: np.ndarray | None = None
@@ -264,7 +264,8 @@ class ParoTensor(QTensor):
             q = q[np.arange(self.cols) // self.group * self.group + np.asarray(self.chan, np.int64)]
         return {"q": np.ascontiguousarray(q.T), "z": np.ascontiguousarray(z.T), "s": np.ascontiguousarray(s.T)}
 
-    def blocks(self, *, threads: int = 0) -> QTensor:
+    # (another operation than the base's view: ``fields`` and ``dequantize``, its callers, are overridden)
+    def blocks(self, *, threads: int = 0) -> QTensor:  # ty: ignore[incompatible-method-override]
         """The linear as rows of P4_128 blocks (int5: P5_128; ``_native.awq_rows``: a QTensor the tile packer takes,
         (rows, K / 256 * 144, or 176) uint8 in memory: its rows, groups and channel order as this tensor's)."""
         out = np.empty((self.rows, self.cols // 256 * (176 if self.bits == 5 else 144)), np.uint8)
@@ -304,7 +305,7 @@ class ParoTensor(QTensor):
         """Its rotation with its groups in this tensor's order."""
         r = self.rotation
         if self.groups_of is None:
-            return r
+            return r  # ty: ignore[invalid-explicit-return]  # (every constructor passes a rotation)
         g, G = self.group, self.groups_of
         R = r.rounds
         return Rotation(r.theta.reshape(R, -1, g // 2)[:, G].reshape(R, -1), r.pairs.reshape(R, -1, g)[:, G].reshape(R, -1),

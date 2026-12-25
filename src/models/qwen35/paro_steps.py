@@ -23,6 +23,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode import phases as mp
+from artlite.decode.image import Region
 from artlite.decode.protocol import (
     C_LEN,
     F_COMB,
@@ -118,7 +119,7 @@ class ParoSteps(RotatedOverlay):
     def rot_kind(self, name: str) -> str | None:
         return KINDS.get(name) if self.paro else None
 
-    def rot_slice(self: "QwenOverlay", L: int, name: str) -> tuple[int, int]:
+    def rot_slice(self, L: int, name: str) -> tuple[int, int]:
         cfg = self.cfg
         if name == "rot_g":  # (a column's v heads)
             return len(gdn_v_heads(cfg, 0)) * cfg.ssm_state, 1
@@ -126,14 +127,14 @@ class ParoSteps(RotatedOverlay):
             return cfg.num_attention_heads // COLS * cfg.head_dim, 1
         return QwenImage.down_slice(cfg), 2
 
-    def rot_objects(self: "QwenOverlay", L: int, name: str) -> int:
+    def rot_objects(self, L: int, name: str) -> int:
         d = DATA.get(name)
         return self.image.rot_groups(L, d) if d is not None and self.image.rot_region(L, d) else 0
 
-    def rot_data_region(self: "QwenOverlay", L: int, name: str) -> object:
+    def rot_data_region(self, L: int, name: str) -> Region:
         return self.image.region(L, DATA[name])
 
-    def rot_copies(self: "QwenOverlay", L: int, name: str) -> int:
+    def rot_copies(self, L: int, name: str) -> int:
         if name in ("gdn_out", "attn_out"):  # (gate's and up's; an MoE layer's moe_in's)
             return 1 if self.moe else 2
         return len(self.copies_of(L if name in ("rot_in", "eh") else self.next_layer(L)))

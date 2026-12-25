@@ -76,7 +76,7 @@ from artlite.decode.protocol import (
     packed_slots,
     post_region_bytes,
 )
-from artlite.decode.screen import Screen
+from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part, StepPlan
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import GemmaConfig
@@ -352,7 +352,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
 
     def step(self, x: np.ndarray, e: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True,
              start: int | None = None, emb: np.ndarray | None = None, p: np.ndarray | None = None
-             ) -> np.ndarray | None:
+             ) -> np.ndarray | Screened | None:  # ty: ignore[incompatible-method-override]  # (takes ``e`` too)
         """One step of S = len(x) <= 4 token slots: x (S, hidden) the scaled embeddings, e (S, layers, per_layer_dim)
         the model's per-layer token rows times sqrt(per_layer_dim / 2) (``GemmaHost.layer_rows``), at positions
         position .. position + S - 1 of the selected sequence (the positions before are cached), or of several

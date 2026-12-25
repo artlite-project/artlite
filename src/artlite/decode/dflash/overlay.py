@@ -189,8 +189,8 @@ class DFlashOverlay(ModelOverlay):
     prefill's chunks and their padding rows at most, ``DFlashShape``). ``load`` after the target's (its device, weight
     and activation buffers); ``step`` runs a dispatch."""
 
-    CONFIG: Any = DFlashConfig
-    IMAGE: Any = DFlashImage
+    CONFIG = DFlashConfig
+    IMAGE = DFlashImage
     FLAGS = FLAGS
     TARGET = f"a model of steps of at most {SLOTS_OF} tokens and a drafter head"  # (``_fits``)
     block = 8  # a block's rows, the anchor's and mask tokens'
@@ -300,7 +300,7 @@ class DFlashOverlay(ModelOverlay):
         self._add_inputs((-1, "gate"))
         self._add_meta((-1, "lm"))
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + T
-        self.norm_off = {name: take("NORM", nw) for name in ("enc", "output")}
+        self.norm_off: dict[str | tuple[int, str], int] = {name: take("NORM", nw) for name in ("enc", "output")}
         for L in range(cfg.layers):
             self.norm_off[(L, "attn")] = take("NORM", nw)
             self.norm_off[(L, "ffn")] = take("NORM", nw)
@@ -359,7 +359,7 @@ class DFlashOverlay(ModelOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def load(self) -> None:
+    def load(self) -> None:  # ty: ignore[incompatible-method-override]  # (no buffers of others: no ``also``)
         """The design in its own hardware context on the target's device, the image packed, the target's buffers adopted, the static
         objects written; then the file's pages given back and the selector's tables read ahead."""
         img, dev0 = self.image, self.target.dev
@@ -616,7 +616,8 @@ class DFlashOverlay(ModelOverlay):
         for c in range(COLS):
             self._logits_out(seq, c, S)
 
-    def _build(self, S: int, block: int, staged: bool = False) -> Step:
+    def _build(self, S: int, block: int,  # ty: ignore[incompatible-method-override]  # (a drafter's dispatch)
+               staged: bool = False) -> Step:
         """The transaction of a dispatch: an injection of a verify's S rows (0: none; ``staged``: from ``stage``), the
         block of ``block`` rows (0: none)."""
         seq = Sequence(self.op, inputs=("X",))
@@ -722,7 +723,8 @@ class DFlashOverlay(ModelOverlay):
             self._steps[key] = self._build(*key)
         return self._steps[key]
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
+    def prepare(self, S: int, logits: bool = True,  # ty: ignore[incompatible-method-override]  # (no position)
+                start: int | None = None) -> None:
         """The transactions of an injection of S rows (0: none; as ``step`` runs it: ``_injected``) with the block and of
         one alone (a target of several sequences: of rows from ``stage``)."""
         staged = bool(self.stage)
@@ -808,7 +810,7 @@ class DFlashOverlay(ModelOverlay):
             act[o + XB:][:n[c].nbytes] = n[c].view(np.uint8).reshape(-1)
         self.dev.flush("ACT", self.cload, COLS * (XB + sh.nobj_r * XPAY))
 
-    def snapshot(self, position: int) -> dict[str, Any]:
+    def snapshot(self, position: int) -> dict[str, Any]:  # ty: ignore[incompatible-method-override]  # (its own state)
         """What continuing from ``position`` needs of the drafter (the module docstring): the ring's objects of the positions before it,
         the open objects, the next position."""
         assert position == self.next, (position, self.next)
@@ -823,7 +825,7 @@ class DFlashOverlay(ModelOverlay):
         opened[:] = kv[self.open_off:self.open_off + heads * T]
         return {"ring": ring, "open": opened, "next": self.next}
 
-    def restore(self, snapshot: dict[str, Any]) -> None:
+    def restore(self, snapshot: dict[str, Any]) -> None:  # ty: ignore[incompatible-method-override]  # (its own state)
         """Back to a ``snapshot``."""
         dev, kv, T = self.dev, self.dev.view("KV"), self.T
         ring, opened = snapshot["ring"], snapshot["open"]
@@ -858,7 +860,7 @@ class DFlashOverlay(ModelOverlay):
             out.append((v, ids[r]))
         return out
 
-    def gates(self) -> np.ndarray:
+    def gates(self) -> np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The block's selector gates (8, rank) fp32."""
         self.dev.fetch("GATE")
         g = self.dev.view("GATE").view(np.uint16).reshape(COLS, 8, C_LEN)
@@ -930,7 +932,8 @@ class DSpineOverlay(DFlashOverlay):
                 self._add_inputs((L, name), staged=name == "aout")
         self._add_inputs((-1, "lm"))
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + T
-        self.norm_off = {name: take("NORM", nw) for name in ("enc", "output", "unit")}
+        self.norm_off: dict[str | tuple[int, str], int] = {
+            name: take("NORM", nw) for name in ("enc", "output", "unit")}
         for L in range(cfg.layers):
             self.norm_off[(L, "attn")] = take("NORM", nw)
             self.norm_off[(L, "ffn")] = take("NORM", nw)

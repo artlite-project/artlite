@@ -23,6 +23,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ..detokenizer import StreamDecoder
+from ..sequence import Sequence
 from ..structured import Ban, GrammarMask, thought_of
 from .jobs import Cancelled, Delta, Done, Job, Progress, prob_entry, timings
 from .textflow import BlockSplitter, ReasoningSplitter, StopMatcher, ThoughtBudget, thought_split
@@ -55,7 +56,7 @@ class Generation:
         self.kept = 0  # (the prompt's tokens that were cached)
         self.drafted0 = self.accepted0 = self.d0 = 0
         self.logits: Any = None
-        self.due: list[int] | None = None  # (the prompt's end, its checkpoint not taken yet: ``_checkpoint``)
+        self.due: list[int] | Sequence | None = None  # (the prompt's end, its checkpoint not taken yet: ``_checkpoint``)
         self.halted = False  # (the job's cancel stopped a chunk: ``_halt``)
         # a forced call: its opener ends the prompt (``early``), or follows the thought where one may come first
         # (``late``)

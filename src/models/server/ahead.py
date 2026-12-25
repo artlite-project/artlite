@@ -157,12 +157,12 @@ class RunAhead:
         return not self.ctx.starting and self.ctx.engine.idle_after(j)
 
     async def _next_prompt(self, j: Job, req: ChatRequest, tools: list[dict[str, Any]], messages: list[Message]
-                           ) -> list[int] | None:
+                           ) -> list[int] | Sequence | None:
         """The start of the prompt that follows ``messages`` (job ``j``'s answer the last), up to where its next message
         begins, or None: the run is no longer wanted."""
         calls = (messages[-1].model_extra or {}).get("tool_calls")
 
-        async def render(text: str) -> list[int]:
+        async def render(text: str) -> list[int] | Sequence:
             after = [Message.model_validate({"role": "tool", "tool_call_id": c["id"], "content": text})
                      for c in calls] if calls else [Message(role="user", content=text)]
             ids, _ = await self.ctx.prompts.render([*messages, *after], req.chat_template_kwargs,

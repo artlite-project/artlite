@@ -6,7 +6,7 @@ import os
 import random
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 
 from . import cache, portable, settings
 
@@ -47,7 +47,7 @@ class _Memory:
         self._running = 0
 
     @contextlib.contextmanager
-    def admit(self, mlir_bytes: int, threads: int) -> Iterator[int]:
+    def admit(self, mlir_bytes: int, threads: int) -> Generator[int]:
         with self._cv:
             while True:
                 free = portable.available_memory()
@@ -85,7 +85,7 @@ def cpu_slots() -> list[str]:
 
 
 @contextlib.contextmanager
-def cpus(want: int) -> Iterator[int]:
+def cpus(want: int) -> Generator[int]:
     """Up to ``want`` of the machine's CPUs, at least one (waiting while none is free), held meanwhile: how many. Every
     Artlite process takes them from the same lock files (``cpu_slots``): a build's aiecc core compiles (``admit``) and
     a fused ELF's render processes (``render_mlir``). Processes that compile at once (a test session's shards, a tool
@@ -110,7 +110,7 @@ def cpus(want: int) -> Iterator[int]:
 
 
 @contextlib.contextmanager
-def admit(mlir_bytes: int, threads: int | None) -> Iterator[int]:
+def admit(mlir_bytes: int, threads: int | None) -> Generator[int]:
     """A build of a design.mlir of ``mlir_bytes`` whose aiecc would run ``threads`` core compiles (None: the CPU
     count): once the free memory holds it (``_Memory``; ``ARTLITE_COMPILE_JOBS`` given: at once), with the aiecc
     threads it gets, at most the machine's free CPUs (``cpus``)."""

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 
 import numpy as np
 
@@ -22,7 +22,7 @@ DEFAULT_USER_BO = 2 * MB  # (Device.alloc_host_buffer: user BOs from this size o
 
 
 @contextlib.contextmanager
-def host_pages(kind: str) -> Iterator[None]:
+def host_pages(kind: str) -> Generator[None]:
     """Host buffers allocated meanwhile have 2 MB pages ("2 MB": user BOs) or 4 KB pages ("4 KB": the driver's BOs)."""
     native.set_user_bo_bytes(DEFAULT_USER_BO if kind == "2 MB" else 1 << 62)
     try:

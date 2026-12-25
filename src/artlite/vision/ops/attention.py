@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy import ndarray  # (in the classes' bodies ``np`` is a field)
 
 from ...operators.design import COLS, ROWS
 from .. import core as K
@@ -264,7 +265,7 @@ class WinAttention:
             raise ValueError(f"the layer's image of {self.image_units} units holds {self.units}")
         self.kv_head_bytes = self.kv_image(self.image_units) // ROWS  # (a KV head's units in the image)
 
-    def command(self) -> np.ndarray:
+    def command(self) -> ndarray:
         cmd = Command(K.K_ATTN)
         cmd.set([K.C_NUNIT, K.C_NQP, K.C_NG, K.C_NK, K.C_ND, K.C_NKP, K.C_RAISE, K.C_QMASK],
                 (self.units, 2, self.GROUPS, 32, self.ND, 4, 1, 1))
@@ -312,7 +313,7 @@ class WinAttention:
                 for r in range(ROWS)}
 
     @staticmethod
-    def masks(col: int, units: int, start: bool = False, window: int = 32) -> np.ndarray:
+    def masks(col: int, units: int, start: bool = False, window: int = 32) -> ndarray:
         """Column ``col``'s per-query masks of ``units`` units ([unit][group 4][key panel 4][2] uint32: bit 8 q + k of word
         h: query 4 h + q of the column's panel, key 8 kp + k of the group): its window's own group (keys up to the query's
         row) and previous one (keys after it), the last ``window`` rows (<= 32) up to the query's; start: unit 0's

@@ -124,7 +124,7 @@ from artlite.decode.protocol import (
     packed_slots,
     region_bytes,
 )
-from artlite.decode.screen import Screen, Screened
+from artlite.decode.screen import Screen, Screened, ScreenedRow
 from artlite.decode.step import Fill, Part, PartBD, Rec, StepPlan, Tail
 from artlite.decode.vring import tails
 from artlite.gguf_model import GGUFFile
@@ -606,8 +606,8 @@ class InklingOverlay(AttentionOverlay):
         out += [(self.comb[v] + c * XB, m.view(np.uint8)) for c in range(COLS)]
         return out
 
-    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]], *, lead: tuple[tuple[int, str], ...] = (),
-                    blocks: slice = slice(None), **kw: object) -> None:
+    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]] | tuple[tuple[int, str], ...], *,
+                    lead: tuple[tuple[int, str], ...] = (), blocks: slice = slice(None), **kw: object) -> None:
         """(a visit's phases read its physical layer's regions, ``PHASE_REGIONS``, after ``lead``'s: (layer, region) the
         combine reads first, its taps and the next mix's queries; each stretch of adjacent regions one run of the
         column-major image per column, ``TileImage.runs``)"""
@@ -1049,7 +1049,9 @@ class InklingOverlay(AttentionOverlay):
         self.dev.view("ACT")[self.ps[key] + XB - XPAY:][:ps.nbytes] = ps.reshape(-1).view(np.uint8)
         self.dev.flush("ACT", self.ps[key], XB)
 
-    def logits_of(self, states: np.ndarray) -> np.ndarray | Screened:
+    # (``states``: all that the output mixes, where the base's ``x`` is one state; callers pass it by position)
+    def logits_of(  # ty: ignore[lost-keyword-for-regular-parameter]
+            self, states: np.ndarray) -> np.ndarray | ScreenedRow:
         """The output's mix, its norm and the LM head alone (one dispatch) for one token: ``states`` (n, hidden) fp32 the
         states the output mixes (the block states, then cur: the state array's 0 .. n - 1 after the last visit), e.g. the
         last row that a prompt's chunk leaves of them; the logits (vocab,) as a step's (``_logits``)."""
@@ -1072,8 +1074,9 @@ class InklingOverlay(AttentionOverlay):
         self.dev.dispatch(self._tr_lm)
         return self._logits(1)[0]
 
-    def step(self, states: np.ndarray, position: int | tuple[Part, ...], bank: np.ndarray | None = None, *,
-             logits: bool | None = None) -> np.ndarray | Screened | None:
+    def step(  # ty: ignore[lost-keyword-for-regular-parameter]  # (as ``logits_of``)
+            self, states: np.ndarray, position: int | tuple[Part, ...], bank: np.ndarray | None = None, *,
+            logits: bool | None = None) -> np.ndarray | Screened | None:
         """One step of S slots at position .. position + S - 1 (several sequences' slots: their parts, ``decode.step.Part``):
         states (n0 + 1, S, hidden) the first visit's input states (one state, the whole model's: (S, hidden) too, the
         slots first as a joint step of several sequences joins them, ``lanes.Rounds``),
@@ -1113,7 +1116,7 @@ class InklingOverlay(AttentionOverlay):
         x = self.dev.view("ACT")[self.sa:self.sa + n * ST].view(np.float32).reshape(n, self.state_k(sp) // 8, sp, 8)
         return x[:, :self.H // 8, :S].transpose(0, 2, 1, 3).reshape(n, S, self.H)
 
-    def tap_rows(self, S: int) -> np.ndarray:
+    def tap_rows(self, S: int) -> np.ndarray:  # ty: ignore[incompatible-method-override]  # (its taps are its own)
         """The taps of the last step's slots (S, taps, hidden) fp32 (``taps``: the residual entering each tap visit)."""
         sp, ST = packed_slots(S), self.state_bytes(SLOTS)
         n = self.state_bytes(sp)

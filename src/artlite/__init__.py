@@ -41,7 +41,7 @@ import numpy as np
 # numpy's arrays in 4 KB pages: numpy asks for huge pages (madvise) from 4 MB on, and where RAM lacks free 2 MB pages (a
 # model's buffers, its files in the page cache) the kernel frees one inside each page fault - beside Qwen4's 20 GB an
 # image encoder's 16 MB of outputs took 0.2 - 0.5 s to read instead of 16 ms, a 600 MB copy ~1 s instead of ~0.15 s
-np._core.multiarray._set_madvise_hugepage(False)
+np._core.multiarray._set_madvise_hugepage(False)  # ty: ignore[possibly-missing-submodule]  # (numpy's own import)
 
 from . import profiling, settings, txn
 from .argspec import ArgDirection, ArgSpec
@@ -55,7 +55,7 @@ Kernel = _native.Kernel
 Error = _native.Error
 ExecutableError = _native.ExecutableError
 DispatchError = _native.DispatchError
-HeapFullError = _native.HeapFullError
+HeapFullError = _native.HeapFullError  # ty: ignore[missing-attribute]  # (the build's stub omits it)
 Device = _native.Device
 
 __all__ = ["ArgDirection", "ArgSpec", "Device", "DispatchError", "Error", "ExecutableError", "HeapFullError", "Kernel",

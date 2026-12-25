@@ -352,8 +352,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0),
                                                        "D": (txn.S2MM, 1)}
     BD_BASE: ClassVar[dict[str, int]] = {"A": 0, "X": 4, "C": 8, "D": 12}
-    BD_COUNT: ClassVar[dict[str, int]] = {}  # (``overlay.Sequence``'s; an instance sets its own)
-    PACKET: ClassVar[dict[str, int]] = {}
+    BD_COUNT: dict[str, int] = {}  # noqa: RUF012  # (``overlay.Sequence``'s; an instance sets its own)
+    PACKET: dict[str, int] = {}  # noqa: RUF012  # (as BD_COUNT)
     msg = relay = False
     # gate: a model's attention whose gates the main core applies (its source: ``{p}_gbegin`` for begin, ``{p}_mgate`` on
     # each skipped X object, ``{p}_mrelay`` for the R objects, R_LEN bf16 elements each: o as fp32, records as bf16)
@@ -370,7 +370,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     GATE_STATE: ClassVar[tuple[Kind, ...]] = ()  # (gate) the state words (``protocol.STATE``'s kinds) the model's gate code adds
     META_KINDS: ClassVar[tuple[Kind, ...]] = ()  # the kinds of X objects (``protocol.XMETA``) the model's cores add to the design's
     INK_PLAIN = False  # (states) the F_INK steps without the conv: cur += the phase's rows (a DSpark drafter's residual)
-    COMPACT: ClassVar[tuple[str, ...]] = ()  # formats whose GEMV kernels trade cycles for code (``gemv.render(compact=)``)
+    COMPACT: tuple[str, ...] = ()  # formats whose GEMV kernels trade cycles for code (``gemv.render(compact=)``)
     # formats that share a code page where all of them are paged (``pages``: a page and its memtile BDs fewer, no page
     # loads between them)
     PAGE_GROUPS: ClassVar[tuple[tuple[str, ...], ...]] = ()

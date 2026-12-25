@@ -31,10 +31,11 @@ import ast
 import collections
 import re
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from re import _constants as K
-from re import _parser as P
+from re import _constants as K  # ty: ignore[missing-module-member]  # (no stubs of re's private modules)
+from re import _parser as P  # ty: ignore[missing-module-member]
+from typing import Any
 
 MAX_GRAMMAR = 1 << 16  # a grammar's text analysed at most
 MAX_PATTERN = 1 << 15  # a lexeme's regular expression at most (its terminals inlined)
@@ -303,7 +304,7 @@ class _Walk:
 def _tokens(text: str) -> Iterator[tuple[str, str]]:
     for m in _TOKEN.finditer(text):
         if m.lastgroup not in ("ws", "c"):
-            yield m.lastgroup, m.group()
+            yield m.lastgroup, m.group()  # ty: ignore[invalid-yield]  # (every alternative is a named group)
 
 
 def _order(lark: str) -> _Order:
@@ -700,7 +701,7 @@ class _Nfa:
         self.edges.append([])
         return len(self.eps) - 1
 
-    def seq(self, items: object, flags: int) -> tuple[int, int]:
+    def seq(self, items: Iterable[tuple[object, Any]], flags: int) -> tuple[int, int]:
         s = e = self.state()
         for op, av in items:
             a, b = self.node(op, av, flags)
@@ -708,7 +709,7 @@ class _Nfa:
             e = b
         return s, e
 
-    def node(self, op: object, av: object, flags: int) -> tuple[int, int]:
+    def node(self, op: object, av: Any, flags: int) -> tuple[int, int]:  # (``av``: by ``op``)
         if op in (K.LITERAL, K.NOT_LITERAL, K.ANY, K.IN):
             a, b = self.state(), self.state()
             self.edges[a].append((self.pred(op, av, flags), b))
@@ -750,7 +751,7 @@ class _Nfa:
             return a, a
         raise Unsupported(str(op))
 
-    def pred(self, op: object, av: object, flags: int) -> Pred:
+    def pred(self, op: object, av: Any, flags: int) -> Pred:
         fold = bool(flags & re.IGNORECASE)
         if op is K.LITERAL or op is K.NOT_LITERAL:
             c = chr(av)

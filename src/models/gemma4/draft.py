@@ -206,10 +206,10 @@ class DraftImage(TileImage):
             return np.ones(self.d, np.float32)
         return np.asarray(self.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
 
-    def norm_objects(self, L: int, name: str) -> np.ndarray:
+    def norm_objects(self, layer: int, name: str) -> np.ndarray:
         """(tile_bytes,) uint8: a header's norm-weight object [w1 | w_post] (NX_PER_NORM POST_K bf16 each), each as its
         weights for both strips of the K pair."""
-        w1, wp, _ = self.norms(L, name)
+        w1, wp, _ = self.norms(layer, name)
         parts = np.zeros((2, NX_PER_NORM * POST_K), np.float32)
         for i, w in enumerate((w1, wp)):
             parts[i, :2 * self.d] = np.tile(self._vec(w), 2)

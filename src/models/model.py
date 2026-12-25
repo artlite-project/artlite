@@ -1,9 +1,9 @@
 """The host side of a model file (``Model``: tokenizer, chat template, default sampling, what it takes and gives:
 ``Capabilities``); ``load`` puts it on the NPU (``npu_model.NpuModel``)."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from artlite.gguf_model import GGUFFile
 
@@ -12,6 +12,9 @@ from .detokenizer import Marks, Tokenizer
 from .npu_model import NpuModel
 from .sampling import Sampling
 from .sequence import Sequence as Tokens
+
+if TYPE_CHECKING:
+    import numpy as np
 
 MEDIA_MARKER = "<__media__>"  # where an image goes in a prompt's text (llama.cpp's mtmd marker)
 # Qwen's thought and tool-call markers (``Model.markers``; llama.cpp's preserved tokens of its Qwen formats): a token each
@@ -27,7 +30,7 @@ def media_parts(*, images: Sequence[object] = (), videos: Sequence[object] = (),
         [{"type": "audio", "audio": a} for a in audio]
 
 
-def message_parts(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+def message_parts(messages: list[dict[str, Any]]) -> list[dict[str, object]]:
     """The parts of the messages whose content is a list of them, in their order."""
     return [p for m in messages if isinstance(m.get("content"), list) for p in m["content"] if isinstance(p, dict)]
 
@@ -107,6 +110,17 @@ class Model:
     eos_token_ids: tuple[int, ...] | set[int]
     _npu: NpuModel | None = None  # (the model on the NPU, once ``load``ed)
     _marks: Marks | None = None  # (``marks``, once read)
+    # a model that speaks (``capabilities.speech``) or reads a decision request's media has these (``lfm.lfm.Lfm``)
+    tts: "Callable[..., Iterator[np.ndarray]]"
+    voice_reply: Callable[..., Iterator[tuple[str, object]]]
+
+    if TYPE_CHECKING:
+        def __init__(self, path: str, **options: Any) -> None:  # (every subclass's: ``models.open_model``)
+            ...
+
+        def opener(self, mode: str) -> list[int]: ...
+
+        def media_tokens(self, data: bytes, kind: str) -> Tokens: ...
 
     @property
     def marks(self) -> Marks:
@@ -214,8 +228,8 @@ class Model:
         raise NotImplementedError
 
     def prompt(self, text: str, *, system: str | None = None, raw: bool = False, think: bool = False,
-               images: list[object] = (), audio: list[object] = (), videos: list[object] = (),
-               variables: dict[str, object] | None = None) -> list[int]:
+               images: Sequence[object] = (), audio: Sequence[object] = (), videos: Sequence[object] = (),
+               variables: dict[str, object] | None = None) -> list[int] | Tokens:
         """Token ids of a user message after an optional system message, through the chat template (``raw``: the text
         alone; ``variables``: the template's, as ``chat``'s); ``images``, then ``videos``, then ``audio`` clips (files
         or their bytes), where the text has ``MEDIA_MARKER``, else before it."""

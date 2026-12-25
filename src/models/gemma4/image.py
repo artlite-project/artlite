@@ -148,10 +148,10 @@ class GemmaImage(RotatedImage, NormedImage):
         assert name == "lm", name
         return ("output_norm.weight", *self._post_of(self.layers[-1]))
 
-    def norm_objects(self, L: int, name: str) -> np.ndarray:
+    def norm_objects(self, layer: int, name: str) -> np.ndarray:
         """(n_norm, tile_bytes) uint8: the phase's norm-weight objects (bf16); a gate phase's first object also holds the
         column's own per-layer projection norm weights (``PLW``): (COLS, n_norm, tile_bytes)."""
-        out = super().norm_objects(L, name)
+        out = super().norm_objects(layer, name)
         if name != "gate":
             return out
         assert out.shape[1] >= PLW + 4 * PLE

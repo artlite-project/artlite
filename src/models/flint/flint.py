@@ -46,6 +46,7 @@ from artlite.decode.dflash.overlay import DFlashOverlay
 from artlite.decode.head import HeadTable
 from artlite.decode.kv import kv_precision
 from artlite.decode.model import build_ahead
+from artlite.decode.screen import Screened
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import FlintConfig, flint_dflash_of
@@ -122,7 +123,9 @@ class NpuFlint(OverlayModel):
         """(the drafter's rounds: a lane's own)"""
         super()._open_lanes()
         for lane in self.lanes[1:]:
-            lane.flash = DFlashDrafting(lane) if self.dflash is not None else None
+            # (the lanes are copies of the model)
+            lane.flash = (DFlashDrafting(lane)  # ty: ignore[missing-attribute]
+                          if self.dflash is not None else None)
 
     @property
     def _follows(self) -> bool:
@@ -204,7 +207,8 @@ class NpuFlint(OverlayModel):
     # The drafter's rounds (``models.dflash``)
     # ------------------------------------------------------------------
 
-    def steps(self, tokens: list[int], *, logits: bool = True, commit: bool = True) -> np.ndarray | None:
+    def steps(self, tokens: list[int], *, logits: bool = True,  # ty: ignore[incompatible-method-override]
+              commit: bool = True) -> np.ndarray | Screened | None:  # (no other keyword of the overlay's step here)
         """(``commit``: the drafter takes the step's rows, else the round's ``_kept`` does)"""
         p, n = self.position, len(tokens)
         self._inject()
@@ -254,12 +258,13 @@ class NpuFlint(OverlayModel):
         says, ``_kappa``)"""
         return tuple(c * self._kappa(i) for i, c in enumerate(self._chains[:n]))
 
-    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray:
+    def _verify(self, tokens: list[int], mtp: bool) -> np.ndarray | Screened:
         """(a round's step commits none of its rows to the drafter: ``_kept`` gives it the kept ones; without a
         drafter: the round's step, shared with the other lanes' where the model has lanes)"""
         if self.flash is None or self._rounds is not None:
             return self._joined(tokens)
-        return self.steps(tokens, commit=len(tokens) == 1 and not mtp)
+        # (with logits: not None)
+        return self.steps(tokens, commit=len(tokens) == 1 and not mtp)  # ty: ignore[invalid-explicit-return]
 
     def _kept(self, p: int, tokens: list[int], m: int, mtp: bool, won: int = 0) -> None:
         """(a drafter's round: its kept rows pending for the drafter, injected after the next step's start; several

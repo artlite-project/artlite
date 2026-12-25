@@ -73,7 +73,7 @@ class ArtcOperator:
         if self.program is None:
             raise RuntimeError("operator not compiled yet; call compile() first")
         self.program.ensure_loaded()
-        return self.program.device
+        return self.program.device  # ty: ignore[invalid-explicit-return]  # (ensure_loaded sets it)
 
     def get_kernel_src(self) -> str | None:
         """Return C++ source code for the kernel.
@@ -120,8 +120,8 @@ class ArtcOperator:
             self._mlir_text = ks.rename(text) if ks is not None else text
         return self._mlir_text
 
-    def get_mlir_artifact(self) -> Module:
-        """Return MLIR module for this operator.
+    def get_mlir_artifact(self) -> Module | str:
+        """Return MLIR module (or its text) for this operator.
 
         Must be overridden in subclasses.
         """
