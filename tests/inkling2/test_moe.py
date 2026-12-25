@@ -48,10 +48,10 @@ def test_expert_gemms(quant: str, L: int) -> None:
     passes over the units in turn, NVFP4 2, Q8_0 3; UD-Q4_K_M's layer 20 (Q5_K: 3 windows a group, the tail tile's header
     records moved) an item a unit, into an EH of 1168 columns), H = situ(gate, up) on the chunk's A panels (scaled by the
     expert's gate / up scale, as the gathered norm does; the bands before the markers, ``ExpertGemmOperator.marks``); the
-    down (units 0 and 1 as two halves: row groups of 2, two
-    super-blocks a slot; unit 2 the third part: half a super-block a slot; its rows bfp16ebs8 blocks of 8 values)
-    against the exact product of the NPU's H (and that product rounded to such blocks), and its blocks bit for bit
-    against the rows of the same down writing bf16, rounded to them."""
+    down (units 0 and 1 as two halves: row groups of 2, two super-blocks a slot; unit 2 the third part: half a
+    super-block a slot; its rows bfp16ebs8 blocks of 8 values) against the exact product of the NPU's H (and that
+    product rounded to such blocks), and its blocks bit for bit against the rows of the same down writing bf16, rounded
+    to them."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address
@@ -109,7 +109,7 @@ def test_expert_gemms(quant: str, L: int) -> None:
     yv = ops["dn"].y_rows(buf["EY"].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H]
     y16 = plain.y_rows(buf["EY bf16"].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H].view(bfloat16)
     b = f"blk.{L}."
-    errs: dict[str, list[float]] = {"EH": [], "EY": [], "EY rounded": []}
+    errs: dict[str, list[float]] = {"EH": [], "EY bf16": [], "EY": [], "EY rounded": []}
     for c in range(COLS):
         for k in range(int(ns[c])):
             e = int(ex[c][k])
@@ -121,13 +121,15 @@ def test_expert_gemms(quant: str, L: int) -> None:
             got = bfp16.from_panels(hv[c, k], CHUNK, width).astype(np.float64)[:, :F]
             errs["EH"].append(rel_max(got[rows], _situ(hg, hu, lb)))
             want = got[rows] @ dn.T
+            errs["EY bf16"].append(rel_max(y16[c, k, rows].astype(np.float64), want))
             errs["EY"].append(rel_max(yv[c, k, rows].astype(np.float64), want))
             errs["EY rounded"].append(rel_max(yv[c, k, rows].astype(np.float64), bfp16.values(want).astype(np.float64)))
             assert np.array_equal(yv[c, k, rows], bfp16.values(y16[c, k, rows].astype(np.float32))), (c, k)
     print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
-    # rms error is 0.8%; the downs up to 1.8e-2)
-    assert max(errs["EH"]) < 4e-2 and max(errs["EY"]) < 2e-2 and max(errs["EY rounded"]) < 3e-2
+    # rms error is 0.8%; the down up to 1.5e-2, 2.1e-2 with its rows rounded to blocks)
+    assert max(errs["EH"]) < 4e-2 and max(errs["EY bf16"]) < 2e-2
+    assert max(errs["EY"]) < 2.5e-2 and max(errs["EY rounded"]) < 3e-2
 
 
 def test_moe_block() -> None:
