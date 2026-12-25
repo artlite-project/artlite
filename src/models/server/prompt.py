@@ -16,12 +16,14 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import jinja2
+from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
 from ..model import MEDIA_MARKER
 from ..sequence import data_bytes, token_ids
 from ..structured import ends_inside, prompt_thinks
 from ..templating import CONTINUE, SWITCHES, TEMPLATE_RESERVED, chat_template, switches
+from .app_base import attended
 from .errors import bad_request
 from .listing import Modalities
 from .schemas import ROLES, ChatRequest, Message, TemplateRequest
@@ -221,15 +223,15 @@ class PromptBuilder:
         return cont
 
     async def render(self, messages: list[Message], kwargs: dict[str, Any] | None, *, effort: str | None = None,
-                     media: bool = False, tools: list[dict[str, Any]] | None = None, cont: str | None = None
-                     ) -> tuple[list[int], bool]:
+                     media: bool = False, tools: list[dict[str, Any]] | None = None, cont: str | None = None,
+                     request: Request | None = None) -> tuple[list[int], bool]:
         """The prompt's tokens through the chat template (with images: ids and embedding rows, the encoder run on the
         engine's worker between its jobs; ``media``: images as text, ``messages_of``; ``tools``: the functions the
         model may call; ``kwargs``, ``effort``: a request's ``chat_template_kwargs`` and ``reasoning_effort``,
-        ``template_options``; ``cont``: the prompt ends in the last message, ``continuation``), and whether the model
-        thinks, as the prompt says where the template decided (``structured.prompt_thinks``: a template's inline tags
-        over ``enable_thinking``; a continued thought: it does; a model of blocks thinks at any effort, but where its
-        answer's text goes on). A request's
+        ``template_options``; ``cont``: the prompt ends in the last message, ``continuation``; ``request``: whose client
+        is looked at while the encoder waits, ``attended``), and whether the model thinks, as the prompt says where the
+        template decided (``structured.prompt_thinks``: a template's inline tags over ``enable_thinking``; a continued
+        thought: it does; a model of blocks thinks at any effort, but where its answer's text goes on). A request's
         ``reasoning_effort`` level that the template refuses (Qwen3.8's takes xhigh, medium and low; clients send high
         or minimal) gives way to the server's, else the template's default, with a log line; one in
         ``chat_template_kwargs`` fails the request."""
@@ -247,7 +249,8 @@ class PromptBuilder:
 
             if any(p.get("type") in MEDIA_TYPES for m in msgs if isinstance(m["content"], list)
                    for p in m["content"]):  # (an encoder on the NPU: between the worker's jobs)
-                return await asyncio.wrap_future(engine.run(chat))
+                work = asyncio.wrap_future(engine.run(chat))
+                return await (attended(work, request) if request is not None else work)
             return await run_in_threadpool(chat)
 
         try:

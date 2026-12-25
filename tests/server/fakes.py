@@ -386,6 +386,8 @@ class FakeNpu(NpuModel):
         p0 = self.position
         for i in range(0, len(tokens), self.chunk):
             self._run(tokens[i:i + self.chunk])
+            if progress is not None:
+                progress(min(i + self.chunk, len(tokens)))
         idx = np.arange(len(tokens)) if at is None else np.asarray(at) % len(tokens)
         return np.stack([fake_row(self.seq[:p0 + i + 1]) for i in idx])
 

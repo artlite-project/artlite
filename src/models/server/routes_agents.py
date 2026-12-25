@@ -82,7 +82,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         """Anthropic's Messages (``agents.Anthropic``)."""
         req = anthropic_request(body)
         req.return_progress = bool(req.stream)  # (the job's start: its message_start, with the cached tokens)
-        j, events = await ctx.start(req, api="anthropic")
+        j, events = await ctx.start(req, api="anthropic", request=request)
         out = agents.Anthropic(options.alias)
         if not req.stream:
             out.blocks, done = await collect(j, events, request)
@@ -116,7 +116,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         out = agents.Responses(options.alias, body)
         keep = body.get("store") is not False
         try:
-            j, events = await ctx.start(req, api="responses")
+            j, events = await ctx.start(req, api="responses", request=request)
         except ApiError as e:  # (an overflow while streaming: response.failed, as clients expect it)
             if not req.stream or e.extra.get("code") != "context_length_exceeded":
                 raise

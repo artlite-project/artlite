@@ -6,10 +6,11 @@ import base64
 from typing import Any
 
 import numpy as np
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
 from ..sequence import Sequence, data_bytes
+from .app_base import attended
 from .context import ApiContext
 from .decisions import D1, IMAGE_TYPES, TYPES, BadRequest, Decisions, spoken
 from .errors import bad_request, not_supported
@@ -33,7 +34,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         return made[0]
 
     @api.post("/v1/systemone")
-    async def systemone(body: dict[str, Any]) -> Any:
+    async def systemone(body: dict[str, Any], request: Request) -> Any:
         """Answers to questions about a state (module docstring)."""
         if kind is None:
             raise not_supported("This model is not a decision model")
@@ -67,7 +68,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                 return [model.image_tokens(b) if k == "image" else model.media_tokens(b, k)
                         for b, k in zip(images, kinds, strict=True)], said
             try:
-                media, heard = await asyncio.wrap_future(engine.run(encode_media))
+                media, heard = await attended(asyncio.wrap_future(engine.run(encode_media)), request)
             except (OSError, ValueError) as e:  # (media that do not open or are too large)
                 raise bad_request(f"media: {e}") from None
         npu = engine.npu
@@ -82,8 +83,9 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             if whole and len(p.ids) > whole:
                 raise bad_request(f"the prompt has {len(p.ids)} tokens, this model reads at most {whole} in one pass")
         sets = [p.sets for p in prompts] if any(p.sets for p in prompts) else None
-        out = await asyncio.wrap_future(engine.readouts([p.ids for p in prompts], [p.rows for p in prompts],
-                                                        cache_prompt=d.shares_prompt, name="decisions", sets=sets))
+        out = await attended(asyncio.wrap_future(engine.readouts(
+            [p.ids for p in prompts], [p.rows for p in prompts], cache_prompt=d.shares_prompt, name="decisions",
+            sets=sets)), request)
         scores: list[list[np.ndarray]] = [[] for _ in questions]
         for p, rows in zip(prompts, out, strict=True):
             if len(p.questions) == 1:

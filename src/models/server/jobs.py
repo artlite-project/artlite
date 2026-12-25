@@ -132,14 +132,34 @@ class Job:
         return (m if empty else "\n\n" + m) + self.budget_end if m else self.budget_end
 
 
+class CallFuture(concurrent.futures.Future):
+    """A call's result. ``cancel``: a call that waits is dropped, one that runs stops at its next ``Call.check``."""
+
+    def __init__(self, stop: threading.Event):
+        super().__init__()
+        self.stop = stop
+
+    def cancel(self) -> bool:
+        self.stop.set()
+        return super().cancel()
+
+
 @dataclass(eq=False)
 class Call:
     """Work for the worker between jobs (``Engine.run``): an image prompt's encoder, the NPU dispatches of another
-    hardware context."""
+    hardware context, readouts."""
 
     fn: Callable[[], Any]
-    future: concurrent.futures.Future = field(default_factory=concurrent.futures.Future)
     cancel: threading.Event = field(default_factory=threading.Event)
+    future: concurrent.futures.Future = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.future = CallFuture(self.cancel)
+
+    def check(self, _done: int = 0) -> None:
+        """(a prompt's ``progress``) Between two chunks: a cancelled call stops."""
+        if self.cancel.is_set():
+            raise Cancelled
 
 
 def _text(b: bytes) -> str:

@@ -1,12 +1,15 @@
 """The server-sent events of every API (``models.server.streaming.Format`` and its subclasses) driven by one scripted
-job on the host: the chunks of its first events, its end, and a failed or cancelled job in each API's error shape."""
+job on the host: the chunks of its first events, its end, and a failed or cancelled job in each API's error shape; the
+wait for a request's work (``app_base.attended``)."""
 
+import asyncio
 import json
+import types
 from typing import Any
 
 import pytest
 
-from models.server import agents
+from models.server import agents, app_base
 from models.server.errors import ApiError, bad_request, cancelled, not_supported, server_error, unavailable
 from models.server.routes_agents import AnthropicFormat, ResponsesFormat
 from models.server.routes_audio import TranscriptFormat
@@ -80,3 +83,42 @@ def test_error_bodies() -> None:
     assert not_supported("x").status == 501 and server_error("x").status == 500 and unavailable("x").status == 503
     e = ApiError(400, "exceed_context_size_error", "m", n_ctx=8)
     assert e.body()["error"]["n_ctx"] == 8 and cancelled().message == "the request was cancelled"
+
+
+def test_attended(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wait for a request's work: its result or error; its client gone (``gone``, else the work is cancelled and the
+    request with it); its handler cancelled."""
+    monkeypatch.setattr(app_base, "CLIENT_POLL_S", 0.01)
+    client = types.SimpleNamespace(left=False)
+
+    async def is_disconnected() -> bool:
+        return client.left
+
+    client.is_disconnected = is_disconnected
+
+    async def fails() -> None:
+        raise ValueError("no")
+
+    async def main() -> None:
+        assert await app_base.attended(asyncio.sleep(0.03, 7), client) == 7
+        with pytest.raises(ValueError, match="no"):
+            await app_base.attended(fails(), client)
+        ended: list[int] = []
+        waits = asyncio.ensure_future(app_base.attended(asyncio.Event().wait(), client, lambda: ended.append(1)))
+        await asyncio.sleep(0.03)
+        assert not ended and waits.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waits
+        assert ended == [1] and len(asyncio.all_tasks()) == 1
+        client.left, stop = True, asyncio.Event()
+
+        async def work() -> str:
+            await stop.wait()
+            return "stopped"
+
+        assert await app_base.attended(work(), client, stop.set) == "stopped"
+        with pytest.raises(ApiError) as e:
+            await app_base.attended(asyncio.Event().wait(), client)
+        assert e.value.status == 503 and e.value.message == cancelled().message
+
+    asyncio.run(main())

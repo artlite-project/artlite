@@ -12,11 +12,12 @@ import functools
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -25,6 +26,7 @@ import openai
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from websockets.sync.client import connect as ws_connect
 
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
@@ -1399,6 +1401,27 @@ def test_openai_client() -> None:
         assert r.choices[0].message.content == "Bye" and r.usage.completion_tokens == 2
 
 
+def leave(url: str, path: str, body: dict, when: Callable[[], object], seconds: float = 5) -> None:
+    """A client that posts ``body`` and goes away once ``when()`` holds, with no answer yet."""
+    host, port = url.removeprefix("http://").split(":")
+    data = json.dumps(body).encode()
+    with socket.create_connection((host, int(port))) as s:
+        s.sendall(f"POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+                  f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+        t0 = time.perf_counter()
+        while not when():
+            assert time.perf_counter() - t0 < seconds
+            time.sleep(0.002)
+
+
+def idle(engine: Engine, seconds: float = 5) -> bool:
+    """Whether the engine's lanes have ended their work within ``seconds``."""
+    t0 = time.perf_counter()
+    while (busy := any(lane.busy for lane in engine.lanes)) and time.perf_counter() - t0 < seconds:
+        time.sleep(0.01)
+    return not busy
+
+
 @pytest.mark.parametrize("stream, words", [(True, 1), (True, 400), (False, 1), (False, 400)])
 def test_disconnect(stream: bool, words: int) -> None:
     """A client that goes away (the UI's Stop aborts its request) cancels its generation, while its prompt runs too
@@ -1407,19 +1430,127 @@ def test_disconnect(stream: bool, words: int) -> None:
     npu.replies = [[f" w{i}" for i in range(1000)]] * (words == 1) + [["next"]]
     with live(engine) as url:
         body = {"messages": [{"role": "user", "content": "go " * words}], "stream": stream, "sse_ping_interval": 30}
-        with httpx.Client(timeout=10) as client:
-            if stream and words == 1:
-                with client.stream("POST", f"{url}/v1/chat/completions", json=body) as r:
-                    next(line for line in r.iter_lines() if '" w' in line)  # (a token, then away)
-            else:
-                with pytest.raises(httpx.ReadTimeout):
-                    client.post(f"{url}/v1/chat/completions", json=body, timeout=0.3)
-        t0 = time.perf_counter()
-        while engine.current is not None and time.perf_counter() - t0 < 5:
-            time.sleep(0.01)
-        assert engine.current is None and npu.position < 200  # (long before the prompt's or the reply's end)
+        if stream and words == 1:
+            with httpx.Client(timeout=10) as client, client.stream("POST", f"{url}/v1/chat/completions", json=body) as r:
+                next(line for line in r.iter_lines() if '" w' in line)  # (a token, then away)
+        else:
+            leave(url, "/v1/chat/completions", body, lambda: npu.dispatches > 2)
+        assert idle(engine) and npu.position < 200  # (long before the prompt's or the reply's end)
         assert httpx.post(f"{url}/v1/chat/completions", json={"messages": [{"role": "user", "content": "go"}]}).json()[
             "choices"][0]["message"]["content"] == "next"
+
+
+ANSWER = {"type": "json_schema", "json_schema": {"name": "x", "schema": {"enum": ["yes", "no"]}}}
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "go " * 400}], "stream": True,
+                              "sse_ping_interval": 30}),
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "go " * 400}], "logprobs": True,
+                              "response_format": ANSWER}),
+    ("/v1/embeddings", {"input": "go " * 400}),
+    ("/v1/embeddings", {"input": ["go " * 200, "a " * 200, "b " * 200]}),
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "go " * 400}, _image(b"cat" * 8)]}]}),
+], ids=["stream", "decision", "embedding", "embeddings", "image"])
+def test_disconnect_queued(path: str, body: dict, caplog: pytest.LogCaptureFixture) -> None:
+    """A client that goes away stops what answers it between two chunks, a decision's prompt and readouts too; work that
+    waits behind another request then never runs, an image's encoder neither."""
+    model, npu, engine = make(delay=0.05, vision=True)
+    with live(engine, embedding=True, pooling="mean") as url:
+        leave(url, path, body, lambda: npu.dispatches > 2)
+        assert idle(engine) and npu.dispatches < 25  # (of 50 and more)
+        encoded = len(model.threads)
+        npu.replies = [[f" w{i}" for i in range(30)]]
+        npu.calls = []
+        first: list[httpx.Response] = []
+        t = threading.Thread(target=lambda: first.append(httpx.post(
+            f"{url}/v1/chat/completions", json={"messages": [{"role": "user", "content": "first"}]}, timeout=10)))
+        t.start()
+        while engine.current is None:
+            time.sleep(0.002)
+        with caplog.at_level("INFO", "artlite.server"):
+            leave(url, path, body, engine.waiting)
+            t.join(10)
+            assert idle(engine) and engine.waiting() == 0
+        assert first[0].json()["choices"][0]["message"]["content"].count(" w") == 30
+        assert [c[0] for c in npu.calls if c[0] in ("forward", "outputs")] == ["forward"]  # (the first's prompt)
+        assert len(model.threads) == encoded
+        if body.get("stream"):
+            assert "cancelled after 0 of 404 prompt tokens" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/embeddings"], ids=["decision", "embedding"])
+def test_disconnect_keeps(path: str) -> None:
+    """A decision or an embedding whose client went away keeps the chunks that ran, after the conversation it continued:
+    the same request again runs the rest."""
+    _model, npu, engine = make(delay=0.05)
+    npu.replies = [["yes"]]
+    head = [{"role": "user", "content": "go " * 40}, {"role": "assistant", "content": "yes"}]
+    ask = [*head, {"role": "user", "content": "a " * 300}]
+    text = "<|user|>" + "go " * 40 + "<|assistant|>yes<|user|>" + "a " * 300
+    body = {"input": text} if path.endswith("embeddings") else {"messages": ask, "logprobs": True, "response_format": ANSWER}
+    with live(engine, embedding=True, pooling="last") as url:
+        httpx.post(f"{url}/v1/chat/completions", json={"messages": head[:1]}, timeout=10)
+        said = len(engine.cached)
+        leave(url, path, body, lambda: npu.position > said)
+        assert idle(engine) and npu.position < 200 and len(engine.cached) == npu.position
+        kept, npu.delay, npu.calls = npu.position, 0, []
+        assert httpx.post(url + path, json=body, timeout=10).status_code == 200
+        ran, = [c[1] for c in npu.calls if c[0] in ("forward", "outputs")]
+        assert ran == len(engine.cached) - kept
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/v1/audio/speech", {"input": "hello"}), ("/tts", {"input": "hello"}),
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "modalities": ["text", "audio"]}),
+], ids=["speech", "tts", "reply"])
+def test_disconnect_speech(path: str, body: dict) -> None:
+    """A client that goes away stops the speech it waits for (a whole file, a spoken reply); speech that waits behind
+    another request then never runs, and the conversation of that request stays cached. The server's shutdown answers
+    what waits."""
+    model, npu, engine = _speaker()
+    made: list[int] = []
+
+    def frames() -> Iterator[np.ndarray]:
+        for i in range(60):
+            time.sleep(0.05)
+            made.append(i)
+            yield np.full(480, 0.1, np.float32)
+
+    model.tts = lambda text, **kw: frames()
+    model.voice_reply = lambda messages, **kw: (("audio", y) for y in frames())
+    answers: list[httpx.Response] = []
+
+    def post(path: str, body: dict) -> threading.Thread:
+        t = threading.Thread(target=lambda: answers.append(httpx.post(url + path, json=body, timeout=10)))
+        t.start()
+        return t
+
+    def first() -> threading.Thread:
+        """A request that runs (1.5 s of steps)."""
+        npu.replies = [[f" w{i}" for i in range(30)]]
+        t = post("/v1/chat/completions", {"messages": [{"role": "user", "content": "first"}]})
+        while engine.current is None:
+            time.sleep(0.002)
+        return t
+
+    with live(engine) as url:
+        leave(url, path, body, lambda: made)
+        assert idle(engine) and len(made) < 30
+        npu.delay, made[:] = 0.05, []
+        t = first()
+        leave(url, path, body, engine.waiting)
+        t.join(10)
+        assert idle(engine) and not made and len(engine.cached) > 30 and answers.pop().status_code == 200
+        t, waits = first(), post(path, body)
+        while not engine.waiting():
+            time.sleep(0.002)
+        engine.stop()
+        waits.join(5)
+        assert not waits.is_alive() and not made
+        t.join(5)
+        assert "shutting down" in next(r.text for r in answers if r.status_code == 500)
 
 
 def test_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1799,6 +1930,21 @@ def test_realtime_transcription_offline() -> None:
                 ["conversation.item.input_audio_transcription.completed"]
             assert evs[-1]["transcript"] == "hello world"
             assert "ASR" in str(model.rendered[0][0]["content"])
+
+
+def test_realtime_transcription_left() -> None:
+    """A client that leaves its session ends the transcription that runs."""
+    model, npu, engine = make(audio=True, delay=0.02)
+    model.gguf = types.SimpleNamespace(meta={})
+    npu.replies = [[f" w{i}" for i in range(400)]]
+    pcm = base64.b64encode((np.full(60 * 16000, 0.25) * 32768).astype("<i2").tobytes()).decode()  # (a long transcript's)
+    with live(engine) as url:
+        with ws_connect("ws" + url.removeprefix("http") + "/v1/realtime?intent=transcription") as ws:
+            ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": pcm}))
+            ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+            while not json.loads(ws.recv(5))["type"].endswith(".delta"):
+                pass
+        assert idle(engine) and npu.dispatches < 200
 
 
 def test_realtime_unknown_event_types() -> None:

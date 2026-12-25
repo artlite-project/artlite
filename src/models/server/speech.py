@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import json
 import logging
 import threading
@@ -37,7 +38,7 @@ from fastapi.responses import Response
 
 from ..detokenizer import StreamDecoder
 from ..lfm3a.speech import SR, VOICES, Reply, SpeechStats, pcm16, wav_header
-from .app_base import NO_CACHE, CancellingResponse, sse
+from .app_base import NO_CACHE, CancellingResponse, attended, sse
 from .engine import Engine
 from .errors import bad_request, not_supported, server_error
 from .ids import hex_id
@@ -142,7 +143,7 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
                              frames if frames > 0 else MAX_FRAMES)
         mt = "audio/wav" if fmt == "wav" else f"audio/pcm;rate={SR};encoding=float;bits=32"
         if not stream:
-            y, _ = await whole(q)
+            y, _ = await attended(whole(q), request, cancel.set)
             data = wav_header(len(y)) + pcm16(y) if fmt == "wav" else np.asarray(y, "<f4").tobytes()
             return Response(data, media_type=mt)
 
@@ -183,7 +184,7 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
             raise bad_request(f"stream_format {stream_format!r}: audio or sse")
         q, cancel = generate(text, voice_of(f.get("voice")), "en", -1, MAX_FRAMES)
         if stream_format == "audio" and fmt == "wav":  # (a whole file: its header's sizes)
-            y, _ = await whole(q)
+            y, _ = await attended(whole(q), request, cancel.set)
             return Response(wav_header(len(y)) + pcm16(y), media_type="audio/wav")
         if stream_format == "audio":  # (16-bit samples as they come: chunked)
             async def body() -> AsyncIterator[bytes]:
@@ -224,13 +225,20 @@ def worker(engine: Engine, produce: Callable[[Callable[[tuple[str, Any]], None],
     def run() -> None:
         try:
             if taken:
+                if cancel.is_set():  # (its client went away while it waited)
+                    push(("error", "the request was cancelled"))
+                    return
                 engine.recover()
             produce(push, cancel)
         except Exception as e:  # (the request's error)
             log.exception("speech failed")
             push(("error", f"{type(e).__name__}: {e}"))
 
-    engine.run(run)
+    def ended(call: concurrent.futures.Future) -> None:
+        if (e := call.exception()) is not None:  # (it never ran: the server shuts down)
+            push(("error", str(e)))
+
+    engine.run(run).add_done_callback(ended)
     return q, cancel
 
 
@@ -294,8 +302,8 @@ def reply_parts(model: Any, reply: Reply, opener: list[int]) -> list[dict[str, A
     return parts
 
 
-async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, object]], *, alias: str,
-                     replies: Replies) -> Response:
+async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, object]], *, request: Request,
+                     alias: str, replies: Replies) -> Response:
     """A chat completion with audio output (module docstring): ``body`` the request, ``msgs`` its messages for the chat
     template."""
     if not speaks(engine):
@@ -348,7 +356,7 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
         return {"prompt_tokens": st.prompt, "completion_tokens": out, "total_tokens": st.prompt + out,
                 "completion_tokens_details": {"text_tokens": n, "audio_tokens": st.frames}}
 
-    if not stream:
+    async def whole() -> tuple[str, np.ndarray, SpeechStats, int]:
         text, parts, st, n = [], [], SpeechStats(), 0
         async for kind, x in items():
             if kind == "text":
@@ -359,9 +367,11 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
                 raise server_error(x)
             else:
                 st, n = x
-        y = np.concatenate(parts) if parts else np.zeros(0, np.float32)
+        return "".join(text), np.concatenate(parts) if parts else np.zeros(0, np.float32), st, n
+
+    if not stream:
+        transcript, y, st, n = await attended(whole(), request, cancel.set)
         data = wav_header(len(y)) + pcm16(y) if fmt == "wav" else pcm16(y)
-        transcript = "".join(text)
         replies.add(aid, transcript, reply_parts(model, said, model.opener(mode)))
         audio = {"id": aid, "data": base64.b64encode(data).decode(), "expires_at": created + EXPIRES,
                  "transcript": transcript}

@@ -49,7 +49,9 @@ waits (``ahead``, ``--cache-answer``). ``cache_prompt: false`` starts from an em
 Cancelling: a client that goes away, the UI's Stop (``DELETE /v1/stream?conv_id=``, matched by the chat request's
 ``X-Conversation-Id``) and the shutdown stop the request at its next token or prompt chunk, or, of a model whose chunks
 take seconds (Inkling 2), between two dispatches inside the chunk where that drops no more finished tokens than the chunk
-holds (``generation.Generation._halt``); a dispatch is never interrupted (one stays under the driver's 2 s). A thought
+holds (``generation.Generation._halt``); a dispatch is never interrupted (one stays under the driver's 2 s). The client
+is looked at while its request waits for the worker (``app_base.attended``): readouts and decisions stop between two
+chunks (``jobs.Call.check``), speech at its next frame. A thought
 ends early at its budget (llama-server's reasoning budget) or on ``/v1/chat/completions/control``'s ``reasoning_end``
 (the UI's), its end forced as a forced call's opener is.
 

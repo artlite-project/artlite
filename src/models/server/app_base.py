@@ -1,8 +1,9 @@
 """What the model's server and the router's app share: the FastAPI app whose errors all answer in the API's shape
 (OpenAI's, Anthropic's and AUTOMATIC1111's on their routes), the API keys, the routes of llama-server's features that
-Artlite does not have, the web UI's page, server-sent events and the streaming response that stops its work when its
-client goes away."""
+Artlite does not have, the web UI's page, server-sent events and what stops a request's work when its client goes away:
+while its response waits for it (``attended``) and while the response streams (``CancellingResponse``)."""
 
+import asyncio
 import base64
 import inspect
 import json
@@ -19,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from . import agents
-from .errors import ApiError, bad_request, not_supported
+from .errors import ApiError, bad_request, cancelled, not_supported
 
 log = logging.getLogger("artlite.server")
 
@@ -33,6 +34,24 @@ CLIENT_POLL_S = 0.5  # seconds between the checks that a waiting request's clien
 def sse(data: object, *, ensure_ascii: bool = False) -> str:
     """A server-sent event of a JSON value."""
     return f"data: {json.dumps(data, ensure_ascii=ensure_ascii)}\n\n"
+
+
+async def attended[T](work: Awaitable[T], request: Request, gone: Callable[[], object] | None = None) -> T:
+    """``work``'s result. The request's client is looked at meanwhile (every ``CLIENT_POLL_S``): once it has left,
+    ``gone()`` ends the work early (default: the work is cancelled, and the request with it)."""
+    task = asyncio.ensure_future(work)
+    gone = gone or task.cancel
+    try:
+        while not (await asyncio.wait([task], timeout=CLIENT_POLL_S))[0]:
+            if await request.is_disconnected():
+                gone()
+    except BaseException:  # (the handler cancelled: shutdown)
+        gone()
+        task.cancel()
+        raise
+    if task.cancelled():
+        raise cancelled()
+    return task.result()
 
 
 class CancellingResponse(StreamingResponse):

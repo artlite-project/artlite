@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
 from .. import structured
@@ -313,18 +314,19 @@ class ApiContext:
             self.options.reasoning_budget_message
         return n, message.strip(), self.thought_end, bool(req.reasoning_control)
 
-    async def start(self, req: ChatRequest, *, api: str = "chat", conv_id: str | None = None, cid: str = ""
-                    ) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
-        """The job of a chat request (of ``api``: its overflow's words; ``cid``: the chat completion's id) and its
-        queue of events. A request that continues its last message (``PromptBuilder.continuation``) gets the new text
+    async def start(self, req: ChatRequest, *, api: str = "chat", conv_id: str | None = None, cid: str = "",
+                    request: Request | None = None) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
+        """The job of a chat request (of ``api``: its overflow's words; ``cid``: the chat completion's id;
+        ``request``: its client is looked at while an encoder waits, ``PromptBuilder.render``) and its queue of
+        events. A request that continues its last message (``PromptBuilder.continuation``) gets the new text
         alone."""
         self.starting += 1
         try:
-            return await self._start(req, api=api, conv_id=conv_id, cid=cid)
+            return await self._start(req, api=api, conv_id=conv_id, cid=cid, request=request)
         finally:
             self.starting -= 1
 
-    async def _start(self, req: ChatRequest, *, api: str, conv_id: str | None, cid: str
+    async def _start(self, req: ChatRequest, *, api: str, conv_id: str | None, cid: str, request: Request | None
                      ) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
         """``start``."""
         prompts, options = self.prompts, self.options
@@ -345,17 +347,18 @@ class ApiContext:
                 opener = self.engine.model.tokenizer.encode(getattr(self.syntax.parser_class, "OPEN", ""))
                 ban = tuple(opener) if len(opener) == 1 else ()
         ids, think = await prompts.render(req.messages, req.chat_template_kwargs, effort=req.reasoning_effort,
-                                          tools=fns, cont=cont)
+                                          tools=fns, cont=cont, request=request)
         budget = self.thought_budget(req)
         if budget[:2] == (0, "") and not budget[3] and cont is None and prompts.inside(ids):
             # a thought of no token and no message: the template's prompt without a thought where the next request
             # renders this answer's empty thought in its tokens (Qwen's "<think>\n\n</think>\n\n"; the end forced
             # after the opener's newline would be other tokens), else the end forced after the opener
             off, _ = await prompts.render(req.messages, {**(req.chat_template_kwargs or {}), "enable_thinking": False},
-                                          effort=req.reasoning_effort, tools=fns)
+                                          effort=req.reasoning_effort, tools=fns, request=request)
             empty = Message(role="assistant", content="", reasoning_content="")
             echo, _ = await prompts.render([*req.messages, empty], req.chat_template_kwargs,
-                                           effort=req.reasoning_effort, tools=fns, cont="content")
+                                           effort=req.reasoning_effort, tools=fns, cont="content",
+                                           request=request)
             if token_ids(off) == token_ids(echo):
                 ids, think, budget = off, False, (-1, "", "", False)
         self.fits(ids, api)

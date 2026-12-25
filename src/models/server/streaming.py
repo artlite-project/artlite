@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Request
 
 from .agents import Blocks
-from .app_base import CLIENT_POLL_S, NO_CACHE, CancellingResponse, sse
+from .app_base import CLIENT_POLL_S, NO_CACHE, CancellingResponse, attended, sse
 from .errors import cancelled, server_error
 from .jobs import Job
 
@@ -37,16 +37,7 @@ async def opened(j: Job, events: Events, ping: float, *, request: Request
     either answers with the HTTP error a request without streaming gets. The client going away meanwhile (a long
     prompt's seconds) cancels the job; later the response's end does."""
     it = events_of(events, ping)
-    opening = asyncio.ensure_future(anext(it))
-    try:
-        while not (await asyncio.wait([opening], timeout=CLIENT_POLL_S))[0]:
-            if await request.is_disconnected():
-                j.cancel.set()
-        first = opening.result()
-    except BaseException:  # (the handler cancelled: shutdown)
-        j.cancel.set()
-        opening.cancel()
-        raise
+    first = await attended(anext(it), request, j.cancel.set)
     if first[0] == "error":
         raise server_error(first[1]["message"])
     if first[0] == "cancelled":

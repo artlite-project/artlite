@@ -240,10 +240,12 @@ class TranscriptionSession(Session):
         item = hex_id("item_", 12)
         await self.event({"type": "input_audio_buffer.committed", "previous_item_id": self.prev, "item_id": item})
         text = []
-        async for piece in self.transcribe(x, self.session["audio"]["input"]["transcription"]["language"] or ""):
-            text.append(piece)
-            await self.event({"type": f"{TRANSCRIPTION_EVENT}.delta", "item_id": item, "content_index": 0,
-                              "delta": piece})
+        language = self.session["audio"]["input"]["transcription"]["language"] or ""
+        async with contextlib.aclosing(self.transcribe(x, language)) as pieces:
+            async for piece in pieces:
+                text.append(piece)
+                await self.event({"type": f"{TRANSCRIPTION_EVENT}.delta", "item_id": item, "content_index": 0,
+                                  "delta": piece})
         await self.event({"type": f"{TRANSCRIPTION_EVENT}.completed", "item_id": item, "content_index": 0,
                           "transcript": "".join(text)})
         self.prev = item

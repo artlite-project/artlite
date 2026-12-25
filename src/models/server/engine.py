@@ -166,7 +166,9 @@ class Engine:
 
     def run(self, fn: Callable[[], Any]) -> concurrent.futures.Future:
         """Run fn on the worker after the queued jobs (NPU work outside a generation); its result or exception."""
-        call = Call(fn)
+        return self._queued(Call(fn))
+
+    def _queued(self, call: Call) -> concurrent.futures.Future:
         self.submit(call)
         return call.future
 
@@ -219,11 +221,12 @@ class Engine:
         row; several run after a prefix they share (``_start``: run once, through the prompt cache) as
         ``NpuModel.readouts`` runs them (packed chunks where the model packs, else one after another); a non-causal
         model's from position 0, ``sets`` its inputs' attention (``NpuModel.outputs``). The result: a list of
-        (len(rows), hidden) fp32."""
-        return self.run(lambda: self._readouts(inputs, rows, cache_prompt, name, sets))
+        (len(rows), hidden) fp32; its ``cancel`` stops the prompts at their next chunk."""
+        call = Call(lambda: self._readouts(inputs, rows, cache_prompt, name, sets, call.check))
+        return self._queued(call)
 
     def _readouts(self, inputs: list[list[int]], rows: list[np.ndarray], cache_prompt: bool, name: str,
-                  sets: list[tuple[int, ...] | None] | None = None) -> list[np.ndarray]:
+                  sets: list[tuple[int, ...] | None] | None, check: Callable[[int], None]) -> list[np.ndarray]:
         npu, cache = self.npu, self.cache
         cache_prompt = cache_prompt and npu.causal  # (a non-causal model reads every prompt whole)
         t0, ran = time.perf_counter(), 0
@@ -232,13 +235,13 @@ class Engine:
             if sets is not None:  # (a non-causal model's sequences, each attending within itself, whole from position 0)
                 assert not npu.causal
                 cache.prepare([], enabled=False)
-                out = npu.readouts(inputs, rows, sets=sets)
+                out = npu.readouts(inputs, rows, sets=sets, progress=check)
                 cache.ran([])
                 ran = sum(map(len, inputs))
             elif len(inputs) == 1:
                 (ids,), (at,) = inputs, rows
                 k, _, _ = cache.prepare(ids[:int(at.min())], enabled=cache_prompt)
-                out = [npu.outputs(ids[k:], at - k)]
+                out = [npu.outputs(ids[k:], at - k, progress=check)]
                 cache.ran(ids)
                 ran = len(ids) - k
             else:
@@ -248,16 +251,20 @@ class Engine:
                 # (the prefix's rest not cached: a lead the first packed chunk may run, else a readout's chunks first)
                 lead = prefix[k:] if 0 < p - k == npu.lead_tokens and not npu.recurrent else []
                 if k < p and not lead:
-                    npu.outputs(prefix[k:], [-1])  # (in chunks: as a readout runs)
+                    npu.outputs(prefix[k:], [-1], progress=check)  # (in chunks: as a readout runs)
                 if p and not lead:
                     cache.checkpoint(prefix)
-                out = npu.readouts([ids[p:] for ids in inputs], [at - p for at in rows], lead=lead or None)
+                out = npu.readouts([ids[p:] for ids in inputs], [at - p for at in rows], lead=lead or None,
+                                   progress=check)
                 if lead:
                     cache.checkpoint(prefix)
                 cache.ran(prefix)
                 ran = p - k + sum(len(ids) - p for ids in inputs)
-        except Exception:  # (the device's state is unknown: the caches start over)
-            self.recover()
+        except Exception as e:
+            if isinstance(e, Cancelled) and npu.causal and len(inputs) == 1:  # (between two chunks: those before stay)
+                cache.ran(inputs[0][:npu.position])
+            else:  # (the device's state is unknown: the caches start over)
+                self.recover()
             raise
         n = sum(map(len, inputs))
         log.info(f"{name}: {len(inputs)} input{'s' * (len(inputs) != 1)}, {ran} tokens ({n - ran} cached) in "
@@ -283,10 +290,13 @@ class Engine:
     def answers(self, ids: list[int] | Sequence, texts: list[bytes], *, cache_prompt: bool = True
                 ) -> concurrent.futures.Future:
         """The log-probabilities of a prompt's answers (``texts``: each answer's bytes, ``server.answers.score``), on the
-        worker after the queued jobs: the prompt through the prompt cache, the answers scored from its end."""
-        return self.run(lambda: self._answers(ids, texts, cache_prompt))
+        worker after the queued jobs: the prompt through the prompt cache, the answers scored from its end. The result's
+        ``cancel`` stops the prompt at its next chunk."""
+        call = Call(lambda: self._answers(ids, texts, cache_prompt, call.check))
+        return self._queued(call)
 
-    def _answers(self, ids: list[int] | Sequence, texts: list[bytes], cache_prompt: bool) -> list[float]:
+    def _answers(self, ids: list[int] | Sequence, texts: list[bytes], cache_prompt: bool,
+                 check: Callable[[int], None]) -> list[float]:
         npu, cache = self.npu, self.cache
         t0 = time.perf_counter()
         v = self.vocab()
@@ -298,14 +308,17 @@ class Engine:
         try:
             self.begin()
             k, last, _ = cache.prepare(ids, enabled=cache_prompt)
-            logits = last if last is not None else npu.forward(ids[k:])
+            logits = last if last is not None else npu.forward(ids[k:], progress=check)
             cache.checkpoint(ids, logits)
             d0 = npu.dispatches
             out = answers.score(npu, logits, texts, v)
             steps = npu.dispatches - d0
             cache.ran(ids)
-        except Exception:  # (the device's state is unknown: the caches start over)
-            self.recover()
+        except Exception as e:
+            if isinstance(e, Cancelled):  # (between two of the prompt's chunks: those before stay)
+                cache.ran(ids[:npu.position])
+            else:  # (the device's state is unknown: the caches start over)
+                self.recover()
             raise
         log.info(f"decision: {len(texts)} answers after {len(ids)} tokens ({k} cached), {steps} steps, in "
                  f"{time.perf_counter() - t0:.3f} s")
@@ -489,6 +502,8 @@ class Engine:
     def _call(self, call: Call) -> None:
         """A call on lane 0's worker, the device held: what it runs on the NPU (lane 0's sequence, other hardware
         contexts: an encoder's) comes between two steps of the other lanes."""
+        if not call.future.set_running_or_notify_cancel():  # (cancelled while it waited)
+            return
         try:
             if call.cancel.is_set():
                 raise RuntimeError("the server is shutting down")
@@ -506,7 +521,8 @@ class Engine:
         except Cancelled:
             log.log(logging.DEBUG if job.ahead else logging.INFO,
                     "%s: cancelled after %d of %d prompt tokens, %d generated", job.name,
-                    max(min(lane.npu.position, len(job.ids)) - job.kept, 0), len(job.ids) - job.kept, job.n_gen)
+                    max(min(lane.npu.position, len(job.ids)) - job.kept, 0) if job.state != "queued" else 0,
+                    len(job.ids) - job.kept, job.n_gen)
             job.emit("cancelled", {})
         except Exception as e:  # (a failure in the model: the job's error; the lane's caches start over)
             log.exception("%s failed", job.name)

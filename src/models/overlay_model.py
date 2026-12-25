@@ -700,13 +700,14 @@ class OverlayModel(SpeculativeMixin, NpuModel):
 
     @alone
     def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, lead: list[int] | None = None,
-                 sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
+                 sets: list[Sequence[int] | None] | None = None, progress: Callable[[int], None] | None = None
+                 ) -> list[np.ndarray]:
         """(the prefill's packed chunks where its plan packs inputs, ``ChunkPrefill.pack``: every one of them continues
         the cached prefix; a recurrent model's after a prefix are tree chunks, which leave its states as the prefix left
         them; inputs alone one after another from the prefix, a checkpoint's where needed; a lead of ``lead_tokens``
         inside the first packed chunk where it has room and no input runs alone, else alone first)"""
         if not self.packs or sets is not None:
-            return super().readouts(inputs, at, lead=lead, sets=sets)
+            return super().readouts(inputs, at, lead=lead, sets=sets, progress=progress)
         self._abandon()
         at = [np.asarray(r, np.int64).reshape(-1) % len(ids) for ids, r in zip(inputs, at, strict=True)]
         lead = list(lead or [])
@@ -727,7 +728,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         else:
             plan = self.prefill.pack(lengths, p)
         if lead and not inside:
-            self.outputs(lead, [-1])
+            self.outputs(lead, [-1], progress=progress)
         out: list[np.ndarray] = [np.zeros(0)] * len(inputs)
 
         def run_alone() -> None:
@@ -736,7 +737,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             for k, i in enumerate(plan.alone):
                 if k:
                     self.restore(p, cp)
-                out[i] = self.outputs(inputs[i], at[i])
+                out[i] = self.outputs(inputs[i], at[i], progress=progress)
             self.restore(p, cp)  # (back at the prefix, which the packed chunks continue)
 
         if plan.alone and not inside:
@@ -784,6 +785,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 r0, r1 = int(at[i].min()), int(at[i].max()) + 1
                 x = self.prefill.hidden(int(o) + r0, r1 - r0)[at[i] - r0]
                 out[i] = self._normed(x)
+            if progress is not None:
+                progress(sum(len(inputs[i]) for i in idx))
         if bins and self.recurrent and not p:
             self.restore(0)  # (the packed chunks' states: none of a sequence)
         if plan.alone and inside:

@@ -66,17 +66,20 @@ async def transcribe(ctx: ApiContext, x: np.ndarray, language: str) -> AsyncIter
     """A clip's transcript (16 kHz samples; the transcriptions' chat request: the ASR prompt) as its pieces come."""
     from ..audio import wav_bytes  # (numpy only)
     model = ctx.engine.model
-    _, events = await ctx.start(chat_request({
+    j, events = await ctx.start(chat_request({
         "messages": model.transcription([clip_part(wav_bytes(x))], language=language)[0],
         "stream": True, "chat_template_kwargs": {"enable_thinking": False},
         "max_tokens": transcript_tokens(model, len(x))}))
-    async for kind, data in events_of(events, 0):
-        if kind == "delta":
-            for k, v in data["parts"]:
-                if k == "content":
-                    yield v
-        elif kind in ("error", "cancelled"):
-            raise RuntimeError(f"the transcription failed: {data}")
+    try:
+        async for kind, data in events_of(events, 0):
+            if kind == "delta":
+                for k, v in data["parts"]:
+                    if k == "content":
+                        yield v
+            elif kind in ("error", "cancelled"):
+                raise RuntimeError(f"the transcription failed: {data}")
+    finally:
+        j.cancel.set()  # (nothing when it ended; the session's client went away)
 
 
 def add_routes(api: APIRouter, ctx: ApiContext) -> None:
@@ -126,7 +129,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         except ValueError as e:
             raise bad_request(str(e)) from None
         req = chat_request(body)
-        j, events = await ctx.start(req)
+        j, events = await ctx.start(req, request=request)
         if not req.stream:
             blocks, done = await collect(j, events, request)
             text = blocks.text("text") or ""

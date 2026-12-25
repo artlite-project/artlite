@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import answers
-from .app_base import sse
+from .app_base import attended, sse
 from .context import ApiContext
 from .errors import bad_request, unavailable
 from .ids import hex_id
@@ -77,7 +77,7 @@ class ChatFormat(Format):
         return [sse(c) for c in end] + ["data: [DONE]\n\n"]
 
 
-async def decide(ctx: ApiContext, req: ChatRequest, head: dict[str, Any]) -> dict[str, Any] | None:
+async def decide(ctx: ApiContext, req: ChatRequest, head: dict[str, Any], *, request: Request) -> dict[str, Any] | None:
     """A decision's chat completion (``answers``: a response format of options, ``logprobs``; no tools, no thought, no
     continued message), or None: a generation."""
     opts = answers.request_options({"logprobs": req.logprobs, "response_format": req.response_format,
@@ -85,7 +85,8 @@ async def decide(ctx: ApiContext, req: ChatRequest, head: dict[str, Any]) -> dic
     if opts is None or req.tools or ctx.prompts.continuation(req) is not None:
         return None
     ctx.check(req)
-    ids, think = await ctx.prompts.render(req.messages, req.chat_template_kwargs, effort=req.reasoning_effort)
+    ids, think = await ctx.prompts.render(req.messages, req.chat_template_kwargs, effort=req.reasoning_effort,
+                                          request=request)
     model = ctx.engine.model
     if think and model.reasoning is not None and (model.blocks is not None or ctx.prompts.inside(ids)):
         return None  # (the template opened a thought, or the model opens its own: the answer comes after it)
@@ -94,7 +95,8 @@ async def decide(ctx: ApiContext, req: ChatRequest, head: dict[str, Any]) -> dic
     texts = [opts.text(v).encode() for v in opts.values]
     await ctx.vocab()  # (the model's tokens: built aside, in a thread)
     try:
-        logprobs = await asyncio.wrap_future(ctx.engine.answers(ids, texts, cache_prompt=req.cache_prompt is not False))
+        logprobs = await attended(asyncio.wrap_future(
+            ctx.engine.answers(ids, texts, cache_prompt=req.cache_prompt is not False)), request)
     except RuntimeError as e:
         raise unavailable(str(e)) from None
     best = int(max(range(len(logprobs)), key=lambda i: logprobs[i]))
@@ -128,14 +130,15 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             body = req.model_dump(exclude_none=True)
             msgs = await run_in_threadpool(lambda: ctx.prompts.messages_of(
                 [Message.model_validate(m) for m in ctx.replies.messages(body["messages"])]))
-            return await chat_audio(engine, body, msgs, alias=options.alias, replies=ctx.replies)
+            return await chat_audio(engine, body, msgs, request=request, alias=options.alias, replies=ctx.replies)
         cid, created, name = hex_id("chatcmpl-", 16), int(time.time()), options.alias
         head = {"created": created, "id": cid, "model": name, "system_fingerprint": options.build_info}
-        decision = await decide(ctx, req, head)  # (one of a few options, with logprobs: their probabilities)
+        # (one of a few options, with logprobs: their probabilities)
+        decision = await decide(ctx, req, head, request=request)
         if decision is not None:
             return decision if not req.stream else StreamingResponse(decision_events(decision),
                                                                      media_type="text/event-stream")
-        j, events = await ctx.start(req, conv_id=x_conversation_id, cid=cid)
+        j, events = await ctx.start(req, conv_id=x_conversation_id, cid=cid, request=request)
         custom = customs(req.tools).keys()  # (checked: ``start``)
         if not req.stream:
             blocks, done = await collect(j, events, request)

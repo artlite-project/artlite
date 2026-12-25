@@ -143,19 +143,21 @@ class NpuModel:
     lead_tokens = 0  # the length of a ``readouts`` lead that may run inside its first packed chunk (0: none)
 
     def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, lead: list[int] | None = None,
-                 sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
+                 sets: list[Sequence[int] | None] | None = None, progress: Callable[[int], None] | None = None
+                 ) -> list[np.ndarray]:
         """Several inputs' output rows (each as ``outputs`` returns them): each input's tokens after the cached positions
         (a prefix every one of them continues; ``lead``: tokens of it not cached yet, run first; ``sets``: each one's
-        as ``outputs`` takes them); the model is left at the prefix's end. This default runs them one after another
-        from a checkpoint there."""
+        as ``outputs`` takes them); the model is left at the prefix's end. ``progress``: called between the dispatches
+        with the tokens done of what runs (an exception it raises stops the readouts there, the positions unknown).
+        This default runs them one after another from a checkpoint there."""
         if lead:
-            self.outputs(lead, [-1])
+            self.outputs(lead, [-1], progress=progress)
         p = self.position
         cp = self.checkpoint() if p else None
         out = []
         for k, (ids, rows) in enumerate(zip(inputs, at, strict=True)):
             self.restore(p, cp)
-            out.append(self.outputs(ids, rows, **({"sets": sets[k]} if sets is not None else {})))
+            out.append(self.outputs(ids, rows, progress=progress, **({"sets": sets[k]} if sets is not None else {})))
         self.restore(p, cp)
         return out
 

@@ -14,10 +14,11 @@ import uuid
 from typing import Any
 
 import numpy as np
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
 from ..readouts import normalize, pool, rows_of
+from .app_base import attended
 from .context import ApiContext
 from .errors import bad_request, not_supported
 
@@ -44,11 +45,12 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             raise bad_request("\"text\" must be a string or an array of strings")
         return text
 
-    async def rows(inputs: list[list[int]], at: list[np.ndarray], name: str) -> list[np.ndarray]:
+    async def rows(inputs: list[list[int]], at: list[np.ndarray], *, name: str, request: Request) -> list[np.ndarray]:
         for ids in inputs:
             ctx.fits(ids)
         try:
-            return await asyncio.wrap_future(engine.readouts(inputs, at, cache_prompt=cache_prompt, name=name))
+            return await attended(asyncio.wrap_future(engine.readouts(inputs, at, cache_prompt=cache_prompt, name=name)),
+                                  request)
         except NotImplementedError as e:  # (a model without readouts: Gemma 4)
             raise not_supported(str(e)) from None
 
@@ -59,7 +61,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             raise bad_request("an input is a string or an array of token ids")
         return readouts.embedding_ids(engine.model.encode, item)
 
-    async def embeddings(body: dict[str, Any], oai: bool) -> Any:
+    async def embeddings(body: dict[str, Any], request: Request, *, oai: bool) -> Any:
         if not embedding:
             raise not_supported("This server does not support embeddings. Start it with `--embeddings`")
         if oai and pooling == "none":
@@ -84,7 +86,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         inputs = await run_in_threadpool(lambda: [embedding_ids(p) for p in items])
         if not all(inputs):
             raise bad_request("Input content cannot be empty")
-        out = await rows(inputs, [rows_of(pooling, len(ids)) for ids in inputs], "embeddings")
+        out = await rows(inputs, [rows_of(pooling, len(ids)) for ids in inputs], name="embeddings", request=request)
         vecs = []
         for r in out:
             v = pool(r, pooling)
@@ -101,17 +103,17 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                 "usage": {"prompt_tokens": n, "total_tokens": n}, "data": data}
 
     @api.post("/v1/embeddings")
-    async def embeddings_oai(body: dict[str, Any]) -> Any:
+    async def embeddings_oai(body: dict[str, Any], request: Request) -> Any:
         """OpenAI's embeddings (pooled, normalized: ``embd_normalize``, Euclidean by default)."""
-        return await embeddings(body, oai=True)
+        return await embeddings(body, request, oai=True)
 
     @api.post("/embeddings")
     @api.post("/embedding")
-    async def embeddings_own(body: dict[str, Any]) -> Any:
+    async def embeddings_own(body: dict[str, Any], request: Request) -> Any:
         """llama-server's own: per input its pooled embedding, or every token's (pooling none)."""
-        return await embeddings(body, oai=False)
+        return await embeddings(body, request, oai=False)
 
-    async def rerank(body: dict[str, Any]) -> Any:
+    async def rerank(body: dict[str, Any], request: Request) -> Any:
         """Jina's rerank (TEI's with ``texts``): the documents' relevance to the query, most relevant first."""
         if not embedding or pooling != "rank" or readouts.head is None:
             raise not_supported("This server does not support reranking. Start it with `--reranking`")
@@ -130,7 +132,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         bos = await run_in_threadpool(model.encode, "")
         inputs = await run_in_threadpool(lambda: [readouts.rerank_ids(model.tokenizer.encode, bos, query, t)
                                                   for t in texts])
-        out = await rows(inputs, [rows_of("rank", len(ids)) for ids in inputs], "rerank")
+        out = await rows(inputs, [rows_of("rank", len(ids)) for ids in inputs], name="rerank", request=request)
         label = "score" if tei else "relevance_score"
         results = [{"index": i, label: readouts.head.score(r[0])} for i, r in enumerate(out)]
         results.sort(key=lambda e: -e[label])
@@ -149,7 +151,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
     for path in ("/rerank", "/reranking", "/v1/rerank", "/v1/reranking"):
         api.add_api_route(path, rerank, methods=["POST"])
 
-    async def classify(body: dict[str, Any]) -> Any:
+    async def classify(body: dict[str, Any], request: Request) -> Any:
         """vLLM's classification: per input (a text or token ids) its label probabilities, the most likely label."""
         if not embedding or pooling != "rank" or readouts.head is None:
             raise not_supported("This server does not support classification. Start it with `--reranking` on a model "
@@ -162,7 +164,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         inputs = await run_in_threadpool(lambda: [embedding_ids(p) for p in items])
         if not all(inputs):
             raise bad_request("Input content cannot be empty")
-        out = await rows(inputs, [rows_of("rank", len(ids)) for ids in inputs], "classify")
+        out = await rows(inputs, [rows_of("rank", len(ids)) for ids in inputs], name="classify", request=request)
         data = []
         for i, r in enumerate(out):
             p = readouts.head.probs(r[0])
