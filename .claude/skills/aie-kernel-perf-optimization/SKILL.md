@@ -46,8 +46,9 @@ traps).
      is that piece's cost in context, and the bound of any work on it. Skip a candidate whose bound is under 0.5% of
      the step (or of the operator's time): Qwen4's 8-slot HC mix, an unpipelined loop, holds ~0.4 ms of an 88 ms step,
      and its pipelined fissions cost more than the loop. Ablate through a parameter or a replaced method of the
-     operator's class: patching a module global (a slot's `formats.SOURCES` entry, a template) keeps the render
-     manifest's key, so the build reruns unpatched (`render_cache.py`).
+     operator's class: patching a module global (a slot's `formats.SOURCES` entry, a template) or a class's
+     constant or property keeps the render manifest's key, so a cached build runs unpatched, and a patched one is kept
+     as the unpatched operator's (`render_cache.py`).
    - Count per core: put `event0()` / `event1()` around one region, then read the cycles in the region, the window
      count, lock stalls, memory stalls and the memory module's bank conflicts. Comparing cycles per window with the
      static schedule reveals memory stalls; lock stalls show time spent waiting for data.
@@ -167,8 +168,9 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
 - **Deep memtile FIFOs**: a BD per object runs out of BD ids (24 per channel parity); a contiguous pool walked by one
   BD a side (`l1_layout.walk_pools`) takes any depth the memtile's bytes allow. Deeper FIFOs do not help a DMA-bound
   operator; they help a weight stream whose consumer pauses (a decode step: `data-movement.md`).
-- **Design switches**: every change of design in a library program costs a reset and a reconfiguration (~80-90 µs).
-  Count them per layer, and where it fits, prefer one design whose workers run every phase.
+- **Design switches**: every change of design in a library program is a full reconfiguration (its cost:
+  `data-movement.md` "Overlays, libraries and fused ELFs"). Count them per layer, and where it fits, prefer one design
+  whose workers run every phase.
 
 ## 5. Program memory
 

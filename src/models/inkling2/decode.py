@@ -29,8 +29,8 @@ class InklingDecodeOperator(AttentionDecodeOperator):
     CHAIN = 1
     ATTN_A_DEPTH = 1
     PAGES = True  # (the attention cores' ~23 KB of kernels: the conv, clips, the relative bias, sinks, gates)
-    STACK = 2304  # (the main core's: ``collect`` over a tail group's gate / up rows through the windows, situ under it)
-    # (Q5_K's page on the main core: 2.6 KB of room beside its resident code, the compact kernels' 2.5 KB; their tiles
+    STACK = 2304  # (the main core's)
+    # (Q5_K's plain kernels have no room in a page beside the main core's resident code: the compact ones, whose tiles
     # stay under the tiles' DMA time)
     COMPACT = ("Q5_K",)
     # (BFP16's and Q8_0's kernels in one page: no page loads between the visits' Q8_0 projections and their F32 planes,

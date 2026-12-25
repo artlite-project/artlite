@@ -2,8 +2,9 @@
 the positions before it only - not on the other slots of its step, nor on what a rolled-back step wrote (the kernel
 side: ``attn.h``'s V records and ``al::merge``):
 
-- sub-steps (``substeps``): a layer's attention runs the slots of one cache group at a time (at most as many as the
-  cores hold query rows for), so that the cores' split of the cache follows from the slot's group alone;
+- sub-steps (``substeps``): a layer's attention runs the slots of one cache group at a time (with several head dims, of
+  one pair of records: ``decode.attn.Attn.span``), at most as many as the cores hold query rows for, so that the cores'
+  split of the cache follows from the slot's group alone;
 - the open V records' exact values: a V record of 8 positions is per dim one block over the positions, and the
   values of an open one (whose positions the steps still add) stay exact in a ring next to the caches - per (layer,
   KV head) two slots, record r in slot r & 1, its rows [d-block][position 8][8] bf16 (``ring_rows``) - from which the

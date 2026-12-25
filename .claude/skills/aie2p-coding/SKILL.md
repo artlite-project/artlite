@@ -219,10 +219,12 @@ Silent wrong results:
   buffer (in sd15, the d-80 attention scores placed 1440 B into the Q object clobbered the queries' last rows). Start
   such buffers at 64-B boundaries, or access a 32-B-aligned window as two 32-B halves (`decode/design.moe.cc.jinja`'s MoE
   accumulator).
-- **A bfp16 block-vector stream (`al::BIn`) constructed at an address that is not 64-B aligned** (a 72-B panel inside
-  a packed array) reads garbage (NaN state or wrong values, as with the qwen35 decode's second pair of P panels at
-  3 x 288 B), and so does a `seek` to such a position (a rewind by a panel count that is not a multiple of 8, e.g. 5
-  panels = 360 B). Open one stream at the array's start and pop in order, or pad each array of panels to 64 B.
+- **A bfp16 block-vector stream (`al::BIn`, `BInR`, `BInP`) constructed at an address that is not 64-B aligned** (a
+  72-B panel inside a packed array) reads garbage (NaN state or wrong values, as with the qwen35 decode's second pair
+  of P panels at 3 x 288 B), and so does a `seek` to such a position (a rewind by a panel count that is not a multiple
+  of 8, e.g. 5 panels = 360 B). Open one stream at the array's start and pop in order, or pad each array of panels
+  to 64 B. A start 32 B into a line (panel 4, 12, ...) still gives four right pops: an array read in fours calls
+  `seek(0)` between them (`prefill/attn/groups.cc.jinja`'s entry tiles).
 - **Sub-byte and block-float pointer arithmetic**: loop-carried or large-offset `uint4*` advancement can return zeros
   or garbage, and `sizeof(bfp16ebs8)` is 9 while `sizeof(uint4)` is 1. Address panels as `al::panel` (72 bytes,
   `p + n`; the panel streams take them) and nibbles as the bytes of a `uint8_t` array, converted to `uint4 *` only at
@@ -314,7 +316,7 @@ Debugging a hang or wrong output on the NPU: the npu-debugging skill.
 
 - BFP16 8x8x8 MAC: 512 MACs per cycle per core, which at ~1.8 GHz is 1.84 TFLOPS per core and 58.8 TFLOPS peak for 32
   cores. [ATB]
-- An Artlite library's design switch costs ~80-90 µs (aie-kernel-perf-optimization `reference/data-movement.md`).
+- An Artlite library's design switch costs ~30-40 µs (aie-kernel-perf-optimization `reference/data-movement.md`).
 - The papers' GEMM throughputs, tile sizes and reconfiguration cost: `reference/papers.md`.
 
 ## 16. Sources of truth

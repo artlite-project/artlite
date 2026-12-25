@@ -27,6 +27,11 @@ loads the model in a separate process, and the first load after a code change co
 `~/.cache/artlite`). Run a throwaway `artlite-cli -n 8` first when the cache may be cold; `artlite-bench` warms up by
 itself.
 
+A new build of a prefill's library also calibrates its GEMMs' pace, by timing (`docs/probe.md`, PROCHOT), and keeps the
+result. Beside other jobs that can find a throttle the machine does not have, which slows every later run: when
+`artlite-bench` reports `paced (...)` on a machine that does not throttle, run once with `ARTLITE_PACE=recalibrate`
+while it is idle.
+
 Embedding rows come from the mapped GGUF file (`GGUFFile.rows`), and a table that is not part of the NPU image (Llama
 8B's untied `token_embd`, Qwen's, Gemma's per-layer table) is not read at load time. After a reboot, or on a machine
 where other models' files evicted it from the page cache, a test's random prompt tokens read their rows from disk.

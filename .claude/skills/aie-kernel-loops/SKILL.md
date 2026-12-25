@@ -86,7 +86,8 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
 - **Walk pointers**: advance each stream pointer by a constant. Recomputing `base + i * stride` costs `mv` / scalar
   slots, and decoding a flat index costs `alu` slots (aie-kernel-perf-optimization `reference/restructurings.md` R8).
   Use separate load and store pointers, since a pointer used at both ends of an iteration stays live for the whole
-  iteration. Keep at most ~6 live pointers (there are 8 `p` registers, including `sp`).
+  iteration. Keep at most ~6 live pointers (there are 8 `p` registers, including `sp`). `add_2d_ptr(p, jump, n, count,
+  inc)` adds `inc` n times, then once `jump` instead: the step from a row's last element (n + 1 a row) to the next row.
 - **Flat indices into typed buffers**: Peano scales an array index once per access, so an index that several accesses
   share costs registers and cycles when each scales it into a multidimensional or struct-typed member (`q[h]`,
   `tile[i].x`). Index a flat member with an element offset (`x->iq.q + 128 * h`): Inkling's aq kept its 11 spills that

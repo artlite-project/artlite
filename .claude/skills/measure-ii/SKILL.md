@@ -37,6 +37,10 @@ headers).
   `clang_cmd=[...]` replaces the default command (`toolchain.clang_cmd_common()` + the target): it must have the
   operator's flags (e.g. `-DAIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16`), otherwise the numbers describe other code than
   what runs. The same source and command are measured once per process; repeats print a one-line notice.
+- In a probe, call an `inline`, `static` or template helper from a plain function: the report has only the functions
+  that the object has. Give that function its buffers as pointer arguments, as a design does: a `static` array's known
+  address reaches a `noinline` pass, which then sees one object behind two `__restrict` arguments and may not pipeline
+  (kmath's sigmoid table pass: 46 cycles an iteration against II 11).
 - Beside the source it writes `<src>.s` (the assembly to read), `<src>.annotated.s` (the same code with its source
   lines and branch probabilities) and `<src>.yaml` (the compiler's remarks).
 

@@ -188,6 +188,16 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   Tiles taller than 16 rows require a design's wide frame (in an MoE design, gate / up go through the windows and every
   format takes a page, costing ~1 ms of the 35B-A3B's step) and do not fit a dense 8-slot design (the 27B is 1.6 KB of
   L1 and 0.7 KB of program memory short).
+- **One item for all the readers of the same rows**: it reads them from DDR once and writes every reader's form.
+  Inkling's `InkMixOperator` answers a full layer's three queries in one read of the states (1024 tokens, 5 states: 0.89
+  ms against 2.58 as three items), and `InkMessageOperator` writes a loop visit's four messages and their normed panels
+  from one read of the bank (256 tokens: 0.16 ms, its coefficients made before the pass, against 0.64 as 4 mixes and 4
+  norms).
+- **One output row for the reader, not partial ones**: a reader that adds partial outputs streams each of them. An
+  Inkling expert's units have 512, 512 and 128 channels, and one down GEMM takes the last one's k-tiles behind the
+  others' (`ExpertGemmOperator(third=)`), so the combine reads one row per token and expert: 3.2 ms a visit at 4096
+  tokens (NVFP4) against 6.2 for two rows, and the down takes 9.7 ms against 12.0 as two items. The price is rounding:
+  18 k-tiles add up in one bf16 C tile (rms error 5-7% above 16 and 2 that the combine adds in fp32).
 - **Move only the valid rows of a work item**: a fixed-size work unit (an MoE expert GEMM's 192-row chunk, where most
   chunks have a few dozen valid rows) moved its padding rows through DDR along with the valid ones. At 1024 tokens, rows
   made up 44% of the expert GEMMs' DDR bytes, ~80% of them padding, and the down projection's Q4_K chunks ran at the
@@ -256,7 +266,10 @@ offsets), see aie2p-coding `reference/dma.md`. For speed:
   that one iterating BD a side walks (`l1_layout.walk_pools`), holds as many as the memtile's bytes allow, 63 at most
   (the locks' largest value). The decode overlays' A FIFO fills the memtile below its page stores
   (`DecodeOverlayOperator.a_depth`): Qwen4-35B-A3B's step at 1K 51.19 -> 49.60 ms with 45 objects instead of 11 (32
-  objects: the same), 14 instead of 8 took 0.6 ms off the 35B-A3B's 36 ms.
+  objects: the same), 14 instead of 8 took 0.6 ms off the 35B-A3B's 36 ms. Between two cores too: with three
+  dequantized k-tiles on a `situ` gate / up's MAC cores and two on the dequantizing core (`ExpertGemmOperator.d_mac`;
+  an end's depth: aie2p-coding `reference/dma.md` "Pool sizes"), the latter goes on during a pass's epilogue: Inkling's
+  NVFP4 items of 192 rows 0.352 -> 0.328 ms (those of 64 rows and the Q8_0 ones: the same).
 - **A memtile object that serves many passes, then the next one** (a GEMM's A strip, resident and resent per pass): one
   deep, the next strip comes in only after this one's last read, and the cores wait for all of it; two deep, it takes
   the memory twice. `l1_layout.ring_pools` makes the object a ring of 4 pieces with locks of their own: the next
@@ -264,6 +277,10 @@ offsets), see aie2p-coding `reference/dma.md`. For speed:
   arrives. The next object's fill has to be queued by then: where a chunk's inputs were pushed after the chunk before,
   push them one chunk ahead (`moe.expert_gemm`). Dense GEMMs: Llama 3B's prefill at 1K-4K tokens +2% (Q4_0), +3.4%
   (Q5_K_M); an MoE layer's gate / up GEMM (MiniCPM5, 4096 tokens): 13.2 -> 12.1 ms.
+- **Two streams that a kernel reads from one pointer must rotate in step**: the group attention's kernels take stream
+  A's object and reach stream B's a fixed distance from it (two L1 buffers each). An object that stream A alone carries
+  (the table of Inkling's relative bias) would leave A on the other buffer of its pair, so they go in multiples of the
+  FIFO's depth (`InkGroupAttnOperator`: those of two near groups at once).
 - **Columns in step load at the same moment**: eight columns that start their chunks together also fetch their inputs
   together, at the port's limit, and compute together while the port idles. Started a quarter of a chunk apart
   (`moe.expert_gemm`'s `stagger`: a task of padding words repeated ahead of a column's first chunk) they load in turn:
@@ -451,7 +468,8 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   its shared expert's ~1.5 ms). Time it in the real run (a pieces timeline: dispatch, hook, wait), not alone (alone it
   ran 2-3x faster). Split it so that each piece's inputs come first and the rest overlaps the next piece (two hooks),
   and keep assembled pieces (`Library.PIECES_KEPT`, in bytes: a cache that was too small re-assembled a 1 MB piece,
-  ~1.3 ms, every time).
+  ~1.3 ms, every time). Only the piece beside it hides an unsynced hook; that piece may be short, so `Library.run`
+  assembles the piece after such a hook one piece further ahead, behind the one before both.
 - **Keep the next dispatch queued**: submit piece k, then wait for k - 1 (`dispatch_wait(keep=1)`), so the firmware
   starts k as soon as k - 1 ends. Waiting first left the NPU idle for ~35 us per boundary (the wait's wake-up and the
   submit) on top of the next piece's ConfigureOp; queuing ahead saves 0.3% on the qwen35 35B-A3B's 4096-token chunk

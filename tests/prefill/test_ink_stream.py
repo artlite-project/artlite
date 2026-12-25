@@ -1,5 +1,5 @@
-"""Inkling's residual-stream operators in the prefill (``prefill.ink_stream``) on random states: the depth mix against its
-fp64 model (its bf16 output rounding)."""
+"""Inkling's residual-stream operators in the prefill (``prefill.ink_stream``) on random states: the depth mix, the post
+conv and residual, the output gate, the controllers' blend and the messages against their fp64 models."""
 
 import numpy as np
 import pytest

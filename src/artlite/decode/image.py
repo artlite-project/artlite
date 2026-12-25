@@ -540,7 +540,8 @@ class TileImage:
         return any(b.fmt2 for r in self.regions + self.slabs for b in r.blocks)
 
     def streamed_bytes(self) -> int:
-        """Bytes of tiles a token streams (every region once)."""
+        """Bytes of the regions' tiles, each once: what a token streams beside its experts (more where it visits layers
+        again: Inkling)."""
         return sum(r.nbytes for r in self.regions)
 
     # ------------------------------------------------------------------

@@ -24,9 +24,18 @@ Where a design's time goes, measured on the hardware rather than inferred from s
   run-to-run noise (~±1 ms on a 30 ms chunk), run two instances in one process and alternate them.
 - Time an operator in a library program or as `FusedOperator(expand_load_pdis=False)`. By default, a single-op
   `FusedOperator` reloads its PDIs on every dispatch (+0.8 ms for a 32-core attention design), which costs more than a
-  `ConfigureOp` does in a library.
+  `ConfigureOp` does in a library. A `fused.Library` needs two operators at least (with one, its load fails on
+  "configurations alternate between two PDI loads"): to time one operator, add a second.
+- Time it at the item size and on the columns that the program runs, or something else may bind it: in items of 256
+  tokens the starts hide the kernels of Inkling's output gate and router norm (1024 tokens as four items 0.255 and
+  0.256 ms, as one 0.190 and 0.160), and one column alone has the whole DDR port.
 - Report the median and p10 over several reps. Desktop DRAM traffic shifts end-to-end time by ±15%, and a memory-heavy
   CPU job slows DMA-bound NPU work by up to 40%. Check `top` for a busy CPU first.
+- With an operator that reads short scattered rows, record how much of its host buffers is on 2 MB pages
+  (`AnonHugePages` in `/proc/self/smaps`): the kernel gives them only while it has free 2 MB blocks. An MoE combine
+  (4096 tokens, two outputs a token and expert in runs of up to 256 B) takes 6.3 ms on 2 MB pages, 12.6-14.1 on 4 KB
+  ones and 9.7 with a quarter to a third on 2 MB. Dropping the page cache and compacting the memory
+  (`/proc/sys/vm/drop_caches`, `compact_memory`) brings them back.
 - The AIE clock runs at 1.81 GHz in turbo regardless of what the kernel does, so seconds = cycles / 1.81e9. (The H
   clock the driver reports is a lagging average, not the actual clock.)
 
@@ -51,6 +60,12 @@ its interaction with the DMA (a standalone kernel can hide behind a stream that 
 - The empty kernel gives the DMA floor. If empty ≈ full, the operator is DMA-bound: work on bytes and streams
   (`data-movement.md`), not on II.
 - Ablated builds produce wrong results: never compare their outputs.
+- **A pinned L1 layout can have a floor of its own**, which hides what an ablation would gain: without its
+  dequantizing by a gather table, a down of Inkling's experts gains 0% with the dequantizing core's buffers pinned
+  (0.270 ms a chunk with and without it), 18% where aiecc places them (0.286 -> 0.235). Ablate with both placements.
+- **Price a broadcast before building it** (rows that every column reads for itself): let one column read all of them
+  and the others only what they cannot do without. The step still waits for the full column, so what it gains is the
+  DDR traffic; the broadcast's own waits come on top. Doubling the reads does not tell: it loads the cores too.
 - **A library program** (`fused.Library.run`): drop every item of one operator kind and time the rest. The difference
   is that kind's share, including its `ConfigureOp`s (e.g., a Gemma prefill chunk broken down by operator kind).
 - **When the ablations add up** (full ≈ floor + piece A + piece B, e.g., gate/up's 1.18 ms ≈ 0.81 ms DMA floor +
@@ -153,7 +168,8 @@ which serves the other columns in the meantime; the actual loss is a segment's t
 
 Time the same thing on both sides of a comparison: `artlite-cli`'s "dispatches of N ms" measures `overlay.step`,
 including the host's work inside it, while a `Transaction.durations` entry measures the dispatch alone (35B-A3B:
-37.1 vs. 36.2 ms).
+37.1 vs. 36.2 ms). In a script that steps an overlay itself, the first step of each variant (`ModelOverlay.keys`) also
+builds its transaction: time its second use.
 
 ### Which counters to program
 

@@ -126,8 +126,8 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
 Memory: the weights the NPU streams are re-laid-out into device buffers at load, in memory, at their quantization's
 size: 17.15 GB, UD-Q4_K_M's 16.22 GB (a K of 2304 as two chunks of 1024 and a quarter of one, nothing padded but
 UD-Q4_K_M's Q5_K gate / up, 14% over the file's bytes: a quarter chunk's 4 tiles of 13 rows hold 3 windows of 8 gate
-and 8 up rows); nothing is written to disk. A decode step streams 1.09 GB of dense weights and the 8 experts of each
-visit (1.86 GB of expert tiles a token, UD-Q4_K_M's 1.80 GB). The
+and 8 up rows); nothing is written to disk. A decode step streams 1.93 GB of dense weights (the looped layers' at each
+of their 3 visits) and the 8 experts of each visit (1.86 GB of expert tiles a token, UD-Q4_K_M's 1.80 GB). The
 sliding-window visits' caches are rings past 8K positions of capacity (8192 positions, the prefill's largest chunk):
 they, the full visits' caches and the convs' state take 2.2 GB at 33K positions (each sequence of `-np` its own), 5.0
 GB at 132K. Without the prefill the rings hold 2048 positions (1.38 GB at 33K). The prefill's own buffers take 1.9 GB
@@ -148,9 +148,8 @@ UD-Q4_K_M: generation 11.7 tokens/s at 1K (a step 0.4 ms shorter than UD-Q4_K_XL
 ~0.5% of a chunk); its accuracy against llama.cpp's runs of its file is UD-Q4_K_XL's (the table below: KL 0.0025, 0.0016,
 0.0025; greedy text 629 of 640 tokens llama.cpp's top one, the others near ties).
 
-A step of a token streams 1.09 GB of dense weights and its 8 experts per visit (1.86 GB of tiles); each further token of
-a step (drafts, or other requests with `-np`) adds the experts it routes to. Drafts (the DSpark drafter's, the
-context's) keep the text the same as the model writes alone.
+The tokens of a step share its dense weights' stream; each further token (drafts, or other requests with `-np`) adds the
+experts it routes to. Drafts (the DSpark drafter's, the context's) keep the text the same as the model writes alone.
 
 With the DSpark drafter (greedy, 128 tokens after ten chat prompts through the prefill, one after another in one
 process, against steps of one at 12.1 tokens/s): math 1.43x (17.3 tokens/s), an essay's continuation 1.25x, SQL 1.17x,

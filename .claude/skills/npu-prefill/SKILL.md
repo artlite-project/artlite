@@ -120,14 +120,18 @@ movement, **aie-kernel-perf-optimization**.
 - **The prompt's last token** needs logits: Qwen runs the LM head on the last row of x (`QwenOverlay.logits_of`);
   Gemma finishes the token with an overlay step starting from the prefill's last layer (`GemmaOverlay.step(start=)`,
   with x set to the chunk's residual at that layer's input: `GemmaPrefill.residual`), so only the layers that the
-  prefill skipped stream their weights.
+  prefill skipped stream their weights. For Inkling the host writes the chunk's last row of the states that the
+  output mixes into the decode's state array, with the mix's partial sums, and runs the LM head's phase alone
+  (`InklingOverlay.logits_of`).
 - **Readout models** (embedding, rerank, decision files) pack several inputs into a chunk and some run non-causally:
   read `reference/readouts.md` before touching `pack`, `causal=False` or `NpuModel.readouts`.
 - **App** (`models.overlay_model.OverlayModel.prompt` / `forward`): decode steps run up to the next position where a
   chunk can start (whole cache groups), then the planner's chunks, then decode steps after them. Each chunk's inputs
   (embeddings, per-layer token rows) are prepared on a worker thread while the previous chunk runs. Gemma's first chunk
   starts with its embeddings and receives inputs that later operators read through a `Library.run` hook
-  (`GemmaPrefill.run(e=Future)`).
+  (`GemmaPrefill.run(e=Future)`). A cancel can stop a chunk of seconds (`ChunkPrefill.HALTS`), at its synced hooks only:
+  an unsynced hook runs while the piece before it does. The states past the last checkpoint are then half run, so the
+  sequence goes back to it.
 
 ## Gates (test each before building on it)
 
@@ -250,8 +254,12 @@ movement, **aie-kernel-perf-optimization**.
   per sub-chunk: no per-item startup, and with few passes their weights stream once a chunk (`w_res`: passes outer,
   each pass's weights one memtile object that the token chunks repeat, A in K chunks beside it). Qwen's output
   projections at 4096 tokens: 4.74 ms per layer as sub-chunk items, 4.11 as one chunk-major item, 2.45 with `w_res`;
-  Qwen4's 4096-token chunk 2.78 -> 2.66 s. A small-N GEMM (a router, a shared expert) per sub-chunk re-streams all its
-  weights each time and runs far below its port (the router: 75 MB a layer at 4096 tokens).
+  Qwen4's 4096-token chunk 2.78 -> 2.66 s. Such an item writes all M rows (4096 tokens at m 96: 4320), so its output
+  buffer needs their room (Inkling's `n_rows`). A small-N GEMM (a router, a shared expert) per sub-chunk re-streams all
+  its weights each time and runs far below its port (the router: 75 MB a layer at 4096 tokens). A tile-major input
+  projection of at most 32 rows can run passes of 32 instead of 64, half the weight bytes (`plan_phase(short=True)`):
+  Inkling's 16-row BFP16 down takes 34 us per item of 256 tokens against 52, and 20 us per 256 tokens as one item over
+  4096.
 - An MoE layer's limits (`moe.prefill`; Qwen3.6-35B-A3B's 4096-token chunk takes ~1.8 s, the expert GEMMs the largest
   part), for a design built from scratch:
   - A work item of a fixed 192 pairs streams its expert's weights once, so hot experts stream their weights again
@@ -288,10 +296,10 @@ chained fills within 14 shim BDs, zeroed strides of size-1 dimensions):
   `out_pitch`, HP) must have rows of `prefill.gemm.input_k` of the regions that read them, never the padded K (a padded
   pitch silently misreads every row after the first). The regions that read one buffer must either all be half regions
   or none of them.
-- A script or test that calls the prefill's `run` itself (rather than `OverlayModel.prompt`) must mark the overlay stale
-  before its next dispatch (`OverlayModel.stale`, or `dev.stale = True`): the chunk's configurations replace the
-  overlay's code pages, so a paged overlay (Qwen3.6-35B-A3B, Occamy) runs stale pages and hangs (TDR) at its second
-  dispatch after a chunk.
+- A chunk's configurations replace the overlay's code pages, so a paged overlay (Qwen3.6-35B-A3B, Occamy) whose
+  device is not marked stale runs stale pages and hangs (TDR) at its second dispatch after a chunk. A prefill's `run`
+  marks it (`ChunkPrefill._launch`, also where an exception of a hook or of `halt` stops the chunk); code that calls
+  `pf.lib.run` itself sets `dev.stale = True` in a `finally`.
 - `Library.run` pins its calling thread to the CPU of the NPU's interrupts (`irq_cpu`), so a thread that a hook starts
   inherits that one CPU for good (a `ThreadPoolExecutor` spawns its worker at the first `submit`): give host workers
   `portable.start_cpus` as their initializer (native ones: `unpinned`, `csrc/artlite/platform.h`).

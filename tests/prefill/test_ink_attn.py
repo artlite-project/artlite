@@ -1,7 +1,8 @@
 """Inkling's prefill attention (``prefill.attn.ink``'s prep, ``InkGroupAttnOperator``) on random projections of a chunk
 at p0 after a cache and a raw ring the host filled: the Q units, R panels and sinks against their fp64 model (hi + lo
 panels: within ~2^-16), the K / V records against the convs over the raw history (the ring's rows before p0), clipped /
-normed, the ring written back (the last 8 valid positions' raw rows), a full layer's tap deltas and tau."""
+normed, the ring written back (the last 8 valid positions' raw rows), a full layer's tap deltas and tau; and the
+attention's output on a random cache against the exact attention of the cores' operands."""
 
 import numpy as np
 import pytest

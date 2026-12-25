@@ -28,8 +28,7 @@ rows, laid out for 4 slots) first, then the injection's states laid out for its 
 phases' metadata objects are those of an injection of S slots and the block of 4 (``_meta_writes``).
 
 A block of 4 rows (the trained block is 8: [anchor, mask x 7]) is the drafts a round verifies (3: the model's steps of
-4); its drafts 1 .. 3 are those of the block of 8 (S5's measurement: 1.84 vs 1.79 accepted on code, 0.96 vs 0.97 on
-chat).
+4); its drafts 1 .. 3 are those of the block of 8 (measured: 1.84 vs 1.79 accepted on code, 0.96 vs 0.97 on chat).
 
 The caches: per layer and KV head linear groups (``decode.kv``), the local layers' a ring of ``WRAP`` groups past that
 many groups of capacity (``CacheKind.wrap``), the full layer's the capacity. Their capacity is the model's and a block
@@ -41,8 +40,8 @@ needs all its rows at once; its cache range to the last position's group, ``rang
 The Markov chain (``MarkovChain``) runs on the host over each row's candidates: the top 64 of the block's screened logits
 and the top 64 of them plus ``head . b_ho`` (a static bias per token, ``static_bias``), each candidate's logit exact
 (unsloth's form: ``Screen.exact`` of h_i + W_ho latent + b_ho, the base logit and the bias in one row product; the
-mainline form: ``Screen.exact`` of h_i plus the candidate's ``markov_w2`` row times the latent and its bias); S5's
-measurement: the same drafts as the whole vocabulary's (2.18 vs 2.20 accepted of 7). The block's logits are those of the
+mainline form: ``Screen.exact`` of h_i plus the candidate's ``markov_w2`` row times the latent and its bias);
+measured: the same drafts as the whole vocabulary's (2.18 vs 2.20 accepted of 7). The block's logits are those of the
 ``LISTED`` tokens (``listed_tokens``: the longest rows of the chain's previous-token term, which hold nearly every token
 a model generates)."""
 

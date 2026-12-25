@@ -149,6 +149,9 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   bytes out, every memtile lock ends where it started, every walk stays inside its memory with no dimension of size
   1) and `txn`'s field checks (`HardwareLimitError`). A new op keeps them complete: a flow or lock the checks do not
   know about is a hang they cannot see.
+- `txn.verify` (`ARTLITE_VERIFY_TXN=1`) replays the shim queues from the words, which do not show the tasks that the
+  array pushes (`Sequence.device_task`: an MoE step's experts) or the ones that locks retire (`vision.seq`): the
+  sequencers pass `queues=False` for such a transaction, and a script that verifies its words has to as well.
 - The decode overlays: the counts a core takes after an X object come from `decode.counts` (the model cores' skip
   rules, the main core's input objects), and `tests/decode/test_protocol_model.py` walks every app's steps of 1 ..
   SLOTS slots on the fake device against the host's pushes. A new phase kind, flag or core takes its counts from

@@ -1,6 +1,6 @@
 """Inkling's MoE in the prefill (``prefill.InklingPrefill``'s FFN; ``artlite.moe``'s work-list operators on
-``image``'s expert units of 512, 512 and 128 channels of h, NVFP4). Per visit, after its FFN norm (XR:
-rms(x) ffn_norm as [hi | lo] bfp16 panels; XF: the FFN's input x as bf16 rows):
+``image``'s expert units of 512, 512 and 128 channels of h; NVFP4, Q8_0 or Q5_K tiles). Per visit, after its FFN norm
+(XR: rms(x) ffn_norm as [hi | lo] bfp16 panels; XF: the FFN's input x as bf16 rows):
 
 1. the router (``artlite.moe.gemm.router``: its F32 rows as BFP16 planes against XR, one item over the chunk that
    reads each weight k-tile once and sums both planes' products and each expert's pair into fp32 logits, LG; the
