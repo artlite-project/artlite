@@ -582,8 +582,8 @@ Where the next prompt renders the last answer otherwise than the cached tokens, 
 answer as the client will send it back, up to where the next message begins, so the next prompt is only that message.
 This is for a client that does not send the thought back (it returns the content and the tool calls without
 `reasoning_content`: many scripts, Roo Code, Cline) and for a template that drops the earlier answers' thoughts. After
-an answer of 250-350 tokens sent back without its thought, the next question's prompt takes 0.44-0.49 s instead of
-0.68-0.93 s on the 35B-A3B, and 0.49-0.52 s instead of 0.70-0.77 s on Inkling 2 Mini.
+an answer of 200-350 tokens sent back without its thought, the next question's prompt takes 0.44-0.49 s instead of
+0.68-0.93 s on the 35B-A3B, and 0.44-0.54 s instead of 0.66-0.71 s on Inkling 2 Mini.
 
 - Whether a client sends thoughts back shows in the earlier answers of its requests: one has `reasoning_content`, or an
   answer that had a thought comes back without it. The answers of a running tool loop and those of finished turns are

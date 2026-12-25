@@ -97,7 +97,7 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | MiniCPM5 15B-A2.5B | Q4_K_M | [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf) `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` | `658e7b698a9a` | 2026-12-23 |
 | MiniCPM5 2B | Q4_K_M | [openbmb/MiniCPM5-2B-GGUF](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF/blob/main/MiniCPM5-2B-Q4_K_M.gguf) `MiniCPM5-2B-Q4_K_M.gguf` | `ec2d58016400` | 2026-12-23 |
 | MiniCPM5 1B | Q4_K_M | [openbmb/MiniCPM5-1B-GGUF](https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/blob/main/MiniCPM5-1B-Q4_K_M.gguf) `MiniCPM5-1B-Q4_K_M.gguf` | `81b64d05a23b` | 2026-12-23 |
-| Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`) | `e64276656f07` | 2026-11-25 |
+| Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`), its drafter [`dspark-Inkling-2-Mini-Q8_0.gguf`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/dspark-Inkling-2-Mini-Q8_0.gguf) | `e64276656f07`, `3da00cf7c31b` | 2026-12-25 |
 | Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-21 |
 
 sha256: the first 12 hex digits of the file's, the same as Hugging Face's LFS object id (a checkpoint directory: its
@@ -121,6 +121,7 @@ repository's commit). Recorded: the date of the runs, with the toolchain pinned 
 | 2026-11-29 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
 | 2026-12-21 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
 | 2026-12-23 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
+| 2026-12-25 | 1.5.1.dev82+g242d498 | 23.0.0.2026122301+a4c2bbf4 |
 
 The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama files but the BF16 ones and 3B Q3_K_M,
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and

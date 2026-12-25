@@ -78,13 +78,14 @@ skill's `image_ttft.py`, the median of 3), against llama.cpp's llama-server on t
 
 | image (pixels) | tokens | the encoder | time to the first token | llama.cpp CPU | llama.cpp Vulkan |
 |---|---|---|---|---|---|
-| sd15-astronaut.jpg (512 x 512) | 169 | 0.05 s | 1.50 s | 1.12 s | 1.13 s |
-| test-1.jpeg (640 x 488) | 208 | 0.05 s | 1.58 s | 1.29 s | 1.29 s |
-| hk_OCR.jpg (1300 x 858) | 726 | 0.21 s | 2.60 s | 3.01 s | 3.07 s |
-| airplane.jpeg (1920 x 1440) | 1728 | 0.75 s | 5.18 s | 7.47 s | 7.26 s |
+| sd15-astronaut.jpg (512 x 512) | 169 | 0.05 s | 0.85 s | 1.12 s | 1.13 s |
+| test-1.jpeg (640 x 488) | 208 | 0.05 s | 0.90 s | 1.29 s | 1.29 s |
+| hk_OCR.jpg (1300 x 858) | 726 | 0.21 s | 1.44 s | 3.01 s | 3.07 s |
+| airplane.jpeg (1920 x 1440) | 1728 | 0.75 s | 2.83 s | 7.47 s | 7.26 s |
 
 The prompt (the image's tokens and ~25 of text) takes most of the time, through the prefill, whose fixed costs dominate
-a short one (196 tokens: 1.25 s): llama.cpp is ahead on the small images, Artlite 1.2x and 1.4x ahead on the larger ones.
+a short one (196 tokens: 0.64 s): Artlite is 1.3x and 1.4x ahead of llama.cpp on the small images, 2.1x and 2.6x on the
+larger ones.
 
 Accuracy: per token the encoder's embeddings are ~4-5% from a float64 encoder's (median; llama.cpp's own are 1.3% off:
 its pixels rounded to fp16, which the network's 23 layers amplify). Teacher-forced over a description of an image after
@@ -105,10 +106,9 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
 - Prompts run in prefill chunks of 64 .. 8192 tokens (`prefill.py`, `InklingPrefill`, on the same weight image and
   caches): per visit the depth mixes, the loop's controllers, the attention (its prep, the relative bias and sinks on the
   attention cores), the post convs, and the MoE (`moe.py`: the router on the NPU on x hi + lo, the routing on the host,
-  the experts' work lists on `artlite.moe`). The prompt's last token's logits come
-  from its chunk's final states (the output's mix and the LM head, one dispatch). The experts stream their weights once
-  per chunk: long prompts run in chunks of 8192.
-
+  the experts' work lists on `artlite.moe`). The prompt's last token's logits come from its chunk's final states (the
+  output's mix and the LM head, one dispatch). The experts stream their weights once per chunk: long prompts run in
+  chunks of 8192.
 - The DSpark drafter (`dspark.py`, `dspark_image.py`) runs in a separate design and hardware context, with 4 token slots
   of the same decode overlay, the attention cores with q / k norms, RoPE and a non-causal block. Each step leaves the
   model's taps of its positions (the residual entering visits 5, 23, 41 and the final normed state), which the drafter's
@@ -132,7 +132,7 @@ sliding-window visits' caches are rings past 8K positions of capacity (8192 posi
 they, the full visits' caches and the convs' state take 1.5 GB at 33K positions (each sequence of `-np` its own), 3.3
 GB at 132K. Without the prefill the rings hold 2048 positions (0.9 GB at 33K). The prefill's own buffers take 1.8 GB
 (its temporaries that are never alive at once share one buffer). The convs' state holds the last positions only, so a
-conversation goes back only to a checkpoint (artlite-server takes them). The drafter: 0.30 GB of weights, 53 MB of
+conversation goes back only to a checkpoint (artlite-server takes them). The drafter: 0.30 GB of weights, 54 MB of
 caches at 4K positions, 184 MB at 33K (with the prefill its sliding-window layers take the model's ring; without it 36
 and 138 MB). With `-np` above 1 the drafter is not loaded.
 
@@ -140,33 +140,33 @@ and 138 MB). With `-np` above 1 the drafter is not loaded.
 
 | | 1K | 32K |
 |---|---|---|
-| a prompt (the prefill, artlite-bench) | 472 tokens/s (2.17 s for 1024 tokens) | 578 tokens/s (56.7 s; 8K 12.8 s, 64K 132 s) |
-| generation (greedy, 256 tokens, essay summary) | 11.5 tokens/s | 9.7 tokens/s |
+| a prompt (the prefill, artlite-bench) | 935 tokens/s (1.09 s for 1024 tokens) | 1281 tokens/s (25.6 s; 8K 6.05 s, 64K 55.7 s) |
+| generation (greedy, 256 tokens, essay summary) | 13.2 tokens/s | 11.6 tokens/s |
+| ... with the DSpark drafter | 16.7 tokens/s | 13.6 tokens/s |
 
-UD-Q4_K_M: generation 11.7 tokens/s at 1K (a step 0.4 ms shorter than UD-Q4_K_XL's in the same session: its experts'
-1.80 GB against 1.86), prompts as fast as UD-Q4_K_XL's (its last 4 layers' expert gate / up 17% faster in the prefill,
-~0.5% of a chunk); its accuracy against llama.cpp's runs of its file is UD-Q4_K_XL's (the table below: KL 0.0025, 0.0016,
-0.0025; greedy text 629 of 640 tokens llama.cpp's top one, the others near ties).
+UD-Q4_K_M: a step 0.4 ms shorter than UD-Q4_K_XL's (its experts' 1.80 GB against 1.86), prompts as fast as UD-Q4_K_XL's
+(its last 4 layers' expert gate / up 17% faster in the prefill, ~0.5% of a chunk); its accuracy against llama.cpp's runs
+of its file is UD-Q4_K_XL's (the table below: KL 0.0025, 0.0016, 0.0025; greedy text 629 of 640 tokens llama.cpp's top
+one, the others near ties).
 
 The tokens of a step share its dense weights' stream; each further token (drafts, or other requests with `-np`) adds the
 experts it routes to. Drafts (the DSpark drafter's, the context's) keep the text the same as the model writes alone.
 
 With the DSpark drafter (greedy, 128 tokens after ten chat prompts through the prefill, one after another in one
-process, in two orders, against steps of one at 13.6 tokens/s): 1.24x on average (16.8 tokens/s): code 1.5x (20.6
-tokens/s), math 1.4x, JSON, SQL, an essay's continuation and another code prompt 1.3x, an explanation, an instruction
-and a story 1.1x, a chat 0.99x; a 32K essay summary 10.9 -> 14.6 tokens/s. Where the drafts cost more than they give, the
+process, in two orders, against steps of one at 13.5 tokens/s): 1.22x on average (16.5 tokens/s): math 1.5x (20.2
+tokens/s), code 1.4x, SQL 1.3x, another code prompt, an explanation and a story 1.2x, JSON, an instruction and an essay's
+continuation 1.1x, a chat 1.0x; a 32K essay summary 11.6 -> 13.6 tokens/s. Where the drafts cost more than they give, the
 planner leaves the drafter out after a few rounds: a text it cannot guess loses 5 - 6%.
 The drafter's work a round is one dispatch of its injections and block (7.6 ms with 4 positions injected) and its
-Markov head on the host; a prompt's drafter records ~1% of its time (pp8192 636 against 644 tokens/s; at 1K within the
-noise). Its drafts accepted, teacher-forced on the model's own greedy text (of the 3 a round verifies): code 1.8, math
-2.0, prose 2.2, chat 1.0.
+Markov head on the host; a prompt's drafter records ~1% of its time. Its drafts accepted, teacher-forced on the model's
+own greedy text (of the 3 a round verifies): code 1.8, math 2.0, prose 2.2, chat 1.0.
 
 Accuracy against llama.cpp's CPU runs of the same file:
 
 | | |
 |---|---|
-| teacher-forced decode, an essay's first 128 tokens | KL 0.0025 (llama.cpp's own prompt graph against its decode: 0.0022), argmax the same on every clear token |
-| a prompt through the prefill (1024, 2560 essay tokens), then 64 teacher-forced steps | KL 0.0017, 0.0025 (llama.cpp's own prompt graph against its decode: 0.0015), argmax the same on every clear token |
-| greedy text, 128 tokens after a chat, code, math, a long instruction, an essay (prompts through the prefill) | 630 of 640 tokens llama.cpp's top one, the 10 others within 1 logit of it |
+| teacher-forced decode, an essay's first 128 tokens | KL 0.0012 (llama.cpp's own prompt graph against its decode: 0.0016), argmax the same on every clear token |
+| a prompt through the prefill (1024, 2560 essay tokens), then 64 teacher-forced steps | KL 0.0024, 0.0020 (llama.cpp's own prompt graph against its decode: 0.0023, 0.0021), argmax the same on every clear token |
+| greedy text, 128 tokens after a chat, code, math, a long instruction, an essay (prompts through the prefill) | 628 of 640 tokens llama.cpp's top one, the 12 others within 1 logit of it |
 
 Design: the module docstrings of `src/models/inkling2/`, `src/artlite/decode/{attn,route}.py` and `src/artlite/moe/`.
