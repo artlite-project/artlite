@@ -8,8 +8,8 @@ layer, after the post-attention norm with lo panels (PXM: per token [x hi | x lo
    the next piece starts;
 3. over the chunk the gathered norm (XP, ``gather.GatherNormOperator``) — while it runs, the host writes the rest of the
    experts' work (``host_streams``: the expert GEMMs' and the combine's control streams, the weights into DS) — then the
-   experts' gate / up (H) and down (Y, ``expert_gemm``), the combine (DL: the delta per token,
-   ``gather.CombineOperator``);
+   experts' gate / up (H) and down (Y: rows of bfp16 blocks where the down's layout allows them, else bf16;
+   ``expert_gemm``), the combine (DL: the delta per token, ``gather.CombineOperator``), which reading Y bounds;
 
 then the model's residual norm adds DL. ``plain``: the block's input comes as [hi | lo] panels (PXM) and as bf16 rows
 (PXR), which the gather takes plain (Qwen4's hyper-connections: the mixer's output, ``prefill.hc.mix``). PARO (``paro``:
@@ -91,17 +91,21 @@ class MoEPrefill:
         self.srot = SlotRotOperator(K=self.F, cap=self.cap) if paro else None
         self.gu = {L: self._op(ExpertGemmOperator.of("gu", image.region(L, "exp_gu"), cap=self.cap, out=self.F))
                    for L in layers}
-        self.dn = {L: self._op(ExpertGemmOperator.of("down", image.region(L, "exp_down"), cap=self.cap, out=self.H))
-                   for L in layers}
+        self.dn = {L: self._op(self._down(image.region(L, "exp_down"))) for L in layers}
         self.comb = {(T, op.y_layout): CombineOperator(
             E=self.H, T=T, ds_pitch=self.pitch, y_layout=op.y_layout, K=self.K,
-            t_param=CHUNK_T, t_unit=1,
+            t_param=CHUNK_T, t_unit=1, y_bfp16=op.c_blocks,
         ) for T in sizes for op in self.dn.values()}
-        self.y_pitch = max(op.N for op in self.dn.values())
+        self.y_slot = 2 * max(op.c_slot for op in self.dn.values())  # (bytes of a chunk's Y)
         # (the post-attention norm with lo panels: the out projection's output at the prefill's column pitch)
         dp = {t: PG.d_pitch(image, t) for t in {min(T, sub) for T in sizes}}
         self.ln = {t: PrefillNormOperator(T=t, E=self.H, eps=eps, lo=True, t_param=SUB_T,
                                           **({"d_pitch": p} if p != self.H // COLS else {})) for t, p in dp.items()}
+
+    def _down(self, region: object) -> ExpertGemmOperator:
+        """A layer's experts' down: its rows of Y as bfp16 blocks where its layout allows them (``y_fits_bfp16``)."""
+        op = ExpertGemmOperator.of("down", region, cap=self.cap, out=self.H)
+        return ExpertGemmOperator.of("down", region, cap=self.cap, out=self.H, y_bfp16=True) if op.y_fits_bfp16 else op
 
     def _op(self, op: ExpertGemmOperator) -> ExpertGemmOperator:
         """One object per distinct design (the layers share them)."""
@@ -152,7 +156,7 @@ class MoEPrefill:
                 "CBC": 4 * COLS * max(op.cb_words for op in self.comb.values()),
                 **({"CBR": 4 * COLS * self.srot.cb_words} if self.srot else {}),
                 "XP": 2 * COLS * self.cap * self.gnorm.slot, "H": 2 * COLS * self.cap * max(op.c_slot for op in gu),
-                "Y": 2 * COLS * self.cap * CHUNK * self.y_pitch}
+                "Y": COLS * self.cap * self.y_slot}
 
     def items(self, L: int, T: int, *, tok: object, sl: object, w: object, norm: str, ro: str = ""
               ) -> tuple[list[tuple], tuple[int, int, int]]:
@@ -260,5 +264,6 @@ class MoEPrefill:
         slab = sum(self.img.region(L, r).col_bytes for r in ("exp_gu", "exp_down")) * 2  # (an expert: two halves)
         pairs = T * self.K
         chunks = min(self.E, pairs) + pairs / CHUNK
-        rows = pairs * (2 * self.H + self.H * 9 / 8 + 2 * self.H + 2 * self.F * 9 / 8 + 2 * self.y_pitch * 2)
+        rows = pairs * (2 * self.H + self.H * 9 / 8 + 2 * self.H + 2 * self.F * 9 / 8 +
+                        4 * self.dn[L].c_slot / CHUNK)
         return chunks * slab * weight_s + rows * row_s

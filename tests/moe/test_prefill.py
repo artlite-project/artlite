@@ -75,7 +75,8 @@ EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flin
            ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5),  # (every expert format once)
            *((f"{MINICPM}:exps-{q}", 3) for q in ("Q8_0", "Q5_K", *RANDOM))]
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
-Y_BLOCKS = [("35B-A3B", 5), ("minicpm5", 3)]  # (downs of 16-row tiles: their rows also as bfp16 blocks, ``y_bfp16``)
+# (downs of 16-row and of 32-row tiles: their rows also as bfp16 blocks, ``y_bfp16``)
+Y_BLOCKS = [("35B-A3B", 5), ("minicpm5", 3), (f"{MINICPM}:exps-Q2_0", 3)]
 _state: dict[str, object] = {}
 
 
@@ -422,7 +423,10 @@ def test_moe_block(model: str, L: int) -> None:
     gnorm = GatherNormOperator(E=H, eps=eps, cap=cap)
     gu = ExpertGemmOperator.of("gu", img.region(L, "exp_gu"), cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H)
-    comb = CombineOperator(E=H, T=T, ds_pitch=pitch, y_layout=dn.y_layout, K=K, t_param=CHUNK_T, t_unit=1)
+    if dn.y_fits_bfp16:  # (as ``MoEPrefill``'s)
+        dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H, y_bfp16=True)
+    comb = CombineOperator(E=H, T=T, ds_pitch=pitch, y_layout=dn.y_layout, K=K, t_param=CHUNK_T, t_unit=1,
+                           y_bfp16=dn.c_blocks)
     norm = PrefillNormOperator(T=T, E=H, eps=eps)
     ops = [norm_lo, router.op, sgu.op, sdown.op, gnorm, gu, dn, comb, norm]
     lib = Library(f"t_moe_block_{model}{L}", ops).compile().load()
@@ -510,7 +514,7 @@ def test_moe_block(model: str, L: int) -> None:
 # (ds_pitch, y_bfp16, Y's layout (passes, vp, tiles, run, row)): bf16 rows with and without a shared expert; rows of
 # bfp16 blocks: Inkling's NVFP4 and Q8_0 downs', and runs that the memtile reorders (vp 2)
 COMBINES = [(0, False, (18, 1, 4, 32, 128)), (288, False, (18, 1, 4, 32, 128)), (0, True, (18, 1, 4, 32, 128)),
-            (0, True, (18, 1, 8, 16, 128)), (288, True, (9, 2, 4, 32, 128))]
+            (0, True, (18, 1, 8, 16, 128)), (288, True, (9, 2, 4, 32, 128)), (288, True, (9, 2, 2, 64, 128))]
 
 
 @pytest.mark.parametrize(("ds_pitch", "y_bfp16", "layout"), COMBINES, ids=lambda x: str(x).replace(" ", ""))

@@ -195,9 +195,10 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   norms).
 - **One output row for the reader, not partial ones**: a reader that adds partial outputs streams each of them. An
   Inkling expert's units have 512, 512 and 128 channels, and one down GEMM takes the last one's k-tiles behind the
-  others' (`ExpertGemmOperator(third=)`), so the combine reads one row per token and expert: 3.2 ms a visit at 4096
-  tokens (NVFP4) against 6.2 for two rows, and the down takes 9.7 ms against 12.0 as two items. The price is rounding:
-  18 k-tiles add up in one bf16 C tile (rms error 5-7% above 16 and 2 that the combine adds in fp32).
+  others' (`ExpertGemmOperator(third=)`), so the combine reads one row per token and expert: with rows of bf16, 3.2 ms
+  a visit at 4096 tokens (NVFP4) against 6.2 for two rows, and the down 9.7 ms against 12.0 as two items (rows of bfp16
+  blocks, `y_bfp16`, shorten both further: the npu-prefill skill). The price is rounding: 18 k-tiles add up in one bf16
+  C tile (rms error 5-7% above 16 and 2 that the combine adds in fp32).
 - **Move only the valid rows of a work item**: a fixed-size work unit (an MoE expert GEMM's 192-row chunk, where most
   chunks have a few dozen valid rows) moved its padding rows through DDR along with the valid ones. At 1024 tokens, rows
   made up 44% of the expert GEMMs' DDR bytes, ~80% of them padding, and the down projection's Q4_K chunks ran at the

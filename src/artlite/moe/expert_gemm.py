@@ -222,9 +222,7 @@ class ExpertGemmOperator(GemmQdOperator):
         assert self.act != "situ" or (self.sxp == 1 and not self.csplit), "situ's bands: a C tile's, not a part's"
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
-        if y_bfp16:  # (the pack: a row's panels of 64 values, 8 whole sub-block rows each)
-            packed = pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
-            assert self.n_c % 64 == 0 and not packed.halves, f"bfp16 rows of Y: {self.R}-row tiles, {self.n_c} values a row"
+        assert not y_bfp16 or self.y_fits_bfp16, f"bfp16 rows of Y: {self.R}-row tiles, {self.n_c} values a row"
 
     @classmethod
     def of(cls, kind: str, region: object, *, cap: int, out: int, expert_halves: int = 2, act: str = "silu",
@@ -288,6 +286,13 @@ class ExpertGemmOperator(GemmQdOperator):
     def c_slot(self) -> int:
         """bf16 units of a chunk's C."""
         return CHUNK * self.N * 9 // 16 if self.c_bfp16 or self.c_blocks else CHUNK * self.N
+
+    @functools.cached_property
+    def y_fits_bfp16(self) -> bool:
+        """(down) Whether ``y_bfp16`` can write its rows: the pack makes panels of 64 values from whole sub-block rows
+        of 8, and the combine reads runs of whole words (a tile's, or where vp = 1 a pass's)."""
+        packed = pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
+        return self.n_c % 64 == 0 and not packed.halves and (self.vp == 1 or self.slots * self.R % 32 == 0)
 
     @property
     def c_row(self) -> int:

@@ -16,7 +16,7 @@ straight into the column's core, one row an object).
   ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down ds; the
   weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. Without a
   shared expert (``ds_pitch`` 0: Inkling's) a token's DS row is its weights alone and the sum starts from zero. Y's
-  values are bf16 or, ``y_bfp16`` (Inkling's), bfp16ebs8 blocks of 8, which the core multiplies by the weight on the MMUL
+  values are bf16 or, ``y_bfp16``, bfp16ebs8 blocks of 8, which the core multiplies by the weight on the MMUL
   (the weight's bfp16 hi and lo parts times the identity, two products on the fp32 sum's 8 x 8 tiles). A row of Y
   is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``), through the
   column's memtile, which sends it on in output order. A token's ds row ends in its weights (``wt_row(K)`` fp32
