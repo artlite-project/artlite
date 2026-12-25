@@ -382,8 +382,9 @@ class Attn:
     @property
     def room(self) -> bool:
         """(one head dim) The cores' program holds the longer forms of its loops (``split``, ``unroll``): with K as hi + lo
-        panels (~540 B more code) that takes pages, and not Inkling's main page nor one beside a conv job's."""
-        return not self.ink and (self.kp == 1 or (self.pages is not None and self.conv is None))
+        panels (~540 B more code) that takes pages, and not beside a conv job's nor Inkling's (whose pages' streams would
+        leave their store 128 B)."""
+        return self.kp == 1 or (self.pages is not None and self.conv is None and not self.ink)
 
     @property
     def split(self) -> bool:
@@ -478,7 +479,7 @@ class Attn:
         k_aq = Kernel(f"{p}_aq", "kernel.o", [x_ty, aws_ty])
         k_aq0 = Kernel(f"{p}_aq0", "kernel.o", [aws_ty])
         k_aqpan = Kernel(f"{p}_aqpan", "kernel.o", [aws_ty])
-        k_akv = Kernel(f"{p}_akv", "kernel.o", [x_ty, aws_ty, np.int32])
+        k_akv = [] if self.ink else [Kernel(f"{p}_akv", "kernel.o", [x_ty, aws_ty, np.int32])]
         k_aobj = Kernel(f"{p}_aobj", "kernel.o", [a_ty, aws_ty])
         k_arec = Kernel(f"{p}_arec", "kernel.o", [a_ty, aws_ty, d_ty])
         k_aend = Kernel(f"{p}_aend", "kernel.o", [aws_ty, aws_ty])
@@ -504,11 +505,12 @@ class Attn:
             j = col % chain
             tl = rest.pop(0) if j > 0 else None
             tr = rest.pop(0) if j < chain - 1 else None
-            cobj, cemit = (rest.pop(10), rest.pop(10)) if conv is not None else (None, None)
-            akvr, aring, aebias = (rest.pop(10), rest.pop(10), rest.pop(10)) if self.ink else (None, None, None)
-            agate = rest.pop(10) if self.ogate else None
-            asoft = rest.pop(10) if self.ahead else None
-            abegin, anb, aq, aq0, aqpan, akv, aobj, arec, aend, aemit, ws, pw = rest
+            akv = None if self.ink else rest.pop(5)
+            cobj, cemit = (rest.pop(9), rest.pop(9)) if conv is not None else (None, None)
+            akvr, aring, aebias = (rest.pop(9), rest.pop(9), rest.pop(9)) if self.ink else (None, None, None)
+            agate = rest.pop(9) if self.ogate else None
+            asoft = rest.pop(9) if self.ahead else None
+            abegin, anb, aq, aq0, aqpan, aobj, arec, aend, aemit, ws, pw = rest
             for _ in forever_():
                 x = x_f.acquire(1)
                 abegin(x, ws, col)
@@ -545,10 +547,11 @@ class Attn:
                         aq(x, ws)
                         x_f.release(1)
                     aqpan(ws)
-                    for _ in range_(ws[i_a + A_NKV]):
-                        x = x_f.acquire(1)
-                        akv(x, ws, col // chain)
-                        x_f.release(1)
+                    if akv is not None:
+                        for _ in range_(ws[i_a + A_NKV]):
+                            x = x_f.acquire(1)
+                            akv(x, ws, col // chain)
+                            x_f.release(1)
                     if akvr is not None:
                         for _ in range_(ws[i_a + A_NRING]):  # (ink: the raw ring object, the raw K / V objects into it)
                             r = a_f.acquire(1)
@@ -614,7 +617,7 @@ class Attn:
             j = c % chain
             links = ([toks[c - 1].cons()] if j > 0 else []) + ([toks[c].prod()] if j < chain - 1 else [])
             workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=self.a_depth), s.x_l1[c].cons(depth=1), d.prod(), *links,
-                                            k_abegin, k_anb, k_aq, k_aq0, k_aqpan, k_akv, k_aobj, k_arec, k_aend, k_aemit,
+                                            k_abegin, k_anb, k_aq, k_aq0, k_aqpan, *k_akv, k_aobj, k_arec, k_aend, k_aemit,
                                             *k_conv, *k_ink, *k_agate, *k_asoft, aws[c], aws[c - 1] if j > 0 else aws[c],
                                             *(extra or {}).get(c, []), c],
                                   tile=Tile(c, row), stack_size=stack, dynamic_objfifo_lowering=True, while_true=False))
@@ -629,12 +632,12 @@ def page_entries(p: str, conv: bool) -> dict[str, tuple[str, ...]]:
 
 def page_calls(p: str, at: Attn) -> dict[str, tuple[str, ...]]:
     """The resident stubs' calls of the pages' entries (``paging.link``'s ``calls``): the chain's end (aend, aemit) in the
-    page the core needs next, the main page's with a conv job, else the next layer's preparation's; Inkling's raw ring's
-    kernels in the preparation's, its E objects' in the main page; the gate objects' in the preparation's (they come after
-    the chain's end)."""
+    page the core needs next, the main page's with a conv job, else the next layer's preparation's; Inkling's header (a
+    long one: read in the page that the chain's end left) and raw ring's kernels in the preparation's, its E objects' in
+    the main page; the gate objects' in the preparation's (they come after the chain's end)."""
     conv, ink = at.conv is not None, at.ink
-    out = {f"{p}_{k}": (f"{p}_pgprep",) for k in ("aq0", "aq", "aqpan", "akv", *(() if conv else ("aend", "aemit")),
-                                                   *(("akvr", "aring") if ink else ()), *(("agate",) if at.ogate else ()))}
+    out = {f"{p}_{k}": (f"{p}_pgprep",) for k in ("aq0", "aq", "aqpan", *(("abegin", "akvr", "aring") if ink else ("akv",)),
+                                                   *(() if conv else ("aend", "aemit")), *(("agate",) if at.ogate else ()))}
     out |= {f"{p}_{k}": (f"{p}_pgmain",) for k in ("aobj", "arec", *(("aend", "aemit") if conv else ()),
                                                     *(("aebias",) if ink else ()), *(("asoft",) if at.ahead else ()))}
     return out | ({f"{p}_{k}": (f"{p}_pgconv",) for k in ("cobj", "cemit")} if conv else {})
