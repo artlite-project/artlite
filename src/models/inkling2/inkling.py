@@ -56,10 +56,10 @@ from .prefill import InklingPrefill
 
 class NpuInkling(OverlayModel):
     """The model on the NPU (module docstring). ``capacity``: the positions the KV caches hold; ``kv_k``: their K
-    precision ("hilo", "single"); ``wrap``: the sliding-window caches' ring (``InklingOverlay``); ``sequences``: the
-    sequences the device holds (``artlite-server -np``: lanes whose steps share a dispatch), each with its caches and
-    convs' state; ``prefill``: prompts in prefill chunks (``wrap`` by default ``InklingPrefill.ring``); ``dspark``: a DSpark
-    drafter's file (``dspark.DSparkOverlay``): a generation's rounds of its drafts.
+    precision ("hilo": the prefill takes no other); ``wrap``: the sliding-window caches' ring (``InklingOverlay``);
+    ``sequences``: the sequences the device holds (``artlite-server -np``: lanes whose steps share a dispatch), each with
+    its caches and convs' state; ``prefill``: prompts in prefill chunks (``wrap`` by default ``InklingPrefill.ring``);
+    ``dspark``: a DSpark drafter's file (``dspark.DSparkOverlay``): a generation's rounds of its drafts.
 
     The drafter's caches follow the model's positions: each step's taps (``InklingOverlay.tap_rows``, and the final
     normed state, the screen's input) wait on the host (``_pend``, per position) until the drafter's next dispatch, its
@@ -407,6 +407,8 @@ class Inkling(Model):
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuInkling:
         """(``sequences``: ``NpuInkling``'s)"""
+        if prefill and self.kv_k != "hilo":
+            raise ValueError(f"kv_k {self.kv_k!r}: {self.name}'s prefill reads K as hi + lo blocks (\"hilo\") alone")
         return NpuInkling(self.gguf, capacity=capacity, kv_k=self.kv_k, sequences=sequences, prefill=prefill,
                           dspark=self.dspark if sequences == 1 else None)
 

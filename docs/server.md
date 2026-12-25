@@ -861,7 +861,7 @@ NPU:
 | option | |
 |---|---|
 | `--no-prefill` | run prompts as decode steps |
-| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MiniCPM5, MOSS), as [artlite-cli](cli.md)'s |
+| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, MOSS), as [artlite-cli](cli.md)'s |
 | `--warmup`, `--no-warmup` | run one token after loading, then build the decode steps' programs ahead (default on) |
 
 Embeddings and rerank ([above](#embeddings-and-rerank)):
