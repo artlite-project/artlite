@@ -53,12 +53,14 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
 
 - **Compile-time shapes**: render trip counts, strides and offsets as constants (Jinja). A runtime trip count is fine on
   an outer call loop; on the loop you want pipelined the compiler assumes a single iteration, so no stages overlap,
-  unless `AIE_LOOP_MIN_ITERATION_COUNT(n)` promises more. Better: pad to a fixed trip count and mask the tail. A `const
-  int` initialized from a runtime argument is still a runtime value. So is a constant argument of a `noinline` helper
-  when other callers pass other values: a design's single `kernel.cc` holds every caller (in a decode overlay, every
-  tile format's pages), whereas a harness with one caller propagates its constants and runs faster. Make such constants
-  template arguments (`_k23sc8<NJ, CS, SS>`: 156 -> 76 cycles per call in the qwen35 8-slot design, making the UD-IQ1_M
-  decode step 11% faster).
+  unless `AIE_LOOP_MIN_ITERATION_COUNT(n)` promises more. If such a loop converts bf16 to accfloat, it must also count by
+  1 (`i < n / 16; i++`): Peano does not know that the conversion returns, so with `i += 16` or an end pointer (`p < end`)
+  it finds no trip count and makes a plain branch loop, 12 cycles per iteration instead of 2 for a load, add and store.
+  Better: pad to a fixed trip count and mask the tail. A `const int` initialized from a runtime argument is still a
+  runtime value. So is a constant argument of a `noinline` helper when other callers pass other values: a design's single
+  `kernel.cc` holds every caller (in a decode overlay, every tile format's pages), whereas a harness with one caller
+  propagates its constants and runs faster. Make such constants template arguments (`_k23sc8<NJ, CS, SS>`: 156 -> 76
+  cycles per call in the qwen35 8-slot design, making the UD-IQ1_M decode step 11% faster).
 - **One function per hot loop, with its buffers as distinct `__restrict` parameters.** Pointers derived from one
   parameter or workspace (`ws + a`, `ws + b`, `ps = buf; po = buf;`) are not noalias even as `__restrict` locals: the
   pipeliner sees a loop-carried store -> load dependence (RecMII = the whole chain). GdnOut's loop over its tables and
