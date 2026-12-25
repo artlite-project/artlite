@@ -74,6 +74,7 @@ from artlite.decode.protocol import (
     SLOTS,
     XB,
     XPAY,
+    nr_word,
     packed_slots,
     region_bytes,
 )
@@ -292,7 +293,7 @@ class DSparkOverlay(AttentionOverlay):
             assert len(gr) == 1, (L, name)
             m = gr[0].meta.copy()
             m[0] |= F_STATES
-            m[M_NR], m[M_NX], m[M_CSET] = 1, self.state_bytes(packed_slots(n)) // XPAY, -1
+            m[M_NR], m[M_NX], m[M_CSET] = nr_word(1), self.state_bytes(packed_slots(n)) // XPAY, -1
             out.append((off, m.view(np.uint8)))
         for L in self.layers:
             for name in ("o", *(f"down{g}" for g in range(N_DOWN))):

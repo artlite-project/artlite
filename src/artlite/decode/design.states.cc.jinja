@@ -471,13 +471,13 @@ void {{ p }}_pgr_hcd(const int32_t *__restrict cmd, float *__restrict sq, al::pa
                      float *__restrict hres, const int8_t *__restrict oh)
 {
     float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
-    const int d = cmd[2], lnr = cmd[{{ C_NST }}];
-    const int b = d & ((1 << lnr) - 1), rg = d >> lnr;
+    const int d = cmd[2], nr = cmd[{{ C_NST }}] & 255;
+    const int rg = d * (cmd[{{ C_NST }}] >> 8) >> 9, b = d - nr * rg;
     const int one = cmd[{{ C_HC }}] == -1;
     const float *__restrict c = one ? acc + (offsetof({{ p }}_mw, inv) - offsetof({{ p }}_mw, res)) / 4 + 4
                                     : sq + {{ 8 * LS }} + 32 * (cmd[{{ C_CSET }}] + rg) + 4 * b;
     {{ p }}_hsacc(al::addr<const float>(cmd[0]), c, b ? hres : acc, 1, 4);
-    if (b == (1 << lnr) - 1) {
+    if (b == nr - 1) {
         AIE_LOOP_NO_UNROLL
         for (int m = 0; m <= 3 * one; m++) {
             const float *a = acc;
@@ -520,8 +520,8 @@ __attribute__((noinline)) void {{ p }}_hsstrip(int32_t *__restrict cmd, float *_
     if (cmd[2] == 0)
         aie::store_v(sq, aie::zeros<float, 32>());
     float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
-    const int d = cmd[2], lnr = cmd[{{ C_NST }}], sp = cmd[{{ C_SP }}], lsp = (sp > 1) + (sp > 2);
-    const int b = d & ((1 << lnr) - 1), rg = d >> lnr, n = 8 >> lsp, nr = 1 << lnr;
+    const int d = cmd[2], nr = cmd[{{ C_NST }}] & 255, sp = cmd[{{ C_SP }}], lsp = (sp > 1) + (sp > 2);
+    const int rg = d * (cmd[{{ C_NST }}] >> 8) >> 9, b = d - nr * rg, n = 8 >> lsp;  // (``protocol.nr_word``)
 {% if hc %}
     const int cs = cmd[{{ C_CSET }}] < 0 ? -1 : cmd[{{ C_CSET }}] + rg;  // (hc: a set per range, -1: one state of coefficient 1)
     // (an hcd of a step of one slot, C_HC -1: its one object, the column's streams' x gamma [k block][stream 4][8]

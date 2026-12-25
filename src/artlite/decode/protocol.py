@@ -198,7 +198,7 @@ F_STATES = INK.flag("F_STATES", 8)
 # the states' sums of squares, 8 + 8 j + b their dots with query j < 3 of the mix): the helper's coefficient sets M_CSET ..
 # M_CSET + M_NQ - 1 of its M_NMIX states (``hcoef``) before its objects
 F_COEF = INK.flag("F_COEF", 9)
-M_NR, M_CSET, M_NQ, M_NMIX = INK.words("M_NR M_CSET M_NQ M_NMIX", at=44)
+M_NR, M_CSET, M_NQ, M_NMIX = INK.words("M_NR M_CSET M_NQ M_NMIX", at=44)  # (M_NR: ``nr_word``)
 # the phase's rows (into a zeroed res: F_RESID, F_COMB) are a sub-layer's output v, which the residual stream's step takes
 # after the tiles (the helper's ``hink``, ``hips``): the post conv out = (v + sum_t w_t xp_t) / sqrt(5) over the visit's
 # history (an X object: its 3 inputs before the step's, fp32 [3][hidden / 8]) and the step's rows, with the conv's taps (an A
@@ -282,6 +282,14 @@ F_ROUTE = MOE.flag("F_ROUTE", 20)  # the route object: the router's logits as it
 F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_NT their A objects (the main core's sub-phases)
 
 
+def nr_word(nr: int) -> int:
+    """M_NR of nr states a k range (1 .. 8, or 16): nr | ceil(512 / nr) << 8, with which the cores split an object's
+    index d < 80 into its range d / nr = d (M_NR >> 8) >> 9 and its state."""
+    word = nr | -(-512 // nr) << 8
+    assert all(d * (word >> 8) >> 9 == d // nr for d in range(80)), nr
+    return word
+
+
 def items_at(chains: int) -> int:
     """The expert object's word of its first item: in its metadata, two chains of items (``decode.route``) past it."""
     return META if chains == 2 else M_ITEM
@@ -345,7 +353,7 @@ ROT_STATE = STATE.kind("rot")
 S_NPQ, S_NRA, S_NGA, S_NRX, S_NRP, S_RC, S_RG, S_RN = ROT_STATE.words("S_NPQ S_NRA S_NGA S_NRX S_NRP S_RC S_RG S_RN",
                                                                       at=S_WORDS)
 S_NWP = ROT_STATE.word("S_NWP", at=S_WORDS + 9)
-# (``states``) an F_STATES phase's states per k range (log2) and coefficient set (M_NR, M_CSET): past S_WORDS, in a states
+# (``states``) an F_STATES phase's states per k range (M_NR) and coefficient set (M_CSET): past S_WORDS, in a states
 # design's longer state
 STATES_STATE = STATE.kind("states", exclusive_with=(ROT_STATE,))
 # (S_NCF: a trip count, F_COEF; S_CQN: M_NQ | M_NMIX << 8)
@@ -408,8 +416,8 @@ K_PSQ, K_ROTE, K_ROTX, K_HROT = CMD.common.values("K_PSQ K_ROTE K_ROTX K_HROT", 
 C_SP = CMD.common.word("C_SP")  # (K_STRIP, K_PSTRIP) the input's slots per k block
 C_MIRROR = CMD.common.flag("C_MIRROR", 3, of="sp")  # (K_PSTRIP: C_SP + C_MIRROR: strip 0 into slot 1, F_KPAIR)
 # (``states``) an fp32 state object: words 0 .. 2 its payload, the norm weights of its range (0: none), its index d in the
-# phase's objects; C_NST log2 of the states per range, C_CSET the coefficient set (-1: unit), C_XC0 the phase's first panel chunk, C_ACC the
-# main core's res region (the range's sum)
+# phase's objects; C_NST the states per range (M_NR), C_CSET the coefficient set (-1: unit), C_XC0 the phase's first panel
+# chunk, C_ACC the main core's res region (the range's sum)
 K_SSTRIP, K_COEF = CMD.common.values("K_SSTRIP K_COEF", of="kind", start=13)
 C_NST, C_CSET, C_XC0, C_ACC = CMD.common.words("C_NST C_CSET C_XC0 C_ACC", at=6)
 # (``states``) the residual stream's step (F_INK): words 0 .. 2 the history's payload, the A object, res (as the helper sees

@@ -74,6 +74,7 @@ from .protocol import (
     META,
     XB,
     XPAY,
+    nr_word,
 )
 
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
@@ -353,7 +354,7 @@ class HcTransfers:
                         slots=self.slots)
         m = gr.meta.copy()
         hs = self.halves(S)
-        m[M_NR], m[M_CSET] = (hs, 0) if down else (COLS * self.nh, -1)
+        m[M_NR], m[M_CSET] = (nr_word(hs), 0) if down else (nr_word(COLS * self.nh), -1)
         # (all its X objects, the other cores skip them; of one slot the column's streams' x gamma in one object)
         m[M_NX] = (hs if down else COLS * self.nh) + (1 if S == 1 else self.hc * hs)
         m[M_NQ] = m[M_NMIX] = 0

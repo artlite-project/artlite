@@ -184,13 +184,13 @@ __attribute__((noinline, minsize)) void {{ p }}_post(const {{ p }}_xo *x, const 
     }
 {% endif %}
     if (st->flags & {{ F_STATES }}) {  // (an fp32 state object: state d % nr of k range d / nr, ``hsacc``)
-        const int d = st->xd, lnr = st->nst, sp = st->sp, lsp = (sp > 1) + (sp > 2);
+        const int d = st->xd, nst = st->nst, sp = st->sp, lsp = (sp > 1) + (sp > 2);
         st->xd = d + 1;
         cmd[0] = al::word(x->h) + ({{ SHM }});
-        cmd[1] = w ? al::word(w) + (2048 >> lsp) * (d >> lnr) + ({{ SHM }}) : 0;  // (the range's weights: 2048 >> lsp bytes)
+        cmd[1] = w ? al::word(w) + (2048 >> lsp) * (d * (nst >> 8) >> 9) + ({{ SHM }}) : 0;  // (2048 >> lsp bytes a range)
         cmd[2] = d;
         cmd[{{ C_SP }}] = sp;
-        cmd[{{ C_NST }}] = lnr;
+        cmd[{{ C_NST }}] = nst;
         cmd[{{ C_CSET }}] = st->cset;
         cmd[{{ C_XC0 }}] = {{ "st->xc0" if moe else "0" }};
         cmd[{{ C_ACC }}] = al::word(ws->res) + ({{ SHM }});

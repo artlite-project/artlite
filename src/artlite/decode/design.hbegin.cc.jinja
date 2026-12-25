@@ -84,7 +84,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     if (flags & {{ F_STATES }}) {  // (fp32 state objects: a command each, ``post``)
         st->nxs = 1;
         st->nxs1 = 0;
-        st->nst = (m[{{ M_NR }}] > 1) + (m[{{ M_NR }}] > 2) + (m[{{ M_NR }}] > 4);  // (log2 of the states: 1 .. 8)
+        st->nst = m[{{ M_NR }}];
         st->cset = m[{{ M_CSET }}];
 {% if hc and LS == 8 %}
         st->ncf = (flags & {{ F_COEF }}) ? 1 + (m[{{ M_NS }}] > 4) : 0;  // (8 slots: a partial sums object per half)

@@ -120,6 +120,7 @@ from artlite.decode.protocol import (
     SLOTS,
     XB,
     XPAY,
+    nr_word,
     packed_slots,
     region_bytes,
 )
@@ -210,11 +211,6 @@ class Subs(tuple):
 
     def __hash__(self) -> int:
         return hash((tuple(self), self.parts))
-
-
-def pow2(n: int) -> int:
-    """The state objects of a k range for a mix of n states (``protocol.M_NR``: 1, 2, 4 or 8)."""
-    return 1 << (n - 1).bit_length()
 
 
 class InklingOverlay(AttentionOverlay):
@@ -315,13 +311,13 @@ class InklingOverlay(AttentionOverlay):
         return out
 
     def _mix(self, v: int, name: str) -> tuple[int, int, int, tuple | None]:
-        """Visit v's F_STATES phase ``name``: (its states' first slot in the state array, M_NR, the coefficient set to mix
-        by: -1 one state, coefficient 1; F_COEF's (partial sums object, its queries, the mix's states) or None). A loop
-        visit's GEMV phases read their blended inputs, its controllers' down halves the mix (states 0 .. n) and the
-        message (the bank its pass reads); a set's F_COEF writes it and the stream's ones after it."""
+        """Visit v's F_STATES phase ``name``: (its states' first slot in the state array, their number, the coefficient
+        set to mix by: -1 one state, coefficient 1; F_COEF's (partial sums object, its queries, the mix's states) or
+        None). A loop visit's GEMV phases read their blended inputs, its controllers' down halves the mix (states 0 .. n)
+        and the message (the bank its pass reads); a set's F_COEF writes it and the stream's ones after it."""
         if v < 0:  # (the LM head: the output's mix of the last visit's states, one query)
             n = self.nst[self.layers[-1]] + int(self.vis[self.layers[-1]].block)
-            return 0, pow2(n + 1), 0, ((self.after, "a"), 1, n + 1)
+            return 0, n + 1, 0, ((self.after, "a"), 1, n + 1)
         vis = self.vis[v]
         n = self.nst[v] + (int(vis.block) if name in ("router", "dffna") else 0)
         j = 0 if vis.kind == "swa" else None
@@ -330,15 +326,16 @@ class InklingOverlay(AttentionOverlay):
             if vis.messages:
                 return BLENDED[stream], 1, -1, None
             if name == "router":
-                return 0, pow2(n + 1), 0, ((v, "f"), 1, n + 1)
+                return 0, n + 1, 0, ((v, "f"), 1, n + 1)
             if not vis.queries:
                 return 0, 1, -1, None
-            return 0, pow2(n + 1), "qkv".index(name) if j is None else j, ((v, "a"), vis.queries, n + 1) if name == "q" else None
+            return (0, n + 1, "qkv".index(name) if j is None else j,
+                    ((v, "a"), vis.queries, n + 1) if name == "q" else None)
         stream, half = name[1:-1], name[-1]
         if half == "a":
             if stream == "ffn":
-                return 0, pow2(n + 1), 0, ((v, "f"), 1, n + 1)
-            return (0, pow2(n + 1), "qkv".index(stream) if j is None else j,
+                return 0, n + 1, 0, ((v, "f"), 1, n + 1)
+            return (0, n + 1, "qkv".index(stream) if j is None else j,
                     ((v, "a"), vis.queries, n + 1) if stream == "q" else None)
         b = BANK0 + 2 * ((vis.loop - 1) % 2)
         if stream == "ffn":
@@ -554,7 +551,7 @@ class InklingOverlay(AttentionOverlay):
             m = gr[0].meta.copy()
             _, nr, cset, coef = self._mix(v, name)
             m[0] |= F_STATES
-            m[M_NR], m[M_NX], m[M_CSET] = nr, ranges * nr, cset
+            m[M_NR], m[M_NX], m[M_CSET] = nr_word(nr), ranges * nr, cset
             if coef is not None:
                 m[0] |= F_COEF
                 m[M_NQ], m[M_NMIX] = coef[1:]
