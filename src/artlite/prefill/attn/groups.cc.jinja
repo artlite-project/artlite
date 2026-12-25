@@ -464,14 +464,16 @@ __attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t,
 
 // The references of the rows whose largest v in the tiles of the group's n-th batch asks for it moved to that key: with
 // ``first`` (o, l still zero) every row off {{ TOP }} by more than 16, else the rows from {{ RAISE }} on, by d = v - {{ TOP }},
-// an integer; from |v| = 256 on, where v is A to 2^-9 of it, by 2^-6 less (at most: the maximum stays at {{ TOP }} or
 {% if INK %}
-// (``first``: per row, until a batch has a key the row sees: ``fresh``; those off {{ FRESH[0] }} .. {{ FRESH[1] }})
+// an integer; from |v| = 2048 on, where v is A to 2^-9 of it (below: to 4), by 2^-6 less (at most: the maximum stays at
+// {{ TOP }} or above). ``first`` holds per row, until a batch has a key the row sees (``fresh``): those off {{ FRESH[0] }} .. {{ FRESH[1] }}
+// move. Their bias -= d, o and l times 2^-d, the P of the group's batches before it times 2^-d, and the batch's tiles are
+// moved (v + g holds a score to 2^-17 of it). Returns whether a row's maximum may still be off {{ TOP }} (its d by 2^-6 less).
+{% else %}
+// an integer; from |v| = 256 on, where v is A to 2^-9 of it, by 2^-6 less (at most: the maximum stays at {{ TOP }} or
+// above). Their bias -= d, o and l times 2^-d, the P of the group's batches before it times 2^-d. Returns whether a row
+// moved (the batch's scores to compute again)
 {% endif %}
-// above). Their bias -= d, o and l times 2^-d, the P of the group's batches before it times 2^-d. {% if INK %}The batch's tiles too are
-// moved (v + g holds a score to 2^-17 of it). Returns whether a row's maximum may still be off {{ TOP }} (its d by 2^-6 less:
-// from |v| = 2048 on, below it v is A to 4){% else %}Returns whether a row
-// moved (the batch's scores to compute again){% endif +%}
 __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws, int32_t n{{ ", int32_t first" if not INK }})
 {
     using V = aie::vector<bfloat16, 32>;

@@ -165,12 +165,12 @@ class PromptCache:
             if not self.npu.recurrent:
                 m = min(c, n - 1, len(e.tokens) if live else e.valid)
                 k = max(k, m - m % self.npu.group)
-        return self._quickest(e, k, n) if self.npu.saves else k
+        return k
 
     def _quickest(self, e: Entry, k: int, n: int) -> int:
         """Of position k and entry e's checkpoints up to ``RERUN`` below it, the one a prompt of n tokens has the least
-        to run from (``NpuModel.resume_seconds``): from a checkpoint at a cache group a chunk takes the rest at once,
-        where decode steps would run up to the next group."""
+        to run from (a model that ``saves``: ``NpuModel.resume_seconds``): from a checkpoint at a cache group a chunk
+        takes the rest at once, where decode steps would run up to the next group."""
         best, seconds = k, self.npu.resume_seconds(n - k, k)
         if seconds is None:
             return k
@@ -180,8 +180,8 @@ class PromptCache:
         return best
 
     def keeps(self, ids: list[int] | Sequence) -> int:
-        """The positions of a prompt that ``prepare`` would keep (no work on the device: an engine's choice of the lane
-        a job goes to)."""
+        """The positions of a prompt that the cache holds (no work on the device: an engine's choice of the lane a job
+        goes to); ``prepare`` may go on from fewer of them (``_quickest``)."""
         return max(self._keeps(e, common_prefix(e.tokens, ids), len(ids)) for e in (self.active, *self.entries))
 
     def prepare(self, ids: list[int] | Sequence, *, enabled: bool = True) -> tuple[int, np.ndarray | None, str]:
@@ -196,6 +196,8 @@ class PromptCache:
                 k = self._keeps(e, c, len(ids))
                 if k > kept:
                     best, kept, shared = e, k, c
+            if npu.saves and kept:
+                kept = self._quickest(best, kept, len(ids))
         more = f"; {shared} tokens shared" if shared > kept else ""
         how = ""
         if best is act:

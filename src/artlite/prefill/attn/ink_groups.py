@@ -65,7 +65,7 @@ from .ink import HEADS, QS_UNITS
 from .shape import P_IF, P_INO, P_P8, P_SW, Shape
 
 # a row's reference stays where its largest score of its first keys lies at A = FRESH (scores of clipped queries and keys, of
-# any sign: few rows compute them again); RAISE: the A of a score that moves it; BASE: the exponent base of P, a square,
+# any sign: few rows move); RAISE: the A of a score that moves it; BASE: the exponent base of P, a square,
 # below every A that counts beside the least reference's (2^v is exact from the base on)
 FRESH, RAISE, BASE = (TOP - 16, TOP + 48), 224, 121
 NB = 4  # a core's row blocks of 8 queries

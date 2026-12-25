@@ -75,6 +75,25 @@ def test_lane_of_a_prompt() -> None:
         assert len(engine.lanes[0].cache.tokens) == a.position and engine.cached == a.seq[:a.position]
 
 
+def test_lane_of_a_model_that_saves() -> None:
+    """A conversation's next turn goes to the lane that holds most of it, also where going on from a checkpoint far below
+    the lane's end takes less time (``PromptCache.prepare`` goes back to it)."""
+    _model, npu, engine = make(lanes=2, exact=True, saves=True, turns=("<|assistant|>", "<|user|>"))
+    a, b = npu.lanes
+    with TestClient(app_of(engine)) as client:
+        assert wait_ready(engine, 5)
+        first = [{"role": "user", "content": " ".join(f"w{i}" for i in range(20))}]
+        a.replies = [[f" a{i}" for i in range(21)], ["z"]]
+        a.resume_seconds = lambda n, p0: float(p0)  # (the lowest checkpoint is always the quickest)
+        assert chat(client, first).status_code == 200 and [_ran(x) for x in npu.lanes] == [1, 0]
+        low, held = min(engine.lanes[0].cache.active.checkpoints), a.position
+        a.calls = []
+        turn = [*first, {"role": "assistant", "content": "".join(f" a{i}" for i in range(21))},
+                {"role": "user", "content": "more"}]
+        r = chat(client, turn).json()
+        assert _ran(b) == 0 and ("restore", low, True) in a.calls and r["timings"]["cache_n"] == low
+        assert low < 0.5 * r["usage"]["prompt_tokens"] < held
+
 def test_call_beside_a_job() -> None:
     """Work that is no job (a tokenizer route's call on the worker: lane 0's) runs while another lane generates; a job
     on lane 0 waits for it."""

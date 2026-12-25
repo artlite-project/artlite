@@ -539,7 +539,7 @@ class InklingPrefill(ChunkPrefill):
             return _Slice(sl(buf, j * n * (row or self.rb[buf]) + extra, op, i=i), j * n)
 
         ro = self.row_ops[self._row_t(T)]
-        # (the mixes', blends', gates' and router norms' items: their operators, the items jj and their slices)
+        # (the mixes', norms', blends' and gates' items: their operators, the items jj and their slices)
         r = SimpleNamespace(**vars(ro), items=range(T // ro.T), tok=functools.partial(tok, n=ro.T))
 
         rl: list[tuple] = []
