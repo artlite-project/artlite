@@ -387,17 +387,16 @@ The answers are llama-server's within the model's usual difference (d1-2B Q4_0 5
 requests also take videos (data URIs, a chat state's `video_url` parts: their frames, as d1's runner reads them; FFmpeg
 on PATH), and d1-Omni's audio clips (data URIs, `input_audio` parts) and spoken questions (a question's
 `instructions` an `input_audio` part: heard where its text would be, after the state's media), as llama-server
-reads them (d1-Omni-2B Q8_0: 8 of 9 answers about a clip, a picture with a spoken question and a video llama-server's,
-the other a near tie; the probabilities within 0.042). Without the encoder they take, pictures, video and audio
-answer 501, as do audio and video for the other types.
+reads them (d1-Omni-2B Q8_0: all 9 answers about a clip, a picture with a spoken question and a video llama-server's, the
+probabilities within 0.024). Without the encoder they take, pictures, video and audio answer 501, as do audio and video
+for the other types.
 
-A d1 model reads a request's questions the way d1's own runner does (its `set` attention): the state once, then up to 16
-questions after it in one sequence, each answered at its last token. The state's tokens see every token; a question's
-tokens see the state and that question. A request's `"set_size"` (an Artlite field) sets how many questions share a
-sequence: `1` reads each question alone, as llama-server does (its answers then match llama-server's; with several
-questions in a sequence they match the runner's, which differ from each question alone by up to ~0.25 in a probability).
-A sequence is one prefill chunk of at most 4096 tokens (a question that would take it further starts the next one). A
-choice's `confidence` is its probability and a score is the median level (d1's API).
+A d1 model reads a request's questions the way d1's own runner and llama-server do (its `set` attention): the state
+once, then up to 16 questions after it in one sequence, each answered at its last token. The state's tokens see every
+token; a question's tokens see the state and that question. A request's `"set_size"` (llama-server's) sets how many
+questions share a sequence: `1` reads each question alone (its probabilities then differ by up to ~0.25 from those in a
+sequence). A sequence is one prefill chunk of at most 4096 tokens (a question that would take it further starts the next
+one). A choice's `confidence` is its probability and a score is the median level (d1's API).
 
 ## Speech
 

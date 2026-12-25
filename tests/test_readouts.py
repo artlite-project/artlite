@@ -5,8 +5,9 @@ image holds no LM head: its rows alone, no logits), and pooled embeddings
 of them match llama.cpp's on the same file (``llama-embedding`` on the CPU, cached; Qwen3-Embedding's texts end with its
 end token, as the file asks): cosine >= 0.999 for mean pooling, >= 0.995 for one row (last: llama.cpp's own two CPU
 paths, ``llama-embedding`` and ``goldens/qwen35_dump.cpp``, are 0.998 apart on MiniCPM-V's row of a 30-token text; the NPU
-0.996 - 0.999 on these files: the prefill's bfp16 weights and activations). Packed readouts (Qwen3-Embedding-0.6B,
-Kev-4B, d3-lite): against each input alone. Rerank (Qwen3-Reranker-0.6B, -4B): against llama-server's scores."""
+0.996 - 0.999 on these files: the prefill's bfp16 weights and activations), less for LFM3 (``BOUNDS``). Packed readouts
+(Qwen3-Embedding-0.6B, Kev-4B, d3-lite): against each input alone. Rerank (Qwen3-Reranker-0.6B, -4B): against
+llama-server's scores."""
 
 import os
 
@@ -67,10 +68,10 @@ def test_rows(loaded: tuple[str, Model, NpuModel], monkeypatch: pytest.MonkeyPat
             assert got.argmax() == want.argmax() and kl_rows(want, got) < 0.002, n
 
 
-# (mean pooling's bound where it is not 0.999: LFM3's rows 0.9990 - 0.9998 from the fp32 CPU model's, llama.cpp's 0.9997 -
-# 0.99997, 0.9986 - 0.9997 from each other; one row 0.9967 - 0.9991 from the fp32 model's: the prefill's 8-bit GEMM
-# operands)
-MEAN = {lfm3_gguf("QAD-Q4_0"): 0.998}
+# (the bounds where they are not 0.999 and 0.995: LFM3 against the fp32 CPU model on 24 texts of 40 .. 1200 tokens, mean
+# pooling 0.9986 at least, 0.9997 the median, one row 0.9931 and 0.9988: the prefill's 8-bit GEMM operands; llama.cpp's
+# 0.9997 and 0.9994 at least on this test's texts)
+BOUNDS = {lfm3_gguf("QAD-Q4_0"): {"mean": 0.998, "last": 0.99}}
 
 
 @pytest.mark.parametrize("pooling", ["mean", "last"])
@@ -86,7 +87,7 @@ def test_embeddings(loaded: tuple[str, Model, NpuModel], pooling: str) -> None:
         npu.reset()
         got = torch.from_numpy(pool(npu.outputs(ids, rows_of(pooling, len(ids))), pooling))
         cos = torch.nn.functional.cosine_similarity(got.double(), want.double(), 0).item()
-        assert cos >= (MEAN.get(path, 0.999) if pooling == "mean" else 0.995), (len(ids), cos)
+        assert cos >= BOUNDS.get(path, {"mean": 0.999, "last": 0.995})[pooling], (len(ids), cos)
 
 
 PACKED = [qwen3_gguf("embedding-0.6B"), decision_gguf("kev"), decision_gguf("d3-lite")]

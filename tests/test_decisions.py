@@ -8,9 +8,9 @@ the host) against the fp32 CPU model's rows (``llama/cpu.py``) through the same 
 CPU answers on 320 questions: 0.040 at most, 313 of 320 choices the same). LiquidAI's d1-2B (lfm3, its full layers
 non-causal): each question alone against llama.cpp's last row, a state's questions in one sequence (its ``set``
 attention) against the fp32 CPU model's rows (``lfm/cpu.py``) of the same sequence, within 0.03 and the same choices.
-Requests with images (d1-2B, d3-nano with their mmproj: ``test_images``): each question alone against
-llama-server's CPU answers (cached), the same usage; d1's sequences against the fp32 CPU model on the same image rows,
-d3's packed chunks of image prompts against each prompt alone."""
+Requests with images (d1-2B, d3-nano with their mmproj: ``test_images``) and other media (d1-Omni-2B:
+``test_omni_media``) against llama-server's CPU answers (cached), the same usage: d1's questions each alone and in one
+sequence (a request's ``set_size``), d3's alone, its packed chunks of image prompts against each prompt alone."""
 
 import base64
 import io
@@ -23,7 +23,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from artlite.model_config import decision_gguf, decision_mmproj
 from models import open_model
-from models.server.decisions import Decisions
+from models.npu_model import NpuModel
+from models.server.decisions import D1_SET_SIZE, Decisions, Prompt, Question, spoken
 
 from .common import cached_ref, essay, model_key
 from .goldens.text import golden
@@ -139,9 +140,9 @@ IMAGE_QUESTIONS = {
               "criteria": {"red": None, "green": None, "blue": None, "white": None}},
     "text": {"type": "noul", "instructions": "Does the image contain readable text?"},
 }
-# (the largest |dp| from llama-server's CPU answers, each question alone: the NPU's prefill GEMMs, and for d3 the vision
-# overlay's bfp16 encoder (its 24 layers of 1024: ~7% per merged token, as the CPU at its rounding points); on 57 such
-# questions d1 Q4_0 0.021, d3-nano 0.097)
+# (the largest |dp| from llama-server's CPU answers: the NPU's prefill GEMMs, and for d3 the vision overlay's bfp16
+# encoder (its 24 layers of 1024: ~7% per merged token, as the CPU at its rounding points); on 57 such questions, each
+# alone, d1 Q4_0 0.021, d3-nano 0.097)
 IMAGE_DP = {"d1-2b": 0.05, "d3-nano": 0.12}
 
 
@@ -180,63 +181,60 @@ def _top(a: dict) -> str:
     return str(p["true"] >= 0.5) if a["type"] == "noul" else max(p, key=p.get)
 
 
+def _apart(a: dict, b: dict) -> float:
+    """The largest difference of two answers' probabilities."""
+    return max(abs(_probs(a)[k] - _probs(b)[k]) for k in _probs(b))
+
+
+def _sizes(bodies: list[dict]) -> list[dict]:
+    """d1's requests: each question alone, then a state's questions in one sequence (both servers' default)."""
+    return [{**b, "set_size": n} for n in (1, D1_SET_SIZE) for b in bodies]
+
+
+def _answers(d: Decisions, npu: NpuModel, prompts: list[Prompt], qs: list[Question]) -> dict[str, dict]:
+    """The questions' answers by id, from their prompts one after another on the NPU."""
+    out = {}
+    for p in prompts:
+        npu.reset()
+        rows = npu.outputs(p.ids, p.rows, **({"sets": p.sets} if p.sets else {}))
+        out |= {qs[i].id: d.answer(qs[i], [d.scores(qs[i], rows[j:j + 1])], media=True)
+                for j, i in enumerate(p.questions)}
+    return out
+
+
 @pytest.mark.parametrize("name", ["d1-2b", "d3-nano"])
 def test_images(name: str) -> None:
     path, mmproj = decision_gguf(name), decision_mmproj(name)
     require(path, mmproj)
-    bodies = image_bodies()
-    args = ("--image-max-tokens", "1600") if name == "d1-2b" else ()  # (Artlite's d1 budget: its runner's)
+    d1 = name == "d1-2b"
+    bodies = _sizes(image_bodies()) if d1 else image_bodies()
+    args = ("--image-max-tokens", "1600") if d1 else ()  # (Artlite's d1 budget: its runner's)
     want = cached_ref(path, "systemone_images", (model_key(path), model_key(mmproj), json.dumps(bodies), args),
                       lambda: llama_server_decisions(path, mmproj, bodies, args), version=lib_identity())
     model = open_model(path, mmproj=mmproj)
     npu = model.load(capacity=4096)
-    d = Decisions.of(path, model.tokenizer.encode)
-    enc = model.tokenizer.encode
-    whole = npu.prefill.sizes[-1]
-    cpu = None
-    if name == "d1-2b":
-        from artlite.gguf_model import GGUFFile
-
-        from .lfm.cpu import LfmCpu
-        cpu = LfmCpu(GGUFFile(path), vocab=0)
-    worst, same, n, worst_set = 0.0, 0, 0, 0.0
+    d, enc = Decisions.of(path, model.tokenizer.encode), model.tokenizer.encode
+    worst, same, n, packed = 0.0, 0, 0, 0.0
     for body, ref_out in zip(bodies, want, strict=True):
         qs = d.questions(body)
         state, images = d.state(body)
-        media = [model.image_tokens(b) for b in images]
-        lone = d.prompts(state, qs, enc, media=media, set_size=1, max_tokens=whole)
-        assert sum(len(p.ids) for p in lone) == ref_out["usage"]["input_tokens"]
-        rows = []
-        for p in lone:
-            npu.reset()
-            rows.append(npu.outputs(p.ids, p.rows, **({"sets": p.sets} if p.sets else {})))
-        for p, r in zip(lone, rows, strict=True):
-            q = qs[p.question]
-            got, ref_a = d.answer(q, [d.scores(q, r)], media=True), ref_out["answers"][q.id]
-            same += _top(got) == _top(ref_a)
+        prompts = d.prompts(state, qs, enc, media=[model.image_tokens(b) for b in images], set_size=d.set_size(body),
+                            max_tokens=npu.prefill.sizes[-1])
+        assert sum(len(p.ids) for p in prompts) == ref_out["usage"]["input_tokens"]
+        got = _answers(d, npu, prompts, qs)
+        for k, ref_a in ref_out["answers"].items():
+            same += _top(got[k]) == _top(ref_a)
             n += 1
-            worst = max(worst, *(abs(_probs(got)[k] - _probs(ref_a)[k]) for k in _probs(ref_a)))
-        if cpu is not None:  # (one sequence of the state's questions: the runner's set attention, against the CPU model)
-            (p,) = d.prompts(state, qs, enc, media=media, max_tokens=whole)
+            worst = max(worst, _apart(got[k], ref_a))
+        if not d1:  # (several image prompts in packed chunks, against each alone)
             npu.reset()
-            got = npu.outputs(p.ids, p.rows, sets=p.sets)
-            exact = cpu.outputs(p.ids, list(p.rows), sets=p.sets).double().numpy()
-            for j, i in enumerate(p.questions):
-                q = qs[i]
-                a, b = (d.answer(q, [d.scores(q, x[j:j + 1])], media=True) for x in (got, exact))
-                assert _top(a) == _top(b), (q.id, a, b)
-                worst_set = max(worst_set, *(abs(_probs(a)[k] - _probs(b)[k]) for k in _probs(a)))
-        else:  # (several image prompts in packed chunks, against each alone)
-            npu.reset()
-            packed = npu.readouts([p.ids for p in lone], [p.rows for p in lone])
-            for p, r, g in zip(lone, rows, packed, strict=True):
+            for p, r in zip(prompts, npu.readouts([p.ids for p in prompts], [p.rows for p in prompts]), strict=True):
                 q = qs[p.question]
-                a, b = (d.answer(q, [d.scores(q, x)], media=True) for x in (g, r))
-                worst_set = max(worst_set, *(abs(_probs(a)[k] - _probs(b)[k]) for k in _probs(a)))
-    print(f"{name}: {same} / {n} same top choice as llama-server CPU, max |dp| {worst:.4f}; "
-          f"{'a sequence vs the CPU model' if cpu else 'packed vs alone'} {worst_set:.4f}")
+                packed = max(packed, _apart(d.answer(q, [d.scores(q, r)], media=True), got[q.id]))
+    print(f"{name}: {same} / {n} same top choice as llama-server CPU, max |dp| {worst:.4f}"
+          + ("" if d1 else f"; packed vs alone {packed:.4f}"))
     assert same >= n - 1 and worst < IMAGE_DP[name]
-    assert worst_set < 0.03
+    assert packed < 0.05  # (other chunks round otherwise: on 48 questions 0.026 at most, both as close to llama-server's)
 
 
 AUDIO_QUESTIONS = {
@@ -256,11 +254,11 @@ def omni_bodies(clip: bytes, question: bytes, video: bytes) -> list[dict]:
     b64 = lambda b: base64.b64encode(b).decode()
     with Image.open(ASTRONAUT) as im:
         astro = _url(im.convert("RGB"), "JPEG")
-    spoken = {"type": "choice", "instructions": {"type": "input_audio", "input_audio": {"data": b64(question)}},
-              "criteria": {"an animal": None, "a vehicle": None, "a building": None}}
+    asked = {"type": "choice", "instructions": {"type": "input_audio", "input_audio": {"data": b64(question)}},
+             "criteria": {"an animal": None, "a vehicle": None, "a building": None}}
     return [{"state": "A voicemail a customer left.", "files": ["data:audio/wav;base64," + b64(clip)],
              "questions": AUDIO_QUESTIONS},
-            {"state": None, "images": [astro], "questions": {"spoken": spoken, "person": IMAGE_QUESTIONS["person"]}},
+            {"state": None, "images": [astro], "questions": {"spoken": asked, "person": IMAGE_QUESTIONS["person"]}},
             {"state": [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,"
                                                                                        + b64(video)}},
                                                     {"type": "text", "text": "Does this look right?"}]}],
@@ -269,8 +267,8 @@ def omni_bodies(clip: bytes, question: bytes, video: bytes) -> list[dict]:
 
 def test_omni_media() -> None:
     """d1-Omni-2B's media (``lfm3-d1-omni``): an audio clip, a spoken question (heard where its text would be, after
-    the state's media), a video's frames; each question alone against llama-server's CPU answers (cached), the same
-    usage."""
+    the state's media), a video's frames; each question alone and a state's in one sequence against llama-server's CPU
+    answers (cached), the same usage."""
     from .common import SPEECH_CLIP, video_file
     path, mmproj = decision_gguf("d1-omni"), decision_mmproj("d1-omni")
     require(path, mmproj, SPEECH_CLIP)
@@ -280,15 +278,13 @@ def test_omni_media() -> None:
         question = f.read()
     with open(video_file("astronaut-small"), "rb") as f:
         video = f.read()
-    bodies = omni_bodies(clip, question, video)
+    bodies = _sizes(omni_bodies(clip, question, video))
     args = ("--image-max-tokens", "1600")  # (Artlite's d1 budget: its runner's)
     want = cached_ref(path, "systemone_omni", (model_key(path), model_key(mmproj), json.dumps(bodies), args),
                       lambda: llama_server_decisions(path, mmproj, bodies, args), version=lib_identity())
     model = open_model(path, mmproj=mmproj)
     npu = model.load(capacity=4096)
-    d = Decisions.of(path, model.tokenizer.encode)
-    enc = model.tokenizer.encode
-    from models.server.decisions import spoken
+    d, enc = Decisions.of(path, model.tokenizer.encode), model.tokenizer.encode
     worst, same, n = 0.0, 0, 0
     for body, ref_out in zip(bodies, want, strict=True):
         qs = d.questions(body)
@@ -296,16 +292,14 @@ def test_omni_media() -> None:
         media = [model.image_tokens(b) if b.kind == "image" else model.media_tokens(b, b.kind) for b in files]
         heard = {i: model.media_tokens(base64.b64decode(q.instructions["input_audio"]["data"]), "audio")
                  for i, q in enumerate(qs) if spoken(q.instructions)}
-        lone = d.prompts(state, qs, enc, media=media, set_size=1, max_tokens=npu.prefill.sizes[-1], spoken_media=heard)
-        assert sum(len(p.ids) for p in lone) == ref_out["usage"]["input_tokens"]
-        for p in lone:
-            q = qs[p.question]
-            npu.reset()
-            got, ref_a = d.answer(q, [d.scores(q, npu.outputs(p.ids, p.rows, sets=p.sets))], media=True), \
-                ref_out["answers"][q.id]
-            same += _top(got) == _top(ref_a)
+        prompts = d.prompts(state, qs, enc, media=media, set_size=d.set_size(body), max_tokens=npu.prefill.sizes[-1],
+                            spoken_media=heard)
+        assert sum(len(p.ids) for p in prompts) == ref_out["usage"]["input_tokens"]
+        got = _answers(d, npu, prompts, qs)
+        for k, ref_a in ref_out["answers"].items():
+            same += _top(got[k]) == _top(ref_a)
             n += 1
-            worst = max(worst, *(abs(_probs(got)[k] - _probs(ref_a)[k]) for k in _probs(ref_a)))
-            print(q.id, _top(got), _top(ref_a), {k: round(v, 3) for k, v in _probs(got).items()})
+            worst = max(worst, _apart(got[k], ref_a))
+            print(k, _top(got[k]), _top(ref_a), {o: round(v, 3) for o, v in _probs(got[k]).items()})
     print(f"d1-omni: {same} / {n} same top choice as llama-server CPU, max |dp| {worst:.4f}")
     assert same >= n - 1 and worst < 0.06

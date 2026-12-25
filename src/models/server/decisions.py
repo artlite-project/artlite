@@ -25,8 +25,8 @@ output-normed) on the host:
   tokens (its code, the code after a space; yes / Yes / YES, no / ...; a level's digit: ``d1_labels``), its score the
   group's largest logit at the question's last token; a choice's confidence is its probability, a score the median
   level; the texts of the control tokens are broken in the input (``d1_break``). Questions about a state share one
-  sequence as the model's runner reads them (its ``set`` attention, up to ``D1_SET_SIZE`` a sequence; the request's
-  ``set_size``, 1: each question alone as llama-server reads them): the state, then each question after "QUESTION:\n"
+  sequence, as the model's runner and llama-server read them (its ``set`` attention, up to ``D1_SET_SIZE`` a sequence; the
+  request's ``set_size``, 1: each question alone): the state, then each question after "QUESTION:\n"
   (``Decisions.prompts``); on the full-attention layers the state's tokens see every token, a question's tokens see the
   state and the question itself (``Prompt.sets``, ``NpuModel.outputs``' ``sets``).
 
@@ -709,8 +709,8 @@ class Decisions:
 
     @staticmethod
     def set_size(body: dict[str, Any]) -> int:
-        """lfm3-d1: the request's ``set_size`` (questions a sequence holds after their state; 1: each alone, as
-        llama-server reads them), default ``D1_SET_SIZE``."""
+        """lfm3-d1: the request's ``set_size`` (questions a sequence holds after their state; 1: each alone), default
+        ``D1_SET_SIZE``."""
         n = body.get("set_size", D1_SET_SIZE)
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise BadRequest("\"set_size\" must be a whole number from 1")

@@ -399,7 +399,7 @@ LiquidAI's d1-Omni-2B is d1 with LFM3-Omni's encoders (`LiquidAI/d1-Omni-2B-GGUF
 still its frames alone, as d1's runner reads it), and a question can be spoken (its `instructions` an `input_audio`
 part: heard where its text would be), as llama-server reads them. Against llama-server on the CPU, each question
 alone: the same answer on 316 of the 320 text questions above (the other four near ties, within 0.02), the largest
-difference in a probability 0.033 (median 0.004); about media 8 of 9 (the other a near tie), within 0.042. Through the
+difference in a probability 0.033 (median 0.004); about media the same on all 9, within 0.030. Through the
 servers (fresh media each request; energy above an 18 W idle), a request about a 14 s clip (4 questions), a picture
 with a spoken question (2) or a 4 s video's frames (3): 157 / 183 / 203 ms, 0.4 / 1.1 / 0.8 J a question (Artlite:
 its questions in one sequence); llama-server on the iGPU 362 / 317 / 701 ms, 3.3 / 4.9 / 6.7 J; on the CPU 595 /
