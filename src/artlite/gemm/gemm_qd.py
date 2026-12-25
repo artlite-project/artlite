@@ -45,6 +45,7 @@ from ..operators.design import COLS
 from ..operators.kernel_source import kernel_prefix
 from ..operators.l1_layout import REGION, align64
 from . import design_parts as DP
+from .dataflow import Dataflow
 from .gemm_q import KERNEL_TEMPLATE, GemmQOperator
 from .geometry import B_DEPTH, L1_BUDGET, Geometry, L1Plan, expose, pack_plan, planar
 from .mac import MAC, render_mac
@@ -81,7 +82,7 @@ class GemmQdOperator(GemmQOperator):
         whatever A holds there and never matter). Gate/up (``silu``): the MAC cores' k-tiles
         alternate between two C tiles in different L1 regions (``pingpong``) (in one region the MAC loop's C
         loads and stores conflict: 90 bank conflicts per k-tile; gate/up T = 2048 7.70 -> 7.50 ms). The planar MAC
-        cores' L1 placement: the first of ``PLANAR_PLANS`` that fits, else aiecc's. ``pingpong``: as said (default as
+        cores' L1 placement: ``_planar_layout``, else aiecc's. ``pingpong``: as said (default as
         above)."""
         assert 1 <= mac_rows <= 3 and "nrows" not in kw and m > 0 and m % 16 == 0
         # (planar SiLU passes of a whole group: two C tiles of its halves, no pingpong)
@@ -197,24 +198,51 @@ class GemmQdOperator(GemmQOperator):
         return lay
 
     def _planar_layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
-        """Planar tiles: the MAC cores' buffers by ``PLANAR_PLANS`` (crossed, else separate, for one
-        C tile, g4, else g1, for a pass's two halves, g1 for pingpong; g1s for C tiles in halves, ``csplit``), the other
-        buffers first-fit in regions 3 .. 0; the dequantizing core's D objects
+        """Planar tiles: the MAC cores' buffers by ``PLANAR_PLANS`` (``_place_apart``, else crossed, else separate, for
+        one C tile, g4, else g1, for a pass's two halves, g1 for pingpong; g1s for C tiles in halves, ``csplit``), the
+        other buffers first-fit in regions 3 .. 0; the dequantizing core's D objects
         at the MAC cores' addresses, its other buffers first-fit around them. None if nothing fits. Measured at T = 2048
         against aiecc's placement (alternating runs): 3B Q2_K down (Q3_K, m 64, n 128, crossed) 5.74 -> 5.15 ms (aiecc
         put A and D of one k-tile in one region: the MAC cores' memory stall 1.58 -> 0.62 ms), gate/up (g4) 7.41 -> 7.13,
-        3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged."""
+        3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged. ``_place_apart`` against
+        crossed (Q6_K, Q5_K, P5_128; K 2048 to 3072, random operands): the stalls 12 -> 7%, an item 2.1 - 3.9%
+        faster (a 27B Q6_K down's part 0.410 -> 0.397 ms), 0.5 - 1.5% at the smallest. A C object with whole-line rows
+        (``lines``) that crossed has no room for fits here, so such a GEMM takes whole-line drains (``_lines_ok``): the
+        35B-A3B's Q6_K input projection at T 4096 5.66 -> 5.53 ms (with rows of its own columns alone 5.41)."""
         if g.slots > 2:  # (more C tiles than the plans place: aiecc's placement)
             return None
         two = g.halves == 2 or lp.pingpong or g.slots == 2
         if lp.csplit:
             return self._place_plan(g, lp, "g1s", two)
+        if not two and (lay := self._place_apart(g, lp)) is not None:
+            return lay
         # (pingpong: both C tiles in every window, D alternating as A: g4's acc and D1 would meet)
         auto = ["g1"] if lp.pingpong else ["g4", "g1"] if two else ["crossed", "separate"]
         for name in auto:
             if ("T1" in sum(PLANAR_PLANS[name], ())) == two and (lay := self._place_plan(g, lp, name, two)) is not None:
                 return lay
         return None
+
+    def _place_apart(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
+        """The MAC cores' buffers with the A objects apart and both D objects between them, so that of the DMA's writes
+        only D's meet a stream (``crossed``: A's meet D's, D's meet A's): A0 | C D1 D0 | A1 back to back from the stack on
+        (C, cold in the loop, and D0, streamed with A0, may lie across a region's end), the accumulator tile in region 3.
+        For the designs whose MMULs bind the item: one C tile and object, 80 columns at m 96 (narrower: the A port
+        binds the loop), the A strip resident in the memtile (one sent again per pass: this placement gains nothing or
+        costs 0.5%). None for others, or if it does not fit."""
+        m, mac = g.m, self._buffers(g, lp)
+        if m * g.nm // 8 < 9 * max(m, g.nm) or (mac["A"][0], mac["D"][0], mac["acc"][0], mac["C"][0]) != (2, 2, 1, 1):
+            return None
+        sizes = {k: align64(v[1]) for k, v in mac.items()}
+        a0 = self.mac_stack
+        c = a0 + sizes["A"]
+        d1 = max(c + sizes["C"], REGION)
+        d0 = d1 + sizes["D"]
+        a1 = max(d0 + sizes["D"], 2 * REGION)
+        if (c > REGION or d0 > 2 * REGION or a1 + sizes["A"] > 3 * REGION or sizes["acc"] > REGION
+                or any(mac[k][0] for k in ("sx", "lut", "lutb")) or not Dataflow.make(g).a_res):
+            return None
+        return self._place_dq(g, lp, {"A": [a0, a1], "C": [c], "acc": [3 * REGION]}, {"D": [d0, d1]})
 
     def _place_plan(self, g: Geometry, lp: L1Plan, plan: str, two: bool) -> dict[str, list[int]] | None:
         """The MAC cores' buffers by ``PLANAR_PLANS[plan]`` and the dequantizing core's around them."""

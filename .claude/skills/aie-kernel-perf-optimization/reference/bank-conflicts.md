@@ -153,6 +153,17 @@ Tools:
   owner releases the block after its own first pass over it, and starts the next block only after the reader has given
   the previous one back, which bounds the lag on both sides (`dit/core.cc.jinja`, `_block`; giving it back later let
   the lag drift until both read together: 154 -> 363 stall cycles a block of 2500).
+- **What shares a region matters more than one region per stream** (a GemmQ pair of m 64: X, A and two C tiles of
+  alternating k-tiles): with both A objects in one region the DMA writes one while the loop streams the other; the two
+  C tiles can share a region at no cost, because their loads and stores fall into different cycles. A0 | A1 | both C
+  tiles | X took the memory stalls from 6 to 2% of the core's cycles and gate / ups 3 - 4% faster
+  (`GemmQOperator._pair_layout`). Which A object lies beside a C tile counts too: the one whose k-tiles only load that
+  tile (-2.5% an item), not the one whose k-tiles store it (0 to -0.4%).
+- **Two D objects may share a region when only D is written beside a stream** (planar GemmQd, one C tile:
+  `_place_apart`): 2 - 4% where the MMULs bind. The same move on MoE expert downs lowers the MAC cores' stalls
+  (16 -> 6%) and makes the item 3% slower: the dequantizing core has its D objects at the same addresses, and there its
+  stalls rise from 0.6 to 6% while it is the slower core. Look at every core that holds the pinned object, and at the
+  busy time of each.
 - **When the streams outnumber the regions** (double-buffered A and D, a C tile, DMA writes of the next objects), list
   per window which buffers the core streams (a hard constraint: never two in one region) and which ones the DMA writes
   (a soft constraint: keep them out of the streamed regions), then pick the fitting assignment with the fewest soft
