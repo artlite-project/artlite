@@ -26,11 +26,15 @@ constexpr size_t kReadPiece = size_t(8) << 20;
 constexpr unsigned kReadThreads = 16;
 
 /// Threads kept for packings that read no file (an expert pool's refills: one expert in ~0.2 ms, where starting
-/// threads took ~50 us of it): ``run_kept``. ``try_run(n, f)`` runs f on the pool's first n - 1 threads (each woken by a
-/// semaphore of its own: the pool's others sleep on) and on the caller, returning once all have returned; one run at a
-/// time (false while another runs, whose caller then starts threads). A wake-up names its thread: on one condition
-/// variable with a predicate per thread, a thread that had already run its part could take a later notify_one, and
-/// the run's last part was never taken.
+/// threads took ~50 us of it) and for the MoE prefill's routing (moe_host.cpp: 0.1 - 0.5 ms a layer): ``run_kept``.
+/// ``try_run(n, f)`` runs f on the caller and on the pool's first n - 1 threads (each woken by a flag of its own: the
+/// pool's others sleep on), returning once all that run it have returned; one run at a time (false while another runs:
+/// the caller then does the work itself or starts threads). A thread that has not woken when the caller's f returns is
+/// not waited for, its wake-up taken back: the work is all claimed, and a wake-up takes tens of us, on a machine whose
+/// every CPU is busy milliseconds. The flag is no semaphore: one's try_acquire yields the CPU before it fails (libstdc++
+/// 15), on such a machine for a time slice per thread. A wake-up names its thread: on one condition variable with a
+/// predicate per thread, a thread that had already run its part could take a later notify_one, and the run's last part
+/// was never taken.
 class Workers {
  public:
   static Workers& get() {
@@ -43,22 +47,28 @@ class Workers {
     if (!busy) return false;
     while (threads_.size() + 1 < n) threads_.push_back(std::make_unique<Thread>(*this));
     job_ = &f;
-    for (unsigned i = 0; i + 1 < n; i++) threads_[i]->go.release();
+    for (unsigned i = 0; i + 1 < n; i++) {
+      threads_[i]->go.store(1);
+      threads_[i]->go.notify_one();
+    }
     f();
-    for (unsigned i = 0; i + 1 < n; i++) done_.acquire();
+    unsigned running = 0;
+    for (unsigned i = 0; i + 1 < n; i++) running += threads_[i]->go.exchange(0) == 0;
+    while (running--) done_.acquire();
     job_ = nullptr;
     return true;
   }
 
  private:
   struct Thread {
-    std::binary_semaphore go{0};
+    std::atomic<int> go{0};  // (1: a wake-up nobody has taken; an int is what a futex waits on)
     std::thread thread;
     explicit Thread(Workers& w)
         : thread([this, &w] {
             platform::start_cpus();
             for (;;) {
-              go.acquire();  // (the run's job_ is set before its release)
+              go.wait(0);
+              if (!go.exchange(0)) continue;  // (taken back; else the run's job_, which is set before go)
               (*w.job_)();
               w.done_.release();
             }
@@ -68,7 +78,7 @@ class Workers {
   std::mutex busy_;  // (held by the run in progress)
   std::vector<std::unique_ptr<Thread>> threads_;
   const std::function<void()>* job_ = nullptr;
-  std::counting_semaphore<> done_{0};  // (one release per thread's part of the run)
+  std::counting_semaphore<> done_{0};  // (one release per thread that ran the run's f)
 };
 
 /// The whole pages around [p, p + n).

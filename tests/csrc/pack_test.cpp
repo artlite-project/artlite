@@ -159,17 +159,23 @@ TEST(TilePack, RefusesInconsistentGeometry) {
 }
 
 TEST(PackRun, KeptThreadsFromSeveralCallers) {
-  // Runs on the kept threads from callers of other thread counts at once, as an expert pool's refills and read-aheads:
-  // one run at a time takes them (the others are refused and start threads of their own), runs its n parts and returns.
+  // Runs on the kept threads from callers of other thread counts at once, as an expert pool's refills and the routing:
+  // one run at a time takes them (the others are refused), has the caller and up to n - 1 threads take its items until
+  // none is left, and returns once every thread that runs it has (a thread that wakes late is left out).
   constexpr auto kFor = std::chrono::seconds(4);
+  constexpr unsigned kItems = 64;
   std::atomic<int> finished{0};
   std::atomic<long> kept{0}, wrong{0};
   std::vector<std::thread> callers;
   for (unsigned n : {12u, 8u, 5u, 4u, 3u})
     callers.emplace_back([&, n] {
       for (const auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < kFor;) {
-        std::atomic<unsigned> parts{0};
-        if (artlite::pack::run_kept(n, [&] { parts++; })) kept++, wrong += parts != n;
+        std::atomic<unsigned> parts{0}, next{0}, done{0};
+        const bool ran = artlite::pack::run_kept(n, [&] {
+          parts++;
+          while (next++ < kItems) done++;
+        });
+        if (ran) kept++, wrong += parts < 1 || parts > n || done != kItems;
       }
       finished++;
     });

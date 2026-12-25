@@ -1,6 +1,8 @@
 """The MoE prefill's routing and its chunks (``artlite.moe.plan``; C++ in ``_native``, no NPU) against the oracle and by
 their definition."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -33,6 +35,29 @@ def test_route() -> None:
         assert np.array_equal(ids, rids)
         assert np.abs(w - rw).max() < 2e-7
     assert rids[0, :3].tolist() == [3, 9, 200] and rids[1].tolist() == rids[2].tolist() == list(range(8))
+
+
+@pytest.mark.parametrize("n", [511, 512, 513, 767, 1025, 4097])
+def test_route_slices(n: int) -> None:
+    """Both routings of n tokens (from 512 on in slices on several threads) = those of their pieces of 100 tokens
+    (the calling thread alone), bit for bit, also from two threads at once (one of them then routes alone)."""
+    E, per, pitch = 256, 32, 40
+    rng = np.random.default_rng(n)
+    lg = (rng.standard_normal((n, COLS * pitch)) * 2).astype(np.float32)
+    bias, dsc = (rng.random(E) * 0.1).astype(np.float32), rng.uniform(0.5, 2, E)
+
+    def route(t0: int, t1: int) -> list[np.ndarray]:
+        out = [np.empty((t1 - t0, 8), t) for t in (np.int32, np.float32, np.int32, np.float64)]
+        rows = lg[t0:t1].reshape(-1)
+        _native.moe_route(rows, t1 - t0, lg.shape[1], per, pitch, E, out[0], out[1], False)
+        _native.moe_route_bias(rows, t1 - t0, lg.shape[1], per, pitch, E, bias, dsc, out[2], out[3])
+        return out
+
+    want = [np.concatenate(x) for x in zip(*(route(t, min(t + 100, n)) for t in range(0, n, 100)), strict=True)]
+    with ThreadPoolExecutor(2) as pool:
+        got = [route(0, n), *pool.map(lambda _: route(0, n), range(8))]
+    for x in got:
+        assert all(np.array_equal(a, b) for a, b in zip(x, want, strict=True))
 
 
 @pytest.mark.parametrize("T", [1, 4096])

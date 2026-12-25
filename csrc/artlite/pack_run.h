@@ -1,7 +1,8 @@
 #pragma once
 
 // What the weight packers share (tile_pack.cpp, slot_pack.cpp): the item runner, which packs work items on threads
-// with their tensors read into the page cache ahead of them, and the views it reads a weight file through.
+// with their tensors read into the page cache ahead of them, and the views it reads a weight file through; and the
+// threads kept for short runs, which the MoE prefill's routing (moe_host.cpp) takes too.
 
 #include <cstddef>
 #include <cstdint>
@@ -87,8 +88,10 @@ class Views {
 void run_items(const Items& items, Views& views, unsigned threads,
                const std::function<std::function<void(size_t)>()>& make);
 
-/// ``f`` on n - 1 of the threads kept for packings that read no file and on the caller, once all have returned; false,
-/// without running it, while another caller's run holds them (``run_items`` then starts threads of its own).
+/// ``f`` on the caller and on up to n - 1 of the threads kept for short runs (packings that read no file, the MoE
+/// prefill's routing): those that wake before the caller's ``f`` returns, so ``f`` takes its work from what they share
+/// until none is left. Returns once every thread that runs it has; false, without running it, while another caller's run
+/// holds the threads (``run_items`` then starts threads of its own). ``f`` must not throw.
 bool run_kept(unsigned n, const std::function<void()>& f);
 
 }  // namespace artlite::pack

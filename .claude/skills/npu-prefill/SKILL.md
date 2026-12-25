@@ -283,8 +283,9 @@ movement, **aie-kernel-perf-optimization**.
     strips as a ring; 12.1 with an item's inputs pushed one item early; 10.9 with the pairs of columns started a quarter
     of an item apart (aie-kernel-perf-optimization `reference/data-movement.md`). The weights' bytes over the port's
     speed had promised more than halving them gave: measure a GEMM with its streams emptied before planning by bytes.
-  - The host's step between a chunk's pieces (the routing, the work lists, the control streams) is C++ on one thread
-    (`csrc/artlite/moe_host.cpp`): what of it runs before the NPU can go on is dead time in every layer.
+  - The host's step between a chunk's pieces (the routing, the work lists, the control streams) is C++
+    (`csrc/artlite/moe_host.cpp`): what of it runs before the NPU can go on is dead time in every layer. The routing
+    runs in slices on the kept worker threads (`pack::run_kept`), the rest on one thread.
   - The down projection's outputs (4 KB per pair as bf16) are ~40% of its bytes and ~80% of the combine's. Rows of bfp16
     blocks (`y_bfp16` of the down and of the combine) take 9/16 of them, where each C object's per-token run is made of
     whole blocks that the DMA can move (`y_fits_bfp16`: multiples of 32 values; Q6_K's 11-row tiles in pairs give runs
