@@ -449,3 +449,16 @@ def test_decisions() -> None:
         npu.replies = [list('"yes"')]
         r = chat(client, "Spam?", response_format=rf, temperature=0).json()  # (no logprobs: generated)
         assert r["choices"][0]["message"]["content"] == '"yes"' and npu.generated
+
+
+@pytest.mark.parametrize("schema", [
+    {"oneOf": 5, "anyOf": 5}, {"oneOf": 5, "anyOf": [{"const": 1}, 2]},
+    {"type": "object", "properties": {"a": {"enum": ["x", "y"]}}, "required": 5}])
+def test_decision_schema_malformed(schema: dict[str, object]) -> None:
+    """A schema that is none (a member of another type) holds no options: the request is a client's error, as without
+    logprobs."""
+    with client_of() as (_model, _npu, _engine, client):
+        for logprobs in (True, False):
+            r = chat(client, "Q", response_format={"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+                     logprobs=logprobs)
+            assert r.status_code == 400, r.text

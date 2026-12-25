@@ -50,14 +50,13 @@ def options_of(schema: object) -> Options | None:
     if not isinstance(schema, dict):
         return None
     if schema.get("type") == "object" and isinstance(schema.get("properties"), dict) and \
-            len(schema["properties"]) == 1 and list(schema.get("required") or []) == list(schema["properties"]):
+            len(schema["properties"]) == 1 and schema.get("required") == list(schema["properties"]):
         (key, sub), = schema["properties"].items()
         inner = options_of(sub)
         return Options(inner.values, key) if inner is not None and inner.key is None else None
     if isinstance(schema.get("enum"), list):
         values = schema["enum"]
-    elif any(isinstance(schema.get(k), list) for k in ("oneOf", "anyOf")):
-        alts = schema.get("oneOf") or schema.get("anyOf")
+    elif alts := next((schema[k] for k in ("oneOf", "anyOf") if isinstance(schema.get(k), list) and schema[k]), None):
         if not all(isinstance(a, dict) and "const" in a for a in alts):
             return None
         values = [a["const"] for a in alts]
