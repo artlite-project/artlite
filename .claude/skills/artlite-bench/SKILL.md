@@ -27,8 +27,8 @@ loads the model in a separate process, and the first load after a code change co
 `~/.cache/artlite`). Run a throwaway `artlite-cli -n 8` first when the cache may be cold; `artlite-bench` warms up by
 itself.
 
-A new build of a prefill's library also calibrates its GEMMs' pace, by timing (`docs/probe.md`, PROCHOT), and keeps the
-result. Beside other jobs that can find a throttle the machine does not have, which slows every later run: when
+A new build of a prefill's library also calibrates its GEMMs' pace, by timing (`docs/probe.md`, PROCHOT). Beside other
+jobs that can find a throttle the machine does not have, which slows the runs until two later loads find none: when
 `artlite-bench` reports `paced (...)` on a machine that does not throttle, run once with `ARTLITE_PACE=recalibrate`
 while it is idle.
 

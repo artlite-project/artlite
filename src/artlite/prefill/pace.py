@@ -2,7 +2,7 @@
 laptops asserts PROCHOT while those GEMMs run at full rate, and the whole SoC then runs at its lowest clocks (a Krackan
 Point laptop's Q4_K GEMMs 2.3x slower, on any power source), while at a lower duty they run unthrottled.
 
-``resolve`` finds a prefill's ``PACE`` word by timing, once per machine, power source, platform profile and library
+``resolve`` finds a prefill's ``PACE`` word by timing, per machine, power source, platform profile and library
 (``_path``). Every pace class runs alone at level 0 and at the ``PROBE`` levels: a throttle is a class's own (that
 laptop's Q4_K GEMMs trip it, the Q6_K ones beside them do not, and pacing hardly changes their time), so no class stands
 for the others, not even one with the most work (Llama 3.1 8B Q4_K_M's Q6_K down and Qwen3.8 27B Q4_K_M's Q6_K qkv take
@@ -10,9 +10,14 @@ as long as their Q4_K gate / up). A class with a paced level clearly faster than
 keeps its fastest level from level 1 up (``MARGIN``: a higher level only when clearly faster; the scan stops two levels
 past the fastest), the others stay at 0. The GEMMs of all classes together then confirm them: those levels or every
 class one level deeper (when clearly faster: classes unthrottled alone can still trip it together), against level 0.
-Where nothing throttles, the probes are all (three measurements per class: about a second). Timing, not the SMU's
-PROCHOT residency: the pace is for speed, timing works where ``gpu_metrics`` is missing (Windows), and that counter
-advances every ~10 ms, coarse for runs of a few tens of ms.
+Where nothing throttles, the probes are all (three measurements per class: about a second).
+
+A machine busy with other work (a first start's compiles) can make any run 2 - 8 times too long, so a class can look
+throttled that is not, and the other way around. Other work only adds time and a throttle slows every run: where the
+probes' times are not an unthrottled class's (``DISTURBED``), the least of ``AGAIN`` more times of each decides. And
+two loads have to find a throttle (``verdict``): the levels that the first one found hold until then. Timing, not the
+SMU's PROCHOT residency: the pace is for speed, timing works where ``gpu_metrics`` is missing (Windows), and that
+counter advances every ~10 ms, coarse for runs of a few tens of ms.
 
 The items are a chunk's GEMMs (``T``), a few per class (``ITEMS``: each distinct GEMM first; one trips it within about
 a millisecond, and a measurement's runs follow each other), on random activations (``activations``), with their
@@ -46,14 +51,16 @@ from ..gemm.pacing import PACE, PACE_CLASSES, PACE_IDLE, pace_levels, pace_word
 from ..operators.fused.layout import parse_name
 from ..operators.util import arg_bytes
 
-VERSION = 3  # (of the calibration: a cached entry of another version calibrates again)
+VERSION = 5  # (of the calibration: a cached entry of another version calibrates again)
 T_MAX = 1024  # tokens of the chunk whose GEMMs calibrate (the largest size up to it)
 ITEMS = 4  # items of a class (more where it has more distinct GEMMs: one of each)
 PROBE = (1, 5)  # levels every class runs at against level 0: a throttle shows as a faster paced run (1: the least
 # idle; 5, duty 0.55: about the deepest that can win, a paced GEMM there takes 1.7-1.8x its unthrottled time, a
 # throttled one 2.2-2.5x)
 GAIN = 0.9  # a paced run this much of level 0's time or less: the platform throttles the class
+DISTURBED = 1.1  # a paced run longer than this times what its idle alone makes of level 0's: other work slowed it
 MARGIN = 0.03  # a higher level is kept only when this much faster
+AGAIN = 3  # measurements (of the levels in turn) behind each time that decides about a throttle: the least counts
 IDLE_S = 0.02  # idle before each measurement (a throttle's tail lets go: PROCHOT ~3 ms after a GEMM item)
 RUN_S = 0.03  # seconds of timed runs per measurement at least (3 runs at least)
 PIECE = 4  # items per dispatch (well within the driver's 2 s at the slowest level)
@@ -133,8 +140,19 @@ def search(classes: list[int], measure: Callable[[list[int] | None, int], float]
     items at that PACE word (None: every class's items together); ``note``: told what the probes found (a throttle or
     none) and the levels."""
     top = len(PACE_IDLE) - 1
+
+    def least(runs: dict[Any, tuple[list[int] | None, int]]) -> dict[Any, float]:
+        """The runs' least times of AGAIN measurements, taken in turn."""
+        rounds = [{k: measure(*r) for k, r in runs.items()} for _ in range(AGAIN)]
+        return {k: min(t[k] for t in rounds) for k in runs}
+
     times = {c: {L: measure([c], pace_word({c: L})) for L in (0, *PROBE)} for c in classes}
-    gain = {c: min(times[c][L] for L in PROBE) / times[c][0] for c in classes}  # (the best paced run / level 0's)
+    gain = {}
+    for c, t in times.items():
+        # (an unthrottled class's times lie between, else: a throttle, or other work)
+        if not all(GAIN < t[L] / t[0] < DISTURBED * (1 + PACE_IDLE[L] / 16) for L in PROBE):
+            t.update({L: min(t[L], s) for L, s in least({L: ([c], pace_word({c: L})) for L in t}).items()})
+        gain[c] = min(t[L] for L in PROBE) / t[0]  # (the best paced run / level 0's)
     table: dict[str, Any] = {"classes": {PACE_CLASSES[c]: {"s": times[c], "level": 0} for c in classes}}
     throttled = [c for c in classes if gain[c] <= GAIN]
     if not throttled:
@@ -144,13 +162,13 @@ def search(classes: list[int], measure: Callable[[list[int] | None, int], float]
         return {}, table
     note("the platform throttles the prefill's GEMMs at full rate ("
          + ", ".join(f"{PACE_CLASSES[c]} {gain[c]:.2f}" for c in throttled)
-         + " of level 0's time paced): calibrating their pace (once, a few seconds)")
+         + " of level 0's time paced): calibrating their pace (a few seconds)")
     levels: dict[int, int] = {}
     for c in throttled:
         t, best = times[c], 0
         for L in range(1, top + 1):
             if L not in t:
-                t[L] = measure([c], pace_word({c: L}))
+                t[L] = least({L: ([c], pace_word({c: L}))})[L]
             if t[L] < t[best] * (1 - MARGIN):
                 best = L
             elif best and L - best >= 2 and t[L] > t[best]:  # (past the fastest: the time rises from there,
@@ -158,8 +176,7 @@ def search(classes: list[int], measure: Callable[[list[int] | None, int], float]
         table["classes"][PACE_CLASSES[c]] = {"s": dict(sorted(t.items())), "level": best}
         levels[c] = best  # (>= 1: a probe ran in GAIN of level 0's time)
     deeper = {c: min(levels.get(c, 0) + 1, top) for c in classes}
-    s = {"level 0": measure(None, 0), "levels": measure(None, pace_word(levels)),
-         "deeper": measure(None, pace_word(deeper))}
+    s = least({"level 0": (None, 0), "levels": (None, pace_word(levels)), "deeper": (None, pace_word(deeper))})
     table["all"] = {"s": s}
     t = s["levels"]
     if s["deeper"] < t * (1 - MARGIN):
@@ -245,25 +262,45 @@ def calibrate(pf: Any) -> tuple[int, dict]:
         return statistics.median(t)
 
     t_start = time.perf_counter()
-    levels, table = search(sorted(progs), measure, note=lambda text: sys.stderr.write(f"artlite: {text}\n"))
+    try:
+        levels, table = search(sorted(progs), measure, note=lambda text: sys.stderr.write(f"artlite: {text}\n"))
+    finally:
+        pf.ov.dev.stale = True  # (the library ran: a paged overlay's state comes back before its next step)
     pf.lib.set_params({PACE: 0})
-    pf.ov.dev.stale = True  # (the library ran: a paged overlay's state comes back before its next step)
     table.update(T=T, seconds=time.perf_counter() - t_start)
     return pace_word(levels), table
 
 
+def verdict(looks: list[int]) -> tuple[int, bool]:
+    """What the calibrations of a library say, one a load (``looks``: their PACE words in order): the word that holds,
+    and whether the next load calibrates again. A first one without a throttle stands. Levels hold, the latest, and are
+    calibrated again until two loads found a throttle or two found none (an unthrottled machine loses a few % paced, a
+    throttled one 40% unpaced)."""
+    paced = [w for w in looks if w]
+    if not paced or len(looks) - len(paced) > 1:
+        return 0, False
+    return paced[-1], len(paced) < 2
+
+
 def resolve(pf: Any) -> int:
-    """The PACE word of the prefill ``pf`` (``ARTLITE_PACE``; auto: cached, else calibrated and cached)."""
+    """The PACE word of the prefill ``pf`` (``ARTLITE_PACE``; auto: cached, else calibrated and cached, ``verdict``)."""
     spec = settings.PACE.get()
     fixed = parse(spec)
     if fixed is not None:
         return pace_word(fixed)
     key = f"{machine_key()}|{os.path.basename(os.path.dirname(pf.lib.elf_path))}"
-    hit = _cache().get(key)
-    if spec.strip().lower() != "recalibrate" and hit is not None and hit.get("version") == VERSION:
-        return int(hit["word"])
-    word, table = calibrate(pf)
-    _store(key, {"word": word, "levels": describe(word), "version": VERSION,
+    hit = _cache().get(key, {})
+    looks = [] if spec.strip().lower() == "recalibrate" or hit.get("version") != VERSION else hit["looks"]
+    word, again = verdict(looks)
+    if looks and not again:
+        return word
+    found, table = calibrate(pf)
+    looks = [*looks, found]
+    word, _ = verdict(looks)
+    if word != found:
+        sys.stderr.write(f"artlite: an earlier calibration found a throttle: paced ({describe(word)}) until a third "
+                         "one decides\n")
+    _store(key, {"word": word, "levels": describe(word), "version": VERSION, "looks": looks,
                  "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "seconds": round(table["seconds"], 3),
                  "ms": _ms(table)})
     return word

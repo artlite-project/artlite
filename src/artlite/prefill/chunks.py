@@ -432,8 +432,8 @@ class ChunkPrefill:
         return 1 + max((PACE_IDLE[v] for v in pace_levels(self.pace or 0).values()), default=0) / 16
 
     def pace_ready(self) -> int:
-        """The PACE word (``pace.resolve``: calibrated once per machine and library, a fraction of a second where
-        nothing throttles, then cached), resolved at the first call; 0 for a library without paced designs."""
+        """The PACE word (``pace.resolve``: calibrated per machine and library, about a second where nothing throttles,
+        and cached), resolved at the first call; 0 for a library without paced designs."""
         if self.pace is None:
             self.pace = PACING.resolve(self) if self.paced else 0
         return self.pace

@@ -3,6 +3,7 @@ calibration's search on simulated machines (a paced run's time 1 / duty; a throt
 while its duty is above a trip point)."""
 
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -123,6 +124,51 @@ def test_search_deeper_together() -> None:
     first = next(L for L, d in enumerate(duty) if d <= 0.9)
     assert duty[first] > 0.85 and levels == {gu: first + 1, qkv: first + 1}
     assert table["all"]["s"]["deeper"] < table["all"]["s"]["levels"]
+
+
+def test_search_busy() -> None:
+    """A busy machine makes single runs several times too long: none looks throttled, and a throttle is found as on an
+    idle one."""
+    gu, qkv = pace_class("gu", False), pace_class("qkv", False)
+
+    def busy(trip: dict[int, float], slow: set[int]) -> tuple[dict[int, int], list[str]]:
+        """The levels and notes where the measurements ``slow`` (by their number) take 3 times as long."""
+        quiet, calls = _machine({gu: 36.0, qkv: 9.0}, trip)
+        notes: list[str] = []
+        levels, _ = P.search([gu, qkv], lambda c, word: quiet(c, word) * (3 if len(calls) - 1 in slow else 1),
+                             notes.append)
+        return levels, notes
+
+    never, trips = {gu: 1.0, qkv: 1.0}, {gu: 0.75, qkv: 0.95}
+    for slow in ({0}, {0, 3}, {0, 1, 4, 8}):  # (level 0's first measurement of a class among them)
+        levels, notes = busy(never, slow)
+        assert levels == {} and len(notes) == 1 and "unthrottled" in notes[0], slow
+    idle, _ = busy(trips, set())
+    assert idle
+    for slow in ({0}, {3}, {4, 9}, {1, 7, 14, 20, 27}, {1, 2}, {1, 2, 4, 5}):  # (the last: every paced probe)
+        assert busy(trips, slow)[0] == idle, slow
+
+
+def test_resolve_looks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Levels that one load found hold and are calibrated again until two loads found a throttle or two found none; a
+    first calibration without a throttle stands."""
+    pf = SimpleNamespace(lib=SimpleNamespace(elf_path=str(tmp_path / "fused_x" / "main.elf")))
+    word, other = pace_word({pace_class("gu", False): 2}), pace_word({pace_class("gu", False): 1})
+    found: list[int] = []
+    monkeypatch.setattr(P, "_path", lambda: str(tmp_path / "pace.json"))
+    monkeypatch.setattr(P, "calibrate", lambda pf: (found.pop(0), {"classes": {}, "seconds": 0.0}))
+    monkeypatch.delenv("ARTLITE_PACE", raising=False)
+    for loads, words in (([word, other], [word, other, other]), ([word, 0, other], [word, word, other, other]),
+                         ([word, 0, 0], [word, word, 0, 0]), ([0], [0, 0])):
+        (tmp_path / "pace.json").unlink(missing_ok=True)
+        found[:] = loads
+        assert [P.resolve(pf) for _ in words] == words and not found
+    found[:] = [word, word]
+    monkeypatch.setenv("ARTLITE_PACE", "recalibrate")
+    assert [P.resolve(pf) for _ in range(2)] == [word, word]
+    monkeypatch.delenv("ARTLITE_PACE")
+    found[:] = [0, 0]
+    assert [P.resolve(pf) for _ in range(3)] == [word, 0, 0] and not found  # (a recalibration is a first look)
 
 
 def test_pick() -> None:
