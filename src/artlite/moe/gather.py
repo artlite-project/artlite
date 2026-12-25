@@ -58,7 +58,7 @@ from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i3
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
 from .expert_gemm import N_GROUPS, N_PARAM
-from .plan import CHUNK, Plan
+from .plan import CHUNK, STRIP, Plan
 
 CHAIN = 8  # rows per block (a token group)
 ROW_BDS = (6, 7, 9, 10, 11, 12, 13, 15)  # a chain's row BDs (the sequences' own: 0 .. 2)
@@ -198,18 +198,22 @@ class GatherNormOperator(_Gathered):
     @functools.cached_property
     def _blocks(self) -> _native.CtlBlocks:
         """The streams' blocks (``_native.moe_gather_streams``): a chunk's later ones (``_templates``), then its first
-        ones, by (the stream's first block, drain set, the last chunk's), whose bases are its 8 rows, its slot's address
-        and its drain's words: the drain BD whole and its push, the rows' BDs (the stream's first block: whole) and the
+        ones, by (the stream's first block, drain set, the last chunk's), whose bases are its 8 rows, its slot's address,
+        its drain's words and its strips' rows: the drain BD whole and its push, the rows' BDs (the stream's first block: whole) and the
         chain's push."""
         out = [self._templates[1]]
+        # (a chunk's rows by strips, ``plan.strip_rows``: [strip][row][a row's part of its group's panels], whose second
+        # size, the rows a strip has, and length, the last strip's end, the stream writes)
+        part = self.group // CHAIN
+        tap = TensorAccessPattern((1, 2), 0, [1, CHUNK // STRIP, STRIP, part], [0, STRIP * part, part, 1])
         for first in (False, True):
             for parity in (0, 1):
                 for last in (False, True):
                     words: list[int] = []
                     slots = []
-                    rel = ctl.bd_words(0, TensorAccessPattern((1, 2), 0, [1, 1, 1, 2], [0, 0, 0, 1]),
-                                       release=(LOCKS[parity], 1))
-                    slots += [(len(words) + 3, len(words) + 4, CHAIN, 0), (len(words) + 2, -1, CHAIN + 1, 0)]
+                    rel = ctl.bd_words(0, tap, release=(LOCKS[parity], 1))
+                    slots += [(len(words) + 3, len(words) + 4, CHAIN, 0), (len(words) + 2, -1, CHAIN + 1, 0),
+                              (len(words) + 8, -1, CHAIN + 2, rel[4] - (tap.sizes[2] << 20))]
                     words += ctl.bd_packets(DRAIN_BDS[parity], rel)
                     words += ctl.push(txn.S2MM, 0, DRAIN_BDS[parity], token=last)
                     base_t, base_s = self._templates[0 if first else 1]

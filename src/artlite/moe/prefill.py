@@ -216,14 +216,15 @@ class MoEPrefill:
         self._routed = (L, n, plan, wts, lg.reshape(-1)[self.gate:] if self.gated else None, runs, pool)
 
     def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object) -> None:
-        """The rest of layer L's routed work (after ``host_route``): the expert GEMMs' and the combine's control streams
-        (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)`` fp32: the shared
+        """The rest of layer L's routed work (after ``host_route``): the markers in XP, the expert GEMMs' and the combine's
+        control streams (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)`` fp32: the shared
         down writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
         L_, n_, plan, wts, gate, runs, pool = self._routed
         assert (L_, n_) == (L, n), (L_, L)
         addr = functools.partial(self._addr, lib)
         write = functools.partial(self._streams, dev=dev, lib=lib)
         dn, first = self.dn[L], self.img.region(L, "exp_gu")
+        self.gu[L].marks(plan, self._bufs["XP"].map())
         for name, op, region, a, c in (("CBU", self.gu[L], first, "XP", "H"),
                                        ("CBD", dn, self.img.region(L, "exp_down"), "H", "Y")):
             # (an expert pool: each expert's run, from the image's first byte; the region's place in a run)

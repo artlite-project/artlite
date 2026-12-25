@@ -23,7 +23,12 @@ always: its drains carry the tokens the sequence waits for). The control stream'
   the MAC cores wait (MiniCPM5's gate / up: 31 us of a 200 us chunk, twice that when every column loads). An inactive
   strip's piece is one marker panel (``MARKER``: all ones, the column's control buffer's last words), which the
   memtile's S2MM, in finish-on-TLAST mode, takes as the whole piece; a MAC core that finds the marker in its strip's
-  first panel (``chk``) computes on whatever the ring holds and writes no C;
+  first panel (``chk``) writes no C;
+- the bands: the rows of a strip come in bands of 16, those with tokens first (``plan.strip_rows``), and the first panel
+  of the next band is a marker: the MAC cores multiply, activate and pack the bands before it alone (``bands``; a chunk of
+  up to three takes as long as its D objects: Inkling's NVFP4 experts 9.8 instead of 11.5 ms a layer with 64 tokens, 14.5
+  of 15.9 with 1024, 29.2 of 30.0 with 4096). In the gathered inputs the host writes the markers (``marks``), in H the
+  gate / up's cores, for the down;
 - D: the dequantized k-tiles, two objects on the dequantizing core and on each MAC core; a situ gate / up's MAC cores
   hold three (``d_mac``), so that the dequantizing core goes on while a pass's epilogue runs;
 - C: row 0's objects straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
@@ -100,9 +105,9 @@ from ..operators.base import ArgSpec
 from ..operators.design import COLS, packet_flow, range32, stream_walk
 from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from . import ctl
-from .plan import CHUNK, Plan
+from .plan import CHUNK, STRIP, Plan
 
-MAC_ROWS, M = 3, 64
+MAC_ROWS, M = 3, STRIP
 assert CHUNK == MAC_ROWS * M, "a chunk's tokens"
 N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row groups, from bit 20 PARO's slot items)
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
@@ -207,6 +212,7 @@ class ExpertGemmOperator(GemmQdOperator):
             self.geo = replace(self.geo, KA=self.geo.KA + third)
             self.flow = Dataflow.make(self.geo)
         assert self.mc == 1 and self.flow.b_obj > 0
+        self.bands = not self.csplit  # (a C tile in halves: its MMUL loop takes the bands by twos, all of them)
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
 
@@ -235,7 +241,7 @@ class ExpertGemmOperator(GemmQdOperator):
                    **({"ablate": ablate} if ablate else {}))
 
     def get_kernel_src(self) -> str:
-        return super().get_kernel_src() + _CHK.render(p=self.p)
+        return super().get_kernel_src() + _CHK.render(p=self.p, m=M, kt=KT)
 
     def _buffers(self, g: Geometry, lp: L1Plan) -> dict[str, tuple[int, int]]:
         """(the MAC cores' D objects: ``d_mac``)"""
@@ -455,6 +461,12 @@ class ExpertGemmOperator(GemmQdOperator):
         tiles = self.passes * self.vp * self.slots * self.halves * self.KA // KT
         return round(1.1 / 4 * tiles * self.nm * KT * 9 / 8 / 14.4e9 / (ctl.wait_words(self.b0_words) * ctl.WORD_S))
 
+    def marks(self, plan: Plan, a: np.ndarray) -> None:
+        """(host) The markers of ``plan``'s strips in the A argument (its host view, bytes), which a gate / up's need
+        before it runs (the gathered inputs: a down's A has those that its gate / up wrote)."""
+        if self.bands:
+            _native.moe_marks(plan.chunks, a, slot=2 * self.a_slot, group=8 * self.a_width * 9 // 8)
+
     def waits(self, plan: Plan) -> int:
         """``stagger``, or 0 for a plan of few chunks with all rows active (``STAGGER_FROM``)."""
         return self.stagger if int((plan.sizes > M).sum(1).max()) >= self.STAGGER_FROM else 0
@@ -507,12 +519,13 @@ class ExpertGemmOperator(GemmQdOperator):
 
         p = self.p
         k_zero = Kernel(f"{p}_zero", "kernel.o", [acc_ty])
-        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, sx_ty, np.int32]) if self.silu else None
+        nbr = [np.int32] * self.bands  # (a strip's valid bands: ``chk``'s)
+        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, sx_ty, np.int32, *nbr]) if self.silu else None
         dk = slot(self.fmt).qd_kernels(self, lambda name, args: Kernel(f"{p}_{name}", "kernel.o", args),
                                        B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
-        k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty]) if self.pingpong else
-                Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, D_ty, acc_ty]))
-        k_pack = (Kernel(f"{p}_pack2", "kernel.o", [acc_ty, acc_ty, C_l1_ty]) if self.slots == 2 else
+        k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty, *nbr]) if self.pingpong else
+                Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, D_ty, acc_ty, *nbr]))
+        k_pack = (Kernel(f"{p}_pack2", "kernel.o", [acc_ty, acc_ty, C_l1_ty, *nbr]) if self.slots == 2 else
                   Kernel(f"{p}_pack", "kernel.o", [acc_ty, C_l1_ty])) if self.c_pack else None
         pn = [ScratchpadParameter(f"{N_PARAM}{c}", i32) for c in range(COLS)]
         fl_ty = np.ndarray[(16,), np.dtype[i32]]
@@ -649,12 +662,15 @@ class ExpertGemmOperator(GemmQdOperator):
         n_kt = self.KA // KT
 
         def mac_fn(dfi, af, cf, zero, mm, prm, chk, fl, *extra):
-            def tile(src, dst, first):  # (a k-tile: the first of a slot checks its strip for the marker)
+            def valid(i):  # (the kernels' last argument: a strip's valid bands (0: inactive), or at least 1)
+                return [fl[i]] if self.bands else []
+
+            def tile(src, dst, first):  # (a k-tile: the first of a slot finds its strip's valid bands)
                 d = dfi.acquire(1)
                 a = af.acquire(1)
                 if first:
                     chk(a, fl)
-                mm(a, d, src, dst) if dst is not None else mm(a, d, src)
+                mm(a, d, src, *([dst] if dst is not None else []), *valid(1))
                 af.release(1)
                 dfi.release(1)
 
@@ -672,13 +688,13 @@ class ExpertGemmOperator(GemmQdOperator):
                                     chk(a, fl)
                                 for acc in accs:
                                     d = dfi.acquire(1)
-                                    mm(a, d, acc)
+                                    mm(a, d, acc, *valid(1))
                                     dfi.release(1)
                                 af.release(1)
-                        with if_(arith.cmpi(arith.CmpIPredicate.eq, fl[0], arith.constant(T.i32(), 0))):
+                        with if_(arith.cmpi(arith.CmpIPredicate.ne, fl[0], arith.constant(T.i32(), 0))):
                             for acc in accs:
                                 c = cf.acquire(1)
-                                extra[0](acc, c, extra[2], 0)
+                                extra[0](acc, c, extra[2], 0, *valid(0))
                                 cf.release(1)
                 return
             for _ in range32(nk):
@@ -697,12 +713,12 @@ class ExpertGemmOperator(GemmQdOperator):
                             tile(acc, None, True)
                             for _ in range_(n_kt - 1):
                                 tile(acc, None, False)
-                        with if_(arith.cmpi(arith.CmpIPredicate.eq, fl[0], arith.constant(T.i32(), 0))):
+                        with if_(arith.cmpi(arith.CmpIPredicate.ne, fl[0], arith.constant(T.i32(), 0))):
                             c = cf.acquire(1)
                             if silu:
-                                extra[0](extra[1], c, extra[2], 0)
+                                extra[0](extra[1], c, extra[2], 0, *valid(0))
                             else:
-                                extra[0](*extra[1:1 + self.slots], c)
+                                extra[0](*extra[1:1 + self.slots], c, *valid(0))
                             cf.release(1)
 
         workers = []

@@ -130,7 +130,10 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
 // slot 1's{{ " | .." if slots > 2 }}], from the slots' MAC tiles a0 .. (m x {{ n }}, 8x8 row-major sub-blocks): per token row its
 // 8-value items (``pack_plan``), each a sub-block row of one slot or lanes of several slots' rows shifted into place (a
 // row's values as two 32-lane halves h<slot>0, h<slot>1)
-void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restrict a{{ sl }}, {% endfor %}bfloat16 *__restrict c)
+{% if bands %}
+// (the first nbr 16-row bands' rows alone)
+{% endif %}
+void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restrict a{{ sl }}, {% endfor %}bfloat16 *__restrict c{{ ", int32_t nbr" if bands }})
 {
 {% if pack_plan.halves %}
     const aie::vector<bfloat16, 8> z8 = aie::zeros<bfloat16, 8>();
@@ -148,7 +151,10 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
     // either way; without the pre-RA pipeliner's attempt, 2 spills instead of 9: 3875 instead of 4451 cycles a call)
     AIE_PREPARE_FOR_POSTPIPELINING
 {% endif %}
-    for (int r = 0; r < {{ m }}; r++) {
+{% if bands %}
+    AIE_LOOP_MIN_ITERATION_COUNT(16)
+{% endif %}
+    for (int r = 0; r < {{ "16 * nbr" if bands else m }}; r++) {
 {% for sl in range(slots) %}
         const bfloat16 *__restrict s{{ sl }} = w{{ sl }};
         w{{ sl }} = add_2d_ptr(w{{ sl }}, d{{ sl }});
@@ -219,14 +225,29 @@ void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, con
 
 {% endif %}
 {% endif %}
+{% if bands and silu %}
+// the marker (all ones: ``moe.expert_gemm``) as the first panel after a C object's nbr valid bands
+[[gnu::always_inline]] inline void {{ p }}_mark(al::panel *__restrict h, int nbr)
+{
+    int32_t *__restrict w = (int32_t *)(h + nbr * {{ n // 8 }});
+    if (nbr < {{ m // 16 }}) {
+        for (int i = 0; i < 18; i++)
+            w[i] = -1;
+    }
+}
+
+{% endif %}
 {% macro gate_up(name, params, act, args) %}
 {% set parts = 2 if csplit else sxp %}
 {% set mp = m // parts %}
 // (the h panels of a C {{ "part" if c_parts == 2 else "tile" }}: {{ parts }} part{{ "s" if parts > 1 }} of {{ mp }} rows, {{ mp * n // 128 }} panels each)
 using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
 
+{% if bands %}
+// (all of its bands: the epilogue of 128 rows is a tenth of the k-tiles' time, the D stream's)
+{% endif %}
 void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
-                  {{ params }}{{ ", int32_t c_part" if c_parts == 2 else "" }})
+                  {{ params }}{{ ", int32_t c_part" if c_parts == 2 else "" }}{{ ", int32_t nbr" if bands }})
 {
 {% if "act" in ablate %}
     return;
@@ -252,6 +273,9 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict 
 {{ times_up("cacc", "scratch", "hout", mp * n // 128) }}
 {% if parts > 1 %}
     }
+{% endif %}
+{% if bands %}
+    {{ p }}_mark((*hout_)[0], nbr);
 {% endif %}
 {% if "ev_act" in ablate %}
     event1();
@@ -282,8 +306,11 @@ using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
 // and D over the ups in the C tile itself (the next pass zeroes it), then N / D into the panels. The constants in the
 // scratch; a step count the compiler knows lets it load them before the first loop and spill them (1.3 KB of the MAC
 // core's stack, at the II of the loads in the loop)
+{% if bands %}
+// (the first nbr 16-row bands' alone, of at least {{ steps0 }} steps: the passes' stages)
+{% endif %}
 void {{ p }}_situ(bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
-                  int32_t zero{{ ", int32_t c_part" if c_parts == 2 else "" }})
+                  int32_t zero{{ ", int32_t c_part" if c_parts == 2 else "" }}{{ ", int32_t nbr" if bands }})
 {
 {% if "act" in ablate %}
     return;
@@ -297,15 +324,26 @@ void {{ p }}_situ(bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloa
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
         bfloat16 *__restrict c = cacc_ + part * {{ csplit // 2 if csplit else mp * n }};
-        {{ situ_f }}_nd<128>(c, c + 64, c, c + 64, {{ mp * n // 128 }}, scratch);
+{% if bands %}
+        const int steps = nbr * {{ n // 8 }} < {{ steps0 }} ? {{ steps0 }} : nbr * {{ n // 8 }};
+{% else %}
+        constexpr int steps = {{ mp * n // 128 }};
+{% endif %}
+        {{ situ_f }}_nd<128>(c, c + 64, c, c + 64, steps, scratch);
         const bfloat16 *__restrict pc = c;
         al::BOut<aie_dm_resource::b> o((*hout_)[part]);
         AIE_PREPARE_FOR_POSTPIPELINING
-        for (int i = 0; i < {{ mp * n // 128 }}; i++) {
+{% if bands %}
+        AIE_LOOP_MIN_ITERATION_COUNT({{ steps0 }})
+{% endif %}
+        for (int i = 0; i < steps; i++) {
             o.push({{ situ_f }}_q(aie::load_v<64>(pc), aie::load_v<64>(pc + 64), one).template to_vector<bfp16ebs8>());
             pc += 128;
         }
     }
+{% if bands %}
+    {{ p }}_mark((*hout_)[0], nbr);
+{% endif %}
 }
 
 {% endif %}
@@ -365,7 +403,10 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict o
 }
 {% else %}
 // C (m x n, 8x8 row-major sub-blocks) += A (m x 64 bfp16ebs8 panels in MAC pop order) @ stage
-void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict stage, bfloat16 *__restrict pC)
+{% if bands %}
+// (the first nbr 16-row bands' rows alone)
+{% endif %}
+void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict stage, bfloat16 *__restrict pC{{ ", int32_t nbr" if bands }})
 {
 {% if "ev_mm" in ablate %}
     event0();
@@ -388,7 +429,7 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict s
                 al::bank<aie_dm_resource::c>(pC), patA, patB, patL, patS);
 {% else %}
     {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
-                al::bank<aie_dm_resource::c>(pC));
+                al::bank<aie_dm_resource::c>(pC){{ ", nbr" if bands }});
 {% endif %}
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}
     event1();
@@ -452,8 +493,11 @@ void {{ p }}_pairs(const float *__restrict acc, float *__restrict c)
 {% if pingpong %}
 // C out (m x n) = C in + A @ stage: the k-tiles alternate between two C tiles in different 16 KB regions,
 // so the MAC loop's C loads and stores never meet in one region's banks
+{% if bands %}
+// (the first nbr 16-row bands' rows alone)
+{% endif %}
 void {{ p }}_mm2(const al::panel *__restrict pA_in, const al::panel *__restrict stage, const bfloat16 *__restrict pCin,
-                 bfloat16 *__restrict pCout)
+                 bfloat16 *__restrict pCout{{ ", int32_t nbr" if bands }})
 {
 {% if "ev_mm" in ablate %}
     event0();
@@ -463,7 +507,7 @@ void {{ p }}_mm2(const al::panel *__restrict pA_in, const al::panel *__restrict 
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pCin),
-                al::bank<aie_dm_resource::c>(pCout));
+                al::bank<aie_dm_resource::c>(pCout){{ ", nbr" if bands }});
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}
     event1();
 {% endif %}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -26,17 +27,32 @@ void moe_route_bias(const float* logits, int64_t n, int64_t row, int per_col, in
 
 /// The chunks of an MoE layer's routing (``moe.plan.Plan``): columns (even in number) of ``cap`` chunk slots each:
 /// counts (cols) a column's chunks, the first shared[c] of them half of a pair (below); experts (cols x cap) their
-/// experts, sizes (cols x cap; 0 past the counts) their pairs, rows (cols x cap x chunk) their tokens.
+/// experts, sizes (cols x cap; 0 past the counts) their pairs, rows (cols x cap x chunk) their tokens. A slot is strips
+/// of kStrip rows, a MAC core's each, which it multiplies in bands of kBand: ``run`` rows of a chunk of n go into each
+/// strip (the last ones into the next), whole bands dealt evenly; all into the first one while they fit it.
 struct MoeChunks {
+  static constexpr int kStrip = 64, kBand = 16;
   int cols, cap, chunk;
   int32_t *experts, *counts, *shared, *sizes, *rows;
+
+  int run(int n) const {
+    const int strips = chunk / kStrip, bands = (n + kBand - 1) / kBand;
+    return n <= kStrip ? kStrip : (bands + strips - 1) / strips * kBand;
+  }
+  /// The pairs in each chunk but the last of an expert of r pairs: whole bands dealt evenly over its chunks where that
+  /// leaves every strip a band short, else whole chunks.
+  int deal(int r) const {
+    const int n = std::max((r + chunk - 1) / chunk, 1), bands = ((r + n - 1) / n + kBand - 1) / kBand;
+    return bands * kBand <= chunk - chunk / kStrip * kBand ? bands * kBand : chunk;
+  }
 };
 
-/// The chunks of n tokens' routing (ids n x k) into p: an expert's (token, slot) pairs in token order, in chunks of at
-/// most ``chunk``, taken by twos: chunks 2 i and 2 i + 1 of an expert are slot j of an even column and of the next one
+/// The chunks of n tokens' routing (ids n x k) into p: an expert's (token, slot) pairs in token order, in the fewest
+/// chunks (``MoeChunks::deal``), taken by twos: chunks 2 i and 2 i + 1 of an expert are slot j of an even column and of the next one
 /// (``shared``: one stream of the expert's weights serves both). The columns take the pairs of all the experts in turn,
-/// then the experts' chunks left over; rows past a chunk's pairs: its first token. pos (n x k): the row (c cap + j)
-/// chunk + i of each pair. A column without a chunk takes one row of the first. Throws if a column needs more than cap.
+/// then the experts' chunks left over; a slot's rows without a pair (``MoeChunks::run``): its first token. pos (n x k):
+/// the row (c cap + j) chunk + i of each pair. A column without a chunk takes one row of the first. Throws if a column
+/// needs more than cap.
 void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, int32_t* pos);
 
 /// What an operator's control streams are made of (``moe.ctl.blocks``), the same for all of them.
@@ -127,8 +143,15 @@ struct CtlOut {
 /// The gathered norm's streams (``moe.gather.GatherNormOperator.streams``): per chunk its groups of 8 valid rows, token
 /// t's row at x + t pitch; a chunk's first block (body 1 + 4 (the column's first) + 2 (k % 2) + (its last)) also pushes
 /// its drain of ``group`` words a group to slot c cap + k of ``slot`` bytes from xp, once lock locks[k % 2] gives 1.
+/// Bases: the group's 8 rows, the slot, the drain's words, a strip's rows as the drain BD's second size.
 void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int64_t pitch, uint64_t xp, int64_t slot,
                         int64_t group, std::pair<int, int> locks, const CtlOut& o);
+
+/// The marker panels (all ones: ``moe.expert_gemm``) of the chunks' strips in an expert GEMM's inputs a (slots of
+/// ``slot`` bytes, token groups of 8 rows of ``group``), stored past the caches: in each strip that a MAC core computes,
+/// after its bands with rows, the first panel of the next one. A strip without rows (a column's last chunk's) counts as
+/// one band, its first panel zeros.
+void moe_marks(const MoeChunks& p, uint8_t* a, int64_t slot, int64_t group);
 
 /// An expert GEMM's streams (``moe.expert_gemm.ExpertGemmOperator.streams``). Chunk k's block consists of its weights'
 /// tasks (body 0 its own, 1 a pair's, in an even column; an odd column's chunk of a pair has none), its drains (body 6 +

@@ -377,13 +377,16 @@ template void moe_route_bias(const float*, int64_t, int64_t, int, int64_t, const
 
 void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, int32_t* pos) {
   const int cols = p.cols, cap = p.cap, chunk = p.chunk;
-  if (cols < 2 || cols % 2) throw Error(std::format("moe_plan: {} columns", cols));
+  if (cols < 2 || cols % 2 || chunk % MoeChunks::kStrip)
+    throw Error(std::format("moe_plan: {} columns, chunks of {} rows", cols, chunk));
   const int64_t pairs = n * k;
   struct Expert {
     int32_t pairs = 0, chunks = 0;  // (its pairs, and their chunks by twos)
+    int32_t size = 0;               // (each chunk's pairs, but the last one's)
     int64_t first = 0, last = 0;    // (the places of its chunks by twos, of the chunk left over)
-    int32_t done = 0, left = 0;     // (its chunks begun, the rows left in the one being filled)
-    int32_t* rows = nullptr;        // (the next row in it, and its number)
+    int32_t done = 0, left = 0;     // (its chunks begun; the rows left in the strip being filled)
+    int32_t more = 0, run = 0;      // (the chunk's rows after that strip's; its strips' rows)
+    int32_t* rows = nullptr;        // (the next row, and its number)
     int32_t at = 0;
   };
   std::vector<Expert> experts(E);
@@ -394,6 +397,7 @@ void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, i
   // a chunk's place q: slot q / cols of column q % cols
   int64_t q = 0;
   for (Expert& e : experts) {
+    e.size = p.deal(e.pairs);
     e.chunks = (e.pairs + chunk - 1) / chunk / 2 * 2;
     e.first = q;
     q += e.chunks;
@@ -412,18 +416,32 @@ void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, i
   const auto begin = [&](Expert& e, int32_t x) {  // (its next chunk)
     const int64_t place = e.done < e.chunks ? e.first + e.done : e.last;
     const int64_t s = (place % cols) * cap + place / cols;
-    const int32_t size = std::min(chunk, e.pairs - e.done * chunk);
+    const int32_t size = std::min(e.size, e.pairs - e.done * e.size);
     p.experts[s] = x;
     p.sizes[s] = size;
     e.done++;
-    e.left = size;
+    e.run = p.run(size);
+    e.left = std::min(e.run, size);
+    e.more = size - e.left;
     e.at = int32_t(s * chunk);
     e.rows = p.rows + s * chunk;
+  };
+  const auto strip = [&](Expert& e) {  // (its chunk's next strip)
+    const int skip = MoeChunks::kStrip - e.run;
+    e.at += skip;
+    e.rows += skip;
+    e.left = std::min(e.run, e.more);
+    e.more -= e.left;
   };
   for (int64_t t = 0, i = 0; t < n; t++)
     for (int j = 0; j < k; j++, i++) {
       Expert& e = experts[ids[i]];
-      if (!e.left) begin(e, ids[i]);
+      if (!e.left) {
+        if (e.more)
+          strip(e);
+        else
+          begin(e, ids[i]);
+      }
       *e.rows++ = int32_t(t);
       pos[i] = e.at++;
       e.left--;
@@ -436,8 +454,12 @@ void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, i
       p.sizes[s] = 1;
       p.rows[s * chunk] = p.rows[0];
     }
-    for (int64_t s = int64_t(c) * cap; s < int64_t(c) * cap + p.counts[c]; s++)
-      std::fill(p.rows + s * chunk + p.sizes[s], p.rows + (s + 1) * chunk, p.rows[s * chunk]);
+    for (int64_t s = int64_t(c) * cap; s < int64_t(c) * cap + p.counts[c]; s++) {
+      int32_t* rows = p.rows + s * chunk;
+      const int n = p.sizes[s], run = p.run(n);
+      for (int at = 0, left = n; at < chunk; at += MoeChunks::kStrip, left -= run)
+        std::fill(rows + at + std::clamp(left, 0, run), rows + at + MoeChunks::kStrip, rows[0]);
+    }
   }
 }
 
@@ -528,6 +550,7 @@ void CtlWriter::end() { close(0); }
 namespace {
 
 constexpr int kChain = 8;  // (rows a block: ``moe.gather.CHAIN``)
+constexpr int kWrap = 20;  // (a shim BD word's first bit of a dimension's size)
 
 void check(const CtlBlocks& b, size_t bodies, int bases) {
   if (b.bodies.size() < bodies) throw Error(std::format("control streams: {} blocks", bodies));
@@ -550,7 +573,7 @@ void check(const MoeChunks& p) {
 
 void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int64_t pitch, uint64_t xp, int64_t slot,
                         int64_t group, std::pair<int, int> locks, const CtlOut& o) {
-  check(b, 9, kChain + 2);
+  check(b, 9, kChain + 3);
   check(p);
   const uint32_t acquire[2] = {ctl_acquire(locks.first, 1), ctl_acquire(locks.second, 1)};
   for (int c = 0; c < p.cols; c++) {
@@ -558,18 +581,45 @@ void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int6
     for (int k = 0; k < p.counts[c]; k++) {
       const int64_t s = int64_t(c) * p.cap + k;
       const int32_t* rows = p.rows + s * p.chunk;
-      const int groups = (p.sizes[s] + kChain - 1) / kChain;
+      const int groups = (p.sizes[s] + kChain - 1) / kChain, run = p.run(p.sizes[s]) / kChain;  // (a strip's groups)
       const bool last = k + 1 == p.counts[c];
-      uint64_t bases[kChain + 2];
+      uint64_t bases[kChain + 3];
       bases[kChain] = xp + s * slot;
       bases[kChain + 1] = groups * group;
+      bases[kChain + 2] = uint64_t(run * kChain) << kWrap;
       for (int j = 0; j < groups; j++) {
-        for (int i = 0; i < kChain; i++) bases[i] = x + pitch * rows[j * kChain + i];
+        const int32_t* r = rows + j / run * MoeChunks::kStrip + j % run * kChain;
+        for (int i = 0; i < kChain; i++) bases[i] = x + pitch * r[i];
         w.put(j ? 0 : 1 + 4 * (k == 0) + 2 * (k % 2) + last, bases, j ? 0 : acquire[k % 2], last && j + 1 == groups);
       }
     }
     o.used[c] = int64_t(w.words());
   }
+}
+
+ARTLITE_STREAM_FN void moe_marks(const MoeChunks& p, uint8_t* a, int64_t slot, int64_t group) {
+  constexpr int kBands = MoeChunks::kStrip / MoeChunks::kBand;
+  check(p);
+  if (reinterpret_cast<uintptr_t>(a) % 64 || slot % 64 || group % 64)
+    throw Error(std::format("moe_marks: slots of {} bytes, groups of {}", slot, group));
+  const auto panel = [](uint8_t* at, __m512i v) {  // (a panel's 72 bytes, and the next one's to the end of the line)
+    _mm512_stream_si512(reinterpret_cast<__m512i*>(at), v);
+    _mm512_stream_si512(reinterpret_cast<__m512i*>(at + 64), v);
+  };
+  for (int c = 0; c < p.cols; c++)
+    for (int k = 0; k < p.counts[c]; k++) {
+      const int64_t s = int64_t(c) * p.cap + k;
+      const int n = p.sizes[s], run = p.run(n);
+      const int strips = n > MoeChunks::kStrip || k + 1 == p.counts[c] ? p.chunk / MoeChunks::kStrip : 1;
+      for (int r = 0; r < strips; r++) {
+        uint8_t* strip = a + s * slot + r * (MoeChunks::kStrip / kChain) * group;
+        const int rows = std::clamp(n - r * run, 0, run);
+        if (!rows) panel(strip, _mm512_setzero_si512());
+        const int bands = std::max((rows + MoeChunks::kBand - 1) / MoeChunks::kBand, 1);
+        if (bands < kBands) panel(strip + bands * (MoeChunks::kBand / kChain) * group, _mm512_set1_epi32(-1));
+      }
+    }
+  _mm_sfence();
 }
 
 void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStreams& e, const CtlOut& o) {

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from artlite.moe.plan import CHUNK, Plan
+from artlite.moe.plan import BAND, CHUNK, STRIP, Plan, strip_rows
 
 
 def plan_of(experts: Sequence[Sequence[int]], sizes: Sequence[Sequence[int]], *, cap: int,
@@ -20,6 +20,19 @@ def plan_of(experts: Sequence[Sequence[int]], sizes: Sequence[Sequence[int]], *,
         assert n == len(sizes[c]) and all(1 <= s <= CHUNK for s in sizes[c])
         p.counts[c], p.experts[c, :n], p.sizes[c, :n] = n, experts[c], sizes[c]
     return p
+
+
+def rows_of(size: int, whole: int = 1) -> np.ndarray:
+    """The rows of a chunk of ``size`` pairs: those with a pair, or those of their groups of ``whole`` rows."""
+    return np.concatenate([s * STRIP + np.arange(-(-n // whole) * whole) for s, n in enumerate(strip_rows(size))])
+
+
+def computed(op: object, plan: Plan, c: int, k: int) -> np.ndarray:
+    """The rows of column c's chunk k that an expert GEMM computes: its pairs' bands, or (a C tile in halves) all of its
+    active strips'."""
+    if op.bands:
+        return rows_of(plan.sizes[c, k], BAND)
+    return np.arange(CHUNK if plan.sizes[c, k] > STRIP or k + 1 == plan.counts[c] else STRIP)
 
 
 def random_plan(rng: np.random.Generator, *, cap: int, E: int, active: float = 0.5) -> Plan:

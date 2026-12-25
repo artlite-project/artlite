@@ -15,7 +15,7 @@ from artlite.operators.design import COLS
 
 from ..common import sized, to_numpy
 from ..model_files import require
-from ..moe.plans import plan_of, random_plan
+from ..moe.plans import computed, plan_of, random_plan
 from ..numerics import rel, rel_max, to_panels
 
 _state: dict[str, object] = {}
@@ -47,7 +47,8 @@ def test_expert_gemms(quant: str, L: int) -> None:
     expert that read its weights once): the gate / up (``Region.qt`` inputs: passes of a tail group; items of equal
     passes over the units in turn, NVFP4 2, Q8_0 3; UD-Q4_K_M's layer 20 (Q5_K: 3 windows a group, the tail tile's header
     records moved) an item a unit, into an EH of 1168 columns), H = situ(gate, up) on the chunk's A panels (scaled by the
-    expert's gate / up scale, as the gathered norm does); the down (units 0 and 1 as two halves: row groups of 2, two
+    expert's gate / up scale, as the gathered norm does; the bands before the markers, ``ExpertGemmOperator.marks``); the
+    down (units 0 and 1 as two halves: row groups of 2, two
     super-blocks a slot; unit 2 the third part: half a super-block a slot) against the exact product of the NPU's H."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, M
     from artlite.operators.fused import Library
@@ -79,6 +80,7 @@ def test_expert_gemms(quant: str, L: int) -> None:
     pan = np.stack([np.stack([to_panels(to_numpy(A[c, k])) for k in range(cap)] +
                              [np.zeros_like(to_panels(to_numpy(A[c, 0])))] * (moe.cap - cap)) for c in range(COLS)])
     XP = artlite.from_numpy(pan.reshape(-1), dev)
+    ops[moe.gemm_items[L][0][1]].marks(plan, XP._raw.map())
     UNSET = 0x7FC1
     buf = {"XP": XP}
     for name, op in (("EH", ops[moe.gemm_items[L][0][1]]), ("EY", ops["dn"])):
@@ -104,14 +106,14 @@ def test_expert_gemms(quant: str, L: int) -> None:
     for c in range(COLS):
         for k in range(int(ns[c])):
             e = int(ex[c][k])
-            rows = CHUNK if few.sizes[c, k] > M or k == ns[c] - 1 else M
+            rows, ry = (computed(ops[name], plan, c, k) for name in (moe.gemm_items[L][0][1], "dn"))
             gu = np.asarray(g.rows(b + "ffn_gate_up_exps.weight", np.arange(2 * F * e, 2 * F * (e + 1))), np.float64)
             dn = np.asarray(g.rows(b + "ffn_down_exps.weight", np.arange(H * e, H * (e + 1))), np.float64)
-            aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[:rows]
+            aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[rows]
             hg, hu = aq @ gu[:F].T, aq @ gu[F:].T
-            got = bfp16.from_panels(hv[c, k], CHUNK, width).astype(np.float64)[:rows, :F]
-            errs["EH"].append(rel_max(got, _situ(hg, hu, lb)))
-            errs["EY"].append(rel_max(yv[c, k, :rows].astype(np.float64), got @ dn.T))
+            got = bfp16.from_panels(hv[c, k], CHUNK, width).astype(np.float64)[:, :F]
+            errs["EH"].append(rel_max(got[rows], _situ(hg, hu, lb)))
+            errs["EY"].append(rel_max(yv[c, k, ry].astype(np.float64), got[ry] @ dn.T))
     print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
     # rms error is 0.8%; the downs up to 1.8e-2)

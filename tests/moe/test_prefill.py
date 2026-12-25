@@ -46,7 +46,7 @@ from ..np_ops import sigmoid
 from ..numerics import rel_max, to_panels
 from ..random_model import random_gguf
 from . import ref
-from .plans import random_plan
+from .plans import computed, random_plan
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
@@ -302,8 +302,9 @@ def test_expert_gemms(model: str, L: int) -> None:
     stream) in one program: per chunk H = silu(gate) up within 2.2e-2 rms of fp64 on the chunk's A panels (Q4_K the
     most: 2.0e-2), the down within 1.2e-2 of the exact product of the NPU's H (both halves; the 35B's Q4_K gate / up,
     Q6_K / Q4_K downs; Occamy's Q3_K and IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups; the GSQ files'
-    formats), the largest errors within 4.5e-2 and 2e-2 of the largest values, on the rows that move; an inactive
-    chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap chunks."""
+    formats), the largest errors within 4.5e-2 and 2e-2 of the largest values, on the rows computed (the bands before the
+    markers in A, ``ExpertGemmOperator.marks``, and in H); an inactive chunk's rows 64 .. (but the column's last chunk's)
+    untouched; columns of 1 .. cap chunks."""
     from artlite.moe import plan as MP
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
@@ -326,6 +327,7 @@ def test_expert_gemms(model: str, L: int) -> None:
     A = (torch.randn(COLS, cap, CHUNK, H, generator=torch.Generator().manual_seed(L)) * 0.5).bfloat16()
     pan = np.stack([np.stack([to_panels(to_numpy(A[c, k])) for k in range(cap)]) for c in range(COLS)])
     XP = artlite.from_numpy(pan.reshape(-1), dev)
+    gu.marks(plan, XP._raw.map())
     UNSET = 0x7FC1  # (what no drain writes)
     Hb = artlite.empty((COLS * cap * gu.c_slot,), dtype=bfloat16, device=dev)
     Yb = artlite.empty((COLS * cap * dn.c_slot,), dtype=bfloat16, device=dev)
@@ -349,10 +351,9 @@ def test_expert_gemms(model: str, L: int) -> None:
 
     got = run(plan)
     own = run(dataclasses.replace(plan, shared=np.zeros_like(plan.shared)))  # (every chunk with weights of its own)
-    assert all(np.array_equal(p, q) for p, q in zip(got, own))
-    hr = got[0].reshape(COLS, cap, -1)
+    hr, ho = (p[0].reshape(COLS, cap, -1) for p in (got, own))
     hv = hr.view(bfloat16)
-    yr = dn.y_rows(got[1].reshape(COLS, cap, -1))[..., :H]
+    yr, yo = (dn.y_rows(p[1].reshape(COLS, cap, -1))[..., :H] for p in (got, own))
     yv = yr.view(bfloat16)
     ex_w = ref.experts(g, L)
     errs: dict[str, list[tuple[float, float]]] = {"H": [], "down": []}  # (per chunk: largest, rms)
@@ -360,16 +361,19 @@ def test_expert_gemms(model: str, L: int) -> None:
         for k in range(int(ns[c])):
             rows = CHUNK if plan.sizes[c, k] > M or k == ns[c] - 1 else M
             gate, up, down = (np.asarray(m, np.float64) for m in ex_w(int(plan.experts[c, k])))
-            aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[:rows]
+            r, ry = computed(gu, plan, c, k), computed(dn, plan, c, k)
+            aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[r]
             hg, hu = aq @ gate.T, aq @ up.T
             g = rows // 8 * F // 8 * 36  # (H: the rows' token groups' panels first)
             assert (hr[c, k, :g] != UNSET).any() and (hr[c, k, g:] == UNSET).all(), (c, k, rows)
             assert (yr[c, k, rows:] == UNSET).all() and not (yr[c, k, :rows] == UNSET).all(axis=1).any(), (c, k)
-            got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)[:rows]
+            assert np.array_equal(*(h.reshape(CHUNK // 8, -1)[r[::8] // 8] for h in (hr[c, k], ho[c, k]))), (c, k)
+            assert np.array_equal(yr[c, k, ry], yo[c, k, ry]), (c, k)
+            got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)
             with np.errstate(over="ignore"):  # (NVFP4's random scales: gates below -709)
                 act = hg / (1 + np.exp(-hg)) * hu
-            for name, x, want in (("H", got_h, act),
-                                  ("down", yv[c, k, :rows].astype(np.float64), got_h @ down.T)):
+            for name, x, want in (("H", got_h[r], act),
+                                  ("down", yv[c, k, ry].astype(np.float64), got_h[ry] @ down.T)):
                 errs[name].append((rel_max(x, want), np.sqrt(((x - want) ** 2).mean() / (want ** 2).mean())))
     worst = {name: np.max(e, 0) for name, e in errs.items()}
     print(f"layer {L}: chunks {ns.tolist()}, {plan.shared.tolist()} of pairs; "
@@ -457,6 +461,7 @@ def test_moe_block(model: str, L: int) -> None:
                                "half_bytes": img.region(L, "exp_down").col_stride}),
             ("CBC", comb, plan.pos, {"y": a["Y"]})):
         op.streams(work, out=bufs[name]._raw.map().view(np.uint32).reshape(COLS, -1), at=a[name], **kw)
+    gu.marks(plan, bufs["XP"]._raw.map())
     wt = bufs["DS"]._raw.map().view(np.float32).reshape(sdown.op.M, -1)[:T, COLS * pitch // 2:]  # (a row's weights)
     wt[:, :K] = w
     wt[:, shared_w(K)] = 1 / (1 + np.exp(-sg.astype(np.float64))) if MG.gated(mi) else 1.0

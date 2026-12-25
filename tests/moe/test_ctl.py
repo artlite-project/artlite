@@ -16,7 +16,7 @@ from artlite.moe.gather import CHAIN, ROW_BDS, CombineOperator, GatherNormOperat
 from artlite.moe.plan import CHUNK, Plan
 from artlite.operators.design import COLS
 
-from .plans import random_plan
+from .plans import random_plan, rows_of
 
 MM2S1 = (txn.MM2S, 1)
 
@@ -181,9 +181,10 @@ def test_stream() -> None:
 
 @pytest.mark.parametrize("scales", [False, True])
 def test_gather_streams(scales: bool) -> None:
-    """The gathered norm: each block's chain reads a token group of its chunk's valid rows (the padding rows' tokens the
-    chunk's first), a chunk's first block pushes the drain of its groups' panels into its slot, with a token for the
-    column's last, once the drain before in its set is done."""
+    """The gathered norm: each block's chain reads a token group of its chunk's rows, strip after strip
+    (``plan.strip_rows``; the padding rows' tokens the chunk's first), a chunk's first block pushes the drain of its
+    groups' panels into their places in its slot, with a token for the column's last, once the drain before in its set is
+    done."""
     rng = np.random.default_rng(1)
     cap = 5
     plan = random_plan(rng, cap=cap, E=160)
@@ -194,14 +195,15 @@ def test_gather_streams(scales: bool) -> None:
     for c, blocks in enumerate(_columns(op, at, MGA.BLOCK_BDS, plan, x=x, pitch=4096, xp=xp)):
         it = iter(blocks)
         for k in range(plan.counts[c]):
-            groups = -(-int(plan.sizes[c, k]) // CHAIN)
-            for g in range(groups):
+            starts = rows_of(plan.sizes[c, k], CHAIN)[::CHAIN]  # (its groups' first rows)
+            groups = len(starts)
+            for g, row in enumerate(starts):
                 b = next(it)
                 tasks = {t[0]: t[1:] for t in b.tasks}
                 (bd, repeat, token) = tasks.pop(MM2S1)
                 chain = _chain(b, bd)
                 assert (repeat, token) == (1, False) and len(chain) == CHAIN and set(b.bds) >= set(ROW_BDS)
-                want = x + 4096 * plan.rows[c, k, CHAIN * g:CHAIN * (g + 1)].astype(np.int64)
+                want = x + 4096 * plan.rows[c, k, row:row + CHAIN].astype(np.int64)
                 assert [_address(w) for w in chain] == want.tolist()
                 assert all(w[0] == op.row_words and _packet(w) == ctl.XID for w in chain)
                 assert bool(tasks) == (g == 0) and (b.acquire is not None) == (g == 0)
@@ -210,7 +212,12 @@ def test_gather_streams(scales: bool) -> None:
                     assert b.acquire == (MGA.LOCKS[k % 2], 1) == _release(b.bds[bd][7]) and not tasks
                     assert bd == MGA.DRAIN_BDS[k % 2] and repeat == 1 and token == (k + 1 == plan.counts[c])
                     assert _address(b.bds[bd]) == xp + 2 * op.slot * (c * cap + k)
-                    assert b.bds[bd][0] == groups * op.group // 2
+                    w = b.bds[bd]
+                    assert w[0] == groups * op.group // 2
+                    (d0, d1), i = ((q >> 20 & 0x3FF for q in w[3:5]), np.arange(w[0]))
+                    walk = np.stack([i % d0, i // d0 % d1, i // d0 // d1], 1) @ [(q & 0xFFFFF) + 1 for q in w[3:6]]
+                    want = starts[:, None] // CHAIN * (op.group // 2) + np.arange(op.group // 2)
+                    assert np.array_equal(walk, want.reshape(-1))
         assert next(it, None) is None
 
 

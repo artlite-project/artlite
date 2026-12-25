@@ -1,6 +1,6 @@
 """``moe.slot_rot.SlotRotOperator`` on the NPU: the experts' h panels in their chunk slots rotated in place, each chunk's
-items (32 tokens) over its valid rows by the downs' rotation (Qwen3.6-35B-A3B-PARO's, or a random one), bit for bit
-against ``prefill.rotate``'s host model; the slots' rows past the items untouched."""
+items (32 tokens) over its strips' valid rows by the downs' rotation (Qwen3.6-35B-A3B-PARO's, or a random one), bit for bit
+against ``prefill.rotate``'s host model; the slots' other rows untouched."""
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -15,7 +15,7 @@ from artlite.prefill.norm import PrefillNormOperator
 
 from ..numerics import to_panels
 from ..prefill.test_rotate import model
-from .plans import plan_of
+from .plans import plan_of, rows_of
 
 
 def _rotation(rng: np.random.Generator) -> Rotation:
@@ -41,6 +41,7 @@ def test_slot_rot() -> None:
     lib = Library("t_slot_rot", [op, PrefillNormOperator(T=128, E=1024, eps=1e-6)]).compile().load()  # (a library: two)
     dev = lib.device
     sizes = [rng.integers(1, CHUNK + 1, rng.integers(1, cap + 1)) for _ in range(COLS)]  # (a column's chunks' rows)
+    sizes[0] = np.array([65, 96, 97, 144, 32, 33])  # (three items apart, 6 in a row, one and two in the first strip)
     plan = plan_of([[0] * len(s) for s in sizes], sizes, cap=cap)
     x = (rng.standard_normal((COLS, cap, CHUNK, K)) * np.exp(rng.standard_normal((COLS, cap, CHUNK, 1)))).astype(np.float32)
     hp = np.stack([np.stack([to_panels(x[c, k]) for k in range(cap)]) for c in range(COLS)])  # ([c][k][panels])
@@ -58,10 +59,9 @@ def test_slot_rot() -> None:
     for c in range(COLS):
         for k in range(cap):
             vals = bfp16.from_panels(hp[c, k], CHUNK, K)
-            g = -(-int(sizes[c][k]) // TOK) if k < len(sizes[c]) else 0
             want = vals.copy()
-            if g:
-                rows = TOK * g
-                want[:rows] = bfp16.from_panels(to_panels(model(vals[:rows], tf)), rows, K)
+            if k < len(sizes[c]):
+                rows = rows_of(sizes[c][k], TOK)
+                want[rows] = bfp16.from_panels(to_panels(model(vals[rows], tf)), len(rows), K)
             bad += int((bfp16.from_panels(got[c, k], CHUNK, K) != want).sum())
     assert bad == 0, f"{bad} values differ"

@@ -205,12 +205,15 @@ class InkMoE:
 
     def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object,
                      buf: Callable[[str], tuple[str, int]] | None = None) -> None:
-        """The rest of layer L's routed work (after ``host_route``): the control streams of the units' GEMMs and of the
-        combine, the weights into DS."""
+        """The rest of layer L's routed work (after ``host_route``): the markers in XP, the control streams of the units'
+        GEMMs and of the combine, the weights into DS."""
         L_, n_, plan, wts = self._routed
         assert (L_, n_) == (L, n), (L_, L)
         addr = functools.partial(self._addr, dev=dev, lib=lib, buf=buf)
         u = self.units[L]
+        b, o = buf("XP") if buf is not None else ("XP", 0)
+        op = u[self.gemm_items[L][0][1]]
+        op.marks(plan, dev.view(b)[o:o + 2 * COLS * self.cap * op.a_slot])
         for name, op, slab, where, a, c in self.gemm_items[L]:
             self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, a=addr(a), c=addr(c), **where)
         self._write("CBC", self.comb[(T, u["dn"].y_layout)], plan.pos, dev=dev, at=addr("CBC"), y=addr("EY"))

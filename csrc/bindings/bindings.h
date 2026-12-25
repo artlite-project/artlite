@@ -43,7 +43,7 @@ void bind_sampling(nb::module_& m);
 /// The weight packers: pack_tiles, pack_slots.
 void bind_pack(nb::module_& m);
 /// The MoE prefill's host step: moe_route, moe_route_bias, moe_plan, moe_weights, the operators' control streams
-/// (CtlBlocks, ctl_stream, moe_gather_streams, moe_expert_streams, moe_combine_streams); an expert pool's decode:
+/// (CtlBlocks, ctl_stream, moe_gather_streams, moe_marks, moe_expert_streams, moe_combine_streams); an expert pool's decode:
 /// PoolMailbox.
 void bind_moe(nb::module_& m);
 /// Text: the pretokenizers (pretokenize_<split>), BpeEncoder.

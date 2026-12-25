@@ -9,11 +9,12 @@ from artlite.decode.route import centred_bias, column_experts
 from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import N_GROUPS
 from artlite.moe.gather import GatherNormOperator
-from artlite.moe.plan import CHUNK
+from artlite.moe.plan import BAND, CHUNK, STRIP
 from artlite.operators.design import COLS
 
 from ..np_ops import sigmoid
 from . import ref
+from .plans import random_plan, rows_of
 
 
 def test_route() -> None:
@@ -77,10 +78,10 @@ def test_route_bias(T: int) -> None:
 @pytest.mark.parametrize(("K", "E", "T"), [(8, 256, 24), (8, 256, 2048), (16, 160, 1), (16, 160, 24), (16, 160, 4096)])
 def test_plan(K: int, E: int, T: int) -> None:
     """A routing's chunks: every (token, slot) pair once, at its ``pos`` row of its expert's chunk; an expert's pairs in
-    token order, ceil(r / CHUNK) chunks; an even column's first ``shared`` chunks and the next column's of the same
-    experts, two whole chunks or a whole one and the expert's last, as many as there are; columns within one chunk of
-    each other; padding rows the chunk's first token. A column's chunks and gathered row groups within their fields of
-    ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
+    token order, ceil(r / CHUNK) chunks of equal whole bands (the last one: the rest) where those leave a band of every
+    strip free, else of CHUNK; an even column's first ``shared`` chunks and the next column's of the same experts, one after
+    the other, as many as there are; columns within one chunk of each other; a chunk's rows by strips (``strip_rows``), those without a pair its first token. A column's chunks and
+    gathered row groups within their fields of ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
     rng = np.random.default_rng(T)
     ids, _ = MP.route(rng.standard_normal((T, E)).astype(np.float32) + np.linspace(0, 3, E, dtype=np.float32), K)
     cap = -(-(E + -(-T * K // CHUNK)) // COLS)
@@ -99,17 +100,63 @@ def test_plan(K: int, E: int, T: int) -> None:
     assert (filled == plan.sizes).all()  # (0 past the counts)
     for col, n in enumerate(counts):
         assert (plan.sizes[col, :n] >= 1).all()
-        for kk in range(n):  # (padding rows: the chunk's first token; valid rows in token order)
-            r, size = plan.rows[col, kk], plan.sizes[col, kk]
-            assert (r[size:] == r[0]).all() and (np.diff(r[:size]) > 0).all()
+        for kk in range(n):
+            r, at = plan.rows[col, kk], rows_of(plan.sizes[col, kk])
+            assert (np.diff(r[at]) > 0).all() and (np.delete(r, at) == r[0]).all()
         if col % 2 == 0:
             m = plan.shared[col]
-            assert (plan.experts[col, :m] == plan.experts[col + 1, :m]).all() and (plan.sizes[col, :m] == CHUNK).all()
-            assert (plan.rows[col, :m, -1] < plan.rows[col + 1, :m, 0]).all()
+            assert (plan.experts[col, :m] == plan.experts[col + 1, :m]).all()
+            assert (plan.sizes[col, :m] >= plan.sizes[col + 1, :m]).all()
+            assert (plan.rows[col, :m].max(1) < plan.rows[col + 1, :m, 0]).all()
+    for e in np.flatnonzero(pairs):
+        s, r = np.sort(plan.sizes[plan.experts == e])[::-1], int(pairs[e])
+        s, n = s[s > 0], -(-r // CHUNK)
+        d = -(-r // n // BAND) * BAND
+        d = d if d <= CHUNK - 3 * BAND else CHUNK
+        assert s.tolist() == [d] * (n - 1) + [r - (n - 1) * d]
     again = MP.Plan.of(ids, cap=cap, E=E, out=MP.Plan.empty(cap=cap, T=T + 7, K=K))
     assert (again.pos == plan.pos).all() and (again.sizes == plan.sizes).all()
     assert all((a[plan.sizes > 0] == b[plan.sizes > 0]).all() for a, b in ((again.experts, plan.experts),
                                                                           (again.rows, plan.rows)))
+
+
+def test_strip_rows() -> None:
+    """A chunk's pairs by strips: up to a strip's rows in the first one; more: every strip but the last ones with pairs
+    whole bands, as many as the bands dealt evenly need."""
+    n = np.arange(1, CHUNK + 1)
+    rows = MP.strip_rows(n)
+    assert (rows.sum(1) == n).all() and (rows[:STRIP, 0] == n[:STRIP]).all() and not rows[:STRIP, 1:].any()
+    more, bands = rows[STRIP:], -(-n[STRIP:] // BAND)
+    assert (more[:, 0] == -(-bands // 3) * BAND).all() and (np.diff(more, axis=1) <= 0).all()
+    assert ((more % BAND != 0).sum(1) <= 1).all() and more.max() == STRIP
+
+
+def test_marks() -> None:
+    """The markers of a plan's strips in a gate / up's inputs: all ones in the first panel after a computed strip's bands
+    with rows; a computed strip without rows (a column's last chunk's) counts as one band, its first panel zeros; the
+    rows with pairs, an inactive strip and the slots past a column's chunks as they were."""
+    cap, group, panel = 6, 8 * 64 * 9 // 8, 72
+    plan = random_plan(np.random.default_rng(7), cap=cap, E=64)
+    slot = CHUNK // 8 * group
+    raw = np.full(COLS * cap * slot + 64, 0x5A, np.uint8)
+    a = raw[-raw.ctypes.data % 64:][:COLS * cap * slot]
+    _native.moe_marks(plan.chunks, a, slot=slot, group=group)
+    a = a.reshape(COLS, cap, CHUNK // STRIP, STRIP // BAND, 2 * group)
+    kinds = set()
+    for c in range(COLS):
+        for k in range(cap):
+            active = k < plan.counts[c] and (plan.sizes[c, k] > STRIP or k + 1 == plan.counts[c])
+            for s, n in enumerate(MP.strip_rows(plan.sizes[c, k])):
+                bands = max(-(-n // BAND), 1) if active or (s == 0 and k < plan.counts[c]) else STRIP // BAND + 1
+                strip = a[c, k, s]
+                if bands < STRIP // BAND:
+                    assert (strip[bands, :panel] == 0xFF).all()
+                assert (strip[:bands, :] == 0x5A).all() or (n == 0 and not strip[0, :panel].any())
+                assert (strip[bands + 1:] == 0x5A).all() and (strip[:, 2 * 64:] == 0x5A).all()
+                kinds.add((bool(n), min(bands, STRIP // BAND)))
+    assert kinds >= {(False, 1), *((True, b) for b in range(1, STRIP // BAND + 1))}
+    with pytest.raises(_native.Error, match="moe_marks"):
+        _native.moe_marks(plan.chunks, a.reshape(-1)[64:], slot=slot, group=group)
 
 
 @pytest.mark.parametrize("T", [1, 9])

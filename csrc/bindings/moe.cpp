@@ -162,6 +162,17 @@ void bind_moe(nb::module_& m) {
       "blocks"_a, "chunks"_a, nb::kw_only(), "x"_a, "pitch"_a, "xp"_a, "slot"_a, "group"_a, "locks"_a,
       "out"_a.noconvert(), "at"_a, "The gathered norm's streams, column c's into out[c]: artlite::moe_gather_streams.");
   m.def(
+      "moe_marks",
+      [](const Chunks& p, Array<uint8_t> a, int64_t slot, int64_t group) {
+        const artlite::MoeChunks c = chunks(p);
+        if (a.shape(0) < size_t(int64_t(c.cols) * c.cap * slot) || slot < c.chunk / 8 * group)
+          throw artlite::Error("moe_marks: the slots' room");
+        nb::gil_scoped_release release;
+        artlite::moe_marks(c, a.data(), slot, group);
+      },
+      "chunks"_a, "a"_a.noconvert(), nb::kw_only(), "slot"_a, "group"_a,
+      "The markers of an expert GEMM's inputs a (bytes), in DRAM: artlite::moe_marks.");
+  m.def(
       "moe_expert_streams",
       [](const artlite::CtlBlocks& blocks, const Chunks& p, uint64_t slab, int64_t stride,
          std::optional<Array<const int64_t>> runs, uint64_t a, int64_t a_slot, uint64_t c, int64_t c_slot, int m,

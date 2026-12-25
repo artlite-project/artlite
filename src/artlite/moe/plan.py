@@ -8,8 +8,12 @@ sigmoid(l) (flint), normalized; a gated shared expert's gate sigmoid(l_s). With 
 largest are of sigmoid(l) + bias, the weights still of sigmoid(l), times a scale (``decode.route``'s
 ``render(bias=True)``).
 
-A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order; an expert of r pairs takes ceil(r /
-CHUNK) chunks (its last one partial: the padding rows repeat its first token, their outputs never read). Two chunks of
+A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order (the rows without a pair repeat its
+first token, their outputs never read). Its rows are 3 strips of ``STRIP``, a MAC core's each, which computes a k-tile in
+bands of ``BAND`` rows, those with a pair: a chunk takes as long as its fullest strip's bands. So up to STRIP pairs go
+into the first strip, more into all three, their bands dealt evenly (``strip_rows``), and the ceil(r / CHUNK) chunks of an
+expert of r pairs share them evenly where that leaves each strip a band short (else whole chunks and the rest: Inkling
+2's NVFP4 experts 1.5% faster with 1024 and 4096 tokens than with whole chunks always). Two chunks of
 one expert are dealt as a pair, slot j of an even column and of the next one, whose weights are read once for both
 (``expert_gemm``): the pairs of all the experts first, in turn, then the chunks left over, each column at most one chunk
 more than another. Column c's chunk k reads its tokens' rows into its slot k of the gathered inputs (XP) and writes its
@@ -24,7 +28,16 @@ from .. import _native
 from ..decode.route import column_experts, top_k_bias
 from ..operators.design import COLS
 
-CHUNK = 192  # the pairs of a chunk (``expert_gemm``'s 3 MAC rows of 64 tokens)
+CHUNK, STRIP, BAND = 192, 64, 16  # the pairs of a chunk, of its strips (``expert_gemm``'s 3 MAC rows'), a MMUL band's
+
+
+def strip_rows(sizes: np.ndarray) -> np.ndarray:
+    """(..., CHUNK / STRIP) the pairs in each strip of chunks of ``sizes`` pairs (module docstring;
+    ``artlite::MoeChunks::run``)."""
+    n = np.asarray(sizes)[..., None]
+    bands = -(-n // BAND)
+    run = np.where(n <= STRIP, STRIP, -(-bands // (CHUNK // STRIP)) * BAND)
+    return np.clip(n - np.arange(CHUNK // STRIP) * run, 0, run)
 
 
 def router_offsets(E: int, pitch: int) -> np.ndarray:
@@ -66,8 +79,8 @@ def route(logits: np.ndarray, k: int, *, E: int = 0, per_col: int = 0, pitch: in
 class Plan:
     """An MoE layer's chunks for T tokens' routing (``ids`` (T, k)), dealt to the columns of ``cap`` slots each. Per
     column c ``counts[c]`` chunks, the first ``shared[c]`` of them halves of pairs; its chunk k: its expert
-    ``experts[c, k]``, its pairs ``sizes[c, k]`` (0 past the counts) and their tokens ``rows[c, k]`` (CHUNK; past the
-    pairs: the first). ``pos`` (T, k) the row ((c cap + k) CHUNK + j) of each (token, slot). Every column has a chunk
+    ``experts[c, k]``, its pairs ``sizes[c, k]`` (0 past the counts) and their tokens ``rows[c, k]`` (CHUNK; in rows without
+    a pair: the first). ``pos`` (T, k) the row ((c cap + k) CHUNK + j) of each (token, slot). Every column has a chunk
     (the streams end by its tokens): with fewer chunks than columns (k < COLS, tokens that choose the same experts) the
     others take one row of the first chunk, its output never read. int32."""
 

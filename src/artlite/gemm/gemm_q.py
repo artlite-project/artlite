@@ -447,7 +447,7 @@ class GemmQOperator(ArtcOperator):
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False, planar=False,
                                   sxp=1, csplit=0, tq=self.tq, pair=self.pair,
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
-                                  c_u8=False, **self._pace_vars())
+                                  c_u8=False, bands=False, **self._pace_vars())
 
     def _chunks(self) -> Iterable[int]:
         """The token chunks of a runtime-sequence loop over them (a pass's, with ``w_res``); with ``periodic``, their

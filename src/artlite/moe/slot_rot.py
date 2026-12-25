@@ -2,8 +2,8 @@
 input rotated by the downs' shared rotation (``decode.rotated``; the decode's: ``hrot``), and the experts' gate / up
 GEMM (``expert_gemm``, its SiLU epilogue) writes h as bfp16 panels into its chunk slots (H: per slot [token group
 CHUNK / 8][K / 8 panels]). ``SlotRotOperator`` rotates each chunk's items in place before the downs read them: an item is
-``TOK`` tokens (4 token groups) of the chunk's valid rows (the last item's groups past them rotated too: the slot's, never
-read), ``prefill.rotate``'s kernel at its full width (the tokens in the vector lanes: the panels in, u = x w' fp32, the
+``TOK`` tokens (4 token groups) of a strip's valid rows (``plan.strip_rows``; its last item's groups past them rotated too:
+never read, a marker among them no marker any more: the down computes the strip's other bands), ``prefill.rotate``'s kernel at its full width (the tokens in the vector lanes: the panels in, u = x w' fp32, the
 rounds, the panels out). Per column its 4 cores (rows 2 .. 5) take one rotation group each (K = 512: 4 groups of 128):
 an item's fill walks it core-major ([core][token group][16 panels]), the column's memtile splits it into the cores' parts
 and joins their outputs, which the drain writes back the same way. The rotation objects ([group][``OBJ``]: one object
@@ -46,7 +46,7 @@ from ..operators.kernel_source import kernel_prefix
 from ..prefill.rotate import GROUP, OBJ, row_floats
 from . import ctl
 from .expert_gemm import N_ITEMS, N_PARAM
-from .plan import CHUNK, Plan
+from .plan import CHUNK, STRIP, Plan, strip_rows
 
 TOK = row_floats(False)  # tokens of an item (4 token groups: the rotation kernel's full width)
 GROUPS = 4  # rotation groups of h (K 512), a core each
@@ -107,7 +107,7 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
     @staticmethod
     def items_of(sizes: np.ndarray) -> np.ndarray:
         """Items of chunks of ``sizes`` valid rows."""
-        return -(-np.asarray(sizes, np.int64) // TOK)
+        return (-(-strip_rows(sizes) // TOK)).sum(-1)
 
     def items(self, plan: Plan) -> np.ndarray:
         """(COLS,) the items of each column's chunks (``N_PARAM``'s field from bit ``N_ITEMS``)."""
@@ -115,12 +115,13 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
 
     @functools.cached_property
     def _blocks(self) -> _native.CtlBlocks:
-        """Per (items - 1, drain set, the last chunk's) a chunk's block (base 0: its slot's address): its drain's BD whole
-        and push, then its fill's (the channel's packets), each repeated per item: [core][token group][16 panels]."""
+        """Per (items - 1, or after those one item a strip; drain set, the last chunk's) a chunk's block (base 0: its slot's
+        address): its drain's BD whole and push, then its fill's (the channel's packets), each repeated per item:
+        [core][token group][16 panels]."""
         q = self.item // GROUPS // (TOK // 8) // 2  # (bf16 units of a core's part of a token group: 16 panels)
         out = []
-        for items in range(1, CHUNK // TOK + 1):
-            tap = TensorAccessPattern((1, 2), 0, [items, GROUPS, TOK // 8, q], [self.item // 2, q, GROUPS * q, 1])
+        for items, step in (*((n, 1) for n in range(1, CHUNK // TOK + 1)), (CHUNK // STRIP, STRIP // TOK)):
+            tap = TensorAccessPattern((1, 2), 0, [items, GROUPS, TOK // 8, q], [step * self.item // 2, q, GROUPS * q, 1])
             for parity in (0, 1):
                 for last in (False, True):
                     words: list[int] = []
@@ -140,9 +141,11 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
         res = []
         for c, n in enumerate(plan.counts.tolist()):
             k = np.arange(n)
-            items = self.items_of(plan.sizes[c, :n])
+            sizes = plan.sizes[c, :n]
+            items = self.items_of(sizes)
             assert n >= 1 and (items >= 1).all()
-            blocks = (4 * (items - 1) + 2 * (k % 2) + (k == n - 1)).astype(np.int32)
+            apart = (sizes > STRIP) & (strip_rows(sizes)[:, 0] <= TOK)  # (one item of each strip, not items in a row)
+            blocks = (4 * np.where(apart, CHUNK // TOK, items - 1) + 2 * (k % 2) + (k == n - 1)).astype(np.int32)
             bases = (h + 2 * self.slot * (c * self.cap + k)).astype(np.uint64)[:, None]
             # (chunk k - 2's drain released its set's lock once per item; chunks 0, 1 the initial 1)
             locks = ctl.acquire(np.array(LOCKS)[k % 2], np.where(k >= 2, np.roll(items, 2), 1))

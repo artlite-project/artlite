@@ -73,6 +73,7 @@ class GemmQdOperator(GemmQOperator):
     DQ_CORE = True
     p = kernel_prefix("gqd")
     mac_stack = MAC_STACK  # (the MAC cores' Worker stack: the pinned layouts start after it)
+    bands = False  # (the MAC kernels run over a strip's first bands, their number the last argument: the experts')
 
     def __init__(self, *, mac_rows: int = 3, m: int = 64, pingpong: bool | None = None, **kw: object):
         """``M``: the tokens the caller uses; the operator runs ``M`` padded to a multiple of
@@ -331,7 +332,7 @@ class GemmQdOperator(GemmQOperator):
 
     def get_kernel_src(self) -> str:
         # (without forcing the post-RA pipeliner: II 33 per block instead of 34)
-        mac = render_mac(k=KT) + (render_mac(name=f"{MAC}s", k=KT, pats=True) if self.csplit else "")
+        mac = render_mac(k=KT, nbr_arg=self.bands) + (render_mac(name=f"{MAC}s", k=KT, pats=True) if self.csplit else "")
         return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.nm}>", macs=f"{MAC}s<{self.m}, {self.nm}>",
                                   csplit=self.csplit, m=self.m, n=self.nm, nd=self.n, halves=self.halves, k=KT, silu=self.silu,
                                   act=self.act, situ_lb=self.situ_lb, fmt=self.fmt,
@@ -343,7 +344,7 @@ class GemmQdOperator(GemmQOperator):
                                   hp0=self.hdr_plane0, hs=self.hdr_slot_words, sxp=self.sxp, tq=self.tq, pair=False,
                                   us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False, c_u8=self.c_u8,
                                   pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
-                                  if self.c_pack and self.slots > 1 else None,
+                                  if self.c_pack and self.slots > 1 else None, bands=self.bands, steps0=8,
                                   **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
 
     def get_mlir_artifact(self) -> Module:
