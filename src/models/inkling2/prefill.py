@@ -130,19 +130,19 @@ CG = 64  # positions of a cache group (the overlay's ``pg``)
 RAW_ROWS = 8  # rows of a raw K / V ring (position % 8)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
-# chunks of 1024 .. 8192 tokens at p0 0 and a 2048-token one at 30720 (Strix Halo): a ConfigureOp; per sub-chunk of the
-# chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop visit's (its downs); per sub-chunk of
-# its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop visit's (messages, blends, norms);
+# chunks of 64 .. 8192 tokens at p0 0 (within 3%) and of 64 and 2048 at 30720 (Strix Halo): a ConfigureOp; per sub-chunk
+# of the chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop visit's (its downs); per sub-chunk
+# of its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop visit's (messages, blends, norms);
 # the attention operator's own estimate (seconds); the experts per expert chunk of the busiest column; per valid token
 # the gathered norm, the combine and the host's routing (and per visit its fixed part)
-TIME = {"CFG_S": 0.12e-3, "SUB_S": 1.48e-3, "CTL_S": 0.4e-3, "ROW_S": 0.62e-3, "CTL_ROW_S": 2.2e-3, "ATTN_S": 1.0,
-        "CHUNK_S": 1.29e-3, "TOK_S": 3.3e-6, "ROUTE_S": 1.5e-3}
+TIME = {"CFG_S": 0.07e-3, "SUB_S": 0.83e-3, "CTL_S": 0.38e-3, "ROW_S": 0.5e-3, "CTL_ROW_S": 1.39e-3, "ATTN_S": 0.91,
+        "CHUNK_S": 0.725e-3, "TOK_S": 1.4e-6, "ROUTE_S": 1.2e-3}
 # the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
-# tokens': llama.cpp's to 8 tokens, the NPU's from 512 on; between them interpolated in log n)
-HIT_N = (1, 2, 3, 4, 6, 8, 512, 1024, 2048, 4096, 8192)
-HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 98.6, 111.0, 116.0, 120.0, 123.0)
+# tokens': llama.cpp's to 8 tokens, the NPU's from 16 on; between them interpolated in log n)
+HIT_N = (1, 2, 3, 4, 6, 8, 16, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
+HIT = (8.0, 12.5, 16.1, 19.3, 24.5, 28.9, 42.3, 71.3, 81.2, 93.6, 102.2, 108.4, 115.4, 119.4, 122.6)
 # a decode step of 1 .. 4 tokens (seconds, position 0; measured), and what each cached position adds to it
-STEP_S, STEP_POS_S = (0.0854, 0.1153, 0.1374, 0.1531), 0.55e-6
+STEP_S, STEP_POS_S = (0.0743, 0.0961, 0.1192, 0.128), 0.58e-6
 
 
 def _written(plan: PG.PhasePlan) -> list[list[int]]:
@@ -180,11 +180,11 @@ class InklingPrefill(ChunkPrefill):
     # cache, and its prep's KV argument reaches SUB - SIZES[0] positions further, ``_drafter_ops``)
     DRAFTER_PAD = SIZES[-1] - SIZES[0]
     MIN_TOKENS = 3  # (the post convs' windows: the chunk's last 3 valid tokens' inputs)
-    # (an 8192-token chunk's pieces: ~260 MB a parity; assembled while the long pieces run, cached or not: a 24K prompt
-    # 41.8 s, a 1K prompt 2.29 s with the cache emptied before it)
+    # (a chunk's pieces take 21 MB a parity with 64 tokens, 34 with 1024, 130 with 8192; they are assembled while the long
+    # pieces run: a chunk of 1024 tokens takes 14 ms less with its pieces kept, of 4096 or more as long)
     PIECES_KEPT = 128 << 20
     CHUNKS = SIZES
-    HALTS = True  # (an 8192-token chunk: ~13 s; its host steps come once a visit at least)
+    HALTS = True  # (an 8192-token chunk: ~7 s; its host steps come once a visit at least)
 
     def __init__(self, overlay: InklingOverlay, *, dspark: DSparkOverlay | None = None):
         ov = overlay
@@ -1062,7 +1062,7 @@ class InklingPrefill(ChunkPrefill):
     @staticmethod
     def _configs(loop: bool) -> int:
         """ConfigureOps of a visit (``loop``: one with controllers)."""
-        return 12 + (16 if loop else 0) + 10
+        return 30 if loop else 18
 
 
 __all__ = ["SIZES", "InklingPrefill"]
