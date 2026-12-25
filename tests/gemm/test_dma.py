@@ -22,6 +22,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import decision_gguf, minicpmv_gguf, qwen3_gguf
 from artlite.operators.design import COLS
 from artlite.prefill import gemm as PG
+from artlite.prefill.hc.mix import HcMixOperator
 from models.llama.image import LlamaImage
 from models.qwen35.image import QwenImage
 
@@ -681,3 +682,37 @@ def test_gemm_half_plans(name: str, pairs: bool) -> None:
             _check_activations(op, df)
             _check_outputs(op, df)
     assert n >= (4 if name in ("embedding-4B", "kev") else 2)
+
+
+@pytest.mark.parametrize(("fmt", "R", "m", "passes", "gb"),
+                         [("Q6_K", 11, 48, 6, 264), ("Q5_K", 13, 32, 5, 260), ("Q8_0", 8, 48, 8, 256),
+                          ("Q4_K", 16, 32, 4, 256)])
+def test_gemm_c_u8_bricks(fmt: str, R: int, m: int, passes: int, gb: int) -> None:
+    """``c_u8``'s bricks (Qwen4's HC up): what ``c_chain`` writes, ``HcMixOperator``'s shim read and memtile walks give
+    its cores as each stream's gates of 8 tokens in token order."""
+    G, tiles, pitch, M, T = 4, 4, 1056, 288, 256
+    step = tiles * G * R  # (a pass's bytes of a token)
+    op = GemmQdOperator(fmt=fmt, rows=R, M=M, K=1024, N=COLS * pitch, tile_bytes=9280, col_bytes=passes * tiles * 9280,
+                        passes=passes, out_cols=[[c * pitch + step * p for p in range(passes)] for c in range(COLS)],
+                        kc=1024, kc_group=1, tiles=tiles, groups=G, slots=G, c_pack=True, c_u8=True, mac_rows=3, m=m)
+    N, rows = op.N // 2, op.nrows * op.m  # (bf16 units a token row; tokens of a chunk)
+    hg = np.full(op.flow.c_elems, -1, np.int64)
+    token = np.arange(op.M)[:, None] * N  # (a value's id: its token's row and place in it)
+    for c in range(COLS):
+        for ch in range(op.mc):
+            (tap,) = op.flow.c_chain(ch, c)
+            dm.check_shim_tap(tap, 2)
+            sent = [token[ch * rows:(ch + 1) * rows] + o // 2 + np.arange(step // 2) for o in op.out_cols[c]]
+            dm.write(hg, tap, np.stack(sent).reshape(-1))  # (the memtile's stream: [pass][token][the pass's bytes])
+    mix = HcMixOperator(T=T, g_pitch=pitch, g_blk=gb, g_pass=step)
+    g_in, g_out = mix.gate_walks()
+    gg = 8 * mix.passes * step // 2  # (a token group's)
+    dm.check_memtile_object(2 * gg * 2, g_in)
+    for c in range(COLS):
+        tap = mix.gate_tap(c)
+        assert tap.sizes[-1] // 2 <= dm.SHIM_INNER_WORDS_MAX  # (the BD's runs: a brick's longer one is split)
+        got = dm.send(dm.receive(dm.read(hg, tap), gg, g_in), g_out).reshape(T // 8, 4, 32, 8, 4)
+        for s in range(4):
+            first = (c * pitch + s * gb) // 2
+            want = token[:T].reshape(T // 8, 1, 8, 1) + first + np.arange(32 * 4).reshape(32, 1, 4)
+            assert np.array_equal(got[:, s], want), (c, s)

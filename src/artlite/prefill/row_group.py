@@ -44,7 +44,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
     (default COLS pitch: the columns past them left alone), from packed C objects of two slots where they fit; mac_rows
     / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T 128 on, else 1 x T); mc_param / mc_unit: the token
     chunks' count a scratchpad parameter (``GemmQOperator``'s); ``slots``: a C object's (``GemmQOperator``'s ``groups``;
-    default 2); ``c_u8``: C as sigmoid bytes (``GemmQOperator``'s, packed C objects only)."""
+    default 2); ``c_u8``: C as sigmoid bytes in token bricks (``GemmQOperator``'s: packed C objects of the pass's G
+    slots)."""
     b, nt = row_group_block(region)
     G, R = b.G, b.R
     tiles = tiles or row_group_tiles(region)

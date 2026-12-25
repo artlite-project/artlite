@@ -3,17 +3,19 @@
     mixed = sum_s xn_s sigmoid(g_s) / hc
 
 from the normed streams xn (``HcNormOperator``'s panels, the down's A: a token group's row [column][stream][the
-column's H / 8 channels]) and the up's gates as bytes b = round(255 sigmoid(g)) (the up's ``c_u8``: column c's at c
-``g_pitch`` bytes of each token's row: [stream][a block of ``g_blk`` bytes, its H / 8 valid first]), as the block's
-consumers read it: bfp16 panels of the H channels (``panels`` 1: an attention or GDN block's input projections),
-[hi | lo] panels (2: an MoE block's router and shared expert, ``PrefillNormOperator(lo=True)``'s layout), and / or bf16
-rows (``rows``: the MoE gather's, plain). sigmoid(g) / hc is b times 1 / (255 hc) as its bf16 hi + lo, rounded once to
-bf16; the terms' sum runs in fp32 in stream order.
+column's H / 8 channels]) and the up's gates as bytes b = round(255 sigmoid(g)) (the up's ``c_u8``, its bricks of a
+token group: [token group][column, 8 ``g_pitch`` bytes each][pass][token 8][``g_pass`` bytes]; a token's passes in turn
+are its [stream][a block of ``g_blk`` bytes, its H / 8 valid first]), as the block's consumers read it: bfp16 panels of
+the H channels (``panels`` 1: an attention or GDN block's input projections), [hi | lo] panels (2: an MoE block's router
+and shared expert, ``PrefillNormOperator(lo=True)``'s layout), and / or bf16 rows (``rows``: the MoE gather's, plain).
+sigmoid(g) / hc is b times 1 / (255 hc) as its bf16 hi + lo, rounded once to bf16; the terms' sum runs in fp32 in stream
+order.
 
 Column c takes its channels (H / 8 of each stream: xn's [column c] part, the gates' column c) of every token group,
 its cores (c, 2 + h) (h = 0, 1) the groups 2 m + h: the memtile splits objects of two groups' xn and gates to them
-(per stream an L1 object of each; the gates' valid blocks as [8-channel block][token 8][8 bytes], one 64-byte load
-each), and joins their outputs, a group's [panels | rows] each, for the shim.
+(per stream an L1 object of each; the gates, which it writes token by token as a group's brick arrives, as their
+valid blocks [8-channel block][token 8][8 bytes], one 64-byte load each), and joins their outputs, a group's [panels |
+rows] each, for the shim.
 """
 
 import numpy as np
@@ -23,6 +25,7 @@ from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadPar
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...gemm.geometry import U8_BRICK
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -39,13 +42,15 @@ class HcMixOperator(ArtcOperator):
     STACK = 1536
     p = kernel_prefix("hm")
 
-    def __init__(self, *, T: int, g_pitch: int, g_blk: int, H: int = 2048, hc: int = 4, panels: int = 1,
+    def __init__(self, *, T: int, g_pitch: int, g_blk: int, g_pass: int, H: int = 2048, hc: int = 4, panels: int = 1,
                  rows: bool = False, t_param: str = ""):
         self.R = H // COLS  # (a column's channels)
+        self.passes = -(-hc * g_blk // g_pass)  # (the up's)
         assert T % (8 * COLS) == 0 and hc == 4 and panels in (0, 1, 2) and (panels or rows), (T, panels, rows)
-        assert g_blk >= self.R and g_pitch >= hc * g_blk and g_blk % 4 == 0 and g_pitch % 4 == 0, (g_pitch, g_blk)
-        self.T, self.H, self.hc, self.g_pitch, self.g_blk, self.panels, self.rows = T, H, hc, g_pitch, g_blk, panels, rows
-        self.t_param = t_param
+        assert g_blk >= self.R and g_pitch >= self.passes * g_pass and g_blk % 4 == 0 and g_pitch % 4 == 0 \
+            and g_pass % 4 == 0, (g_pitch, g_blk, g_pass)
+        self.T, self.H, self.hc, self.g_pitch, self.g_blk, self.g_pass = T, H, hc, g_pitch, g_blk, g_pass
+        self.panels, self.rows, self.t_param = panels, rows, t_param
         super().__init__()
 
     def item_params(self) -> dict[str, int]:
@@ -60,6 +65,23 @@ class HcMixOperator(ArtcOperator):
     def px_elems(self) -> int:
         """bf16 elements of the panels out (T tokens' rows of ``panels`` x H columns)."""
         return self.panels * self.T * self.H * 9 // 16
+
+    def gate_tap(self, c: int) -> TensorAccessPattern:
+        """The shim's read of column c's gates (bf16 units, two bytes each): its bricks, a token group's each."""
+        B, row = U8_BRICK, COLS * self.g_pitch // 2  # (a brick's tokens; a token's row of HG)
+        run = B * self.g_pass // 2  # (a brick's of a pass)
+        return TensorAccessPattern((self.T * row,), c * B * self.g_pitch // 2,
+                                   [1, self.T // B, self.passes, run], [0, B * row, run, 1])
+
+    def gate_walks(self) -> tuple[TensorAccessPattern, TensorAccessPattern]:
+        """The memtile's walks of a token group's gates (bf16 units). In: its brick, [pass][token][the pass's bytes],
+        written token by token, each token's passes in a row. Out: per stream the block's valid bytes as [8-channel
+        block][token 8][8 bytes]."""
+        assert U8_BRICK == 8  # (a brick: the group of tokens a core takes, which the memtile receives on its own)
+        pw, gb = self.g_pass // 2, self.g_blk
+        tok = self.passes * pw  # (a token's)
+        return (stream_walk(8 * tok, [(self.passes, pw), (8, tok), (pw, 1)]),
+                stream_walk(8 * tok, [(self.hc, gb // 2), (self.R // 8, 4), (8, tok), (4, 1)], [(0, 0)] * 4))
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T = self.T
@@ -77,11 +99,11 @@ class HcMixOperator(ArtcOperator):
                            qh=repr(qh), ql=repr(float(bfloat16(q - qh))))
 
     def get_mlir_artifact(self) -> Module:
-        T, R, hc, H, p, panels, rows, gb = self.T, self.R, self.hc, self.H, self.p, self.panels, self.rows, self.g_blk
+        T, R, hc, H, p, panels, rows = self.T, self.R, self.hc, self.H, self.p, self.panels, self.rows
         n_g = T // 8  # (token groups: every column's)
         bf = np.dtype[bfloat16]
         pg = R // 8 * 36  # (a column's panels of a group: one stream's, or one output's)
-        xg, gg = hc * pg, 8 * hc * gb // 2  # (a group's xn and gate bytes of the column, bf16 units)
+        xg, gg = hc * pg, 4 * self.passes * self.g_pass  # (a group's xn and gates of the column, bf16 units)
         og = panels * pg + (8 * R if rows else 0)  # (a group's outputs)
         x1_ty, g1_ty = np.ndarray[(pg,), bf], np.ndarray[(4 * R,), bf]
         out_ty = np.ndarray[(og,), bf]
@@ -89,10 +111,10 @@ class HcMixOperator(ArtcOperator):
         k_s0 = Kernel(f"{p}_s0", "kernel.o", [x1_ty, g1_ty, acc_ty])
         k_s = Kernel(f"{p}_s", "kernel.o", [x1_ty, g1_ty, acc_ty])
         k_o = Kernel(f"{p}_o", "kernel.o", [acc_ty, out_ty])
-        # (a group's gates as per-stream objects: [8-channel block][token 8][8 bytes], bf16 units; the valid blocks)
-        gwalk = stream_walk(gg, [(hc, gb // 2), (R // 8, 4), (8, hc * gb // 2), (4, 1)], [(0, 0)] * 4)
+        g_in, gwalk = self.gate_walks()
         xm = [ObjectFifo(np.ndarray[(2 * xg,), bf], name=f"hm_x{c}", depth=2) for c in range(COLS)]
-        gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2) for c in range(COLS)]
+        gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2, from_stream_per_cons=g_in)
+              for c in range(COLS)]
         om = [ObjectFifo(np.ndarray[(2 * og,), bf], name=f"hm_o{c}", depth=2) for c in range(COLS)]
         x1 = [xm[c].cons().split([h * xg for h in range(2)], tile=Tile(c, 1), depths=[2] * 2, obj_types=[x1_ty] * 2,
                                  names=[f"hm_x{c}_{h}" for h in range(2)]) for c in range(COLS)]
@@ -120,7 +142,6 @@ class HcMixOperator(ArtcOperator):
                           tile=Tile(c, 2 + h), stack_size=self.STACK)
                    for c in range(COLS) for h in range(2)]
         xrow = COLS * xg  # (a group's xn row)
-        grow = COLS * self.g_pitch // 2  # (a token's gate row, bf16 units)
         prow = COLS * pg  # (a group's row of one output's panels)
 
         def seq(*a):
@@ -128,8 +149,7 @@ class HcMixOperator(ArtcOperator):
             tg = TaskGroup()
             for c in range(COLS):
                 xh[c].fill(xn, TensorAccessPattern((self.xn_elems,), c * xg, [1, n_g, hc, pg], [0, xrow, pg, 1]), group=tg)
-                gh[c].fill(g, TensorAccessPattern((T * grow,), c * self.g_pitch // 2, [1, 1, T, hc * gb // 2],
-                                                  [0, 0, grow, 1]), group=tg)
+                gh[c].fill(g, self.gate_tap(c), group=tg)
                 drains = []
                 if panels:  # (MoE: [hi | lo] rows of 2 H columns)
                     drains.append(ChainPart(outs[0], TensorAccessPattern((self.px_elems,), c * pg, [n_g, 1, panels, pg],

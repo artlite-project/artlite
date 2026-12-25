@@ -21,6 +21,7 @@ M_MAX = 64  # GemmQ's tokens per core row and chunk (L1: A and C scale with it)
 L1_BUDGET = 62 * 1024  # bytes of core data memory the buffers may use (incl. the 2 KB stack)
 B_DEPTH = 2  # L1 weight objects (one k-tile each)
 LINE = 32  # C columns of a 64-byte memory line
+U8_BRICK = 8  # tokens of a brick of byte C (``c_u8``: ``GemmQOperator``)
 
 
 class L1Error(ValueError):
@@ -262,7 +263,7 @@ class Geometry:
     c_panels: int  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot;
     # ``c_pairs``: fp32 panels [M / 8][N / 16][128])
     a_split: int  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
-    c_u8: bool  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
+    c_u8: bool  # (C bytes, round(255 sigmoid), in bricks of ``U8_BRICK`` tokens: ``GemmSpec.c_u8``)
     w_res: bool  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
     m: int = 0
 
@@ -524,8 +525,8 @@ class Geometry:
         # packed C object rows: whole 16-byte items, the memtile drops the columns past n_out
         n_c = -(-n_out // 8) * 8 if c_pack else n_out
         # (bytes: rows of whole 32-bit words, a C row's values one run of a pass)
-        assert not spec.c_u8 or (c_pack and groups > 1 and n_c == n_out and n_out % 4 == 0 and spec.N % 2 == 0
-                                 and not c_bfp16 and dq_core), "c_u8: packed row groups of GemmQd"
+        assert not spec.c_u8 or (c_pack and groups > 1 and slots == groups and n_c == n_out and n_out % 4 == 0
+                                 and spec.N % 2 == 0 and not c_bfp16 and dq_core), "c_u8: packed row groups of GemmQd"
         # whole-line drains (where they fit): C object rows of a pass's carry and its own columns, drained in windows
         # of ``win`` columns
         N = spec.N

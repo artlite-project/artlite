@@ -24,7 +24,7 @@ from aie.helpers.taplib import TensorAccessPattern
 
 from ..formats import FORMATS, KT, slot
 from ..operators.design import MAX_BD_ITER, MAX_CHAIN_BDS, stream_walk
-from .geometry import Geometry, MemtileError
+from .geometry import U8_BRICK, Geometry, MemtileError
 
 # Bytes of a core row's A strip kept in its memtile: a ring of ``a_pieces`` pieces (a BD each, whose locks count the
 # passes), or one object that a BD repeat resends per pass (``a_split``, an odd number of k-tiles: depth x repeat BDs
@@ -417,19 +417,19 @@ class Dataflow:
     def c_chain(self, ch: int, c: int) -> list[TensorAccessPattern]:
         """Row groups: the C drain of column c for token chunk ``ch`` as one chained task, a BD per C object of a pass
         (its slots' rows of the pass's tiles: [token][tile G R apart][slots R]), each iterating over the passes (bf16
-        units; the passes' outputs evenly spaced)."""
+        units; the passes' outputs evenly spaced). ``c_u8``: one BD, into bricks (``GemmQOperator``'s ``c_u8``):
+        [pass][brick][its tokens' bytes of the pass in a row]."""
         geo = self.geo
         m, rows, G, R = geo.m, geo.nrows, geo.G, geo.R
         cols = geo.out_cols[c]
         step = cols[1] - cols[0] if len(cols) > 1 else G * geo.TR
         assert all(b - a == step for a, b in itertools.pairwise(cols)) and geo.passes <= MAX_BD_ITER, cols
         assert (geo.slots * R) % 2 == 0 and (G * R) % 2 == 0, "C runs of whole 32-bit words"
-        if geo.c_u8:  # (bytes: the same walk in bf16 units, two values a unit)
-            assert (geo.slots * R) % 4 == 0 and (G * R) % 4 == 0 and step % 4 == 0 and cols[0] % 2 == 0, (cols, step)
-            N = geo.N // 2
-            return [TensorAccessPattern((geo.M, N), ch * rows * m * N + (cols[0] + geo.slots * R * v) // 2,
-                                        [geo.passes, rows * m, geo.tiles, geo.slots * R // 2],
-                                        [step // 2, N, G * R // 2, 1]) for v in range(geo.vp)]
+        if geo.c_u8:  # (bytes, in bf16 units: two a unit)
+            B, N, pw = U8_BRICK, geo.N // 2, step // 2  # (pw: a token's bytes of a pass)
+            assert rows * m % B == 0 and step == geo.n_out and cols[0] % 2 == 0, (cols, step, rows * m)
+            return [TensorAccessPattern((geo.M, N), ch * rows * m * N + B * cols[0] // 2,
+                                        [geo.passes, rows * m // B, B, pw], [B * pw, B * N, pw, 1])]
         return [TensorAccessPattern((geo.M, geo.N), ch * rows * m * geo.N + cols[0] + geo.slots * R * v,
                                     [geo.passes, rows * m, geo.tiles, geo.slots * R], [step, geo.N, G * R, 1])
                 for v in range(geo.vp)]

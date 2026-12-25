@@ -10,6 +10,7 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.decode.hc import MIXERS
+from artlite.gemm.geometry import U8_BRICK
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
@@ -56,8 +57,17 @@ def test_down(T: int, m: str) -> None:
         assert rel_native(got, want) < _tol(region.K), (c, rel_native(got, want))
 
 
+def _brick_index(T: int, *, passes: int, g_pass: int, g_pitch: int) -> np.ndarray:
+    """Where ``c_u8``'s bricks hold the bytes of T token rows (T, COLS, a column's passes of ``g_pass`` bytes):
+    [token brick][column of ``g_pitch`` bytes a token][pass][tokens][``g_pass`` bytes]."""
+    B = U8_BRICK
+    t, c, p, i = np.ogrid[:T, :COLS, :passes, :g_pass]
+    at = (t - t % B) * COLS * g_pitch + B * c * g_pitch + (B * p + t % B) * g_pass + i
+    return at.reshape(T, COLS, passes * g_pass)
+
+
 def _run_u8(lib: Library, op: object, A: torch.Tensor, W: np.ndarray, w_off: int) -> np.ndarray:
-    """``_run`` of a GEMM with byte C (``c_u8``): C (op.M, op.N) uint8."""
+    """``_run`` of a GEMM with byte C (``c_u8``): C's op.M op.N uint8 as the NPU writes them (bricks)."""
     dev = artlite.Device()
     w = np.zeros(op.w_bytes, np.uint8)
     a, b = max(w_off, 0), min(w_off + op.w_bytes, W.size)
@@ -66,7 +76,7 @@ def _run_u8(lib: Library, op: object, A: torch.Tensor, W: np.ndarray, w_off: int
     bufs = [artlite.from_numpy(to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev), out]
     lib.run(lib.items([(op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
     out.sync_from_device()
-    return out.numpy().view(np.uint8).reshape(op.M, op.N).copy()
+    return out.numpy().view(np.uint8).copy()
 
 
 @pytest.mark.parametrize("T", [256, 64])
@@ -83,9 +93,11 @@ def test_up(T: int) -> None:
     A = (torch.randn(gm.op.M, rank, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
     Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), gm.op.M, rank))
     C = _run(lib, gm.op, A, W, gm.w_off)[:T].float()
-    C8 = torch.from_numpy(_run_u8(lib, g8.op, A, W, g8.w_off)[:T].astype(np.float32))
+    gates = HG.gates(region)
+    at = _brick_index(T, passes=len(g8.op.out_cols[0]), g_pass=gates["g_pass"], g_pitch=pitch)
+    C8 = torch.from_numpy(_run_u8(lib, g8.op, A, W, g8.w_off)[at].astype(np.float32))
     U = _f32(g, "blk.0.hc_attn_up.weight")
-    h8, blk = H // COLS, region.blocks[0].tiles * region.blocks[0].G * region.blocks[0].R
+    h8, blk = H // COLS, gates["g_blk"]
     for c in range(COLS):
         for s in range(hc):
             cols = slice(pitch * c + blk * s, pitch * c + blk * s + h8)
@@ -93,7 +105,7 @@ def test_up(T: int) -> None:
             assert rel_native(C[:, cols], want) < _tol(rank), (c, s, rel_native(C[:, cols], want))
             # (the bytes of the bf16 gates' exact sigmoids: within one, at ~13% of them, where the table's error or its
             # bf16 grid of 1/2 below 128 meets a byte's rounding; unbiased)
-            d = C8[:, cols].double() - torch.round(255 * torch.sigmoid(C[:, cols].double()))
+            d = C8[:, c, blk * s:blk * s + h8].double() - torch.round(255 * torch.sigmoid(C[:, cols].double()))
             assert d.abs().max() <= 1 and d.abs().mean() < 0.15 and d.mean().abs() < 0.01, (c, s, d.abs().max(),
                                                                                             d.abs().mean(), d.mean())
 
@@ -216,7 +228,8 @@ def test_mix(T: int, out: str, gb: int) -> None:
     H, hc, gp = 2048, 4, 1056
     h8 = H // COLS
     panels, rows = (1, False) if out == "px" else (2, True)
-    op = HcMixOperator(T=T, g_pitch=gp, g_blk=gb, panels=panels, rows=rows).compile()
+    g_pass = {264: 176, 260: 208}[gb]  # (the up's passes: 4 row tiles of G = 4)
+    op = HcMixOperator(T=T, g_pitch=gp, g_blk=gb, g_pass=g_pass, panels=panels, rows=rows).compile()
     dev = op.device
     g = torch.Generator().manual_seed(T + panels)
     xs = torch.randn(T, hc, H, generator=g) * (torch.rand(T, hc, 1, generator=g) + 0.5)
@@ -227,13 +240,13 @@ def test_mix(T: int, out: str, gb: int) -> None:
     sb = torch.randint(0, 256, (T, hc, H), generator=g)
     gates = torch.randint(0, 256, (T, COLS, hc, gb), generator=g)
     gates[..., :h8] = sb.view(T, hc, COLS, h8).transpose(1, 2)
-    gates = torch.cat([gates.view(T, COLS, hc * gb), torch.zeros(T, COLS, gp - hc * gb, dtype=torch.int64)], -1)
-    g_in = gates.flatten().numpy().astype(np.uint8).view(bfloat16)
+    g_in = np.zeros(T * COLS * gp, np.uint8)
+    g_in[_brick_index(T, passes=hc * gb // g_pass, g_pass=g_pass, g_pitch=gp)] = gates.view(T, COLS, hc * gb).numpy()
     sig = sb.double() / 255
     sig_b = (sig / hc).float().bfloat16().double() * hc  # (each b / (255 hc) rounded to bf16)
     bufs = [artlite.empty((op.px_elems,), dtype=bfloat16, device=dev)] if panels else []
     bufs += [artlite.empty((T * H,), dtype=bfloat16, device=dev)] if rows else []
-    op.dispatch(artlite.from_numpy(xnb, dev), artlite.from_numpy(g_in, dev), *bufs)
+    op.dispatch(artlite.from_numpy(xnb, dev), artlite.from_numpy(g_in.view(bfloat16), dev), *bufs)
     exact = (xq.double() * sig).sum(1) / hc
     # (the floor: each gate rounded as the kernel's, the sum exact)
     floor = rel((xq.double() * sig_b).sum(1) / hc, exact)
@@ -262,7 +275,7 @@ def test_shared_devices() -> None:
             [HcRowsOperator(T=T, H=2048, hc=4, t_param=SUB_T) for T in sizes],
             *([HcLoOperator(T=T, pitch=320, rank=256, hc=4, inject=inject, t_param=SUB_T) for T in sizes[1:]]
               for inject in (True, False)),
-            *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, panels=panels, rows=rows, t_param=SUB_T) for T in sizes]
-              for panels, rows in ((1, False), (2, True), (0, True)))]
+            *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, g_pass=176, panels=panels, rows=rows, t_param=SUB_T)
+               for T in sizes] for panels, rows in ((1, False), (2, True), (0, True)))]
     for ops in sets:
         assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)

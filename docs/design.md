@@ -108,7 +108,7 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   (1.7 s). Python uses it for
   - the host buffers of 2 MB and more (`Device.alloc_host_buffer`, `alloc_host_buffers`), on 2 MB pages: a SHMEM BO has
     4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a fifth of the
-    rate, `docs/probe.md`; Qwen4's prefill is 3-5% slower with every buffer on 4 KB pages). Where no 2 MB block is free,
+    rate, `docs/probe.md`; Qwen4's prefill is 4% slower with every buffer on 4 KB pages). Where no 2 MB block is free,
     the kernel moves other pages to make one, milliseconds each, so buffers allocated together are faulted in together,
     by up to 8 threads.
   - a weight image (`overlay.alloc_weights`), on 2 MB pages too, but on Strix Halo on 4 KB pages where the memory

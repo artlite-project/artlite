@@ -204,13 +204,17 @@ class GemmQOperator(ArtcOperator):
         = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split``: column c's A is the K
         columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
-        ``c_u8`` (GemmQd, packed row groups): C = round(255 sigmoid(c)) as bytes (Qwen4's HC gates), a token's row N
-        bytes (``out_cols`` count them; the C argument in bf16 units: two per pair of values): the MAC cores turn a
-        packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains. ``w_res``
-        (GemmQd): passes outer, token chunks inner: each column's memtile holds a pass's weights and sends them once
-        per chunk, A comes per pass and chunk in K chunks (the weights once per GEMM where the token chunks would
-        stream them each: an output projection whose A strip is not resident over a whole prompt chunk). ``periodic``
-        (a library's GEMM): the token-chunk loops' middles as periodic regions of the runtime sequence (``_chunks``).
+        ``c_u8`` (GemmQd, packed row groups, a C object a pass's G slots): C = round(255 sigmoid(c)) as bytes (Qwen4's
+        HC gates): the MAC cores turn a packed C object into its sigmoids' bytes in place, in its first half, which the
+        memtile drains. Those are in bricks of B = ``geometry.U8_BRICK`` tokens, [M / B][column][pass][B tokens][the
+        pass's bytes of a token]: B token rows of N bytes hold the columns' bricks, column c's at B ``out_cols[c][0]``
+        bytes into them (``out_cols`` count a token's bytes; the C argument in bf16 units, two bytes each). So a pass
+        writes a column's B tokens as one run, where rows of a token would give a run per token, a token row apart: with
+        buffers on 4 KB pages, a page per run. ``w_res`` (GemmQd): passes outer, token chunks inner: each column's
+        memtile holds a pass's weights and sends them once per chunk, A comes per pass and chunk in K chunks (the
+        weights once per GEMM where the token chunks would stream them each: an output projection whose A strip is not
+        resident over a whole prompt chunk). ``periodic`` (a library's GEMM): the token-chunk loops' middles as periodic
+        regions of the runtime sequence (``_chunks``).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /

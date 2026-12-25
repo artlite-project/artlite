@@ -7,9 +7,10 @@
   consumer sums the 8 columns' parts. Planar tiles run planned passes (``prefill.planar``), tile-major ones (BFP16 of
   a BF16 mixer, Q4_K: ``gemm.geometry.tile_major``) passes of 64 rows.
 - ``up``: the gates of the streams: GemmQd on the row-group tiles (K = the rank, a block per stream of the column's
-  channels, ``prefill.row_group``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
-  rows first, then its tile padding), as their sigmoids' bytes round(255 sigmoid(g)) (``GemmQOperator``'s ``c_u8``:
-  half the gates' bf16 bytes through DDR, written and read by ``HcMixOperator``, which then computes no sigmoid).
+  channels, ``prefill.row_group``), a token's outputs of column c from c ``pitch`` on: [stream][the block's rows] (each
+  block's valid rows first, then its tile padding), as their sigmoids' bytes round(255 sigmoid(g))
+  (``GemmQOperator``'s ``c_u8``: half the gates' bf16 bytes through DDR, in bricks of ``U8_BRICK`` tokens, written and
+  read by ``HcMixOperator``, which then computes no sigmoid).
 """
 
 from ...decode.image import Region
@@ -52,10 +53,17 @@ def up_pitch(region: Region) -> int:
     return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
 
 
+def gates(region: Region) -> dict[str, int]:
+    """``HcMixOperator``'s ``g_blk`` and ``g_pass`` for ``up``'s gates of the region: the bytes of a stream's block and
+    of a pass, per token and column."""
+    b, _ = row_group_block(region)
+    return {"g_blk": b.tiles * b.G * b.R, "g_pass": UP_TILES * b.G * b.R}
+
+
 def up(region: Region, T: int, *, pitch: int, ops: dict | None = None,
        mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
-    one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
+    one C object (``slots``: a token's pass outputs are one run of its ``c_u8`` brick), ``UP_M`` tokens per MAC row."""
     for m in UP_M:
         try:
             return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m, tiles=UP_TILES,
