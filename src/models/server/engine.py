@@ -447,7 +447,8 @@ class Engine:
     def _take(self, lane: Lane) -> Job | Call | None:
         """(with the lock) The work ``lane`` runs now, taken from the queue: in arrival order each piece goes to a
         free lane - a call to lane 0, a job to ``_lane_of``'s (at the shutdown, when they are cancelled, to any) -,
-        and the first that goes to this one is it. No job while an answer runs ahead (it stops: ``submit``)."""
+        and the first that goes to this one is it. No job while an answer runs ahead (it stops: ``submit``), but at the
+        shutdown: a worker that finds nothing to take ends then, and the calls behind the job are lane 0's alone."""
         free = {x.index for x in self.lanes if not x.busy}
         ahead = any(x.ahead is not None for x in self.lanes)
         for i, work in enumerate(self._queue):
@@ -455,7 +456,7 @@ class Engine:
                 break
             if isinstance(work, Call):
                 to = 0 if 0 in free else None
-            elif ahead:  # (a lane's cache is changing: the choice of a lane waits until that run has stopped)
+            elif ahead and not self._stopping:  # (a lane's cache is changing: the choice waits until that run stops)
                 break
             else:
                 to = lane.index if self._stopping else self._lane_of(work, free)

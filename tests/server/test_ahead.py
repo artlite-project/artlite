@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 
+from models.sampling import Sampling
 from models.server import api
 from models.server.context import ApiContext
 from models.server.engine import AHEAD_MIN, Engine
@@ -657,6 +658,35 @@ def test_status_and_shutdown() -> None:
         go.set()
         engine.join(5)
         assert not engine._thread.is_alive() and npu.position < len(ahead.ids)
+
+
+def test_shutdown_serves_the_queue() -> None:
+    """The shutdown while an answer runs ahead on lane 1 and a request and a call wait: lane 0's worker takes both (a
+    call is its alone) before it ends, and neither waits for ever."""
+    with served(lanes=2) as s:
+        engine, npu = s.engine, s.npu.lanes[1]
+        running, go = threading.Event(), threading.Event()
+
+        def piece(position: int) -> None:
+            if engine.lanes[1].ahead is not None:
+                running.set()
+                assert go.wait(5)
+
+        npu.on_piece, npu.replies = piece, [reply(0)]
+        s.drops_thoughts()
+        ask(s, [user("q0")], id_slot=1)
+        assert running.wait(5)
+        events: list[str] = []
+        engine.submit(Job(ids=[50, 51, 52], emit=lambda kind, data: events.append(kind), sampling=Sampling(temp=0.0),
+                          max_tokens=1))
+        future = engine.run(lambda: 1)
+        time.sleep(0.05)
+        assert not events and not future.done()
+        engine.stop()
+        assert isinstance(future.exception(timeout=5), RuntimeError) and events[-1] == "cancelled"
+        go.set()
+        engine.join(5)
+        assert not any(x.thread and x.thread.is_alive() for x in engine.lanes) and not engine._thread.is_alive()
 
 
 def test_run_fails() -> None:
