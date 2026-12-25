@@ -56,6 +56,7 @@ from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, MAX_BD_ITER, stream_walk
 from ..operators.kernel_source import kernel_prefix
+from ..operators.l1_layout import interleave_pools
 from ..operators.util import Attr, regions
 from .attn.ink import P_N
 
@@ -406,12 +407,14 @@ class InkBlendOperator(ArtcOperator):
     A column's inputs arrive in two streams of small objects, so that the next blocks stream in while a block is
     computed: one to all its cores (a ``G_PIECE``-bf16 object each: the weights, core by core and output tile by tile,
     F's 8 rows then G's; then per block of 8 tokens GA's 8 panels, 4 an object, and GB's), one split among them (core
-    r's 8 tokens x 72 channels of CS, then of MS)."""
+    r's 8 tokens x 72 channels of CS, then of MS). The shim reads CS and MS and writes OUT as whole rows of the column's
+    channels (576 bytes a run; a core's channels alone are 144): the memtile holds a block of 8 tokens as [core][token]
+    [channel] and streams the whole side row by row (``l1_layout.interleave_pools``)."""
 
     STACK = 1280  # (the deepest frame: the gates' accumulators and table pass)
     G_PIECE = 512  # bf16 of an object of the broadcast stream: 8 rows of W, 4 panels of a g half
     G_DEPTH, S_DEPTH = 8, 4  # a core's objects of each stream: two blocks
-    MEM_G, MEM_S = 4, 2  # the memtile's (each a BD of every channel that carries the stream)
+    MEM_G, MEM_S = 4, 1  # the memtile's (cur's and msg's: a block of a column's rows, ``interleave_pools``)
     p = kernel_prefix("ibl")
 
     def __init__(self, *, T: int, w_stride: int):
@@ -457,7 +460,7 @@ class InkBlendOperator(ArtcOperator):
         s1 = [s3[c].cons().split([r * 8 * rows for r in range(4)], tile=Tile(c, 1), depths=[self.MEM_S] * 4,
                                  obj_types=[s_ty] * 4, names=[f"bl_s{c}_{r}" for r in range(4)], to_stream=[walk] * 4)
               for c in range(COLS)]
-        o3 = [ObjectFifo(np.ndarray[(4 * 8 * rows,), bf], name=f"bl_o{c}", depth=2) for c in range(COLS)]
+        o3 = [ObjectFifo(np.ndarray[(4 * 8 * rows,), bf], name=f"bl_o{c}", depth=self.MEM_S) for c in range(COLS)]
         o1 = [o3[c].prod().join([r * 8 * rows for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[o_ty] * 4,
                                 names=[f"bl_o{c}_{r}" for r in range(4)], from_stream=[walk] * 4) for c in range(COLS)]
 
@@ -500,12 +503,11 @@ class InkBlendOperator(ArtcOperator):
                     chained_fill(gh[c], GA, [
                         ChainPart(GA, TensorAccessPattern((nd,), b0 * g, [m, 1, 1, g], [g, 0, 0, 1])),
                         ChainPart(GB, TensorAccessPattern((nd,), b0 * g, [m, 1, 1, g], [g, 0, 0, 1]))], tg)
-                    chained_fill(sh[c], CS, [  # ([core][token][channel])
-                        ChainPart(CS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1])),
-                        ChainPart(MS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1]))],
+                    chained_fill(sh[c], CS, [  # (whole rows: the memtile deals them out, ``interleave_pools``)
+                        ChainPart(CS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 1, 8, C], [8 * H, 0, H, 1])),
+                        ChainPart(MS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 1, 8, C], [8 * H, 0, H, 1]))],
                         tg)
-                oh[c].drain(OUT, TensorAccessPattern((T * H,), c * C, [nb, 4, 8, rows], [8 * H, rows, H, 1]), group=tg,
-                            wait=True)
+                oh[c].drain(OUT, TensorAccessPattern((T * H,), c * C, [nb, 1, 8, C], [8 * H, 0, H, 1]), group=tg, wait=True)
             tg.finish()
 
         rt = Runtime(seq, [np.ndarray[(nd,), bf], np.ndarray[(nd,), bf], np.ndarray[(T * H,), bf],
@@ -513,7 +515,9 @@ class InkBlendOperator(ArtcOperator):
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(g3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(s3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        interleave_pools(module, {f.name for f in (*s3, *o3)}, rows)
+        return module
 
 
 def coef_offset(i: int, t: int = 0) -> int:

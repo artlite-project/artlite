@@ -282,7 +282,7 @@ class InklingPrefill(ChunkPrefill):
     def _row_t(cls, T: int) -> int:
         """Tokens of a mix's, norm's, blend's or gate's item in a chunk of T: ``ROW_T`` where it divides T, else the
         sub-chunk's. Per 1024 tokens one item against four: a two-state mix 348 us against 376, a norm 111 against 158,
-        the router's 160 against 256, a blend 314 against 390, a gate 190 against 255 (at 256 tokens the items' starts
+        the router's 160 against 256, a blend 274 against 356, a gate 190 against 255 (at 256 tokens the items' starts
         hide the kernels)."""
         return ROW_T if T % ROW_T == 0 else cls._t(T)
 
