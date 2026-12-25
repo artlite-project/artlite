@@ -189,8 +189,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   format takes a page, costing ~1 ms of the 35B-A3B's step) and do not fit a dense 8-slot design (the 27B is 1.6 KB of
   L1 and 0.7 KB of program memory short).
 - **One item for all the readers of the same rows**: it reads them from DDR once and writes every reader's form.
-  Inkling's `InkMixOperator` answers a full layer's three queries in one read of the states (1024 tokens, 5 states: 0.89
-  ms against 2.58 as three items), and `InkMessageOperator` writes a loop visit's four messages and their normed panels
+  Inkling's `InkMixOperator` answers a full layer's three queries in one read of the states (1024 tokens, 5 fp32 states:
+  0.89 ms against 2.58 as three items), and `InkMessageOperator` writes a loop visit's four messages and their normed panels
   from one read of the bank (256 tokens: 0.16 ms, its coefficients made before the pass, against 0.64 as 4 mixes and 4
   norms).
 - **One output row for the reader, not partial ones**: a reader that adds partial outputs streams each of them. An

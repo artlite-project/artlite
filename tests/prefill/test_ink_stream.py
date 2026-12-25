@@ -12,8 +12,11 @@ from artlite.prefill.ink_stream import InkMixOperator
 from ..numerics import rel, to_panels
 
 H = 2304
-# (T, states, queries; 1024 tokens: a column's tokens in two chained fills)
-MIX = [(256, 1, 1), (256, 2, 1), (128, 5, 1), (64, 3, 1), (1024, 5, 1), (256, 5, 3), (64, 2, 3), (1024, 4, 3)]
+# (T, states, finished states, queries; 1024 tokens: a column's tokens in two chained fills): the prefill's mixes (all but
+# at most one state finished) and two with more fp32 states
+MIX = [(256, 1, 0, 1), (1024, 1, 0, 1), (256, 2, 1, 1), (64, 2, 2, 1), (128, 3, 2, 1), (256, 3, 3, 1), (64, 4, 3, 1),
+       (256, 4, 4, 1), (1024, 5, 4, 1), (256, 2, 1, 3), (64, 3, 2, 3), (128, 4, 3, 3), (1024, 5, 4, 3),
+       (256, 5, 2, 1), (128, 4, 1, 3)]
 
 
 def _mix(states: np.ndarray, q: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -27,18 +30,20 @@ def _mix(states: np.ndarray, q: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     return np.einsum("tn,nth->th", w, sn)
 
 
-@pytest.mark.parametrize(("T", "n", "nq"), MIX, ids=[f"T{a}-n{b}" + (f"-q{c}" if c > 1 else "") for a, b, c in MIX])
-def test_ink_mix(T: int, n: int, nq: int) -> None:
-    op = InkMixOperator(T=T, n=n, Q=nq)
+@pytest.mark.parametrize(("T", "n", "fin", "nq"), MIX,
+                         ids=[f"T{a}-n{b}" + (f"-f{f}" if f else "") + (f"-q{c}" if c > 1 else "") for a, b, f, c in MIX])
+def test_ink_mix(T: int, n: int, fin: int, nq: int) -> None:
+    op = InkMixOperator(T=T, n=n, Q=nq, fin=fin)
     names, outs = [f"S{i}" for i in range(n)], [f"X{j}" for j in range(nq)]
-    fused = FusedOperator(name=f"ink_mix_test_{n}_{nq}", input_args=[*names, "Q"], output_args=outs,
+    fused = FusedOperator(name=f"ink_mix_test_{n}_{fin}_{nq}", input_args=[*names, "Q"], output_args=outs,
                           runlist=[(op, *names, "Q", *outs)]).compile()
     gen = torch.Generator().manual_seed(T + n)
     # (states of different scales, as block states and a residual: the mix's norms)
     st = np.stack([torch.randn(T, H, generator=gen).numpy() * (0.5 + 2 * i) for i in range(n)]).astype(np.float32)
     q = (torch.randn(nq, H, generator=gen) * 0.3).numpy().astype(np.float32)
+    st[:fin] = st[:fin].astype(bfloat16)  # (a finished state: bf16 rows)
     for i in range(n):
-        fused.get_buffer(f"S{i}").view(np.float32)[:] = st[i].reshape(-1)
+        fused.get_buffer(f"S{i}").view(bfloat16 if i < fin else np.float32)[:] = st[i].reshape(-1)
     fused.get_buffer("Q").view(np.float32)[:] = q.reshape(-1)
     fused.sync_inputs()
     fused()

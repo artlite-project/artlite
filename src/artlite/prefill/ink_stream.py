@@ -1,14 +1,15 @@
-"""Inkling's residual stream in the prefill: the operators between the GEMMs and the attention that carry a chunk's fp32
+"""Inkling's residual stream in the prefill: the operators between the GEMMs and the attention that carry a chunk's
 states (``models.inkling2.prefill``: the normed embedding, the block states, the residual cur; rows of the hidden size
-H, token-major).
+H, token-major; fp32, the finished states that the depth mixes read bf16).
 
 - ``InkMixOperator``: a depth mix (``InklingConfig``'s attention residuals) of n states with one query, or with the
   several queries that read the same states (a full layer's q, k and v: the states read once): per token
   r_b = rms(s_b) (eps ``MIX_EPS``), w = softmax_b(q . s_b / r_b / sqrt(H)), x = sum_b w_b s_b / r_b, as bf16 rows (the
-  next norm's input, ``prefill.norm.PrefillNormOperator``). Two passes over the states: the scores, then the sum. Token t
+  next norm's input, ``prefill.norm.PrefillNormOperator``). The first ``fin`` states are bf16 rows (the finished ones,
+  half the bytes: the DDR binds the mix), the others fp32. Two passes over the states: the scores, then the sum. Token t
   on column t % 8, core (t / 8) % 4: per column a chained task of a BD a state, each a token's row, repeated over the
   column's tokens; the memtile splits each 4 of them to the cores, each its token's rows twice (pass A, pass B) in chunks
-  of ``CH`` channels; the query resident (hi + lo).
+  of ``CH`` channels, the finished states' bf16 first, then the others' fp32; the query resident (hi + lo).
 - ``InkResidOperator``: a post conv and the residual: per token conv = (y_t + sum_k taps_k y_(t - 3 + k)) / sqrt(5) of its
   input rows y (the o GEMM's output, the MoE combine's; bf16), the 3 positions before the chunk from the visit's history
   window (the decode's: [row 8][column slice] fp32, ``P_HA`` its first row), cur += conv (a block visit: cur' = conv in
@@ -73,42 +74,50 @@ TB = 4  # tokens of a resid block (L1: its inputs and cur' in pairs)
 
 
 class InkMixOperator(ArtcOperator):
-    """A depth mix of T tokens (module docstring) with Q queries: runtime sequence S0 .. S(n - 1) (the states, (T, H) fp32
-    as bf16 pairs), Q (the queries, (Q, H) fp32), X0 .. X(Q - 1) (out: (T, H) bf16 each). With several queries the states
-    are read once: a core holds a token's row of every query while it sums, so that the memtile gathers 4 tokens' rows a
-    query at a time."""
+    """A depth mix of T tokens (module docstring) with Q queries: runtime sequence S0 .. S(n - 1) (the states: the first
+    ``fin`` (T, H) bf16, the others (T, H) fp32 as bf16 pairs), Q (the queries, (Q, H) fp32), X0 .. X(Q - 1) (out: (T, H)
+    bf16 each). With several queries the states are read once: a core holds a token's row of every query while it sums, so
+    that the memtile gathers 4 tokens' rows a query at a time.
+
+    With finished and fp32 states in one mix, the memtile's one stride over a token's rows takes an fp32 row as two rows
+    of H bf16 elements, the first halves of its chunks' elements in the first: the shim deals them, and a chunk's two
+    halves are adjacent in the core's object."""
 
     STACK = 1536  # (the coefficients' frame and kmath's exp2)
     p = kernel_prefix("imx")
 
-    def __init__(self, *, T: int, n: int, H: int = 2304, eps: float = InklingConfig.MIX_EPS, Q: int = 1):
-        assert 1 <= n <= 8 and T % (4 * COLS) == 0 and H % CH == 0 and 2 * H % 576 == 0
+    def __init__(self, *, T: int, n: int, H: int = 2304, eps: float = InklingConfig.MIX_EPS, Q: int = 1, fin: int = 0):
+        assert 1 <= n <= 8 and 0 <= fin <= n and T % (4 * COLS) == 0 and H % CH == 0 and H % 576 == 0 and CH % 32 == 0
         # (several queries: their parts, the states and a token's rows must fit L1 and the memtile)
         assert Q == 1 or (2 <= Q <= 3 and n <= 5 and T // (4 * COLS) <= MAX_BD_ITER), (Q, n, T)
-        self.T, self.n, self.H, self.eps, self.Q = T, n, H, eps, Q
+        self.T, self.n, self.H, self.eps, self.Q, self.fin = T, n, H, eps, Q, fin
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
         H, n, Q = self.H, self.n, self.Q
         if Q == 1:
-            return regions([("qh", 2 * H), ("ql", 2 * H), ("acc", 128 * n), ("cf", 64)])
+            return regions([("qh", 2 * H), ("ql", 2 * H), ("acc", 128 * n), ("cv", 128 * n)])
         return regions([("qs", 4 * Q * H), ("acc", 64 * (1 + Q) * n), ("cv", 128 * Q * n)])
 
     def get_kernel_src(self) -> str:
         sc = float(np.float32(1 / np.log(2) / np.sqrt(self.H)))
-        return _SRC.render(op="mix", p=self.p, w=Attr(self.workspace()), H=self.H, N=self.n, Q=self.Q, CH=CH,
+        return _SRC.render(op="mix", p=self.p, w=Attr(self.workspace()), H=self.H, N=self.n, FIN=self.fin, Q=self.Q, CH=CH,
                            eps=repr(self.eps), SC=repr(sc))
+
+    def _n_state(self, b: int) -> int:
+        """bf16 elements of state b."""
+        return (1 if b < self.fin else 2) * self.T * self.H
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T, H = self.T, self.H
-        return [*(ArgSpec("in", (2 * T * H,), bfloat16) for _ in range(self.n)), ArgSpec("in", (2 * self.Q * H,), bfloat16),
-                *(ArgSpec("out", (T * H,), bfloat16) for _ in range(self.Q))]
+        return [*(ArgSpec("in", (self._n_state(b),), bfloat16) for b in range(self.n)),
+                ArgSpec("in", (2 * self.Q * H,), bfloat16), *(ArgSpec("out", (T * H,), bfloat16) for _ in range(self.Q))]
 
     def get_mlir_artifact(self) -> Module:
-        p, T, H, n, Q = self.p, self.T, self.H, self.n, self.Q
+        p, T, H, n, Q, fin = self.p, self.T, self.H, self.n, self.Q, self.fin
         bf = np.dtype[bfloat16]
         R = 2 * H  # (bf16 elements of an fp32 row)
-        x_ty = np.ndarray[(n * 2 * CH,), bf]  # a chunk of a token's states
+        x_ty = np.ndarray[((fin + 2 * (n - fin)) * CH,), bf]  # a chunk of a token's states
         q_ty = np.ndarray[(R if Q == 1 else 2 * CH,), bf]  # the query, or a chunk of the queries
         row_ty = np.ndarray[(H,), bf]  # a token's output row
         ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
@@ -119,11 +128,14 @@ class InkMixOperator(ArtcOperator):
         n_grp = T // (4 * COLS)  # (groups of 4 tokens a column)
         nk = H // CH
 
-        # a group: 4 of the column's tokens (8 apart), each [state n][R]; each core its token's twice ([pass 2][chunk][state]
-        # [CH fp32])
-        part = n * R
+        # a group: 4 of the column's tokens (8 apart), each [state n][its row]; each core its token's twice ([pass 2][chunk]
+        # and a chunk's states: [finished][CH bf16], [others][CH fp32])
+        part = fin * H + (n - fin) * R
         a3 = [ObjectFifo(np.ndarray[(4 * part,), bf], name=f"mx_a{c}", depth=2) for c in range(COLS)]
-        walk = stream_walk(part, [(nk, 2 * CH), (n, R), (2 * CH, 1)])
+        # (finished and fp32 states: an fp32 row as two rows of H elements, class docstring)
+        dealt = 0 < fin < n
+        walk = stream_walk(part, [(nk, CH), (fin + 2 * (n - fin), H), (CH, 1)] if fin else
+                           [(nk, 2 * CH), (n, R), (2 * CH, 1)])
         a1 = [a3[c].cons().split([r * part for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[x_ty] * 4,
                                  names=[f"mx_a{c}_{r}" for r in range(4)], to_stream=[walk] * 4, repeat_counts=[2] * 4)
               for c in range(COLS)]
@@ -162,6 +174,13 @@ class InkMixOperator(ArtcOperator):
                           tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
 
+        def state_rows(b: int, t: int, m: int) -> TensorAccessPattern:  # (state b's tokens t, t + 8, .. of m)
+            if b < fin:
+                return TensorAccessPattern((T * H,), t * H, [m, 1, H // 576, 576], [COLS * H, 0, 576, 1])
+            if dealt:
+                return TensorAccessPattern((T * R,), t * R, [m, 2, nk, CH], [COLS * R, CH, 2 * CH, 1])
+            return TensorAccessPattern((T * R,), t * R, [m, 1, R // 576, 576], [COLS * R, 0, 576, 1])
+
         def seq(*args):
             *S, qs = args[:n + 1]
             X, (ah, qh, oh) = args[n + 1:-3], args[-3:]
@@ -170,9 +189,8 @@ class InkMixOperator(ArtcOperator):
                 nt = T // COLS  # (the column's tokens c, c + 8, ..)
                 for t0 in range(0, nt, MAX_BD_ITER):  # (a chained fill repeats at most MAX_BD_ITER times)
                     m = min(MAX_BD_ITER, nt - t0)
-                    chained_fill(ah[c], S[0], [ChainPart(s_, TensorAccessPattern((2 * T * H,), (c + COLS * t0) * R,
-                                                                                 [m, 1, R // 576, 576], [COLS * R, 0, 576, 1]))
-                                               for s_ in S], tg)
+                    parts = [ChainPart(s_, state_rows(b, c + COLS * t0, m)) for b, s_ in enumerate(S)]
+                    chained_fill(ah[c], S[0], parts, tg)
                 qh[c].fill(qs, TensorAccessPattern((Q * R,), 0, [1, Q, R // 576, 576], [0, R, 576, 1]), group=tg)
                 # (a group's 4 rows, per query: tokens c + 8 (4 j + r))
                 rows = TensorAccessPattern((T * H,), c * H, [n_grp, 4, 2, H // 2], [4 * COLS * H, COLS * H, H // 2, 1])
@@ -182,7 +200,7 @@ class InkMixOperator(ArtcOperator):
                     chained_fill(oh[c], X[0], [ChainPart(x, rows) for x in X], tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [*([np.ndarray[(2 * T * H,), bf]] * n), np.ndarray[(Q * R,), bf],
+        rt = Runtime(seq, [*(np.ndarray[(self._n_state(b),), bf] for b in range(n)), np.ndarray[(Q * R,), bf],
                            *([np.ndarray[(T * H,), bf]] * Q), [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(qf)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])

@@ -49,11 +49,11 @@ and peels the last iteration unless `_SPECULATIVE` lets it read one iteration pa
 prefill attention's scores over (pair of row blocks, K unit), four 8-iteration MMUL loops dominated by their ramps and
 stores, took 494 cycles per chunk instead of 2 x 266; without it, it was slower than no hint (647 static cycles vs.
 584). `_LEAN_STAGE0` (prefetch only the loads and their addresses, fewer registers held across the inner loop) is the
-variant to try next: InkMix's pass B -8 to -13%. Where it finds nothing to move, the code is that of the loop without the
-hints (SD 1.5's d-80 scores: 303 cycles, 347 with the default stage 0). `-mllvm -aie-enable-outer-loop-pipelining` on
-every eligible loop of a file finds candidates (mostly slower). The compiler asserts ("OLP latch predecessor must be a
-single-block inner loop") when the pre-RA pipeliner has expanded the inner loop: give that loop
-`AIE_PREPARE_FOR_POSTPIPELINING`.
+variant to try next (a weighted sum of 3 to 5 fp32 rows: -8 to -13%). Where it finds nothing to move, the code is that of
+the loop without the hints (SD 1.5's d-80 scores: 303 cycles, 347 with the default stage 0).
+`-mllvm -aie-enable-outer-loop-pipelining` on every eligible loop of a file finds candidates (mostly slower). The
+compiler asserts ("OLP latch predecessor must be a single-block inner loop") when the pre-RA pipeliner has expanded the
+inner loop: give that loop `AIE_PREPARE_FOR_POSTPIPELINING`.
 
 ## Which hint to try
 

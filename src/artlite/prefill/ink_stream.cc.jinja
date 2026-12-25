@@ -1,8 +1,9 @@
 // Inkling's residual stream in the prefill (``prefill.ink_stream``).
 {% if op == "mix" and Q == 1 %}
 // The mix core's workspace (bytes): qh, ql [{{ H }}] bf16 (the query's hi and lo parts) | acc [state {{ N }}][ss, dot][16] fp32 |
-// cf [16] fp32 (per state its coefficient: lanes 0 .. {{ N - 1 }})
-{{ region_struct(p ~ "_ws", w, qh="bfloat16", ql="bfloat16", acc="float", cf="float") }}
+// cv [state {{ N }}][hi, lo][32] bf16 (the state's coefficient in every lane).
+// A token's states in a chunk: [{{ FIN }} finished][{{ CH }}] bf16, then [{{ N - FIN }} other][{{ CH }}] fp32
+{{ region_struct(p ~ "_ws", w, qh="bfloat16", ql="bfloat16", acc="float", cv="bfloat16") }}
 {% set exps = km.exp2(16, prec="fp32") %}
 {{ exps.src }}
 
@@ -22,8 +23,8 @@ void {{ p }}_q(const float *__restrict qf, {{ p }}_ws *__restrict ws)
     }
 }
 
-// Pass A, chunk k of a token's states (x: [state {{ N }}][{{ CH }}] fp32): per state its sum of squares and its dot with the
-// query (hi + lo products, three)
+// Pass A, chunk k of a token's states x: per state its sum of squares and its dot with the query (a finished state's products
+// with the query's hi and lo parts, two; an fp32 state's three)
 void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -31,13 +32,33 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
     if (k == 0)
         al::zero<{{ 32 * N }}, 16>(acc);
     const bfloat16 *__restrict qh = ws->qh + {{ CH }} * k, *__restrict ql = ws->ql + {{ CH }} * k;
-    for (int b = 0; b < {{ N }}; b++) {
+{% if FIN %}
+    AIE_LOOP_NO_UNROLL
+    for (int b = 0; b < {{ FIN }}; b++) {  // (32 lanes, the sums' halves folded into the state's 16)
+        const bfloat16 *__restrict px = reinterpret_cast<const bfloat16 *>(xf) + {{ CH }} * b;
+        aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>(), dt = aie::zeros<accfloat, 32>();
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int i = 0; i < {{ CH // 32 }}; i++) {
+            const aie::vector<bfloat16, 32> h = aie::load_v<32>(px + 32 * i);
+            ss = aie::mac_square(ss, h);
+            dt = aie::mac(aie::mac(dt, h, aie::load_v<32>(qh + 32 * i)), h, aie::load_v<32>(ql + 32 * i));
+        }
+        const aie::vector<float, 32> s = ss.template to_vector<float>(), d = dt.template to_vector<float>();
+        aie::store_v(acc + 32 * b, aie::add(aie::load_v<16>(acc + 32 * b),
+                                            aie::add(s.template extract<16>(0), s.template extract<16>(1))));
+        aie::store_v(acc + 32 * b + 16, aie::add(aie::load_v<16>(acc + 32 * b + 16),
+                                                 aie::add(d.template extract<16>(0), d.template extract<16>(1))));
+    }
+{% endif %}
+{% if FIN < N %}
+    for (int b = {{ FIN }}; b < {{ N }}; b++) {
         aie::accum<accfloat, 16> ss(aie::load_v<16>(acc + 32 * b)), dt(aie::load_v<16>(acc + 32 * b + 16));
+        const float *__restrict px = xf + {{ FIN * CH // 2 }} + {{ CH }} * (b - {{ FIN }});
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ CH }}; i += 16) {
             const aie::vector<bfloat16, 16> a = aie::load_v<16>(qh + i), c = aie::load_v<16>(ql + i);
             aie::vector<bfloat16, 16> h, l;
-            al::split2(aie::load_v<16>(xf + {{ CH }} * b + i), h, l);
+            al::split2(aie::load_v<16>(px + i), h, l);
             const aie::vector<bfloat16, 16> h2 = aie::add(h, h);
             ss = aie::mac_square(ss, h);  // (h's products first: its register is free sooner, II 10 against 12)
             dt = aie::mac(aie::mac(aie::mac(dt, h, a), h, c), l, a);
@@ -46,10 +67,11 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
         aie::store_v(acc + 32 * b, ss.template to_vector<float>());
         aie::store_v(acc + 32 * b + 16, dt.template to_vector<float>());
     }
+{% endif %}
 }
 
 // The coefficients: per state b r_b = sqrt(ss_b / {{ H }} + eps), score_b = dot_b / r_b / sqrt({{ H }}) (log2 units), w = softmax(score),
-// c_b = w_b / r_b (lane b; the scalar unit has no floating point: every value through vector lanes)
+// c_b = w_b / r_b -> cv (the scalar unit has no floating point: every value through vector lanes)
 void {{ p }}_c({{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -70,21 +92,56 @@ void {{ p }}_c({{ p }}_ws *__restrict ws)
     for (int b = 0; b < {{ N }}; b++)
         m[b] = e[b];
     const aie::vector<float, 16> inv = aie::broadcast<float, 16>(aie::inv(aie::reduce_add(m)));
-    aie::store_v(ws->cf, al::mulff(al::mulff(m, inv), ir));
+    alignas(64) float cs[16];
+    aie::store_v(cs, al::mulff(al::mulff(m, inv), ir));
+    AIE_LOOP_NO_UNROLL
+    for (int b = 0; b < {{ N }}; b++) {
+        aie::vector<bfloat16, 32> h, l;
+        al::split2(aie::broadcast<float, 32>(cs[b]), h, l);
+        aie::store_v(ws->cv + 64 * b, h);
+        aie::store_v(ws->cv + 64 * b + 32, l);
+    }
 }
 
-// Pass B, chunk k: x = sum_b c_b s_b (fp32 products, hi + lo) -> bf16 into the token's row out at {{ CH }} k
+// Pass B, chunk k: x = sum_b c_b s_b (fp32 products: a finished state's with c_b's hi and lo parts, an fp32 state's three) ->
+// bf16 into the token's row out at {{ CH }} k
 void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws, bfloat16 *__restrict out, int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict cf = ws->cf;
-    // (more than two states: the inner loop's II is 19 against 25; two states: no inner loop, II 27 against 34)
-    AIE_LOOP_NO_UNROLL AIE_LOOP_SUBTREE_PRESSURE AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0
-    for (int i = 0; i < {{ CH }}; i += 16) {
-        aie::vector<float, 16> y = al::mulff(aie::load_v<16>(xf + i), aie::broadcast<float, 16>(cf[0]));
-        for (int b = 1; b < {{ N }}; b++)
-            y = aie::add(y, al::mulff(aie::load_v<16>(xf + {{ CH }} * b + i), aie::broadcast<float, 16>(cf[b])));
-        aie::store_v(out + {{ CH }} * k + i, aie::accum<accfloat, 16>(y).template to_vector<bfloat16>());
+{% if FIN %}
+    const bfloat16 *__restrict pf = reinterpret_cast<const bfloat16 *>(xf);
+{% endif %}
+{% if FIN < N %}
+    const float *__restrict px = xf + {{ FIN * CH // 2 }};
+{% endif %}
+    const bfloat16 *__restrict cv = ws->cv;
+    bfloat16 *__restrict po = out + {{ CH }} * k;
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ CH // 32 }}; i++) {
+        aie::accum<accfloat, 32> y;
+{% for b in range(N) %}
+        {
+{% if b < FIN %}
+            const aie::vector<bfloat16, 32> h = aie::load_v<32>(pf + {{ CH * b }});
+            y = {{ "aie::mul(h, aie::load_v<32>(cv))" if b == 0 else "aie::mac(y, h, aie::load_v<32>(cv + %d))" % (64 * b) }};
+            y = aie::mac(y, h, aie::load_v<32>(cv + {{ 64 * b + 32 }}));
+{% else %}
+            aie::vector<bfloat16, 32> h, l;
+            al::split2(aie::load_v<32>(px + {{ CH * (b - FIN) }}), h, l);
+            const aie::vector<bfloat16, 32> c = aie::load_v<32>(cv + {{ 64 * b }});
+            y = {{ "aie::mul(h, c)" if b == 0 else "aie::mac(y, h, c)" }};
+            y = aie::mac(aie::mac(y, h, aie::load_v<32>(cv + {{ 64 * b + 32 }})), l, c);
+{% endif %}
+        }
+{% endfor %}
+        aie::store_v(po, y.template to_vector<bfloat16>());
+        po += 32;
+{% if FIN %}
+        pf += 32;
+{% endif %}
+{% if FIN < N %}
+        px += 32;
+{% endif %}
     }
 }
 
@@ -93,7 +150,8 @@ void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws, bflo
 {% if op == "mix" and Q > 1 %}
 // The core of a mix with {{ Q }} queries, its workspace (bytes): qs [chunk {{ H // CH }}][16 channels {{ CH // 16 }}][query {{ Q }}][hi, lo][16]
 // bf16 (the queries' parts, interleaved: one pointer walks them) | acc [state {{ N }}][ss, dot per query][16] fp32 |
-// cv [state {{ N }}][query {{ Q }}][hi, lo][32] bf16 (the state's coefficient of the query in every lane)
+// cv [state {{ N }}][query {{ Q }}][hi, lo][32] bf16 (the state's coefficient of the query in every lane).
+// A token's states in a chunk: [{{ FIN }} finished][{{ CH }}] bf16, then [{{ N - FIN }} other][{{ CH }}] fp32
 {{ region_struct(p ~ "_ws", w, qs="bfloat16", acc="float", cv="bfloat16") }}
 {% set exps = km.exp2(16, prec="fp32") %}
 {% set A = 16 * (1 + Q) %}
@@ -117,20 +175,47 @@ void {{ p }}_q(const float *__restrict qf, {{ p }}_ws *__restrict ws, int32_t j)
     }
 }
 
-// Pass A, chunk k of a token's states (x: [state {{ N }}][{{ CH }}] fp32): per state its sum of squares and its dot with each
-// query (hi + lo products, three). Two loops a state (the first query's with the squares, then the others': at most three
-// accumulators each)
+// Pass A, chunk k of a token's states x: per state its sum of squares and its dot with each query (a finished state's products
+// with a query's hi and lo parts, two; an fp32 state's three). A finished state: one loop; an fp32 one: two (the first query's
+// with the squares, then the others': at most three accumulators each)
 void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict acc = ws->acc;
     if (k == 0)
         al::zero<{{ A * N }}, 16>(acc);
+{% if FIN %}
     AIE_LOOP_NO_UNROLL
-    for (int b = 0; b < {{ N }}; b++) {
+    for (int b = 0; b < {{ FIN }}; b++) {
+        aie::accum<accfloat, 16> ss(aie::load_v<16>(acc + {{ A }} * b));
+{% for q in range(Q) %}
+        aie::accum<accfloat, 16> dt{{ q }}(aie::load_v<16>(acc + {{ A }} * b + {{ 16 * (q + 1) }}));
+{% endfor %}
+        const bfloat16 *__restrict px = reinterpret_cast<const bfloat16 *>(xf) + {{ CH }} * b;
+        const bfloat16 *__restrict pq = ws->qs + {{ CH // 16 * Q * 32 }} * k;
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int i = 0; i < {{ CH // 16 }}; i++) {
+            const aie::vector<bfloat16, 16> h = aie::load_v<16>(px);
+            px += 16;
+            ss = aie::mac_square(ss, h);
+{% for q in range(Q) %}
+            dt{{ q }} = aie::mac(aie::mac(dt{{ q }}, h, aie::load_v<16>(pq + {{ 32 * q }})), h,
+                           aie::load_v<16>(pq + {{ 32 * q + 16 }}));
+{% endfor %}
+            pq += {{ 32 * Q }};
+        }
+        aie::store_v(acc + {{ A }} * b, ss.template to_vector<float>());
+{% for q in range(Q) %}
+        aie::store_v(acc + {{ A }} * b + {{ 16 * (q + 1) }}, dt{{ q }}.template to_vector<float>());
+{% endfor %}
+    }
+{% endif %}
+{% if FIN < N %}
+    AIE_LOOP_NO_UNROLL
+    for (int b = {{ FIN }}; b < {{ N }}; b++) {
         {
             aie::accum<accfloat, 16> ss(aie::load_v<16>(acc + {{ A }} * b)), dt(aie::load_v<16>(acc + {{ A }} * b + 16));
-            const float *__restrict px = xf + {{ CH }} * b;
+            const float *__restrict px = xf + {{ FIN * CH // 2 }} + {{ CH }} * (b - {{ FIN }});
             const bfloat16 *__restrict pq = ws->qs + {{ CH // 16 * Q * 32 }} * k;
             AIE_PREPARE_FOR_POSTPIPELINING
             for (int i = 0; i < {{ CH // 16 }}; i++) {
@@ -151,7 +236,7 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
 {% for q in range(1, Q) %}
             aie::accum<accfloat, 16> dt{{ q }}(aie::load_v<16>(acc + {{ A }} * b + {{ 16 * (q + 1) }}));
 {% endfor %}
-            const float *__restrict px = xf + {{ CH }} * b;
+            const float *__restrict px = xf + {{ FIN * CH // 2 }} + {{ CH }} * (b - {{ FIN }});
             const bfloat16 *__restrict pq = ws->qs + {{ CH // 16 * Q * 32 }} * k + 32;
             AIE_PREPARE_FOR_POSTPIPELINING
             for (int i = 0; i < {{ CH // 16 }}; i++) {
@@ -172,6 +257,7 @@ void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
 {% endfor %}
         }
     }
+{% endif %}
 }
 
 // The coefficients: per state b r_b = sqrt(ss_b / {{ H }} + eps); per query score_b = dot_b / r_b / sqrt({{ H }}) (log2 units),
@@ -212,8 +298,8 @@ void {{ p }}_c({{ p }}_ws *__restrict ws)
     }
 }
 
-// Pass B, chunk k: x_q = sum_b c_qb s_b (fp32 products, hi + lo, added in the accumulators) -> bf16 into the token's row of
-// query q (out<q>: [{{ H }}]) at {{ CH }} k
+// Pass B, chunk k: x_q = sum_b c_qb s_b (fp32 products: a finished state's with c_qb's hi and lo parts, an fp32 state's three;
+// added in the accumulators) -> bf16 into the token's row of query q (out<q>: [{{ H }}]) at {{ CH }} k
 void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws
 {% for q in range(Q) %}
             , bfloat16 *__restrict out{{ q }}
@@ -221,29 +307,39 @@ void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws
             , int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict px = xf;
+{% if FIN %}
+    const bfloat16 *__restrict pf = reinterpret_cast<const bfloat16 *>(xf);
+{% endif %}
+{% if FIN < N %}
+    const float *__restrict px = xf + {{ FIN * CH // 2 }};
+{% endif %}
 {% for q in range(Q) %}
     bfloat16 *__restrict po{{ q }} = out{{ q }} + {{ CH }} * k;
 {% endfor %}
-    AIE_LOOP_NO_UNROLL  // (with the post-pipeliner's hint 1390 cycles a chunk against 1093)
+    AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ CH // 32 }}; i++) {
 {% for q in range(Q) %}
-        aie::accum<accfloat, 32> y{{ q }};
+        aie::accum<accfloat, 32> y{{ q }} = aie::zeros<accfloat, 32>();
 {% endfor %}
-{% for b in range(N) %}
+{% if FIN %}
+        AIE_LOOP_UNROLL_FULL  // (3 to 5 states: 354 to 384 cycles a chunk with a few spills, 502 to 618 not unrolled)
+        for (int b = 0; b < {{ FIN }}; b++) {
+            const aie::vector<bfloat16, 32> h = aie::load_v<32>(pf + {{ CH }} * b);
+            const bfloat16 *__restrict c = ws->cv + {{ 64 * Q }} * b;
+{% for q in range(Q) %}
+            y{{ q }} = aie::mac(aie::mac(y{{ q }}, h, aie::load_v<32>(c + {{ 64 * q }})), h,
+                          aie::load_v<32>(c + {{ 64 * q + 32 }}));
+{% endfor %}
+        }
+{% endif %}
+{% for b in range(FIN, N) %}
         {
-            aie::vector<bfloat16, 32> xh, xl;
-            al::split2(aie::load_v<32>(px + {{ CH * b }}), xh, xl);
+            aie::vector<bfloat16, 32> h, l;
+            al::split2(aie::load_v<32>(px + {{ CH * (b - FIN) }}), h, l);
+            const bfloat16 *__restrict c = ws->cv + {{ 64 * Q * b }};
 {% for q in range(Q) %}
-            const bfloat16 *__restrict c{{ q }} = ws->cv + {{ 64 * (Q * b + q) }};
-{% endfor %}
-{% for q in range(Q) %}
-            const aie::accum<accfloat, 32> u{{ q }} = aie::mul(xh, aie::load_v<32>(c{{ q }}));
-            const aie::accum<accfloat, 32> v{{ q }} = aie::mac(aie::mac(u{{ q }}, xh, aie::load_v<32>(c{{ q }} + 32)), xl,
-                                                       aie::load_v<32>(c{{ q }}));
-{% endfor %}
-{% for q in range(Q) %}
-            y{{ q }} = {{ "v%d" % q if b == 0 else "aie::add(y%d, v%d)" % (q, q) }};
+            y{{ q }} = aie::mac(aie::mac(aie::mac(y{{ q }}, h, aie::load_v<32>(c + {{ 64 * q }})), h,
+                                   aie::load_v<32>(c + {{ 64 * q + 32 }})), l, aie::load_v<32>(c + {{ 64 * q }}));
 {% endfor %}
         }
 {% endfor %}
@@ -251,7 +347,12 @@ void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws
         aie::store_v(po{{ q }}, y{{ q }}.template to_vector<bfloat16>());
         po{{ q }} += 32;
 {% endfor %}
+{% if FIN %}
+        pf += 32;
+{% endif %}
+{% if FIN < N %}
         px += 32;
+{% endif %}
     }
 }
 
