@@ -3,11 +3,17 @@
 continues from what the chunk leaves; the prompt's last token's logits come from the last row of the states that the
 output mixes (``final``; ``InklingOverlay.logits_of``).
 
-The residual stream (fp32 token rows, the prefill's buffers): E (the normed embedding), P (the prelude's output), M0 /
-X0 and M1 / X1 (a pass's mid-core block state and output: the next pass's bank, alternating; the coda's cur the M of the
-pass that is not the last's). A visit's states for its mixes are the block states before it and cur (``ref.Model.walk``'s
-order of buffers: a block visit's input becomes a block state, its output starts a new cur; a pass restarts from P and
-the prelude's blocks).
+The residual stream (token rows, the prefill's buffers): E (the normed embedding, bf16: the host writes it), P (the
+prelude's output), M0 / X0 and M1 / X1 (a pass's mid-core block state and output, fp32: the next pass's bank,
+alternating; the coda's cur the M of the pass that is not the last's). A visit's states for its mixes are the block
+states before it and cur (``ref.Model.walk``'s order of buffers: a block visit's input becomes a block state, its output
+starts a new cur; a pass restarts from P and the prelude's blocks).
+
+The depth mixes read a finished state (a block visit's input: E and every block state) as bf16 rows, half the bytes of the
+DDR, which binds them; the banks read M and X as fp32. E is bf16 from the start. Every other state gets a bf16 copy
+(``_fin``) at the start of the block visit that ends it, from a mix of that state alone: s / rms(s), which a later mix
+takes as s, since it norms its states itself. P is copied once a chunk, to a buffer of its own. The copies of the passes'
+states lie in P's fp32 rows (``P_SLOTS``), which nothing reads by then (the drafter's taps of P come before: asserted).
 
 The temporaries that are never alive at once share one buffer (TMP, ``POOLS``): the experts' outputs (EY: within
 a visit's MoE, after its gathered norm), a visit's attention side (its inputs' rows and panels, the GEMMs' outputs, the
@@ -30,7 +36,7 @@ several sub-chunks: one item over the chunk each, ``_whole_plans``, o's weights 
 is faster; the BFP16 blocks of a few heads each, the sinks' and the taps' deltas', in passes of 32 rows, the downs in
 passes of 16):
 
-- the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
+- the attention inputs: visit 0 its embedding rows (E); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v, one item that reads the states once; ``InkMixOperator``) -> XM rows; a loop visit
   after the first pass: its four messages (the mixes of the bank with the message queries of q, k, v, ffn;
   ``InkMessageOperator``) -> MS rows and, over their rms, MP panels; per stream s (q, k, v) the controller's down halves
@@ -118,9 +124,12 @@ O_RES = 1.1
 # (TMP's groups of buffers, each group from TMP's start: the experts' outputs, a visit's attention side, the drafter's, the
 # partial scores of a pass's messages)
 POOLS = (("EY",),
-         ("EB", "XM0", "XM1", "XM2", "MS", "MP", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "GA", "GB", "GQ", "GK",
+         ("XM0", "XM1", "XM2", "MS", "MP", "XC0", "XC1", "XC2", "XN0", "XN1", "XN2", "GA", "GB", "GQ", "GK",
           "GV", "A", "Y", "XR"),
          ("FMX", "DXN", "DG", "DQS"), ("PS",))
+EMB = "E"  # (the normed embedding's buffer: finished from the start, ``_fin``)
+# (the fp32 rows of P that a finished pass state's bf16 copy takes, in halves: one pass's M at a time, the coda's X)
+P_SLOTS = {"M0": 0, "M1": 0, "X0": 1, "X1": 1}
 SMALL = (64, 128)  # chunk sizes with dedicated operators
 # chunk sizes (the experts' weights once per chunk: a chunk of 8192 tokens moves 0.61 of a 2048-token one's expert chunks
 # per token, its experts' rows 82% valid)
@@ -130,12 +139,13 @@ CG = 64  # positions of a cache group (the overlay's ``pg``)
 RAW_ROWS = 8  # rows of a raw K / V ring (position % 8)
 CTL = ("q", "k", "v")  # a loop visit's controlled attention streams
 # the time model (``_visit_terms``: per visit the count of each constant of TIME, a chunk of n valid tokens), fitted to
-# chunks of 64 .. 8192 tokens at p0 0 (within 3%) and of 64 and 2048 at 30720 (Strix Halo): a ConfigureOp; per sub-chunk
-# of the chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop visit's (its downs); per sub-chunk
-# of its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop visit's (messages, blends, norms);
-# the attention operator's own estimate (seconds); the experts per expert chunk of the busiest column; per valid token
-# the gathered norm, the combine and the host's routing (and per visit its fixed part)
-TIME = {"CFG_S": 0.07e-3, "SUB_S": 0.83e-3, "CTL_S": 0.38e-3, "ROW_S": 0.5e-3, "CTL_ROW_S": 1.39e-3, "ATTN_S": 0.91,
+# chunks of 64 .. 8192 tokens at p0 0 (within 5%) and of 64 and 2048 at 30720 (9% over, within 1%; Strix Halo): a
+# ConfigureOp; per sub-chunk of the chunk a visit's items over the whole chunk (its GEMMs, post convs) and a loop
+# visit's (its downs); per sub-chunk of its R rows (``_program_key``) the row items (mixes, norms, prep, gate) and a loop
+# visit's (messages, blends, norms); the attention operator's own estimate (seconds); the experts per expert chunk of
+# the busiest column; per valid token the gathered norm, the combine and the host's routing (and per visit its fixed
+# part)
+TIME = {"CFG_S": 0.07e-3, "SUB_S": 0.83e-3, "CTL_S": 0.38e-3, "ROW_S": 0.4e-3, "CTL_ROW_S": 1.39e-3, "ATTN_S": 0.91,
         "CHUNK_S": 0.725e-3, "TOK_S": 1.4e-6, "ROUTE_S": 1.2e-3}
 # the experts of a visit that n consecutive essay tokens hit, of 128 with 8 a token (routing is far from independent
 # tokens': llama.cpp's to 8 tokens, the NPU's from 16 on; between them interpolated in log n)
@@ -156,6 +166,11 @@ def _written(plan: PG.PhasePlan) -> list[list[int]]:
         else:
             out.append([*key, a, b])
     return out
+
+
+def _fin(state: str) -> str:
+    """The buffer of a finished state's bf16 rows (module docstring): E's own, another state's copy."""
+    return state if state == EMB else f"{state}_b"
 
 
 class _Slice(str):
@@ -209,6 +224,9 @@ class InklingPrefill(ChunkPrefill):
         self.pos_bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
         assert self.guard == ov.guard and self.shape.pg == ov.pg == CG, (self.guard, self.shape.pg)
         self.walk = self._walk()
+        # (a tap reads its visit's cur as fp32 rows: never E, nor P once a pass's copy lies in its rows, ``P_SLOTS``)
+        over = min((v for v, w in self.walk.items() if cfg.visits[v].block and w.cur in P_SLOTS), default=len(cfg.visits))
+        assert all(self.walk[v].cur != EMB and (self.walk[v].cur != "P" or v < over) for v in self.taps), self.taps
         self._gemms: dict = {}
         # (per program, ``_program_key``, items of its runlist: ``starts`` its visits' first ones and its end; ``marks`` per
         # visit (visit, the item its MoE's first host step precedes, XF); ``resids`` per visit its attention's residual;
@@ -246,7 +264,7 @@ class InklingPrefill(ChunkPrefill):
         """Per visit its states' buffers (``ref.Model.walk``): ``blocks`` (the block states before it), ``cur``, ``new``
         (a block visit's output state), ``bank`` (a pass after the first: the previous pass's [M, X])."""
         cfg = self.cfg
-        cur, blocks, out = "E", [], {}
+        cur, blocks, out = EMB, [], {}
         prelude: tuple[str, list[str]] | None = None
         mid = cfg.core_start + cfg.block_size
         for v, x in enumerate(cfg.visits):
@@ -386,18 +404,22 @@ class InklingPrefill(ChunkPrefill):
                 for g in gemms for jj in range(S)]
 
     def _row_ops(self, t: int) -> SimpleNamespace:
-        """The mixes (per state count; ``mixes3``: with a full layer's three queries), the norms (``norm1`` the
-        controllers', ``norm_lo`` the router's, ``dnorm`` the drafter's mixes'), the controllers' blends and the gates of
-        items of t tokens (``T``)."""
+        """The mixes (``mix(n, fin, Q)``: of n states, the first fin finished, with Q queries; one operator each, made at
+        its first use), the norms (``norm1`` the controllers', ``norm_lo`` the router's, ``dnorm`` the drafter's mixes'),
+        the controllers' blends and the gates of items of t tokens (``T``)."""
         H, plans = self.H, self.sz[self._t(t)].plans
         lq = plans[(self.vis[self.layers[0]].layer, "q")].layout
         loop = self._loop_layers()
         norm = functools.partial(PrefillNormOperator, T=t, add=False, E=H, cols=4 if t < SUB else COLS)
         eps, deps = self.cfg.rms_norm_eps, self.ds.cfg.rms_norm_eps if self.ds is not None else None
         plain = norm(eps=eps)
+
+        @functools.cache
+        def mix(n: int, fin: int, Q: int = 1) -> InkMixOperator:
+            return InkMixOperator(T=t, n=n, H=H, Q=Q, fin=fin)
+
         return SimpleNamespace(
-            T=t, mixes={n: InkMixOperator(T=t, n=n, H=H) for n in range(1, 8)},
-            mixes3={n: InkMixOperator(T=t, n=n, H=H, Q=3) for n in range(2, 6)},
+            T=t, mix=mix,
             norm=plain, norm1=norm(eps=InklingConfig.MIX_EPS), norm_lo=norm(eps=eps, lo=True),
             dnorm=None if deps is None else plain if deps == eps else norm(eps=deps),
             gate=InkGateOperator(T=t, lq_pitch=lq.pitch, gate_off=lq.off["gate"]),
@@ -444,8 +466,10 @@ class InklingPrefill(ChunkPrefill):
         lq = next(p.layout for (_, n), p in o.plans.items() if n == "q")
         lk = max((p.layout for (_, n), p in o.plans.items() if n == "k"), key=lambda lay: lay.N)
         lv = max((p.layout for (_, n), p in o.plans.items() if n == "v"), key=lambda lay: lay.N)
-        self.rb = {s: 4 * H for s in {n for w in self.walk.values() for n in (w.cur, w.new) if n}}  # (the states)
-        self.rb |= {"EB": 2 * H, "XM0": 2 * H, "XM1": 2 * H, "XM2": 2 * H, "MS": 2 * H, "MP": 9 * H // 8,
+        states = {n for w in self.walk.values() for n in (w.cur, w.new) if n} - {EMB}
+        self.rb = {s: 4 * H for s in states}
+        self.rb |= {_fin(s): 2 * H for w in self.walk.values() for s in w.blocks}  # (the finished states' bf16 rows)
+        self.rb |= {"XM0": 2 * H, "XM1": 2 * H, "XM2": 2 * H, "MS": 2 * H, "MP": 9 * H // 8,
                     "XC0": 2 * H, "XC1": 2 * H, "XC2": 2 * H,
                     "XN0": 9 * H // 8, "XN1": 9 * H // 8, "XN2": 9 * H // 8,
                     "GQ": 2 * lq.N, "GK": 2 * lk.N, "GV": 2 * lv.N, "A": 9 * COLS * 3 * 128 // 8,
@@ -475,31 +499,31 @@ class InklingPrefill(ChunkPrefill):
         self.tp_w = 2 * 2 * COLS * 4 * (H // COLS)
 
     def _pool(self) -> None:
-        """The pooled buffers' offsets in TMP (``pool``; module docstring): each group of ``POOLS`` from TMP's start, a
-        buffer 4 KB aligned at its largest (a token buffer: ``n_rows`` rows)."""
+        """Where the buffers that share a device buffer lie (``place``: name -> the device buffer, byte offset; module
+        docstring): the pooled ones in TMP, each group of ``POOLS`` from TMP's start, a buffer 4 KB aligned at its largest
+        (a token buffer: ``n_rows`` rows); the passes' copies in P's rows (``P_SLOTS``)."""
         size = {name: self.n_rows * r for name, r in self.rb.items()} | self.moe.fixed()
         size |= {name: 4 * size[name] for name in ("MS", "MP")}  # (the four streams' messages: [stream][token])
         if self.ds is not None:
             size |= {"FMX": len(self.ds.layers) * self.fmx_l,
                      "DQS": max(arg_bytes(pr, 2) for d in self.dsz.values() for pr in d.prep.values())}
-        self.pool: dict[str, int] = {}
+        self.place = {_fin(s): ("P", i * self.n_rows * self.rb[_fin(s)]) for s, i in P_SLOTS.items() if _fin(s) in self.rb}
         self.pool_bytes = 0
         for group in POOLS:
             o = 0
             for name in (n for n in group if n in size):
-                self.pool[name] = o
+                self.place[name] = "TMP", o
                 o = rup(o + size[name], 4096)
             self.pool_bytes = max(self.pool_bytes, o)
 
     def _sl(self, buf: str, off: int, op: object, *, i: int) -> str:
-        """(a pooled buffer's slices: TMP's)"""
-        if buf in self.pool:
-            buf, off = "TMP", self.pool[buf] + off
-        return ChunkPrefill._sl(buf, off, op, i=i)
+        """(the slices of a buffer that lies in another: ``place``)"""
+        buf, o = self._buf(buf)
+        return ChunkPrefill._sl(buf, o + off, op, i=i)
 
     def _buf(self, name: str) -> tuple[str, int]:
-        """A buffer's device buffer and byte offset (a pooled one's: TMP's)."""
-        return ("TMP", self.pool[name]) if name in self.pool else (name, 0)
+        """A buffer's device buffer and byte offset (``place``)."""
+        return self.place.get(name, (name, 0))
 
     def _np(self, L: int, j: int) -> str:
         o = self.phys[L] * self.np_w + j * 2 * self.H
@@ -546,6 +570,7 @@ class InklingPrefill(ChunkPrefill):
         rl: list[tuple] = []
         pts = self._at[T] = SimpleNamespace(starts=[], marks=[], resids={}, drafter=None)
         bank = None
+        copied: set[str] = set()  # (the states whose bf16 copy is current)
         for v in self.layers:
             pts.starts.append(len(rl))
             x, w = self.vis[v], self.walk[v]
@@ -559,19 +584,26 @@ class InklingPrefill(ChunkPrefill):
                         *(tok(b, jj, m, i=i + k, extra=k * T * self.rb[b]) for i, b in ((3, "MS"), (7, "MP"))
                           for k in range(4))) for jj in range(S)]
             full = x.kind == "full"
+            if x.block:  # (cur is finished here: its copy, by a mix of it alone with any query, before the visit's mixes)
+                if w.cur != EMB and w.cur not in copied:
+                    cp = r.mix(1, 0)
+                    rl += [(cp, r.tok(w.cur, jj, cp, i=0), self._qr(L, 0), r.tok(_fin(w.cur), jj, cp, i=2)) for jj in r.items]
+                    copied.add(w.cur)
+                copied.discard(w.new)  # (written by this visit)
             states = w.blocks + [w.cur]
+            fin = len(states) - (not x.block)
             inputs = []  # (per stream: its rows' buffer, its norm weight's index)
             if not x.queries:  # (layer 0: the normed embedding itself)
-                inputs = [("EB", 0)]
-            elif full and len(states) in r.mixes3:  # (one item for the three queries: the states read once)
-                mx = r.mixes3[len(states)]
-                rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(states)), self._qr(L, 0, 3),
+                inputs = [(EMB, 0)]
+            elif full and 2 <= len(states) <= 5:  # (one item for the three queries: the states read once)
+                mx, names = self._mix_of(r, states, fin, Q=3)
+                rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(names)), self._qr(L, 0, 3),
                         *(r.tok(f"XM{j}", jj, mx, i=len(states) + 1 + j) for j in range(3))) for jj in r.items]
                 inputs = [(f"XM{j}", j) for j in range(3)]
             else:
                 for j in range(3 if full else 1):
-                    mx = r.mixes[len(states)]
-                    rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(states)), self._qr(L, j),
+                    mx, names = self._mix_of(r, states, fin)
+                    rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(names)), self._qr(L, j),
                             r.tok(f"XM{j}", jj, mx, i=len(states) + 1)) for jj in r.items]
                     inputs.append((f"XM{j}", j if full else 0))
             if x.messages:  # (per stream its message, the controller's down halves, the blend)
@@ -605,14 +637,19 @@ class InklingPrefill(ChunkPrefill):
             rl.append((rs, *args, self._tp(L, 0, rs), hist, sl(dst, 0, rs, i=len(args) + 2)))
             pts.marks.append(self._ffn(rl, r, tok, v, T))
         if self.taps:  # (the final states' mix: the drafter's last tap, normed on the host)
-            mx = r.mixes[len(self.final)]
-            rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(self.final)), f"QO[0:{4 * self.H}]",
+            mx, names = self._mix_of(r, self.final, len(self.final) - 1)
+            rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(names)), f"QO[0:{4 * self.H}]",
                     r.tok("XF", jj, mx, i=len(self.final) + 1)) for jj in r.items]
         if self.ds is not None:  # (after the host's mixes: ``_mix_taps``)
             pts.drafter = len(rl)
             rl += self._drafter_items(S, t, tok, r)
         pts.starts.append(len(rl))
         return rl
+
+    @staticmethod
+    def _mix_of(r: SimpleNamespace, states: list[str], fin: int, *, Q: int = 1) -> tuple[InkMixOperator, list[str]]:
+        """The mix of ``states``, the first ``fin`` of them finished, with Q queries, and the buffers it reads them from."""
+        return r.mix(len(states), fin, Q), [_fin(s) for s in states[:fin]] + states[fin:]
 
     def _bank(self, o: SimpleNamespace, S: int, tok: object, *, bank: list[str]) -> list[tuple]:
         """The coefficients CF of a pass's messages from its bank (module docstring)."""
@@ -645,8 +682,8 @@ class InklingPrefill(ChunkPrefill):
         L = x.layer
         cur = w.new if x.block else w.cur  # (cur after the attention)
         states = w.blocks + ([w.cur] if x.block else []) + [cur]
-        mx = r.mixes[len(states)]
-        rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(states)), self._qr(L, 3),
+        mx, names = self._mix_of(r, states, len(states) - 1)  # (all but cur)
+        rl += [(mx, *(r.tok(s_, jj, mx, i=i) for i, s_ in enumerate(names)), self._qr(L, 3),
                 r.tok("XM0", jj, mx, i=len(states) + 1)) for jj in r.items]
         xf = self._control(rl, r, T, tok, v, "ffn", "XM0", "XC0") if x.messages else "XM0"
         nm = r.norm_lo  # (the router's x as hi + lo panels)
@@ -746,7 +783,7 @@ class InklingPrefill(ChunkPrefill):
             nd = len(self.ds.layers)
             own |= {"DNP": nd * 2 * self.H, "DNW": nd * PA.PrepOperator.nw_bytes(self.ds.hd)}
         for name, b in self.moe.fixed().items():
-            if name not in self.pool:
+            if name not in self.place:
                 own[name] = max(own.get(name, 0), b)
         own["TMP"] = max(own.get("TMP", 0), self.pool_bytes)
 
@@ -870,14 +907,9 @@ class InklingPrefill(ChunkPrefill):
         # (the padding's records, past the chunk's last valid position, out of the ring slots of the window before it)
         assert not self.wrap or T - n <= (self.wrap - 2) * self.shape.pg - self.cfg.sliding_window, (T, n, self.wrap)
         H = self.H
-        if "E" in self.own:  # (the mixes' state 0; a slice of visit 0 alone reads only EB)
-            ev = dev.view("E")[:4 * T * H].view(np.float32).reshape(T, H)
-            ev[:n], ev[n:] = e, 0
-            dev.flush("E", 0, 4 * T * H)
-        name, o = self._buf("EB")
-        eb = dev.view(name)[o:o + 2 * T * H].view(bfloat16).reshape(T, H)
-        eb[:n], eb[n:] = e.astype(bfloat16), 0
-        dev.flush(name, o, 2 * T * H)
+        ev = dev.view(EMB)[:2 * T * H].view(bfloat16).reshape(T, H)
+        ev[:n], ev[n:] = e.astype(bfloat16), 0
+        dev.flush(EMB, 0, 2 * T * H)
         ov.mirror(p0)  # (a ring's window before the chunk across its wrap: the guard)
         self.saved = {}
         sizes = [size for _, size in ov._conv_regions()]  # (per position one block, ``_save_rows`` writes all of it)
@@ -999,10 +1031,15 @@ class InklingPrefill(ChunkPrefill):
                 dev.flush(name, o + i * self.fmx_l + 2 * n * H, 2 * (T - n) * H)
 
     def state(self, name: str, i: int, n: int) -> np.ndarray:
-        """Rows i .. i + n - 1 (n, hidden) fp32 of a state buffer the last chunk left."""
+        """Rows i .. i + n - 1 (n, hidden) fp32 of a state of ``final`` as the last chunk left it: the last from its fp32
+        rows, a finished one from its bf16 rows (normed or not: the output's mix norms every state)."""
         dev, H = self.ov.dev, self.H
-        dev.fetch(name, 4 * i * H, 4 * n * H)
-        return dev.view(name)[4 * i * H:4 * (i + n) * H].view(np.float32).reshape(n, H).copy()
+        fin = name != self.final[-1]
+        (buf, off), size = self._buf(_fin(name) if fin else name), 2 if fin else 4
+        off += size * i * H
+        dev.fetch(buf, off, size * n * H)
+        rows = dev.view(buf)[off:off + size * n * H].view(bfloat16 if fin else np.float32)
+        return rows.reshape(n, H).astype(np.float32)
 
     # ------------------------------------------------------------------
     # Time estimates
