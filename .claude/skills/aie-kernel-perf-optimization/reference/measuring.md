@@ -29,6 +29,9 @@ Where a design's time goes, measured on the hardware rather than inferred from s
 - Time it at the item size and on the columns that the program runs, or something else may bind it: in items of 256
   tokens the starts hide the kernels of Inkling's output gate and router norm (1024 tokens as four items 0.255 and
   0.256 ms, as one 0.190 and 0.160), and one column alone has the whole DDR port.
+- Take an item's time as the slope between two long runs, (t(72 items) - t(8 items)) / 64: a library call's time moves
+  in steps of about 0.25 ms, so 1 against 9 items hid a gain of 48 us of 158. An attention item also has a fixed part
+  that differs by about 1 ms between kernels: take a cache group's time as the slope over the history.
 - Report the median and p10 over several reps. Desktop DRAM traffic shifts end-to-end time by ±15%, and a memory-heavy
   CPU job slows DMA-bound NPU work by up to 40%. Check `top` for a busy CPU first.
 - With an operator that reads short scattered rows, record how much of its host buffers is on 2 MB pages

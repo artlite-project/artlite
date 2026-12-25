@@ -96,6 +96,8 @@ BDs:
   top of the heap whose consumer reads whole fixed-size objects past its end (sd15's GEMM residual reads; `Gemm` asserts
   against it).
 - A chained fill with more BDs uses up shim BD ids: keep each column's chains within 14 BDs (`b_chain` asserts it).
+  It also lowers how many fills can be queued: 9 BDs a fill instead of 3 took a GEMM's queue from depth 2 to 1 and its k
+  projection from 1.164 to 1.186 ms, while the same change made the q projection 23% faster (7.63 -> 5.90 ms).
 - Shim BD iteration (word 6): `Iteration_Current` is bits 31:26, `Iteration_Wrap` bits 25:20 (= count - 1),
   `Iteration_Stepsize` bits 19:0 (= words - 1). A repeated task advances its base address on each execution, so one BD
   writes nh x nph consecutive objects (`txn.shim_bd(..., iteration=(step_words, count))`).

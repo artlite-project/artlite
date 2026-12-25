@@ -155,7 +155,10 @@ movement, **aie-kernel-perf-optimization**.
    built from the prefill's hidden states and the host's carry after decode steps; Gemma: the caches of the last layers
    with their own caches), which the model's KL does not see. On the 35B-A3B, records whose h had 20% rms noise cost 2%
    of the tokens per round, and records without h cost 25%, at a model KL of 0. Tokens per round react first (through
-   the later guesses of a round); give every prefill path that the drafter reads a prompt in the set.
+   the later guesses of a round); give every prefill path that the drafter reads a prompt in the set. After a change of
+   the caches' record format, run one load and one prompt with the drafter before anything else: its caches can keep
+   another format and group size than the model's (Inkling 2: hi + lo K beside single planes), so its preps write at
+   offsets of their own (`PrepOperator(kv_params=)`).
 6. **The app** against the previous commit, run from a worktree in alternated processes (aie-kernel-perf-optimization
    `reference/measuring.md` "Comparing against another commit"), with a ~1K and an ~8K prompt (the essay corpus).
 
@@ -176,6 +179,10 @@ movement, **aie-kernel-perf-optimization**.
 - Evaluate a precision change on KL means over several sequences (Llama: three chat prompts and three essay windows),
   since one or two prompts move by ~30% with small rounding changes. With a drafter, also check its gate (Gate 5): a
   prompt's tokens per round move by up to ~2% between equivalent paths, and the set's mean by up to ~0.6%.
+- Measure a control beside it: the same build with half of the embeddings' values moved by their last bit. On Inkling 2
+  (MoE) that alone gives KL 0.0051 over 32 texts of 1024 tokens, and a format change at that level cannot be told from
+  rounding. Check that the control's output differs (a text split into two chunks can give the same bits), and take more
+  than two long texts: two give no standard error.
 - An MoE model is chaotic: any rounding change flips a near-tied expert (on Qwen3.6-35B-A3B, llama.cpp's own prompt
   and one-token graphs pick a different top 8 for 40-70% of the tokens by the last layers), and a 1e-7 change in the
   router's logits already reaches llama.cpp's prompt-vs-decode KL. So KL cannot rank its formats. Rank them instead by
