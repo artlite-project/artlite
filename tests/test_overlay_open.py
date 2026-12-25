@@ -1,12 +1,13 @@
 """``OverlayModel._open``: the order of the load stages (the prefill compiles in a thread while the overlay loads, then the
 drafters, the prefill's buffers, the wait for the weights); ``prepare``: the hardware contexts, then the steps'
-transactions, built now or handed over (each model's: ``_prepare_steps``). No NPU."""
+transactions, built now or handed over (each model's: ``_prepare_steps``); ``outputs``' norm. No NPU."""
 
 import functools
 from collections.abc import Callable
 from types import SimpleNamespace
 from unittest import mock
 
+import numpy as np
 import pytest
 
 from artlite.decode.model import build_ahead
@@ -140,3 +141,16 @@ def test_models_leave_their_builds(cls: type[OverlayModel], drafter: str | None)
     if cls is NpuQwen:  # (the steps differ by position)
         assert ("model", "joint") in want
         assert {x[-1] for x in want if x[0] in ("model", "drafter") and len(x) == 5} == {100}
+
+
+def test_output_norm() -> None:
+    """``outputs``' rows go through the output norm; those of a model whose head mixer norms them (``_w_out`` None:
+    Qwen4) stay as they are."""
+    model = object.__new__(OverlayModel)
+    model.cfg = SimpleNamespace(rms_norm_eps=0.0)
+    rows, w = np.array([[3.0, 4.0], [0.5, -0.5]], np.float32), np.array([2.0, 1.0], np.float32)
+    model._w_out = w
+    want = rows * w / np.sqrt((rows * rows).mean(-1, keepdims=True))
+    assert np.allclose(model._normed(rows.copy()), want)
+    model._w_out = None
+    assert np.array_equal(model._normed(rows.copy()), rows)

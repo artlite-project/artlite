@@ -676,8 +676,10 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return self._normed(readout.rows)
 
     def _normed(self, x: np.ndarray) -> np.ndarray:
-        """Output rows (n, hidden) through the output norm (the LM head's input), in place."""
-        x *= np.asarray(self._w_out, np.float32) / np.sqrt((x * x).mean(-1, keepdims=True) + self.cfg.rms_norm_eps)
+        """Output rows (n, hidden) through the output norm (the LM head's input), in place; as they are where they come
+        normed (``_w_out`` None)."""
+        if self._w_out is not None:
+            x *= np.asarray(self._w_out, np.float32) / np.sqrt((x * x).mean(-1, keepdims=True) + self.cfg.rms_norm_eps)
         return x
 
     @property
