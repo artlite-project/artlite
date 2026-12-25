@@ -92,7 +92,7 @@ from .. import _native, txn
 from ..formats import FORMATS, KT, gu_tiles, slot
 from ..formats.common import table_copies
 from ..gemm.dataflow import Dataflow
-from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
+from ..gemm.gemm_qd import D_DEPTH, GemmQdOperator
 from ..gemm.geometry import Geometry, L1Plan, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
 from ..operators import templating
@@ -776,9 +776,7 @@ class ExpertGemmOperator(GemmQdOperator):
                 role = role[:-1] if i else role
                 return layout[role][i] if role in layout and i < len(layout[role]) else None
 
-            def fifo(name: str, depth: int) -> list[int] | None:  # (dq-only: not the MAC cores' D pools)
-                if DQ_ONLY in layout and "__cons" in name and name.startswith("egD_"):
-                    return None
+            def fifo(name: str, depth: int) -> list[int] | None:
                 pool = layout.get(roles.get(name.split("_")[0], ""))
                 return pool and pool[:depth]  # (the dequantizing core's D pool is the shorter one)
 

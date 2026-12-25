@@ -3,7 +3,6 @@ strips (one per MAC row, broadcast to the columns), C's join in each column's me
 shim's producers and consumers, and the pinning of the layout's L1 regions. The operators keep what differs: their
 extra FIFOs (X or D), their cores and their buffers."""
 
-from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -91,18 +90,15 @@ def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows:
     return module
 
 
-def pin(module: Module, layout: dict[str, Any], roles: dict[str, str],
-        fifo_filter: Callable[[str, list[int] | None], list[int] | None] | None = None) -> None:
-    """Pin the layout's regions: a FIFO ``<prefix>_...`` to the region of ``roles[prefix]``, a worker buffer
-    ``gq_<role>_...`` to its role's. ``fifo_filter(name, regions)``: the FIFO's regions as the layout gives them,
-    changed or dropped (None) by the operator."""
+def pin(module: Module, layout: dict[str, Any], roles: dict[str, str]) -> None:
+    """Pin the layout's regions: a FIFO ``<prefix>_...`` (at each of its ends on a core) to the region of
+    ``roles[prefix]``, a worker buffer ``gq_<role>_...`` to its role's."""
 
     def worker_buffer(name: str) -> int | None:
         role = name.split("_")[1] if name.startswith("gq_") else None
         return layout[role][0] if role in layout else None
 
     def fifo(name: str, depth: int) -> list[int] | None:
-        regions = layout.get(roles.get(name.split("_")[0], ""))
-        return regions if fifo_filter is None else fifo_filter(name, regions)
+        return layout.get(roles.get(name.split("_")[0], ""))
 
     pin_l1_buffers(module, fifo=fifo, buffer=worker_buffer)

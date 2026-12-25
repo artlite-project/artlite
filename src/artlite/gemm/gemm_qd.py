@@ -51,7 +51,6 @@ from .mac import MAC, render_mac
 from .pacing import run_paced
 
 D_DEPTH = 2  # dequantized k-tile objects (producer and each consumer)
-DQ_ONLY = "dq_only"  # (a key of a layout that pins the dequantizing core alone: ``GemmQdOperator._dq_layout``)
 MAC_STACK = 0x400  # a MAC core's stack (its deepest call: the gate/up epilogue, ~320 B with the control code)
 # Planar MAC cores' buffers by region (``GemmQdOperator._planar_layout``): A0 / A1 / D0 / D1 the A and D objects, T0 / T1
 # the C tiles the MAC accumulates in (acc and the second half's or the pingpong's accb; the C objects when there is no
@@ -259,18 +258,17 @@ class GemmQdOperator(GemmQOperator):
         return None if dq is None else {**dq, "D": lay["D"]}
 
     def _dq_layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
-        """A planar GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core alone pinned (the
-        MAC cores aiecc's): its weight objects in regions 2 and 3 (the DMA writes them), the D objects in region 1, the
-        rest first-fit as ``_place_dq``; weight objects wider than a region: the table's copies at the two ends of its
-        memory, the rest in between (in one region every gather waits a cycle: aiecc put IQ4_XS's two in region 3, its
-        dequant 37% in memory stalls). None if it does not fit; ``DQ_ONLY`` marks it."""
+        """A planar GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core pinned, of the MAC
+        cores the D objects alone, at its addresses (their other buffers aiecc's): its weight objects in regions 2 and 3
+        (the DMA writes them), the D objects in region 1, the rest first-fit as ``_place_dq``; weight objects wider than a
+        region: the table's copies at the two ends of its memory, the rest in between (in one region every gather waits a
+        cycle: aiecc put IQ4_XS's two in region 3, its dequant 37% in memory stalls). None if it does not fit."""
         dq = self._dq_buffers(g, lp.b_depth)
         if "tab" not in dq:
             return None
         b_size, d_size = (align64(dq[k][1]) for k in ("B", "D"))
         if lp.b_depth == 2 and b_size <= REGION and 2 * d_size <= REGION:
-            lay = self._place_dq(g, lp, {}, {"D": [REGION, REGION + d_size], "B": [2 * REGION, 3 * REGION]})
-            return None if lay is None else {**lay, DQ_ONLY: []}
+            return self._place_dq(g, lp, {}, {"D": [REGION, REGION + d_size], "B": [2 * REGION, 3 * REGION]})
         # (weight objects wider than a region: the table's copies at the two ends, region 0 after the stack and the top
         # of region 3, everything else in between)
         size_of = {k: align64(v[1]) for k, v in dq.items()}
@@ -282,7 +280,7 @@ class GemmQdOperator(GemmQOperator):
                 at += size_of[key]
         if at > tabb or size_of["tab"] > REGION - 0x0800:
             return None
-        return {**lay, DQ_ONLY: []}
+        return lay
 
     def _place_dq(self, g: Geometry, lp: L1Plan, lay: dict[str, list[int]],
                   fixed: dict[str, list[int]]) -> dict[str, list[int]] | None:
@@ -616,10 +614,7 @@ class GemmQdOperator(GemmQOperator):
         planned = {k: v[1] for k, v in {**mac, **dqb}.items() if k in actual}
         assert actual == planned, (actual, planned)
         if lay is not None:
-            def fifo(name: str, regions: list[int] | None) -> list[int] | None:  # (dq-only: not the MAC cores' D pools)
-                return None if DQ_ONLY in lay and "__cons" in name and name.startswith("gqD_") else regions
-
-            DP.pin(module, lay, {"gqA1": "A", "gqB1": "B", "gqC1": "C", "gqD": "D"}, fifo)
+            DP.pin(module, lay, {"gqA1": "A", "gqB1": "B", "gqC1": "C", "gqD": "D"})
         return module
 
 

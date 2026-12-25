@@ -628,10 +628,11 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         return bool(self.hc) and self.slots == 8 and bool(self.tables)
 
     def l1_8(self) -> dict[str, int]:
-        """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): A object 0 and the
-        X object in region 0 after its stack, table copy 0 at region 1's start, the workspace (its scratch in region 2) and
-        the sum panels after it, A object 1 (a states design's second X object after it) and table copy 1 in region 3; of
-        the helper (``h_*``): table copy 0 after its stack, the x panels, slots 4 .. 7's residual (``hres``), its partial
+        """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): the workspace
+        after table copy 0, which starts region 1 (its scratch in region 2), and the sum panels after it (table copy 1
+        ends region 3; aiecc places the A and X objects: room for one of each in region 0 after the stack, for the others
+        after the sum panels); of the helper (``h_*``): table copy 0 after its stack, the x panels, slots 4 .. 7's
+        residual (``hres``), its partial
         rows (one object), the activation table (one copy, the main core gathers it twice), ``hst`` and (moe) the expert
         object's plan (``plan_h``), (hc) the sigmoid's table copy 0 (``sig8``), its copy 1 and table copy 1 at region 3's
         end (its scratch is in the core south of it: ``HS8_ROW``). The rest (statics,
@@ -642,15 +643,11 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         def up(n: int) -> int:
             return -(-n // 64) * 64
 
-        out = {"m_a0": self.stacks[0], "m_ws": mt[0] - 0x70000 + TAB_BYTES}
-        out["m_x0"] = out["m_a0"] + up(self.tile_bytes)
+        out = {"m_ws": mt[0] - 0x70000 + TAB_BYTES}
         out["m_xs"] = out["m_ws"] + W["size"]
-        out["m_a1"] = out["m_xs"] + up(self.xs_bytes)
-        end = out["m_a1"] + up(self.tile_bytes)
-        if self.x_l1_depth == 2:
-            out["m_x1"], end = end, end + XB
-        assert out["m_x0"] + XB + 4 * 2 * C_LEN <= mt[0] - 0x70000, out  # (and the C and command objects)
-        assert 0xC000 <= out["m_a1"] and end <= mt[1] - 0x70000, out
+        tile, end = up(self.tile_bytes), out["m_xs"] + up(self.xs_bytes)
+        assert self.stacks[0] + tile + XB + 4 * 2 * C_LEN <= mt[0] - 0x70000, out  # (and the C and command objects)
+        assert 0xC000 <= end and end + tile + (self.x_l1_depth - 1) * XB <= mt[1] - 0x70000, out
         assert ht[0] - 0x70000 >= self.stacks[1], (ht, self.stacks)
         out["h_xp"] = ht[0] - 0x70000 + TAB_BYTES
         out["h_hres"] = out["h_xp"] + up(self.xp_bytes)
@@ -1138,8 +1135,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             for c in range(COLS):
                 at |= {f"{P}_ws{c}": L["m_ws"], f"{P}_xs{c}": L["m_xs"], f"{P}_xp{c}": L["h_xp"], f"{P}_hres{c}": L["h_hres"],
                        f"{P}_hst{c}": L["h_hst"]}
-                pools |= {f"{P}_a{c}__cons0": [L["m_a0"], L["m_a1"]], f"{P}_x{c}__cons0": [L[k] for k in ("m_x0", "m_x1") if k in L],
-                          f"{P}_res{c}": [L["h_res"]]}
+                pools[f"{P}_res{c}"] = [L["h_res"]]
         elif self.pin:  # (the workspace after the place of a table's copy at region 2's start, the sum panels after it:
             # ``TAB_PIN``; aiecc places the main core's A objects in what they leave free, regions 0 and 1 after its stack)
             a0, a1 = self.stacks[0], 0x4000
