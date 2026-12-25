@@ -418,6 +418,13 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict s
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if csplit %}
 {% set nb, half, band = n // 16, m // 32, 16 * 72 %}
+{% if bands %}
+    if (nbr <= {{ half }}) {  // (the first half's bands alone, block after block)
+        {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
+                    al::bank<aie_dm_resource::c>(pC), nbr);
+    }
+    else {
+{% endif %}
     // C's halves {{ csplit }} bytes apart (two 16 KB regions): the blocks of bands b and b + {{ half }} alternate, so a block's
     // C stores (the loop's second stage) meet the next block's C loads in the other region
     dims_3d_t patA(1, {{ (half - 1) * band }}, {{ nb - 1 }}, {{ -(half + 1) * band }}, {{ -half * band }});
@@ -426,6 +433,9 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict s
     dims_3d_t patS = patL;
     {{ macs }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
                 al::bank<aie_dm_resource::c>(pC), patA, patB, patL, patS);
+{% if bands %}
+    }
+{% endif %}
 {% else %}
     {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
                 al::bank<aie_dm_resource::c>(pC){{ ", nbr" if bands }});

@@ -28,11 +28,8 @@ def rows_of(size: int, whole: int = 1) -> np.ndarray:
 
 
 def computed(op: object, plan: Plan, c: int, k: int) -> np.ndarray:
-    """The rows of column c's chunk k that an expert GEMM computes: its pairs' bands, or (a C tile in halves) all of its
-    active strips'."""
-    if op.bands:
-        return rows_of(plan.sizes[c, k], BAND)
-    return np.arange(CHUNK if plan.sizes[c, k] > STRIP or k + 1 == plan.counts[c] else STRIP)
+    """The rows of column c's chunk k that an expert GEMM computes: its pairs' bands."""
+    return rows_of(plan.sizes[c, k], BAND)
 
 
 def random_plan(rng: np.random.Generator, *, cap: int, E: int, active: float = 0.5) -> Plan:
