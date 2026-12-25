@@ -383,7 +383,7 @@ class Attn:
     def room(self) -> bool:
         """(one head dim) The cores' program holds the longer forms of its loops (``split``, ``unroll``): with K as hi + lo
         panels (~540 B more code) that takes pages, and not Inkling's main page nor one beside a conv job's."""
-        return self.kp == 1 or (self.pages is not None and self.conv is None and not self.ink)
+        return not self.ink and (self.kp == 1 or (self.pages is not None and self.conv is None))
 
     @property
     def split(self) -> bool:

@@ -23,6 +23,7 @@ P_FH = "pa_fh"  # the history's chunks of CR records (``AttnOperator(ring=)``: t
 P_HK = "pa_hk"  # the chunk's first keys every row sees (packed: a lead, ``AttnOperator.params``)
 P_SW = "pa_sw"  # (sliding window) bf16 offset of the chunk's first cache group from a KV head's group 0
 P_KVR = "pa_kvr"  # (a ring's prep, ``PrepOperator(wrap=)``) bf16 offset of the chunk's first cache group's slot
+P_DKV, P_DKVR = "pa_dkv", "pa_dkvr"  # (a drafter's preps whose cache groups have another size than the model's) P_KV, P_KVR
 # (Inkling's full layers, ``ink_groups``) the far part's cache groups (max(1, p0 / pg - WG)), bf16 offset of the near part's
 # first group in the KV argument
 P_IF, P_INO = "pa_if", "pa_ino"

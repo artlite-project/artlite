@@ -129,8 +129,8 @@ UD-Q4_K_M's Q5_K gate / up, 14% over the file's bytes: a quarter chunk's 4 tiles
 and 8 up rows); nothing is written to disk. A decode step streams 1.93 GB of dense weights (the looped layers' at each
 of their 3 visits) and the 8 experts of each visit (1.86 GB of expert tiles a token, UD-Q4_K_M's 1.80 GB). The
 sliding-window visits' caches are rings past 8K positions of capacity (8192 positions, the prefill's largest chunk):
-they, the full visits' caches and the convs' state take 2.2 GB at 33K positions (each sequence of `-np` its own), 5.0
-GB at 132K. Without the prefill the rings hold 2048 positions (1.38 GB at 33K). The prefill's own buffers take 1.9 GB
+they, the full visits' caches and the convs' state take 1.5 GB at 33K positions (each sequence of `-np` its own), 3.3
+GB at 132K. Without the prefill the rings hold 2048 positions (0.9 GB at 33K). The prefill's own buffers take 1.9 GB
 (its temporaries that are never alive at once share one buffer). The convs' state holds the last positions only, so a
 conversation goes back only to a checkpoint (artlite-server takes them). The drafter: 0.30 GB of weights, 53 MB of
 caches at 4K positions, 184 MB at 33K (with the prefill its sliding-window layers take the model's ring; without it 36

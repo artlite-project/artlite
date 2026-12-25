@@ -559,7 +559,7 @@ a title request, another chat in the web UI), its cache is copied back to the NP
 of the 35B-A3B) instead of running its prompt again. The Qwen models' Gated DeltaNet states, LFM3's conv histories,
 Inkling 2's conv states, Spark-X's sliding-window rings and Flint's (a context past 16384 positions) cannot go back, so
 for them the server saves the states (checkpoints, `--ctx-checkpoints`; Qwen3.6-35B-A3B: 80 MB, a few milliseconds each;
-LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 8192 positions of `-c` ~160 MB) at the end
+LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 8192 positions of `-c` ~110 MB) at the end
 of each prompt and where its first user message begins: a prompt continues from the latest one it shares (the client's
 own rendering of the last answer, another answer to the same prompt), and a new conversation with the same system prompt
 and tools from the second. Inkling 2 saves the one of the first user message inside a prompt's chunk, without splitting
@@ -861,7 +861,7 @@ NPU:
 | option | |
 |---|---|
 | `--no-prefill` | run prompts as decode steps |
-| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, MOSS), as [artlite-cli](cli.md)'s |
+| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, Inkling 2, MOSS), as [artlite-cli](cli.md)'s |
 | `--warmup`, `--no-warmup` | run one token after loading, then build the decode steps' programs ahead (default on) |
 
 Embeddings and rerank ([above](#embeddings-and-rerank)):

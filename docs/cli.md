@@ -53,7 +53,7 @@ generation speeds go to stderr.
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
 | `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
-| `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, MOSS), below |
+| `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, Inkling 2, MOSS), below |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default: all of them where the free memory holds them, else the most it holds; 0: all), the others packed from the model file when a token routes to them: less memory, below |
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`, or a checkpoint directory: its vision tower; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`; LFM3-Omni-2B: `mmproj-LFM3-Omni-2B-Q8_0.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`): images, videos or audio in the prompt |
 | `--image FILE` | an image (repeatable), where the prompt has `<__media__>` (llama.cpp's marker), else before it ([Qwen](models/qwen35.md#images-qwen35--36--38-qwen4), [MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling 2](models/inkling2.md#images)) |
@@ -78,7 +78,9 @@ Qwen3's default is `hilo`: its K norm's weights (up to ~100) leave dims a thousa
 and `single` takes the KL against the same file on the CPU from 0.0037 to 0.0085 (Qwen3 0.6B, a chat). LFM3's default
 is `single`: its q / k norm weights stay below 2.5, and at 32K `single` costs a KL of 1.4e-4 against `hilo`'s 1e-5 for
 a third less of the cache. MiniCPM5's default is `single`: it has no q / k norms, and over 32 essays of 512 tokens the
-next tokens are as likely with either. Inkling 2 keeps `hilo`: its prompt prefill takes no other.
+next tokens are as likely with either. Inkling 2's default is `single`, the only one its prompt prefill takes: its q and
+k are clipped to one norm, and over 32 texts of 1024 tokens the next tokens are as likely as with `hilo`, which makes a
+step 1.07x as long at 32K and 1.13x at 64K.
 
 Generation runs in steps of up to 4 tokens (Qwen3.8 27B, Qwen4 with its DFlash2 drafter: 8): the next token and
 draft tokens after it, which a step checks at a fraction of what separate steps would cost (the weights stream once).

@@ -96,11 +96,12 @@ class PrepOperator(ArtcOperator):
 
     def __init__(self, *, T: int, shape: Shape, layout: Layout, kv_bytes: int, cs_positions: int, kv_pad: int = 0,
                  norm: bool = False, eps: float = 1e-6, kv0: int = 0, wrap: int = 0, t_param: str = "",
-                 plain: bool = False):
+                 plain: bool = False, kv_params: tuple[str, str] = (P_KV, P_KVR)):
         """``kv0``: the bytes of a KV head's cache before its group 0 (a sliding-window cache's guard); ``wrap``: the cache
         a ring of that many groups (``decode.attn_overlay.CacheKind.wrap``: group g at slot g % wrap, a chunk within one
-        turn of it), its offset ``P_KVR`` (the other caches' ``P_KV`` in the same programs); ``t_param``: the scratchpad
-        parameter holding T, which the cores' loops read (the sizes' programs then differ in their runtime sequence)."""
+        turn of it), its offset ``P_KVR`` (the other caches' ``P_KV`` in the same programs); ``kv_params``: the names of
+        the two (a drafter's preps in a model's programs: ``P_DKV``, ``P_DKVR``); ``t_param``: the scratchpad parameter
+        holding T, which the cores' loops read (the sizes' programs then differ in their runtime sequence)."""
         s = shape
         assert T % s.pg == 0 and T // s.pg <= 64 and {"q", "k", "v"} <= set(layout.off)
         assert s.qh in (2, 3, 4) and s.used % 1152 == 0 and s.per in (1, 2, 4)
@@ -109,7 +110,7 @@ class PrepOperator(ArtcOperator):
         assert s.gp in (0, 1) and (plain or s.per < 4), "four columns a KV head: the groups' attention"
         self.T, self.shape, self.layout, self.kv_bytes, self.cs_positions = T, s, layout, kv_bytes, cs_positions
         self.kv_pad, self.norm, self.eps, self.kv0, self.wrap, self.t_param = kv_pad, norm, eps, kv0, wrap, t_param
-        self.plain = plain
+        self.plain, self.p_kv = plain, kv_params[wrap > 0]
         self.nq = [-(-s.qh // 2), s.qh // 2]  # (the Q cores' heads)
         super().__init__()
 
@@ -153,13 +154,17 @@ class PrepOperator(ArtcOperator):
 
     def params(self, p0: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk at position p0 (a group start)."""
-        s = self.shape
-        assert p0 % s.pg == 0 and p0 + self.T <= self.cs_positions
-        g = p0 // s.pg
+        assert p0 + self.T <= self.cs_positions
+        return {P_CS: 2 * self.shape.hd * p0, **self.kv_offset(p0)}
+
+    def kv_offset(self, p0: int) -> dict[str, int]:
+        """The parameter of the cache at position p0 (a group start)."""
+        s, g = self.shape, p0 // self.shape.pg
+        assert p0 % s.pg == 0
         if self.wrap:
             assert g % self.wrap + self.T // s.pg <= self.wrap, (p0, self.T, "a chunk across the ring's wrap")
-            return {P_CS: 2 * s.hd * p0, P_KVR: s.group // 2 * (g % self.wrap)}
-        return {P_CS: 2 * s.hd * p0, P_KV: s.group // 2 * g}
+            g %= self.wrap
+        return {self.p_kv: s.group // 2 * g}
 
     def get_mlir_artifact(self) -> Module:
         return self._column_design() if self.shape.per == 1 else self._shared_design()
@@ -181,7 +186,7 @@ class PrepOperator(ArtcOperator):
         k_k = Kernel(f"{p}_k", "kernel.o", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
         k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, vg_ty, np.int32])
         k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty]) if self.norm else None
-        p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(P_KVR if self.wrap else P_KV, np.int32)
+        p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(self.p_kv, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg, n_grp = T // 8, T // s.pg
 
@@ -279,7 +284,7 @@ class PrepOperator(ArtcOperator):
         k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, vg_ty, np.int32])
         k_g = Kernel(f"{p}_{'gp' if s.gp else 'g'}", "kernel.o", [gi_ty, go_ty]) if gate else None
         k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty]) if self.norm else None
-        p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(P_KVR if self.wrap else P_KV, np.int32)
+        p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(self.p_kv, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg, n_grp = T // 8, T // s.pg
 

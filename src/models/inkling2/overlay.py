@@ -231,7 +231,7 @@ class InklingOverlay(AttentionOverlay):
     _written: set[str] | None = None
 
     def __init__(self, gguf: GGUFFile, *, visits: list[int] | None = None, vocab: int | None = None,
-                 max_positions: int = 4096, kv_k: str = "hilo", wrap: int | None = None, sequences: int = 1,
+                 max_positions: int = 4096, kv_k: str = "single", wrap: int | None = None, sequences: int = 1,
                  taps: tuple[int, ...] = (), listed: np.ndarray | None = None):
         cfg = InklingConfig.from_gguf(gguf)
         vs = list(range(len(cfg.visits))) if visits is None else list(visits)

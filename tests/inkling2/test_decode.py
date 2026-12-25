@@ -58,13 +58,14 @@ def _attention_ref(ref: "Model", v: Visit, x: torch.Tensor, rows: int) -> torch.
     return o[T - rows:]
 
 
-@pytest.mark.parametrize("v", [0, 5])
-def test_attention(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
+@pytest.mark.parametrize(("v", "kv_k"), [(0, "single"), (5, "single"), (5, "hilo")])
+def test_attention(ink: tuple[GGUFFile, InklingConfig], v: int, kv_k: str) -> None:
     """A visit's q, k, v phases and its attention (``Attn(ink=True)``) over 80 steps of one token, then two of 4 and
     one of 3 (crossing groups and records): o (gated) of every step against the reference's attention from the same
-    inputs (fp32 activations; a sliding-window visit and a full one: tau, the taps' deltas)."""
+    inputs (fp32 activations; a sliding-window visit and a full one: tau, the taps' deltas; the caches' K as one block
+    per 8 dims and as hi + lo, whose cores hold other loops: ``Attn.room``)."""
     g, cfg = ink
-    ov = InklingOverlay(g, visits=[v], max_positions=1024)
+    ov = InklingOverlay(g, visits=[v], max_positions=1024, kv_k=kv_k)
     ov.load()
     ref = Model(g, cfg, q8=False)
     rng = np.random.default_rng(3)
@@ -238,7 +239,7 @@ def test_o(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
         p += S
     assert max(perr) < 2e-2, (np.argmax(perr), max(perr), np.median(perr))
     hist = ov.history(v, 0, 3 + 3)  # (positions p - 3 .. p + 2 of the last step at p = T - 3)
-    assert rel(hist, y[T - 6:].numpy()) < 1e-2
+    assert rel(hist, y[T - 6:].numpy()) < 1.5e-2  # (K one block per 8 dims: 1.1e-2, hi + lo 0.75e-2)
 
 
 @pytest.mark.parametrize(("quant", "v"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 5), ("UD-Q4_K_M", 44)], ids=str)

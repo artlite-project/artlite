@@ -1,5 +1,5 @@
 """``InkGroupAttnOperator``: Inkling's prefill attention a cache group at a time (``groups``' cores and kernels: 32
-queries of one query head a core, hi + lo Q and K, a KV head's two streams for the 8 cores of a slot), with its relative
+queries of one query head a core, single Q and K, a KV head's two streams for the 8 cores of a slot), with its relative
 bias, its rows' sinks and, for a sliding-window visit, its window.
 
 A pass takes a block of 256 tokens (8 token groups of 32) of one query head per slot: 6 passes a block (2 KV heads of 3
@@ -21,11 +21,11 @@ row of T, one entry further a row (``shear``): the score accumulators start ther
 scores.
 
 Every object of the streams is ``OBJ`` bytes, two rows of 8 pieces of 144 bytes in DDR, moved by one memtile walk to 8
-pairs of pieces: a K record [hi | lo], two V records, a Q unit [hi | lo], half an object's E [hi | lo], so that all of them
-follow each other in any order. Of a cache object's four, stream A takes the first and the third, stream B the others (a
-batch's two records on the two streams); E goes on stream A, two objects ahead of their two groups (an even number: the
-objects of the two streams' FIFOs, two each in L1, keep a constant distance). A pass's head on each stream: its cores' Q
-units, their R panels, their rows' sinks (the prep's QS, ``ink.InkPrepOperator``).
+pairs of pieces: a batch's two K records, two V records, a pair of row blocks' Q units, half an object's E [hi | lo], so
+that all of them follow each other in any order. Of a cache object's four, stream A takes the first and the third, stream
+B the others; E goes on stream A, two objects ahead of their two groups (an even number: the objects of the two streams'
+FIFOs, two each in L1, keep a constant distance). A pass's head on each stream: its cores' Q units, their R panels, their
+rows' sinks (the prep's QS, ``ink.InkPrepOperator``).
 
 L1 (``l1_layout``) holds all of it with the bias tiles in the output buffer (one: the pass's end writes the output there)
 and the ring in halves over three regions."""
@@ -71,11 +71,11 @@ FRESH, RAISE, BASE = (TOP - 16, TOP + 48), 224, 121
 NB = 4  # a core's row blocks of 8 queries
 BLOCK_T = 256  # tokens of a pass's block: SLOT token groups of 8 NB
 REL = 1024  # the distances of the relative bias, the window of a sliding-window visit
-HEAD_OBJS = SLOT // 2 * NB + 3  # objects of a pass's head on a stream: the Q units, two of R, one of sinks
+HEAD_OBJS = SLOT // 4 * NB + 3  # objects of a pass's head on a stream: the Q units' pairs, two of R, one of sinks
 RING = 6  # objects of E a core holds
 E_BACK = 4  # of them before a near group's own pair: what the first one's window needs
 HALF_E = OBJ // 2  # bytes of a half of one: 4 entry tiles
-PASS_S, NEAR_S, FAR_S = 78e-6, 3.2e-6, 2.1e-6  # the time of a pass with ``NEAR`` near groups, of one of them, of a far one
+PASS_S, NEAR_S, FAR_S = 58e-6, 2.3e-6, 1.46e-6  # the time of a pass with ``NEAR`` near groups, of one of them, of a far one
 PASSES_IN_FLIGHT = 2  # passes whose fills are queued at a time
 
 
@@ -110,7 +110,7 @@ class InkGroupAttnOperator(ArtcOperator):
     def __init__(self, *, T: int, shape: Shape, kv_bytes: int, kv_pad: int = 0, sub: int = 0, swa: int = 0, wrap: int = 0,
                  t_param: str = "", periodic: bool = False, first: bool = False, ablate: tuple[str, ...] = ()):
         s = shape
-        assert (s.hd, s.kp, s.qp, s.pp, s.per, s.used) == (128, 2, 2, 1, 1, 2 * 2 * OBJ), s
+        assert (s.hd, s.kp, s.qp, s.pp, s.per, s.used) == (128, 1, 1, 1, 1, 2 * 2 * OBJ), s
         assert T % s.pg == 0 and T <= MAX_BD_ITER * BLOCK_T and swa in (0, REL), (T, swa)
         self.sub = sub or T
         assert T % self.sub == 0 and (self.sub == T or self.sub % (BLOCK_T // 2) == 0), (T, sub)
@@ -181,10 +181,10 @@ class InkGroupAttnOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         s, w = self.shape, self.workspace()
         ws = self.l1_layout()["gi_ws"]
-        return _ATTN.render(p=self.pfx, w=Attr(w), ND=s.nd, KP=2, QP=2, NB=NB, TOP=TOP, RAISE=RAISE, BASE=BASE, H=H, S=S,
+        return _ATTN.render(p=self.pfx, w=Attr(w), ND=s.nd, KP=1, QP=1, NB=NB, TOP=TOP, RAISE=RAISE, BASE=BASE, H=H, S=S,
                             RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)), GATE=False, HGATE=False, SINK=False,
                             HEADS=1, QH=HEADS, TO=0, DS=2 * OBJ // PANEL, DV=0, V_ROWS=[0, 1, 2, 3],
-                            STEPS=scores_steps(2, 2), T_STEPS=tiles_steps(),
+                            STEPS=scores_steps(1, 1), T_STEPS=tiles_steps(),
                             tri=f"{mask64(lambda q, k: k > q):016X}", INK=True, SWA=self.swa, NEAR=self.near, WG=self.wg,
                             BLOCK_PG=self.gc, RING=[a - ws for a in self.ring()], UNITS=math.log2(KAPPA) - BASE, FRESH=FRESH,
                             ablate=self.ablate)
@@ -203,7 +203,7 @@ class InkGroupAttnOperator(ArtcOperator):
     @property
     def n_qs(self) -> int:
         """bf16 of QS (a short part's columns are read ``BLOCK_T`` / 2 tokens at a time: past the last one's)."""
-        return (COLS * self.T + max(0, self.tokens - self.sub)) // 8 * QS_UNITS * OBJ // 2
+        return (COLS * self.T + max(0, self.tokens - self.sub)) // 8 * QS_UNITS * self.shape.qunit // 2
 
     @property
     def n_kv(self) -> int:
@@ -311,10 +311,11 @@ class InkGroupAttnOperator(ArtcOperator):
                             for _ in range32(times_i32(arith.extui(IrT.i32(), pair), 2)):  # (two near groups' E)
                                 ering(a_h.acquire(1), ws)
                                 a_h.release(1)
-                            for i in range(4):
+                            for i in range(2):
                                 k = a_h.acquire(1)
                                 b_h.acquire(1)
-                                qk(k, ws, i, g)
+                                qk(k, ws, 2 * i, g)
+                                qk(k, ws, 2 * i + 1, g)
                                 a_h.release(1)
                                 b_h.release(1)
                             for i in range(2):
@@ -359,7 +360,7 @@ class InkGroupAttnOperator(ArtcOperator):
     def _sequence(self, QS: object, KV: object, A: object, E: object, *, lh: dict, oh: list, p_at: object,
                   p_far: object) -> None:
         s, ob = self.shape, OBJ // 2
-        n_kv, grp, tg_qs, aw = self.n_kv, s.group // 2, QS_UNITS * ob, PANEL // 2 * s.nd
+        n_kv, grp, uw, aw = self.n_kv, s.group // 2, s.qunit // 2, PANEL // 2 * s.nd
 
         def head(b: int, h: int, x: int) -> list[TensorAccessPattern]:
             """The Q units, R panels and sinks of query head h's rows of stream x's cores in block b."""
@@ -367,10 +368,10 @@ class InkGroupAttnOperator(ArtcOperator):
             part = min(t // self.sub, self.T // self.sub - 1)  # (past a short chunk's end: any bytes)
             t -= part * self.sub
             c, j = divmod(h, HEADS)
-            at = ((part * COLS + c) * self.sub + t) // 8 * tg_qs
-            ink = at + HEADS * ob
-            return [TensorAccessPattern((self.n_qs,), o, [1, 1, SLOT // 2 * NB, n], [0, 0, tg_qs, 1])
-                    for o, n in ((at + j * ob, ob), (ink + 2 * PANEL * j, 2 * PANEL), (ink + 6 * PANEL + 16 * j, PANEL))]
+            at = ((part * COLS + c) * self.sub + t) // 8 * QS_UNITS * uw
+            ink = at + HEADS * uw
+            return [TensorAccessPattern((self.n_qs,), o, [1, 1, SLOT // 2 * NB, n], [0, 0, QS_UNITS * uw, 1])
+                    for o, n in ((at + j * uw, uw), (ink + 2 * PANEL * j, 2 * PANEL), (ink + 6 * PANEL + 16 * j, PANEL))]
 
         def cache(h: int, x: int, first: int, n: int, times: int = 1) -> TensorAccessPattern:
             """Stream x's objects of n cache groups of KV head h from group ``first`` of the argument on, ``times`` such

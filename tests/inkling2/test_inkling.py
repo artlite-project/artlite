@@ -204,8 +204,8 @@ def test_chat_effort(model: Inkling) -> None:
 def test_kv_k() -> None:
     """A K precision that the prefill does not read is refused at the load, before anything is built."""
     require(MODEL)
-    with pytest.raises(ValueError, match="hilo"):
-        Inkling(MODEL, kv_k="single").load(capacity=1024)
+    with pytest.raises(ValueError, match="single"):
+        Inkling(MODEL, kv_k="hilo").load(capacity=1024)
 
 
 def test_blocks(model: Inkling) -> None:

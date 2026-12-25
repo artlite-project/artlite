@@ -82,7 +82,7 @@ def test_taps(run: tuple[NpuInkling, list[int], np.ndarray]) -> None:
     ref = model_taps(Model(GGUFFile(path), q8=False), toks[:44], State(), m.dspark.cfg.taps).numpy()
     errs = [_rel(taps[:, j], ref[:, j]) for j in range(ref.shape[1])]
     print("taps' relative rms errors", [f"{e:.2e}" for e in errs])
-    assert errs[0] < 1e-2 and max(errs) < 0.2
+    assert errs[0] < 1.5e-2 and max(errs) < 0.2  # (K and Q one block per 8 dims: 1.1e-2, hi + lo 0.97e-2)
 
 
 def test_block(run: tuple[NpuInkling, list[int], np.ndarray]) -> None:
@@ -213,8 +213,9 @@ def test_prefill_ring() -> None:
 
 def test_chunk_params() -> None:
     """Every chunk the prefill may run (each size at each position where it fits, on a ring and on linear caches): its
-    parameters lie within the library's bounds. All sizes share P_KV / P_KVR, so the bounds are the tightest over every
-    size's operators, and the smallest chunk reaches the ring's and the caches' last group."""
+    parameters lie within the library's bounds. All sizes share P_KV / P_KVR (the drafter's preps P_DKV / P_DKVR), so the
+    bounds are the tightest over every size's operators, and the smallest chunk reaches the ring's and the caches' last
+    group."""
     path, dpath = _paths()
     for wrap in (40, 0):
         m = NpuInkling(GGUFFile(path), capacity=4096, wrap=wrap, prefill=True, dspark=dpath)

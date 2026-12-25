@@ -1,8 +1,9 @@
 """Inkling's prefill attention (``prefill.attn.ink``'s prep, ``InkGroupAttnOperator``) on random projections of a chunk
-at p0 after a cache and a raw ring the host filled: the Q units, R panels and sinks against their fp64 model (hi + lo
-panels: within ~2^-16), the K / V records against the convs over the raw history (the ring's rows before p0), clipped /
-normed, the ring written back (the last 8 valid positions' raw rows), a full layer's tap deltas and tau; and the
-attention's output on a random cache against the exact attention of the cores' operands."""
+at p0 after a cache and a raw ring the host filled: the Q units (one bfp16 block per 8 dims: ~6.5e-3, no row's scale off),
+R panels (hi + lo: within ~2^-16) and sinks against their fp64 model, the K / V records against the convs over the raw
+history (the ring's rows before p0), clipped / normed, the ring written back (the last 8 valid positions' raw rows), a full
+layer's tap deltas and tau; and the attention's output on a random cache against the exact attention of the cores'
+operands."""
 
 import numpy as np
 import pytest
@@ -31,10 +32,10 @@ PREP = [(512, 0, 512, False), (256, 192, 201, False), (512, 8192, 500, True), (1
 
 
 def _q_values(units: np.ndarray, nd: int) -> np.ndarray:
-    """Panels of hi + lo units (..., 2 x 72 nd) uint8 -> (..., 8 rows, 8 nd) the values they hold."""
+    """Units of panels (..., planes x 72 nd) uint8 (one plane, or hi and lo) -> (..., 8 rows, 8 nd) the values they hold."""
     lead = units.shape[:-1]
-    u = units.reshape(*lead, 2, 72 * nd)
-    v = sum(bfp16.block_values(u[..., i, :].reshape(*lead, nd, 8, 9)) for i in range(2))  # [db][row][8]
+    u = units.reshape(*lead, -1, 72 * nd)
+    v = sum(bfp16.block_values(u[..., i, :].reshape(*lead, nd, 8, 9)) for i in range(u.shape[-2]))  # [db][row][8]
     return np.moveaxis(v, -3, -2).reshape(*lead, 8, 8 * nd)
 
 
@@ -106,12 +107,14 @@ def test_ink_prep(T: int, p0: int, n: int, full: bool) -> None:
     fused.sync_scratch_from_device()
 
     # Q units, R panels, sinks
-    qs = fused.get_buffer("QS").view(np.uint8)[:prep.n_qs * 2].reshape(COLS, T // 8, QS_UNITS, s.unit)
+    qs = fused.get_buffer("QS").view(np.uint8)[:prep.n_qs * 2].reshape(COLS, T // 8, QS_UNITS, s.qunit)
     t8 = tau[p0:p0 + T].astype(np.float64) if full else np.ones(T)
     want_q = _clip(q * qc[None], 512 ** 0.5) * t8[:, None, None] * s.scale  # (T, heads, hd)
     got_q = _q_values(qs[:, :, :HEADS], s.nd)  # (COLS, T / 8, 3, 8, hd)
     got_q = got_q.transpose(1, 3, 0, 2, 4).reshape(T, COLS * HEADS, HD)
-    assert rel(got_q, want_q) < 3e-5, rel(got_q, want_q)
+    assert rel(got_q, want_q) < 1e-2, rel(got_q, want_q)  # (a block per 8 dims)
+    scale = (got_q * want_q).sum(-1) / (want_q * want_q).sum(-1) - 1  # (a row's; its tau left out: 3e-3 at p0 8192)
+    assert abs(scale.mean()) < 2e-4, scale.mean()
     ink = qs[:, :, 3, :INK_ROWS * 144]
     want_r = _clip(r * rc[None], 8.0) * t8[:, None, None] / np.log(2)
     rp = ink[:, :, :6 * 144].reshape(COLS, T // 8, HEADS, 2 * 144)  # (per head [hi 2 panels | lo 2 panels])
@@ -144,7 +147,7 @@ def test_ink_prep(T: int, p0: int, n: int, full: bool) -> None:
             y *= 1 / 3 if full else 5 ** -0.5
             if i == 0:
                 want = _clip(y, 512 ** 0.5)
-                assert rel(Kc[:n], want[:n]) < 3e-5, (c, rel(Kc[:n], want[:n]))
+                assert rel(Kc[:n], want[:n]) < 1e-2, (c, rel(Kc[:n], want[:n]))
             else:
                 want = y / np.sqrt((y * y).mean(-1, keepdims=True) + 1e-6)
                 assert rel(Vc[:n], want[:n]) < 1e-2, (c, rel(Vc[:n], want[:n]))
@@ -224,7 +227,7 @@ def test_ink_attention(T: int, p0: int, full: bool) -> None:
             k_h = torch.randn(p0, HD, generator=gen).numpy()
             k_h *= np.minimum(1.0, 512 ** 0.5 / np.sqrt((k_h * k_h).sum(-1, keepdims=True)))
             v_h = torch.randn(p0, HD, generator=gen).numpy()
-            kv[c, guard:guard + p0 // s.pg] = kv_ref.kv_groups(k_h, v_h, A_BYTES, 2)
+            kv[c, guard:guard + p0 // s.pg] = kv_ref.kv_groups(k_h, v_h, A_BYTES, s.kp)
     fused.get_buffer("QS").view(np.uint8)[:] = 0
     fused.sync_inputs()
     fused.set_params({k: v for pp in preps for k, v in pp.params(p0, T).items()} | attn.params(p0))
@@ -233,7 +236,7 @@ def test_ink_attention(T: int, p0: int, full: bool) -> None:
     fused.sync_scratch_from_device()
 
     qs = fused.get_buffer("QS").view(np.uint8)[:len(preps) * prep.n_qs * 2]
-    qs = qs.reshape(len(preps), COLS, pt // 8, QS_UNITS, s.unit).transpose(1, 0, 2, 3, 4).reshape(COLS, T // 8, QS_UNITS, s.unit)
+    qs = qs.reshape(len(preps), COLS, pt // 8, QS_UNITS, s.qunit).transpose(1, 0, 2, 3, 4).reshape(COLS, T // 8, QS_UNITS, s.qunit)
     qv = _q_values(qs[:, :, :HEADS], s.nd).transpose(0, 2, 1, 3, 4).reshape(COLS, HEADS, T, HD)
     ink = qs[:, :, 3, :INK_ROWS * 144]
     rv = _q_values(ink[:, :, :6 * 144].reshape(COLS, T // 8, HEADS, 288), 2).transpose(0, 2, 1, 3, 4)

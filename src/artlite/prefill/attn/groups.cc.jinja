@@ -58,19 +58,21 @@ using {{ p }}_acc = aie::accum<accfloat, 64>;
 using {{ p }}_vec = aie::vector<bfloat16, 64>;
 
 // A group's n-th batch: its place in pp and its record r
-{% if KP == 2 %}
+{% if INK %}
+// (a K object of stream A, then one of stream B)
+{% elif KP == 2 %}
 // ({{ KR }} of a K object of stream A, then of stream B's)
 {% else %}
 // (stream A's K half holds batches 0 and 1, stream B's 2 and 3, taken in turn)
 {% endif %}
 __attribute__((always_inline)) inline int32_t {{ p }}_batch(int32_t n)
 {
-    return {{ "n" if KP == 2 else "(n & 1) << 1 | n >> 1" }};
+    return {{ "n" if KP == 2 or INK else "(n & 1) << 1 | n >> 1" }};
 }
 __attribute__((always_inline)) inline int32_t {{ p }}_rec(int32_t n, int32_t r)
 {
 {% if INK %}
-    return 2 * n + r;  // (stream A's, stream B's)
+    return 2 * n + r;
 {% elif KP == 2 %}
     return {{ 2 * BR }} * (n >> 1) + {{ KR }} * (n & 1) + r + {{ KR }} * (r / {{ KR }}u);
 {% else %}
@@ -89,9 +91,13 @@ __attribute__((always_inline)) inline int32_t {{ p }}_rec(int32_t n, int32_t r)
 // A panel is popped right before its first use: so few live at a time that the loop keeps to its bound.
 // 2^f of f = A - v is c ((f + h)^2 + s^2) on [-1/2, 1/2] ({{ p }}_ppan; its largest error 0.19%, the constant c
 // cancels in o / l)
+{% if INK %}
+// STEP: from the first record's bias to the second's (0: both take the rows' references)
+template <int32_t STEP>
+{% endif %}
 __attribute__(({{ "noinline)) %s_vec" % p if INK else "always_inline)) inline %s_vec" % p }} {{ p }}_scores(const al::panel *__restrict q,
                                                             const al::panel *__restrict k, {{ p }}_tile *__restrict t,
-                                                            const float *__restrict bias{{ ", int32_t step" if INK }})
+                                                            const float *__restrict bias)
 {
     const {{ p }}_vec one = aie::broadcast<bfloat16, 64>(1.0f), h = aie::broadcast<bfloat16, 64>({{ H }}f);
     {{ p }}_vec vm = aie::broadcast<bfloat16, 64>(0.0f);
@@ -118,6 +124,9 @@ __attribute__(({{ "noinline)) %s_vec" % p if INK else "always_inline)) inline %s
 {% endfor %}
 {% if KP == 2 %}
         al::MM8 c0(b0), c1(b1), c2(b2), c3(b3);  // (row block)
+{% elif INK %}
+        const {{ p }}_acc b2(aie::load_v<64>(bias + STEP)), b3(aie::load_v<64>(bias + STEP + 64));
+        al::MM8 c0(b0), c1(b1), c2(b2), c3(b3);  // (record x row block)
 {% else %}
         al::MM8 c0(b0), c1(b1), c2(b0), c3(b1);  // (record x row block)
 {% endif %}
@@ -156,9 +165,6 @@ __attribute__(({{ "noinline)) %s_vec" % p if INK else "always_inline)) inline %s
         qs.seek(-{{ 4 * QP * ND }});
         ks.seek({{ DS - 2 * ND }});
         t += 2;
-{% if INK %}
-        bias += step;  // (a record's tiles: the relative bias, ``rel``; 0: the rows' references)
-{% endif %}
 {% elif BR == 4 %}
         qs.seek(pat_q);
         ks.seek(pat_k);
@@ -229,7 +235,7 @@ __attribute__((noinline)) void {{ p }}_rel({{ p }}_ws *__restrict ws, int32_t n)
 {
     const {{ p }}_st *__restrict st = ws->st;
     float *__restrict t = reinterpret_cast<float *>(st->t);
-    {{ p }}_tiles(st->q + {{ NB * QP * ND }}, ws->win + 8 * n, ws->bias.b, t);
+    {{ p }}_tiles(st->q + {{ NB * ND }}, ws->win + 8 * n, ws->bias.b, t);
     {{ p }}_shear(t, st->bt);
 }
 
@@ -551,16 +557,16 @@ __attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws,
 }
 
 {% if INK %}
-// The scores of batch n of the group at hand (k: stream A's object), a near group's with the relative bias; the largest v
-// per lane
+// The scores of batch n of the group at hand (k: its K object), a near group's with the relative bias; the largest v per
+// lane
 __attribute__((always_inline)) inline {{ p }}_vec {{ p }}_terms(const al::panel *__restrict k, {{ p }}_ws *__restrict ws,
                                                             int32_t n)
 {
     {{ p }}_st *__restrict st = ws->st;
     if (st->near < 0)
-        return {{ p }}_scores(st->q, k, st->t, ws->bias.b, 0);
+        return {{ p }}_scores<0>(st->q, k, st->t, ws->bias.b);
     {{ p }}_rel(ws, n);
-    return {{ p }}_scores(st->q, k, st->t, st->bt, {{ 64 * NB }});
+    return {{ p }}_scores<{{ 64 * NB }}>(st->q, k, st->t, st->bt);
 }
 
 {% endif %}
@@ -645,29 +651,21 @@ extern "C" {
 
 {% if INK %}
 // Object i of a pass's head part on the core's stream, [piece pair 8][2] of the shim's 16 pieces of 144 bytes [2][8]: the
-// cores' Q units ({{ NB }} each: hi, lo), the {{ 4 * NB }} row blocks' R (hi, lo: two objects), then their rows' sinks ([8] fp32 at a
-// piece's start). The own ones (core ``me`` of the stream's) -> q, R behind it, ws's sk
+// cores' Q units (two an object: a pair of row blocks in q's order), the {{ 4 * NB }} row blocks' R (hi, lo: two objects), then
+// their rows' sinks ([8] fp32 at a piece's start). The own ones (core ``me`` of the stream's) -> q, R behind it, ws's sk
 __attribute__((minsize)) void {{ p }}_pick(const al::panel *__restrict u, {{ p }}_ws *__restrict ws, al::panel *__restrict q,
                                            int32_t i, int32_t me)
 {
-    const int32_t b = i - {{ NB }} * me;
-    if (i < {{ 4 * NB }}) {
-        if (b < 0 || b >= {{ NB }})
-            return;
-        q += 2 * b;
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < {{ ND }}; j++) {
-            al::copy_panels<2, 16>(q, u);
-            q += {{ 2 * NB }};
-            u += 2;
-        }
+    if (i < {{ 2 * NB }}) {
+        if (i >> 1 == me)
+            al::copy_panels<{{ GR * ND }}>(q + {{ GR * ND }} * (i & 1), u);
         return;
     }
-    if (i < {{ 4 * NB + 2 }}) {
-        if (i - {{ 4 * NB }} != me >> 1)
+    if (i < {{ 2 * NB + 2 }}) {
+        if (i - {{ 2 * NB }} != me >> 1)
             return;
         u += 2 * (me & 1);
-        q += {{ NB * QP * ND }};
+        q += {{ NB * ND }};
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ 2 * NB }}; j++) {
             al::copy_panels<2, 16>(q, u);
@@ -860,7 +858,8 @@ __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__r
 {% endif %}
 
 {% if INK %}
-// The n-th batch of records of group i of the pass's stream (k: stream A's object): their scores (a near group's with the relative bias) and P
+// The n-th batch of records of group i of the pass's stream (a K object, stream A's, k, and stream B's in turn): their
+// scores (a near group's with the relative bias) and P
 void {{ p }}_qk(const al::panel *__restrict k, {{ p }}_ws *__restrict ws, int32_t n, int32_t i)
 {
     {{ p }}_st *__restrict st = ws->st;
@@ -873,7 +872,7 @@ void {{ p }}_qk(const al::panel *__restrict k, {{ p }}_ws *__restrict ws, int32_
     if (st->skip) [[unlikely]]
         return;
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const {{ p }}_vec vm = {{ p }}_terms(k, ws, n);
+    const {{ p }}_vec vm = {{ p }}_terms(k + {{ DS }} * (n & 1), ws, n);
     // (positive bf16 compared as their bits: v from {{ RAISE }} on)
     const aie::vector<int16, 64> top = aie::broadcast<int16, 64>(0x{{ "%04X" % RAISE_BITS }});
     st->high = !aie::lt(vm.template cast_to<int16>(), top).full();

@@ -6,13 +6,13 @@ Per column c (KV head c, query heads 3 c .. 3 c + 2), core (c, 2) the queries, (
 
 - Q: per 8 tokens and head q times the head's clip scales, L2-clipped to sqrt(512), times tau (full layers: the
   position's, ``InklingConfig.tau``, from the TAU table) and the score constant (log2 units: 1 / sqrt(hd) / ln 2) ->
-  the head's Q unit (hi + lo panels); r times its clip scales, clipped to 8, times tau and log2 e -> its R panels (hi, lo:
-  the relative bias's operands); the sink logits times log2 e;
+  the head's Q unit (a panel per 8 dims); r times its clip scales, clipped to 8, times tau and log2 e -> its R panels
+  (hi, lo: the relative bias's operands); the sink logits times log2 e;
 - K: the raw K rows (the k GEMM's) through the causal conv of 4 taps (the 3 positions before p0 from the visit's raw
   ring, the decode's: slot = position % 8, p0 % 8 = 0; full layers: plus each token's tap deltas), / sqrt(5) (full: / 3),
-  L2-clipped to sqrt(512) -> the cache's K records; V likewise, RMS-normed -> the V records. Each keeps the raw rows of
-  the last 8 valid positions (``n``: the chunk's valid tokens, ``P_N``; padding tokens' records are junk that later
-  tokens overwrite) and writes them back as the ring at the chunk's end.
+  L2-clipped to sqrt(512) -> the cache's K records (single K: a panel per 8 dims); V likewise, RMS-normed -> the V
+  records. Each keeps the raw rows of the last 8 valid positions (``n``: the chunk's valid tokens, ``P_N``; padding
+  tokens' records are junk that later tokens overwrite) and writes them back as the ring at the chunk's end.
 
 QS per column and token group: ``QS_UNITS`` units: the 3 heads' Q units, then a unit of INK rows (rows of 72 bf16: per
 head R hi, R lo, then the sinks [head][token] fp32).
@@ -64,10 +64,10 @@ INK_ROWS = 7  # (rows of 72 bf16: per head R hi, R lo; the sinks)
 RING_BYTES = 9216  # a raw ring's bytes in the decode's KV buffer ([slot 8][K | V] fp32, then 1 KB unused)
 
 
-def ink_shape(a_bytes: int, kp: int = 2) -> Shape:
+def ink_shape(a_bytes: int) -> Shape:
     """The Inkling attention's shape: head_dim 128, 4 units a token group and column in QS (3 heads' Q and the INK rows),
-    hi + lo Q."""
-    return Shape(128, 4, kp, a_bytes, qp=2, pp=1, per=1)
+    single Q and K."""
+    return Shape(128, 4, 1, a_bytes)
 
 
 class InkPrepOperator(ArtcOperator):
@@ -86,7 +86,7 @@ class InkPrepOperator(ArtcOperator):
                  tau_positions: int, kv_pad: int = 0, eps: float = 1e-6, kv0: int = 0, wrap: int = 0, part: int = 0):
         s = shape
         self.part = part
-        assert s.hd == 128 and s.qh == 4 and s.qp == 2 and s.per == 1 and T % s.pg == 0 and T // 8 <= MAX_BD_ITER
+        assert (s.hd, s.qh, s.kp, s.qp, s.per) == (128, 4, 1, 1, 1) and T % s.pg == 0 and T // 8 <= MAX_BD_ITER
         assert {"q", "r", "sink"} <= set(lq.off) and "k" in lk.off and "v" in lv.off
         assert (lk.off.get("kd", 128) == 128 and lv.off.get("vd", 128) == 128) and full == ("kd" in lk.off)
         self.T, self.shape, self.lq, self.lk, self.lv, self.full = T, s, lq, lk, lv, full
@@ -101,7 +101,7 @@ class InkPrepOperator(ArtcOperator):
     @property
     def unit(self) -> int:
         """bf16 of a unit of QS (a head's Q panels of 8 tokens, or the INK rows)."""
-        return self.shape.unit // 2
+        return self.shape.qunit // 2
 
     @property
     def tg_qs(self) -> int:
@@ -118,7 +118,7 @@ class InkPrepOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         s = self.shape
         wq, wk, wv = (Attr(w) for w in self.workspaces())
-        return _PREP.render(p=self.pfx, HD=s.hd, ND=s.nd, KP=s.kp, KREC=s.rec.k_bytes, QUNIT=s.qunit, NQ=self.nq,
+        return _PREP.render(p=self.pfx, HD=s.hd, ND=s.nd, QUNIT=s.qunit, NQ=self.nq,
                             PK=self.pk, OFF_R=self.lq.off["r"], OFF_S=self.lq.off["sink"], FULL=self.full,
                             SCALE=repr(float(np.float32(s.scale))), CSC=repr(float(np.float32(1 / 3 if self.full else 5 ** -0.5))),
                             eps=repr(self.eps), wq=wq, wk=wk, wv=wv, T0=self.part * self.T)
@@ -153,7 +153,7 @@ class InkPrepOperator(ArtcOperator):
     @property
     def n_junk(self) -> int:
         """bf16 of JUNK: the ring object's K part past its ring rows."""
-        return self.shape.kp * self.shape.used // 2 - 2048
+        return self.shape.used // 2 - 2048
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T = self.T
@@ -192,16 +192,15 @@ class InkPrepOperator(ArtcOperator):
         kva_ty = np.ndarray[(8 * pk,), bf]  # 8 K or V rows
         kvb_ty = np.ndarray[(2048 + 512,), bf]  # the old ring's rows, the taps
         qo_ty = np.ndarray[(3 * self.unit + INK_ROWS * 72,), bf]
-        kg_ty = np.ndarray[(s.kp * s.used // 2,), bf]
-        vg_ty = np.ndarray[(s.used // 2,), bf]
+        g_ty = np.ndarray[(s.used // 2,), bf]  # a group's K records, or its V ones
         wsq, wsk, wsv = (np.ndarray[(w["size"] // 4,), np.dtype[np.float32]] for w in (wq, wk, wv))
         k_q = Kernel(f"{p}_q", "kernel.o", [qa_ty, wsq, qo_ty])
-        k_k = Kernel(f"{p}_k", "kernel.o", [kva_ty, wsk, kg_ty, np.int32, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [kva_ty, wsv, vg_ty, np.int32, np.int32])
+        k_k = Kernel(f"{p}_k", "kernel.o", [kva_ty, wsk, g_ty, np.int32, np.int32])
+        k_v = Kernel(f"{p}_v", "kernel.o", [kva_ty, wsv, g_ty, np.int32, np.int32])
         k_kprm = Kernel(f"{p}_kprm", "kernel.o", [kvb_ty, wsk])
         k_vprm = Kernel(f"{p}_vprm", "kernel.o", [kvb_ty, wsv])
-        k_kring = Kernel(f"{p}_kring", "kernel.o", [wsk, kg_ty])
-        k_vring = Kernel(f"{p}_vring", "kernel.o", [wsv, vg_ty])
+        k_kring = Kernel(f"{p}_kring", "kernel.o", [wsk, g_ty])
+        k_vring = Kernel(f"{p}_vring", "kernel.o", [wsv, g_ty])
         p_tau, p_n = ScratchpadParameter(P_TAU, np.int32), ScratchpadParameter(P_N, np.int32)
         p_kv = ScratchpadParameter(P_KVR if self.wrap else P_KV, np.int32)
         n_tg, rg, n_grp = T // 8, s.rg, T // s.pg
@@ -219,7 +218,7 @@ class InkPrepOperator(ArtcOperator):
                                  names=[f"li_b{c}_{i}" for i in range(2)]) for c in range(COLS)]
         o3 = [ObjectFifo(qo_ty, name=f"li_o{c}", depth=2) for c in range(COLS)]
         g3 = [ObjectFifo(np.ndarray[(s.objects * s.used // 2,), bf], name=f"li_g{c}", depth=2) for c in range(COLS)]
-        g1 = [g3[c].prod().join([0, s.kp * s.used // 2], tile=Tile(c, 1), depths=[2, 2], obj_types=[kg_ty, vg_ty],
+        g1 = [g3[c].prod().join([0, s.used // 2], tile=Tile(c, 1), depths=[2, 2], obj_types=[g_ty, g_ty],
                                 names=[f"li_k{c}", f"li_v{c}"]) for c in range(COLS)]
 
         def core_q(a_h, o_h, fn, ws):

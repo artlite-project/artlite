@@ -293,7 +293,9 @@ cycles per element.
   qwen35 uses one block per 8 dims for K. On Qwen3.8-27B, K hi alone vs. hi + lo gives: 512 teacher-forced tokens KL
   0.0029 / 0.0030, agreement 0.953 / 0.951 (llama.cpp prompt vs. decode: 0.0031, 0.957); 128 steps after a 4096-token
   prefill gives KL 0.0040 / 0.0032, agreement 0.961 / 0.945. Evaluate over several hundred tokens; looking only at the
-  first 128 gave noisy agreement numbers (0.938 / 0.969). V tolerates single blocks.
+  first 128 gave noisy agreement numbers (0.938 / 0.969). V tolerates single blocks. Clipped q and k (Inkling 2, 128
+  dims: each row's L2 norm at most sqrt(512)) take single blocks for both: the KL to the hi + lo build over 32 texts of
+  1024 tokens is 0.0052, a last-bit change's own 0.0051, and over 8192 tokens 0.0039 against 0.0040.
 - Single bfp16 panels are acceptable for GEMM inputs: simulated KL is 0.00059 vs 0.00042 with hi + lo.
 - Judge accuracy by KL across multiple prompts or rounding variants; single short runs can vary by up to 40x due to
   rounding luck.

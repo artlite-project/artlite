@@ -27,14 +27,14 @@ union {{ p }}_kvrow {
     float f[{{ PK // 2 }}];
 };
 
-// The Q core's object: per head its Q unit (hi then lo panels), then per head its R panels (hi d-blocks 0, 1, then the
-// lo ones), then the sinks [head 3][token 8] fp32
+// The Q core's object: per head its Q unit, then per head its R panels (hi d-blocks 0, 1, then the lo ones), then the sinks
+// [head 3][token 8] fp32
 struct {{ p }}_qobj {
-    al::panel q[3][{{ 2 * ND }}];
+    al::panel q[3][{{ ND }}];
     al::panel r[3][4];
     float sk[3][8];
 };
-static_assert(sizeof(al::panel[{{ 2 * ND }}]) == {{ QUNIT }});
+static_assert(sizeof(al::panel[{{ ND }}]) == {{ QUNIT }});
 
 // A K / V core's part of the PRM object: the old ring's rows, then its taps
 struct {{ p }}_prm {
@@ -291,9 +291,9 @@ extern "C" {
 
 // 8 tokens of the column's 3 query heads (x: per row the q GEMM's columns 0 .. {{ NQ }} of the column's slice: [q 3 x {{ HD }} |
 // gate | r 3 x 16 at {{ OFF_R }} | sinks 3 fp32 at {{ OFF_S }}]; then the layer's q clip [3][{{ HD }}] and r clip [3][16] bf16 (448 with
-// padding), the tokens' tau 8 fp32) -> per head its Q unit (hi then lo panels of q
-// times its clip scales, L2-clipped to sqrt(512), times {{ "tau and " if FULL else "" }}the score constant), then per head [R hi | R lo] panels (r
-// times its clip scales, clipped to 8, times {{ "tau and " if FULL else "" }}log2 e) and the sinks [head 3][token 8] fp32 (log2 units)
+// padding), the tokens' tau 8 fp32) -> per head its Q unit (q times its clip scales, L2-clipped to sqrt(512), times
+// {{ "tau and " if FULL else "" }}the score constant, a panel per 8 dims), then per head [R hi | R lo] panels (r times its clip scales, clipped to
+// 8, times {{ "tau and " if FULL else "" }}log2 e) and the sinks [head 3][token 8] fp32 (log2 units)
 void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }}_qobj *__restrict uo)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -310,7 +310,7 @@ void {{ p }}_q(const {{ p }}_qa *__restrict x, {{ p }}_wq *__restrict ws, {{ p }
 {% endif %}
     for (int h = 0; h < 3; h++) {
         {{ p }}_clipped<{{ ND }}>(x->rows, {{ HD }} * h, qc + {{ HD }} * h, y);
-        {{ p }}_clip_panels<{{ ND }}, true, false>(pl, {{ p }}_planes<{{ ND }}>(y, pl), {{ 512 ** 0.5 }}f, qm, uo->q[h]);
+        {{ p }}_clip_panels<{{ ND }}, false, false>(pl, {{ p }}_planes<{{ ND }}>(y, pl), {{ 512 ** 0.5 }}f, qm, uo->q[h]);
         {{ p }}_clipped<2>(x->rows, {{ OFF_R }} + 16 * h, rc + 16 * h, y);
         {{ p }}_clip_panels<2, true, true>(pl, {{ p }}_planes<2>(y, pl), 8.0f, tau, uo->r[h]);
     }
@@ -353,15 +353,15 @@ void {{ p }}_{{ role }}ring({{ p }}_w{{ role }} *__restrict ws, float *__restric
 
 {% endfor %}
 // 8 tokens of the KV head's raw K (x: rows of {{ PK }} bf16: K{{ " | its taps' deltas 4 fp32" if FULL else "" }}) -> record r of the group's K objects
-// in out: K conv'd over the raw history (/ {{ "3" if FULL else "sqrt(5)" }}), L2-clipped to sqrt(512), as {{ "hi + lo panels" if KP == 2 else "single panels" }}; n: the chunk's valid tokens
+// in out: K conv'd over the raw history (/ {{ "3" if FULL else "sqrt(5)" }}), L2-clipped to sqrt(512), a panel per 8 dims; n: the chunk's
+// valid tokens
 void {{ p }}_k(const {{ p }}_kvrow *__restrict x, {{ p }}_wk *__restrict ws, al::panel *__restrict out, int32_t r, int32_t n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_rows(x, ws, n, {{ CSC }}f);
     bfloat16 *__restrict pl = reinterpret_cast<bfloat16 *>(ws->stage);
-    {{ p }}_clip_panels<{{ ND }}, {{ "true" if KP == 2 else "false" }}, false>(
-        pl, {{ p }}_planes<{{ ND }}>(ws->stage, pl), {{ 512 ** 0.5 }}f, aie::broadcast<float, 16>(1.0f),
-        al::step<{{ KP * ND }}>(out, r));
+    {{ p }}_clip_panels<{{ ND }}, false, false>(pl, {{ p }}_planes<{{ ND }}>(ws->stage, pl), {{ 512 ** 0.5 }}f,
+                                              aie::broadcast<float, 16>(1.0f), al::step<{{ ND }}>(out, r));
 }
 
 // 8 tokens of the KV head's raw V -> record r of the group's V object: V conv'd, RMS-normed (eps {{ eps }}), bf16, per 8 dims a

@@ -87,7 +87,7 @@ from artlite.operators.util import arg_bytes, rup
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn.ink import RING_BYTES, InkPrepOperator, ink_shape
-from artlite.prefill.attn.shape import P_CS
+from artlite.prefill.attn.shape import P_CS, P_DKV, P_DKVR
 from artlite.prefill.chunks import CHUNK_T, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.ink_stream import (
     CF_ROW,
@@ -200,7 +200,8 @@ class InklingPrefill(ChunkPrefill):
         self.layers = list(ov.layers)  # (the visits: ``ChunkPrefill``'s layers)
         self.kv_layers = list(self.layers)
         self.vis = {v: cfg.visits[v] for v in self.layers}
-        self.shape = ink_shape(ov.T, ov.kp)
+        self.shape = ink_shape(ov.T)
+        assert ov.kp == self.shape.kp, "the caches' K precision"
         self.group = self.shape.pg
         self.guard = PA.mode.swa_groups(cfg.sliding_window, self.shape.pg)
         self.wrap = ov.kinds[0].wrap  # (the sliding-window caches' ring: a chunk within one turn of it, ``fits``)
@@ -229,9 +230,9 @@ class InklingPrefill(ChunkPrefill):
                        for T in self.sizes}
         if dspark is not None:
             ds = dspark
-            # (its preps share the chunk's cache parameters: P_KV, P_KVR)
+            # (its K has another precision than the model's: groups of another size, ``P_DKV``, ``P_DKVR``)
             self.dshape = PA.Shape(hd=ds.hd, qh=2, kp=ds.kp, a_bytes=ds.T)
-            assert (self.dshape.pg, self.dshape.group) == (self.shape.pg, self.shape.group) and ds.pg == self.shape.pg
+            assert self.dshape.pg == ds.pg == self.shape.pg, (self.dshape.pg, ds.pg)
             assert ds.kinds[0].wrap == self.wrap and ds.pad >= self.MAX_T - min(self.sizes), (ds.kinds[0].wrap, ds.pad)
             self.dsz = {t: self._drafter_ops(t) for t in self.sz}
         self._rows()
@@ -422,12 +423,12 @@ class InklingPrefill(ChunkPrefill):
             lay, kind = plans[L].layout, ds.kinds[ds.uses[L].kind]
             key = (lay.key, kind.guard, kind.wrap, ds.kv_bytes(L, self.pos_bound))
             if key not in made:  # (its queries read the K / V rows: QS is a sink; its KV argument reaches as far past
-                # the cache as the smallest chunk's last group needs: they share P_KV / P_KVR, ``_kv_pad``)
+                # the cache as the smallest chunk's last group needs: all sizes share its two parameters, ``_kv_pad``)
                 made[key] = PA.PrepOperator(T=t, shape=self.dshape, layout=PG.Layout(lay.pitch, {"q": 0, **lay.off}),
                                             kv_bytes=ds.kv_bytes(L, self.pos_bound), cs_positions=t,
-                                            kv_pad=(t - min(self.sizes)) // self.shape.pg * self.shape.group,
+                                            kv_pad=(t - min(self.sizes)) // self.dshape.pg * self.dshape.group,
                                             norm=True, eps=dc.rms_norm_eps, kv0=kind.guard * self.dshape.group,
-                                            wrap=kind.wrap)
+                                            wrap=kind.wrap, kv_params=(P_DKV, P_DKVR))
             prep[L] = made[key]
         return SimpleNamespace(plans=plans, prep=prep)
 
@@ -673,7 +674,7 @@ class InklingPrefill(ChunkPrefill):
                    for g in p.gemms for jj in range(S)]
             nw = i * pr.nw_bytes(ds.hd)
             for jj in range(S):
-                o = ds.kv_off[L] + jj * t // self.shape.pg * self.shape.group
+                o = ds.kv_off[L] + jj * t // self.dshape.pg * self.dshape.group
                 rl.append((pr, tok("DG", jj, pr, i=0, row=dg), self._sl("FCS", jj * t * 4 * ds.hd, pr, i=1),
                            self._sl("DQS", 0, pr, i=2),
                            heads_ref("DKV", o, heads=self.dshape.kvh, pitch=ds.kv_bytes(L), pad=pr.kv_pad),
@@ -824,8 +825,8 @@ class InklingPrefill(ChunkPrefill):
     def ring(max_positions: int) -> int:
         """The sliding-window caches' ring (groups; 0: linear) of an overlay of ``max_positions`` that a prefill runs on:
         the largest chunk (chunks of it start at its multiples, each within one turn: ``fits``; a chunk's padding records
-        clear of the window before its end, ``run``), linear where the capacity holds no more (33K positions: 2.2 GB of
-        caches and conv state against 3.4 GB on a ring of two chunks, 5.8 GB linear; 132K: 5.0 GB against 6.2, 22.6)."""
+        clear of the window before its end, ``run``), linear where the capacity holds no more (33K positions: 1.5 GB of
+        caches and conv state against 2.2 GB on a ring of two chunks, 3.9 GB linear; 132K: 3.3 GB against 4.1, 14.7)."""
         w = SIZES[-1] // CG
         return w if -(-max_positions // CG) > w else 0
 
@@ -836,7 +837,9 @@ class InklingPrefill(ChunkPrefill):
             for prep in self.preps[(k, T)]:
                 out |= prep.params(p0, n)
             out |= self.attn[(k, T, p0 == 0)].params(p0)
-        if self.ds is not None:  # (the drafter's preps: P_KV / P_KVR the visits' preps', FCS the chunk's rows)
+        if self.ds is not None:  # (the drafter's preps: their caches' offsets; FCS holds the chunk's rows alone)
+            for prep in self.dsz[self._t(T)].prep.values():
+                out |= prep.kv_offset(p0)
             out[P_CS] = 0
         a = p0 - 3 - self.ov._hbase[self.ov.seq]  # (the conv histories' first row in the windows)
         return out | self.resid[(T, False)].params(n, a) | self.chunk_params(T)

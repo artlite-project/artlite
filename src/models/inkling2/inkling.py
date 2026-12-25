@@ -56,7 +56,7 @@ from .prefill import InklingPrefill
 
 class NpuInkling(OverlayModel):
     """The model on the NPU (module docstring). ``capacity``: the positions the KV caches hold; ``kv_k``: their K
-    precision ("hilo": the prefill takes no other); ``wrap``: the sliding-window caches' ring (``InklingOverlay``);
+    precision ("single": the prefill takes no other); ``wrap``: the sliding-window caches' ring (``InklingOverlay``);
     ``sequences``: the sequences the device holds (``artlite-server -np``: lanes whose steps share a dispatch), each with
     its caches and convs' state; ``prefill``: prompts in prefill chunks (``wrap`` by default ``InklingPrefill.ring``);
     ``dspark``: a DSpark drafter's file (``dspark.DSparkOverlay``): a generation's rounds of its drafts.
@@ -81,7 +81,7 @@ class NpuInkling(OverlayModel):
     _catch_up = 0.0  # (the last round's injections of earlier rows: ``_drafter_once``)
     STEP_COST = (1.0, 1.28, 1.56, 1.71)  # (steps of S on essay tokens: each slot's own experts)
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo",
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single",
                  wrap: int | None = None, sequences: int = 1, prefill: bool = False, dspark: str | None = None):
         self.gguf = gguf
         if prefill and wrap is None:  # (a ring a chunk of the largest size fits in, from its multiples)
@@ -362,7 +362,7 @@ class Inkling(Model):
     user_turn = "<|message_user|>"  # (where the first user message begins: the system blocks and tools before it)
     projectors = vision_npu.PROJECTORS
 
-    def __init__(self, path: str, *, kv_k: str = "hilo", spec_type: str = "auto", draft_model: str | None = None,
+    def __init__(self, path: str, *, kv_k: str = "single", spec_type: str = "auto", draft_model: str | None = None,
                  mmproj: str | None = None, image_max_tokens: int | None = None):
         kv_precision(kv_k)  # (a K precision the overlay takes, before the file opens)
         self.gguf = GGUFFile(path)
@@ -407,8 +407,8 @@ class Inkling(Model):
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuInkling:
         """(``sequences``: ``NpuInkling``'s)"""
-        if prefill and self.kv_k != "hilo":
-            raise ValueError(f"kv_k {self.kv_k!r}: {self.name}'s prefill reads K as hi + lo blocks (\"hilo\") alone")
+        if prefill and self.kv_k != "single":
+            raise ValueError(f"kv_k {self.kv_k!r}: {self.name}'s prefill reads K as one block per 8 dims (\"single\") alone")
         return NpuInkling(self.gguf, capacity=capacity, kv_k=self.kv_k, sequences=sequences, prefill=prefill,
                           dspark=self.dspark if sequences == 1 else None)
 
