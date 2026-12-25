@@ -26,8 +26,8 @@ into bfp16 panels in its own memory (zip each code byte with 0x43 -> bf16 128 + 
 plus -136 d: exactly d (q - 8) in fp32, one rounding) that it hands to its partner through a FIFO (adjacent cores:
 shared memory, no DMA). Both run the MAC loop (``mac.py`` split; A as bfp16 panels from DDR) over their own half,
 then the partner's, so the pair never streams B from one memory at once, into the L1 C tile (bf16 between
-k-tiles). The k-tiles alternate between two C tiles in different 16 KB regions (in one region the MAC loop's C loads
-and stores conflict, ~90 per k-tile); the second one (``st``) also collects the Q4_K header at a K chunk's start and
+k-tiles). The k-tiles alternate between two C tiles (with one, the MAC loop's loads and stores of a block meet,
+~90 conflicts per k-tile); the second one (``st``) also collects the Q4_K header at a K chunk's start and
 is the SiLU epilogue's scratch (the sum is in the first after every even number of k-tiles). The scale header comes
 as a unit through the same memtile objects (a row-major tile's through the same permutation; Q4_K's word-major one as
 it lies); ``_hdr`` (Q4_K: ``_hcp`` + ``_hdr_q4k``) expands the core's two tiles' scales into a
@@ -38,9 +38,8 @@ Tokens come in chunks of 4 m (m <= 64 per core row, the largest that fits L1
 (``_size``); the weights stream once per chunk; the weights reach the cores
 in 2 KB k-tile objects so that m = 64 fits); ``nrows = 2`` halves the program
 images for short prompts (each op of a fused ELF is a reconfiguration). The core
-buffers are pinned (``_l1_layout``): each stream of the MAC loop (A, the
-dequantized half, the two C tiles) has its own 16 KB bank region (memory stalls per k-tile at m = 64 with
-one C tile: 82 cycles instead of 222 unpinned). At m = 64 the A stream (4.6 KB per k-tile, ~580 cycles of a
+buffers are pinned (``_l1_layout``) by the MAC loop's streams (A, the dequantized half, the two C tiles) in the
+four 16 KB bank regions (``_pair_layout``). At m = 64 the A stream (4.6 KB per k-tile, ~580 cycles of a
 64-bit DMA channel) is not the limit: the dequant + MAC take ~850 cycles per k-tile. A comes as bfp16ebs8
 panels [M / 8][K / 8][72 B] (half the bytes of bf16, which would bound 32 tokens per core row: 128 KB
 per pass; resident in the memtile up to ``dataflow.A_RESIDENT_MAX``, else refetched per pass), ``c_bfp16``
@@ -376,15 +375,17 @@ class GemmQOperator(ArtcOperator):
 
         Core data memory behaves like four 16 KB regions of two interleaved banks. The MAC
         loop streams A (the A objects), its B operands (the dequantized halves ``X``, or the B objects of BFP16
-        tiles) and the C tile(s) every cycle: each gets its own region. The stack is at 0. A BFP16 C tile larger than a
-        region (``c_pairs``' fp32 tile of 80 outputs) runs from region 2 into 3, B after it (its last rows' blocks
-        share B's region).
+        tiles) and the C tile(s) every cycle: each gets its own region (a pair of m 64: ``_pair_layout``). The stack is
+        at 0. A BFP16 C tile larger than a region (``c_pairs``' fp32 tile of 80 outputs) runs from region 2 into 3, B
+        after it (its last rows' blocks share B's region).
         """
         sizes = self._buffers(g, plan)
         target = "acc" if g.silu or g.c_pairs or g.dual else "C"  # the MAC's C tile
+        if g.pair and g.m > 32 and (lay := self._pair_layout(sizes, target)) is not None:
+            return lay
         # (buffer, allowed regions in order of preference)
-        if g.pair:  # the MAC streams X (or the partner's), A and the two C tiles: one region each; the dequant
-            # reads B and ws and writes X: three regions; the C objects of the epilogue (cold) next to X
+        if g.pair:  # (m 32, or no room for the other) the MAC streams X (or the partner's), A and the two C tiles: one
+            # region each; the dequant reads B and ws and writes X: three regions; the epilogue's C objects (cold) next to X
             order = [("X", [0]), ("A", [1]), (target, [2]), ("st", [3]), ("ws", [2, 3, 0])]
             order += [("C", [0, 3, 1])] if g.silu or g.dual else []
             order += [("B", [3, 1, 0, 2])]
@@ -423,6 +424,33 @@ class GemmQOperator(ArtcOperator):
             free[r] -= need
             nxt[r] += need
         return layout
+
+    @staticmethod
+    def _pair_layout(sizes: dict[str, tuple[int, int]], target: str) -> dict[str, list[int]] | None:
+        """A pair's core (``_buffers``' ``sizes``, ``target`` the MAC's C tile): the A objects in two regions, so that the
+        DMA never writes one beside the other's stream, and the k-tiles' two C tiles in one (the MAC loop's loads and
+        stores of them fall into different cycles). By region: X; A1 and the dequant's ``ws``; the C tiles; A0 and B.
+        A target of two C objects has the second beside A0, whose k-tiles load that tile (beside A1, whose k-tiles
+        store it, nothing is gained). The epilogue's C objects and tables lie first-fit around them. None if they do
+        not fit. Measured at m 64 against both A objects in region 1 and the C tiles in 2 and 3 (random operands,
+        medians): memory stalls 5.5 - 6.9 -> 1.7 - 2.9% of the core's cycles, gate / ups 2.1 - 4.5% faster (9B Q4_K at
+        T 256 1.64 -> 1.57 ms; of 512 or 1024 outputs 0.7 - 1.8%), other phases 1.1 - 3.7% (a 9B down's part at T 2048
+        2.153 -> 2.095 ms). At m 32 (A objects of half the bytes) nothing, so those designs keep that placement."""
+        size = {k: align64(b) for k, (_, b) in sizes.items()}
+        nxt = [2048, REGION, 2 * REGION, 3 * REGION]
+        lay: dict[str, list[int]] = {}
+        order = [("X", [0]), ("X", [0]), (target, [2]), ("st", [2]), *([("C", [3])] if target == "C" else []),
+                 ("A", [3]), ("A", [1]), ("ws", [1]), ("B", [3]), ("B", [3])]
+        order += [("lut", [1, 3]), ("lutb", [3, 0])] if sizes["lut"][0] else []
+        order += [("C", [0, 1, 3])] * 2 if target != "C" else []
+        for name, regions in order:
+            r = next((r for r in regions if nxt[r] + size[name] <= (r + 1) * REGION
+                      and not (name == "lutb" and lay["lut"][0] // REGION == r)), None)
+            if r is None:
+                return None
+            lay.setdefault(name, []).append(nxt[r])
+            nxt[r] += size[name]
+        return lay
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [

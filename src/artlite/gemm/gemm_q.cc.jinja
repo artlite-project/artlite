@@ -382,7 +382,7 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
 // C (m x {{ n }}, 8x8 row-major sub-blocks) += A (m x 64 bfp16ebs8 panels in MAC pop order) @ the pass's B in two
 // halves of {{ n // 2 }} columns (GemmQ pair): the core's own (columns {{ n // 2 }} h .., in its memory), then its partner's (in the
 // partner's memory): the pair never streams B from one memory at the same time (one loop, gemm/mac.py split)
-// (k-tile kt: C in pC, out pCb when kt is even, else from pCb into pC: two C tiles in different 16 KB regions)
+// (k-tile kt: C in pC, out pCb when kt is even, else from pCb into pC: two C tiles)
 void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict own, const al::panel *__restrict other,
                 bfloat16 *__restrict pC, bfloat16 *__restrict pCb, int32_t h, int32_t kt)
 {
