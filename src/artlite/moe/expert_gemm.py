@@ -140,7 +140,7 @@ class ExpertGemmOperator(GemmQdOperator):
     # performance counters (``npu_regs.window_counter_writes``; values at ``CORE.address(k)``): 0: cycles in the
     # windows, 1: lock stall cycles ("memstall": memory stall), 2: all cycles, 3: windows; "mc_<event>" (one or two): the
     # memory modules' counters (``MEM.address(0 / 1)``) count those events (pulses) or their cycles (levels)
-    mac_stack = 2048  # (the MAC cores' stack: GemmQdOperator's)
+    mac_stack = 2048  # (the MAC cores' stack)
     # (an odd column's memtile takes its weights from two flows, its own column's and a pair's: in turn, ``streams``)
     AIECC_FLAGS = ("--allow-deadlock-prone-routing",)
 

@@ -215,7 +215,7 @@ movement, **aie-kernel-perf-optimization**.
 - Gemma E4B, 1152 tokens at p0 = 0: GEMMs take ~60% (gate/up is the largest, MAC-bound), norms ~17% (the fp32 residual
   is read and written per update, near their DMA floor), attention ~10%, growing with the position (in full-attention
   layers the history is re-read per query pass, near the DDR ceiling, with each core taking it on both input channels),
-  and ConfigureOps ~7%.
+  and ConfigureOps ~4%.
 - Llama 3B Q4_K_M, 1024 tokens at p0 = 0 (252 ms; each kind's items alone, `artlite-probe --kinds`): GEMMs take ~79%
   (gate/up alone 36%), norms ~9%, attention ~6%, its cache records ~3%, and the design switches most of the rest. A
   layer whose V and down projections are Q6_K costs ~1.2 ms more than a Q4_K layer (planar GemmQd: one dequantizing
