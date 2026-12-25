@@ -259,7 +259,8 @@ class Geometry:
     carry: tuple[tuple[int, int], ...] | None
     win: int
     c_parts: int
-    c_panels: int  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
+    c_panels: int  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot;
+    # ``c_pairs``: fp32 panels [M / 8][N / 16][128])
     a_split: int  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
     c_u8: bool  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
     w_res: bool  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
@@ -499,8 +500,10 @@ class Geometry:
         assert len(out_cols) == COLS and all(len(o) == passes for o in out_cols)
         c_bfp16 = spec.c_bfp16
         assert c_bfp16 == silu, "the gate/up epilogue: bfp16 C panels"
-        assert not spec.c_panels or (spec.c_panels % 64 == 0 and not (silu or spec.c_pack or c_pairs or groups > 1
-                                                                       or is_planar or dq_core)), "bf16 C panels"
+        assert not spec.c_panels or (spec.c_panels % 64 == 0 and not (silu or spec.c_pack or groups > 1 or is_planar
+                                                                       or dq_core)), "bf16 C panels"
+        # (a pair pass of 16 rows: its C object's rows of 8 fp32 are panels as they lie)
+        assert not (spec.c_panels and c_pairs) or (spec.c_panels == 128 and n == 16), "fp32 C panels: passes of 8 pairs"
         assert not (c_pairs or k_rep > 1) or (fmt == "BFP16" and not silu and not spec.c_pack), \
             "router pairs: BFP16 tiles"
         # row groups: a C object holds ``slots`` slots of the pass's rows, as [tile][slot][row] (c_pack) or the MMUL tile

@@ -258,8 +258,10 @@ movement, **aie-kernel-perf-optimization**.
   buffer needs their room (Inkling's `n_rows`). A small-N GEMM (a router, a shared expert) per sub-chunk re-streams all
   its weights each time and runs far below its port (the router: 75 MB a layer at 4096 tokens). A tile-major input
   projection of at most 32 rows can run passes of 32 instead of 64, half the weight bytes (`plan_phase(short=True)`):
-  Inkling's 16-row BFP16 down takes 34 us per item of 256 tokens against 52, and 20 us per 256 tokens as one item over
-  4096.
+  Inkling's controllers' downs (16 BFP16 rows a column, fp32 sums of 8 plane pairs) go further (`panels=True`): one pass
+  of the 16 rows, its output as 8x8 fp32 panels without padding (256 bytes a column and 8 tokens). 35 us per item of 256
+  tokens against 47 in passes of 32 rows, 290 against 335 per item of 4096; and the blend that reads them takes 314 us
+  per 1024 tokens instead of 395: 8 tokens' gates are one 2 KB run of the shim, not 32-byte runs between padding.
 - An MoE layer's limits (`moe.prefill`; Qwen3.6-35B-A3B's 4096-token chunk takes ~1.8 s, the expert GEMMs the largest
   part), for a design built from scratch:
   - A work item of a fixed 192 pairs streams its expert's weights once, so hot experts stream their weights again

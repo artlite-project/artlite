@@ -410,7 +410,7 @@ class Dataflow:
     def c_elems(self) -> int:
         """bf16 elements of the C argument (``c_panels``: through the last panel, its slot's 64 values first)."""
         geo = self.geo
-        if geo.c_panels:
+        if geo.c_panels and not geo.c_pairs:
             return geo.M * geo.N // 64 * geo.c_panels - (geo.c_panels - 64)
         return geo.M * geo.N * 9 // 16 if geo.c_bfp16 else geo.M * geo.N // 2 if geo.c_u8 else geo.M * geo.N
 
@@ -465,6 +465,9 @@ class Dataflow:
                 taps.append(TensorAccessPattern((self.c_elems,), (ch * rows * m // 8 * geo.N + cols[p0]) // 8 * pp,
                                                 [cnt, rows * m // 8, geo.tiles, 2 * pp],
                                                 [step // 8 * pp, geo.N // 8 * pp, 4 * pp, 1]))
+            elif geo.c_panels and geo.c_pairs:  # fp32 panels [group][N / 16][128 units]: [pass][the chunk's groups][panel]
+                taps.append(TensorAccessPattern((self.c_elems,), (ch * rows * m * geo.N) + cols[p0] * 8,
+                                                [1, cnt, rows * m // 8, geo.c_panels], [0, step * 8, geo.N * 8, 1]))
             elif geo.c_panels:  # bf16 panels [group][N / 8][c_panels]: [pass][the chunk's groups][no / 8 blocks][64]
                 pp = geo.c_panels
                 taps.append(TensorAccessPattern((self.c_elems,), (ch * rows * m // 8 * geo.N + cols[p0]) // 8 * pp,

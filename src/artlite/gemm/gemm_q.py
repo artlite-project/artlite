@@ -177,7 +177,8 @@ class GemmQOperator(ArtcOperator):
         ``k_rep``: A has k_rep K columns (planes), each weight k-tile multiplies each plane's in turn (BFP16 tiles: an
         MoE router's rows against x as [hi | lo] panels: K' = 2 K, the weights streamed once). ``c_pairs``: C in fp32, the sums of each pair of adjacent output
         columns (an MoE router's [hi, lo] rows of an expert: its logit), as row-major fp32 objects of n / 2 values (the
-        C argument in bf16 units: two per value; ``out_cols`` count them). ``groups``: row-group tiles
+        C argument in bf16 units: two per value; ``out_cols`` count them); with ``c_panels`` 128 (passes of 16 rows) as
+        fp32 MMUL panels [M / 8][N / 16][token 8][8]. ``groups``: row-group tiles
         (``decode.image.Block.G``: a tile row holds G rows of kc / G columns, tile i's row r slot j = output row
         G R i + R j + r; A has K / G columns, the K chunks' parts of a slot one after the other): per pass G slots, each a
         GEMM of the A strip with its super-blocks (the strip resent per slot), C objects of ``slots`` slots

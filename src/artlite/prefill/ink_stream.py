@@ -398,26 +398,27 @@ class InkGateOperator(ArtcOperator):
 
 
 class InkBlendOperator(ArtcOperator):
-    """A controller's blend of T tokens (module docstring). Runtime sequence: GA, GB (the down halves' outputs: rows of
-    COLS ``d_pitch`` bf16, column c's 8 fp32 at c ``d_pitch``), CS, MS ((T, H) bf16), W (the image's ``ctl_<stream>``
-    region: per column [F 288][64] then [G 288][64] bf16, ``w_stride`` bf16 apart), OUT ((T, H) bf16).
+    """A controller's blend of T tokens (module docstring). Runtime sequence: GA, GB (the down halves' outputs, fp32
+    panels as bf16 pairs: [block of 8 tokens][k block 8][token 8][8], ``prefill.gemm.plan_phase``'s ``panels``; a block 2 KB,
+    one run of the shim), CS, MS ((T, H) bf16), W (the image's ``ctl_<stream>`` region: per column [F 288][64] then
+    [G 288][64] bf16, ``w_stride`` bf16 apart), OUT ((T, H) bf16).
 
     A column's inputs arrive in two streams of small objects, so that the next blocks stream in while a block is
     computed: one to all its cores (a ``G_PIECE``-bf16 object each: the weights, core by core and output tile by tile,
-    F's 8 rows then G's; then per block of 8 tokens GA's two halves of 4 tokens and GB's), one split among them (core
+    F's 8 rows then G's; then per block of 8 tokens GA's 8 panels, 4 an object, and GB's), one split among them (core
     r's 8 tokens x 72 channels of CS, then of MS)."""
 
     STACK = 1280  # (the deepest frame: the gates' accumulators and table pass)
-    G_PIECE = 512  # bf16 of an object of the broadcast stream: 8 rows of W, the g halves of 4 tokens
+    G_PIECE = 512  # bf16 of an object of the broadcast stream: 8 rows of W, 4 panels of a g half
     G_DEPTH, S_DEPTH = 8, 4  # a core's objects of each stream: two blocks
     MEM_G, MEM_S = 4, 2  # the memtile's (each a BD of every channel that carries the stream)
     p = kernel_prefix("ibl")
 
-    def __init__(self, *, T: int, d_pitch: int, w_stride: int):
+    def __init__(self, *, T: int, w_stride: int):
         self.C = CH
         # (the broadcast stream's channel queues the weights' task and one per MAX_BD_ITER blocks: four at most)
         assert T % 8 == 0 and T <= 3 * 8 * MAX_BD_ITER and w_stride >= 2 * self.C * RANK
-        self.T, self.d_pitch, self.w_stride, self.H = T, d_pitch, w_stride, HIDDEN
+        self.T, self.w_stride, self.H = T, w_stride, HIDDEN
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
@@ -427,7 +428,7 @@ class InkBlendOperator(ArtcOperator):
         return _SRC.render(op="blend", p=self.p, wb=Attr(self.workspace()))
 
     def get_arg_spec(self) -> list[ArgSpec]:
-        T, H, nd = self.T, self.H, self.T * COLS * self.d_pitch
+        T, H, nd = self.T, self.H, self.T * 2 * RANK
         return [ArgSpec("in", (nd,), bfloat16), ArgSpec("in", (nd,), bfloat16), ArgSpec("in", (T * H,), bfloat16),
                 ArgSpec("in", (T * H,), bfloat16), ArgSpec("in", (COLS * self.w_stride,), bfloat16),
                 ArgSpec("out", (T * H,), bfloat16)]
@@ -437,7 +438,7 @@ class InkBlendOperator(ArtcOperator):
         bf = np.dtype[bfloat16]
         rows = C // 4  # (a core's channels)
         piece = self.G_PIECE
-        g_ty = np.ndarray[(piece,), bf]  # 8 rows of W [64], or the g half of 4 tokens [64] fp32
+        g_ty = np.ndarray[(piece,), bf]  # 8 rows of W [64], or 4 panels of a g half (fp32)
         s_ty = np.ndarray[(8 * rows,), bf]  # a core's cur or msg of a block
         o_ty = np.ndarray[(8 * rows,), bf]
         ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
@@ -485,8 +486,8 @@ class InkBlendOperator(ArtcOperator):
                                  Buffer(ws_ty, name=f"bl_ws{c}_{r}"), *tabs[4 * c + r], r],
                           tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
-        dp, nw, nd = self.d_pitch, COLS * self.w_stride, T * COLS * self.d_pitch
-        Nd = COLS * dp
+        nw, nd = COLS * self.w_stride, T * 2 * RANK
+        g = 8 * 2 * RANK  # (a block of a g half)
 
         def seq(GA, GB, CS, MS, W, OUT, gh, sh, oh):
             tg = TaskGroup()
@@ -497,8 +498,8 @@ class InkBlendOperator(ArtcOperator):
                 for b0 in range(0, nb, MAX_BD_ITER):  # (a chained fill repeats at most MAX_BD_ITER times)
                     m = min(MAX_BD_ITER, nb - b0)
                     chained_fill(gh[c], GA, [
-                        ChainPart(GA, TensorAccessPattern((nd,), 8 * b0 * Nd, [m, 8, COLS, 16], [8 * Nd, Nd, dp, 1])),
-                        ChainPart(GB, TensorAccessPattern((nd,), 8 * b0 * Nd, [m, 8, COLS, 16], [8 * Nd, Nd, dp, 1]))], tg)
+                        ChainPart(GA, TensorAccessPattern((nd,), b0 * g, [m, 1, 1, g], [g, 0, 0, 1])),
+                        ChainPart(GB, TensorAccessPattern((nd,), b0 * g, [m, 1, 1, g], [g, 0, 0, 1]))], tg)
                     chained_fill(sh[c], CS, [  # ([core][token][channel])
                         ChainPart(CS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1])),
                         ChainPart(MS, TensorAccessPattern((T * H,), c * C + 8 * b0 * H, [m, 4, 8, rows], [8 * H, rows, H, 1]))],

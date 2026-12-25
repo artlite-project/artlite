@@ -475,7 +475,7 @@ void {{ p }}_prm(const bfloat16 *__restrict f, const bfloat16 *__restrict g, {{ 
     }
 }
 
-// A block of 8 tokens, its controller inputs (g's halves [token 8][64] fp32 each in pieces of 4 tokens: ga0, ga1, gb0, gb1)
+// A block of 8 tokens, its controller inputs (g's halves as fp32 panels [k block 8][token 8][k 8], 4 a piece: ga0, ga1, gb0, gb1)
 // -> c: per channel of the core's (lane 8 token + o of output tile j) 2 sigmoid(a) and 2 sigmoid(b) - 1 with a = -2 F g,
 // b = 2 G g on the MMUL (g and the rows hi + lo: three products)
 void {{ p }}_gate(const float *__restrict ga0, const float *__restrict ga1, const float *__restrict gb0,
@@ -486,9 +486,9 @@ void {{ p }}_gate(const float *__restrict ga0, const float *__restrict ga1, cons
     const al::BV nI = al::neg_eye();
     al::BOut<> go(ws->gp);
     AIE_LOOP_NO_UNROLL
-    for (int kb = 0; kb < 8; kb++) {  // (g's panel kb: [token 8][k 8])
-        const aie::vector<float, 64> a = aie::concat(al::load_rows<4, 8>(ga0 + 8 * kb, 64), al::load_rows<4, 8>(ga1 + 8 * kb, 64));
-        const aie::vector<float, 64> b = aie::concat(al::load_rows<4, 8>(gb0 + 8 * kb, 64), al::load_rows<4, 8>(gb1 + 8 * kb, 64));
+    for (int kb = 0; kb < 8; kb++) {
+        const aie::vector<float, 64> a = aie::load_v<64>((kb < 4 ? ga0 : ga1) + 64 * (kb & 3));
+        const aie::vector<float, 64> b = aie::load_v<64>((kb < 4 ? gb0 : gb1) + 64 * (kb & 3));
         al::BV h, l;
         al::split_hilo(aie::accum<accfloat, 64>(aie::add(a, b)), nI, h, l);
         go.push(h);

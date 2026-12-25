@@ -27,15 +27,16 @@ Per visit v of physical layer L (``prefill.ink_stream``, ``prefill.attn``, ``pre
 tokens where the operator works row by row (the mixes, norms, blends and gates: in items of ``ROW_T`` in chunks of its
 multiples; the router: one item over the chunk; the q / k / v / o projections and the controllers' downs of a chunk of
 several sub-chunks: one item over the chunk each, ``_whole_plans``, o's weights then resident in the memtile where that
-is faster, the BFP16 blocks of a few heads each, the downs', the sinks' and the taps' deltas', in passes of 32 rows):
+is faster; the BFP16 blocks of a few heads each, the sinks' and the taps' deltas', in passes of 32 rows, the downs in
+passes of 16):
 
 - the attention inputs: visit 0 its embedding rows (bf16, EB); else the depth mix of its states with the layer's query
   (1, a full layer 3: x_q, x_k, x_v, one item that reads the states once; ``InkMixOperator``) -> XM rows; a loop visit
   after the first pass: its four messages (the mixes of the bank with the message queries of q, k, v, ffn;
   ``InkMessageOperator``) -> MS rows and, over their rms, MP panels; per stream s (q, k, v) the controller's down halves
   (the mix's norm without weights -> XN0 panels, once where the three streams share it, the GEMMs d<s>a / d<s>b -> GA /
-  GB), the blend (``InkBlendOperator``) -> XC rows. The bank does not change within a pass: the messages' coefficients CF
-  of every visit are made once, before the pass's first visit (``InkScoreOperator``, ``InkCoefOperator``);
+  GB, fp32 panels), the blend (``InkBlendOperator``) -> XC rows. The bank does not change within a pass: the messages'
+  coefficients CF of every visit are made once, before the pass's first visit (``InkScoreOperator``, ``InkCoefOperator``);
 - the norms (the layer's attention norms; ``PrefillNormOperator``) -> XN panels, the q / k / v GEMMs -> GQ / GK / GV;
 - the prep (``prefill.attn.ink.InkPrepOperator``: QS, the visit's records, its raw ring; in parts of up to 512 tokens), the
   attention (``prefill.attn.InkGroupAttnOperator``: the chunk in one item, after every prep part) -> A, the gate
@@ -281,7 +282,7 @@ class InklingPrefill(ChunkPrefill):
     def _row_t(cls, T: int) -> int:
         """Tokens of a mix's, norm's, blend's or gate's item in a chunk of T: ``ROW_T`` where it divides T, else the
         sub-chunk's. Per 1024 tokens one item against four: a two-state mix 348 us against 376, a norm 111 against 158,
-        the router's 160 against 256, a blend 419 against 504, a gate 190 against 255 (at 256 tokens the items' starts
+        the router's 160 against 256, a blend 314 against 390, a gate 190 against 255 (at 256 tokens the items' starts
         hide the kernels)."""
         return ROW_T if T % ROW_T == 0 else cls._t(T)
 
@@ -342,7 +343,7 @@ class InklingPrefill(ChunkPrefill):
             for n in names:
                 if (L, n) not in plans:
                     plans[(L, n)] = PG.plan_phase(img, img.region(L, n), t, pitch=dp if n == "o" else 0, ops=self._gemms,
-                                                  short=n != "o")
+                                                  short=n != "o", panels=n[0] == "d")
         loop = any(self.vis[v].messages for v in self.layers)
         return SimpleNamespace(
             plans=plans, whole=self._whole_plans(t, plans, dp), d_pitch=dp,
@@ -353,8 +354,8 @@ class InklingPrefill(ChunkPrefill):
                      ) -> dict[tuple[int, int, str], PG.PhasePlan]:
         """The projections and downs of each chunk size T of several sub-chunks of t, planned at T: one item over the
         chunk each (``_gemm_items``), o's weights resident where that is faster (``planar.planar_gemm``: per visit at
-        T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens, a down 0.83
-        -> 0.32). q's passes there hold two tail groups (``plan_phase``'s ``two_groups``; q 7.63 -> 5.90 ms): its A
+        T = 4096 q 8.66 -> 7.93 ms, k and v 1.60 -> 1.18, o 2.97 -> 2.14 against items of ``SUB`` tokens, a down 0.56
+        -> 0.29). q's passes there hold two tail groups (``plan_phase``'s ``two_groups``; q 7.63 -> 5.90 ms): its A
         strips stream half as often. k's and v's, one block of 16 row tiles, gain nothing from it (1.16 -> 1.19 ms: 9
         fill BDs for 3, so one token chunk's fills in flight instead of two). Keyed (T, L, projection); each at its
         sub-chunks' output layout."""
@@ -366,7 +367,7 @@ class InklingPrefill(ChunkPrefill):
             for (L, n), p in plans.items():
                 wp = PG.plan_phase(img, img.region(L, n), T, ops=self._gemms, layout=p.layout, layout_T=t,
                                    pitch=dp if n == "o" else 0, w_res=n == "o", res_margin=O_RES, mc_param=CHUNK_T,
-                                   mc_unit=1, short=n != "o", two_groups=n == "q")
+                                   mc_unit=1, short=n != "o", two_groups=n == "q", panels=n[0] == "d")
                 if _written(wp) == _written(p):
                     out[(T, L, n)] = wp
         return out
@@ -389,7 +390,7 @@ class InklingPrefill(ChunkPrefill):
         items of t tokens (``T``)."""
         H, plans = self.H, self.sz[self._t(t)].plans
         lq = plans[(self.vis[self.layers[0]].layer, "q")].layout
-        dl = next((p.layout for (_, n), p in plans.items() if n == "dqa"), None)
+        loop = self._loop_layers()
         norm = functools.partial(PrefillNormOperator, T=t, add=False, E=H, cols=4 if t < SUB else COLS)
         eps, deps = self.cfg.rms_norm_eps, self.ds.cfg.rms_norm_eps if self.ds is not None else None
         plain = norm(eps=eps)
@@ -399,8 +400,7 @@ class InklingPrefill(ChunkPrefill):
             norm=plain, norm1=norm(eps=InklingConfig.MIX_EPS), norm_lo=norm(eps=eps, lo=True),
             dnorm=None if deps is None else plain if deps == eps else norm(eps=deps),
             gate=InkGateOperator(T=t, lq_pitch=lq.pitch, gate_off=lq.off["gate"]),
-            blend=None if dl is None else InkBlendOperator(
-                T=t, d_pitch=dl.pitch, w_stride=self.img.region(self._loop_layers()[0], "ctl_q").col_stride // 2))
+            blend=InkBlendOperator(T=t, w_stride=self.img.region(loop[0], "ctl_q").col_stride // 2) if loop else None)
 
     @property
     def ctl(self) -> tuple[str, ...]:
@@ -450,7 +450,7 @@ class InklingPrefill(ChunkPrefill):
                     "GQ": 2 * lq.N, "GK": 2 * lk.N, "GV": 2 * lv.N, "A": 9 * COLS * 3 * 128 // 8,
                     "Y": 2 * COLS * o.d_pitch, "QS": COLS * self.shape.tgu // 8}
         dl = next((p.layout for (_, n), p in o.plans.items() if n == "dqa"), None)
-        if dl is not None:
+        if dl is not None:  # (GA, GB: panels, 8 tokens of them 8 rows' bytes)
             self.rb |= {"GA": 2 * dl.N, "GB": 2 * dl.N, "PS": COLS * 4 * PS_BLOCK // 8, "CF": 4 * CF_ROW}
         self.rb |= self.moe.rows()
         if self.taps:

@@ -134,8 +134,8 @@ def test_ink_blend(T: int) -> None:
     from artlite.operators.design import COLS
     from artlite.prefill.ink_stream import InkBlendOperator
 
-    dp, ws = 64, 2 * 288 * 64 + 1024  # (the down halves' layout pitch; a column's ctl objects and a gap)
-    op = InkBlendOperator(T=T, d_pitch=dp, w_stride=ws)
+    ws = 2 * 288 * 64 + 1024  # (a column's ctl objects and a gap)
+    op = InkBlendOperator(T=T, w_stride=ws)
     fused = FusedOperator(name="ink_blend_test", input_args=["GA", "GB", "CS", "MS", "W"], output_args=["OUT"],
                           runlist=[(op, "GA", "GB", "CS", "MS", "W", "OUT")]).compile()
     gen = torch.Generator().manual_seed(T + 1)
@@ -145,11 +145,9 @@ def test_ink_blend(T: int) -> None:
     ms = torch.randn(T, H, generator=gen).bfloat16().double().numpy()
     F = (torch.randn(H, 64, generator=gen) * 0.3).bfloat16().double().numpy()
     G = (torch.randn(H, 64, generator=gen) * 0.3).bfloat16().double().numpy()
-    for name, g in (("GA", ga), ("GB", gb)):  # (column c's 8 outputs at c pitch, fp32 as bf16 pairs)
-        D = np.zeros((T, COLS * dp), np.uint16)
-        for c in range(COLS):
-            D[:, c * dp:c * dp + 16] = g[:, 8 * c:8 * c + 8].copy().view(np.uint16)
-        fused.get_buffer(name).view(np.uint16)[:] = D.reshape(-1)
+    for name, g in (("GA", ga), ("GB", gb)):  # (panels [block][k block][token 8][8], fp32 as bf16 pairs)
+        fused.get_buffer(name).view(np.uint32)[:] = \
+            g.view(np.uint32).reshape(T // 8, 8, 8, 8).transpose(0, 2, 1, 3).reshape(-1)
     fused.get_buffer("CS")[:] = cs.astype(bfloat16).reshape(-1)
     fused.get_buffer("MS")[:] = ms.astype(bfloat16).reshape(-1)
     W = np.zeros((COLS, ws), np.float32)

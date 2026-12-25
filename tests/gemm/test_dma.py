@@ -33,18 +33,20 @@ TILES_1K = {"Q4_K": (16, 9280), "Q4_0": (16, 9280), "Q4_1": (16, 10240), "BFP16"
 
 
 def _op3b(*, M: int, K: int, passes: int, kc_group: int = 0, silu: bool = False, fmt: str = "Q4_K",
-          nrows: int = 4, c_panels: int = 0, k_rep: int = 1) -> GemmQOperator:
+          nrows: int = 4, c_panels: int = 0, k_rep: int = 1, pairs: bool = False) -> GemmQOperator:
     """Tiles of 1024 columns (Q4_K and Q4_0: Llama's 9280-B objects, the header half a slice), a row tile's chunks
-    consecutive (or in groups of kc_group); ``k_rep`` 2: an MoE router's (A of two planes, fp32 C of row pairs)."""
+    consecutive (or in groups of kc_group); ``k_rep`` 2: an MoE router's (A of two planes, fp32 C of row pairs);
+    ``pairs``: fp32 C of row pairs in passes of 16 rows (with ``c_panels``: panels)."""
     R, S = TILES_1K[fmt]
     n_kc = K // 1024
-    col_bytes = n_kc * passes * (64 // R) * S
-    step = 32 if silu else 64
+    tiles = (16 if pairs else 64) // R
+    col_bytes = n_kc * passes * tiles * S
+    step = 32 if silu else 16 if pairs else 64
     N = COLS * passes * step
     out_cols = [[c * passes * step + step * p for p in range(passes)] for c in range(COLS)]
     return GemmQOperator(fmt=fmt, rows=R, M=M, K=K, N=N, tile_bytes=S, col_bytes=col_bytes, passes=passes,
                          out_cols=out_cols, silu=silu, c_bfp16=silu, kc=1024, kc_group=kc_group, nrows=nrows,
-                         c_panels=c_panels, k_rep=k_rep, c_pairs=k_rep > 1)
+                         c_panels=c_panels, k_rep=k_rep, c_pairs=k_rep > 1 or pairs, tiles=tiles if pairs else 0)
 
 
 def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int, blocks: tuple[tuple[int, int], ...],
@@ -226,6 +228,7 @@ CASES = [
     ("Q4_0-1K", "Q4_0", {"M": 256, "K": 2048, "passes": 3}),
     ("Q4_0-1K", "Q4_0", {"M": 1024, "K": 2048, "passes": 2, "silu": True}),
     ("Q4_K-gu", "Q4_K", {"M": 1024, "K": 1024, "passes": 6, "c_panels": 128}),  # (PARO's gate / up: bf16 panels)
+    ("BFP16-pairs", "BFP16", {"M": 1024, "K": 2048, "passes": 1, "pairs": True, "c_panels": 128}),  # (fp32 panels)
 ]
 
 
@@ -368,6 +371,10 @@ def _check_outputs(op: GemmQOperator, df: object) -> None:
                         assert start % LINE == 0 and op.win % LINE == 0 and N % LINE == 0
                         for tok in range(m):
                             expect[(t0 + tok) * N + start + np.arange(op.win)] = ids[tok * op.n_c + np.arange(op.win)]
+                    elif op.c_panels and op.c_pairs:  # fp32 panels [group][column][token 8][8] (128 units), as they lie
+                        for g in range(m // 8):
+                            dst = (t0 // 8 + g) * 8 * N + col0 * 8
+                            expect[dst:dst + 128] = ids[128 * g:128 * (g + 1)]
                     elif op.c_panels:  # bf16 panels [group][col block][c_panels units], the C object's first
                         v = ids.reshape(m // 8, no // 8, 64)
                         for g in range(m // 8):

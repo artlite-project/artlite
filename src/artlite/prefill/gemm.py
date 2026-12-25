@@ -21,7 +21,8 @@ the image) and the layout of their output (``Layout``):
   zero).
 
 A run of consecutive blocks of one tile format is one GEMM: Q4_K and BFP16 tile-major (64-row passes, GemmQ or GemmQd;
-``short``: a tile-major block of at most 32 rows in passes of 32, half the weight bytes of a pass),
+``short``: a tile-major block of at most 32 rows in passes of 32, half the weight bytes of a pass; ``panels``: a block of
+8 plane pairs in one pass of its 16 rows, written as fp32 panels without padding),
 planar tiles (Q5_K / Q6_K, Gemma's Q4_0 of 32 rows x 512 columns, ...: ``planar.choose_planar_plan``). Limits of a
 GEMM's weight fill: a chained fill holds one shim BD per K chunk and block (16 per shim tile, with the A and C
 transfers': ``MAX_CHAIN_BDS``), so runs take at most MAX_CHAIN_BDS / n_kc blocks and a projection of more K chunks (the
@@ -292,9 +293,10 @@ def _short(region: Region, run: list[int]) -> bool:
 
 
 def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[list[int]], *, few: bool,
-        k_part: tuple[int, int] = (0, 0), plan_T: int = 0, short: bool = False, groups: int = 1) -> dict[str, object]:
+        k_part: tuple[int, int] = (0, 0), plan_T: int = 0, pass_tiles: int = 0, groups: int = 1) -> dict[str, object]:
     """GemmQ arguments of a run of blocks (its passes, the row tiles they read) over K chunks k_part = (first,
-    count) (default: all); planar passes as planned for plan_T tokens (default T)."""
+    count) (default: all); planar passes as planned for plan_T tokens (default T), tile-major ones of ``pass_tiles``
+    tiles (default ``_tp``)."""
     b0 = region.blocks[run[0]]
     rt0 = region.rt0[b0.name]
     kw: dict[str, object] = {"fmt": b0.fmt, "rows": b0.R, "M": T, "K": K, "N": N, "tile_bytes": region.tile_bytes,
@@ -306,9 +308,8 @@ def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[l
         kw.update(tiles=plan.tiles, c_pack=True, blocks=blocks, lines=LINES)
         rt_end = max(r + plan.tiles * n for r, n in blocks)
     else:
-        tp = _tp(b0)
-        if short and _short(region, run):
-            tp //= 2
+        tp = pass_tiles or _tp(b0)
+        if pass_tiles:
             kw["tiles"] = tp
         blocks = tuple((region.rt0[region.blocks[i].name], -(-region.blocks[i].tiles // tp)) for i in run)
         # (a qt region's tile-major passes: one group's row tiles each, the pass's other tiles padding)
@@ -532,7 +533,8 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
                a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0,
-               res_margin: float = 1.0, short: bool = False, two_groups: bool = False) -> PhasePlan:
+               res_margin: float = 1.0, short: bool = False, two_groups: bool = False,
+               panels: bool = False) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
@@ -547,7 +549,11 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     projection): passes of half as many rows for a tile-major block that fits them (``_short``: half the weights a
     pass), of 2 ``M_MAX`` tokens a core where T is a multiple of 4 such core rows (the weights stream once per token
     chunk). ``two_groups`` (an input projection): a ``Region.qt`` input's passes of two groups of row tiles where they
-    fit (``_group_runs``; the same layout, a column block of one group and part of a second a GEMM of its own)."""
+    fit (``_group_runs``; the same layout, a column block of one group and part of a second a GEMM of its own).
+    ``panels`` (an input projection of one block of 8 plane pairs a column: Inkling's controllers' downs): one pass of
+    the block's 16 rows (a quarter of ``ROWS``'s weights; the tokens a core as ``short``'s), C as fp32 panels
+    [T / 8][column][token 8][8] (``GemmSpec.c_panels``; the layout's pitch: a column's 16 bf16 units): a column writes
+    whole lines, 256 bytes of 8 tokens, and a reader of every column's reads 2 KB runs."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
     which = WHICH[name]
     if name == "gate_up" and region.blocks[0].fmt2:
@@ -633,7 +639,10 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             gemms.append(Gemm(op, region.offset + k0 * region.n_rt * S - op.hdr_skip, part=i, a_off=k0 * KC // 8 * 36))
         return PhasePlan(gemms, None, parts)
     TL = layout_T or T
-    lay = layout or _in_layout(region, TL, pitch)
+    if panels:
+        (b,) = region.blocks
+        assert b.pairs and b.tiles * b.R == _valid(region, 0) == 16, "panels: 8 plane pairs a column"
+    lay = layout or (Layout(16, {b.name: 0}) if panels else _in_layout(region, TL, pitch))
     off = lay.off
     gemms = []
     for run, groups in _group_runs(region) if two_groups else [(r, 1) for r in _runs(region)]:
@@ -644,9 +653,12 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
         else:
             oc = [[lay.pitch * c + o + 64 * p for i, o in zip(run, col0s)
                    for p in range(-(-region.blocks[i].tiles // _tp(region.blocks[i])))] for c in range(COLS)]
-        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL, short=short, groups=groups)
-        if short and _short(region, run) and T % (8 * M_MAX) == 0:
+        tp = b0.tiles if panels else _tp(b0) // 2 if short and _short(region, run) else 0
+        kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL, pass_tiles=tp, groups=groups)
+        if tp and T % (8 * M_MAX) == 0:
             kw["m"] = 2 * M_MAX
+        if panels:
+            kw["c_panels"] = 128
         if mc_param:
             kw.update(mc_param=mc_param, mc_unit=mc_unit)
         if a_width:

@@ -115,12 +115,13 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("qwen35-paro5", "P5_128", "27B", (0, 3), 0, "gate", 128), ("qwen35-paro5", "P5_128", "27B", (0, 3), 3, "down", 256),
          # Inkling 2 Mini (``decode.image.Region.qt``: the hidden 2304, a quarter tail shared by groups of 4 row tiles):
          # q (Q8_0 q, gate, r: passes of a group, r's partial last group; the sink's F32 rows as BFP16 planes), a full
-         # layer's k (the tap deltas' planes), a controller's down half (planes: fp32), o (K 3072); the blocks of a
-         # few planes in passes of 32 rows (``plan_phase``'s ``short``; the router: tests/moe/test_prefill.py); q past
+         # layer's k (the tap deltas' planes), a controller's down half (planes: fp32 panels of one pass of 16 rows,
+         # ``plan_phase``'s ``panels``), o (K 3072); the blocks of a few planes in passes of 32 rows (``short``; the
+         # router: tests/moe/test_prefill.py); q past
          # 256 tokens as a whole chunk's: passes of two tail groups (``two_groups``: q and gate as one block, r a GEMM
          # of its own)
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 5, "k", 256),
-         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 256),
+         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 1024),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "o", 256),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 1024)]
 
@@ -205,7 +206,8 @@ def _plan(model: str, img: object, region: object, T: int) -> PG.PhasePlan:
         from models.spark.prefill import plan_gemm
     else:
         ink = model == "inkling" and region.name not in PG.OUT
-        return PG.plan_phase(img, region, T, pitch=pitch, short=ink, two_groups=ink and region.name == "q" and T > 256)
+        return PG.plan_phase(img, region, T, pitch=pitch, short=ink, two_groups=ink and region.name == "q" and T > 256,
+                             panels=ink and region.name[0] == "d")
     return plan_gemm(img, region, T, pitch=pitch)
 
 
@@ -343,17 +345,24 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
         agree(lambda C, Cb: C[:, cols])
         return
     lay = pp.layout
+
+    def pair_rows(Cb: torch.Tensor, o: int, n: int) -> torch.Tensor:
+        """The first T tokens' n units from column o on (panels: [T / 8][column][token 8][n])."""
+        if not ops[0].c_panels:
+            return Cb[:T, o:o + n]
+        return Cb[:T].reshape(T // 8, COLS, 8, n)[:, o // n].reshape(T, n)
+
     for b in region.blocks:
         for c in range(COLS):
             rows = b.rows[c][b.rows[c] >= 0]
             o = lay.pitch * c + lay.off[b.name]
             if b.pairs:  # (fp32 sums of the planes: the F32 rows times the norm's w / bf16(w), as the image packs them;
                 # Inkling's normed image: the F32 rows)
-                got = Cb[:T, o:o + rows.size].contiguous().view(torch.float32).float()
+                got = pair_rows(Cb, o, rows.size).contiguous().view(torch.float32).float()
                 ratio = 1 if model == "inkling" else _ratio(img, region)[None]
                 want = Aq[:T] @ (_rows(img, b.tensors, rows[0::2] // 2) * ratio).T
                 assert rel_native(got, want) < 5e-5, (b.name, c, rel_native(got, want))  # (hi + lo: ~2^-16 of a row)
-                agree(lambda C, Cb, o=o, n=rows.size: Cb[:T, o:o + n])
+                agree(lambda C, Cb, o=o, n=rows.size: pair_rows(Cb, o, n))
                 continue
             got = C[:, o + np.arange(rows.size)]
             assert rel_native(got, Aq[:T] @ _rows(img, b.tensors, rows, K).T) < _tol(K), (b.name, c)
