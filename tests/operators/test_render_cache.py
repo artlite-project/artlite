@@ -1,11 +1,13 @@
 """The render manifest (operators/render_cache.py): keys from constructor arguments, a compile that finds its build
-without rendering (no NPU)."""
+without rendering, its own or one a planning process rendered (no NPU)."""
 
 import os
+import sys
 
 import numpy as np
 import pytest
 
+from artlite import precompile
 from artlite.operators import FusedOperator
 from artlite.operators import render_cache as rc
 
@@ -63,3 +65,25 @@ def test_hit() -> None:
     assert again.program.pdi_path == first.program.pdi_path
     assert f2.elf_path == f1.elf_path
     assert all(os.path.exists(os.path.join(os.path.dirname(f2.elf_path), n)) for n in f2.artifacts)
+
+
+def test_precompiled() -> None:
+    """A design that a planning process rendered and this one built (``precompile``) is in the manifest: its compile
+    attaches it without rendering, and so does another operator's whose render gives the same design."""
+    ops = [SiluOperator(size=1024), SiluOperator(size=1024, repeat=1)]  # (other arguments, the same design)
+    keys = {e.key for op in ops if (e := rc.entry_of(op)) is not None}
+    assert len(keys) == 2
+    for key in keys:
+        if os.path.exists(rc._path(key)):
+            os.remove(rc._path(key))
+    assert all(rc.lookup(op) is None for op in ops)
+    code = ("from tests.operators.elementwise import SiluOperator\n"
+            "SiluOperator(size=1024).compile()\nSiluOperator(size=1024, repeat=1).compile()")
+    pre = precompile.Precompiler([[sys.executable, "-c", code]], cwd=os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    try:
+        pre.wait()
+    finally:
+        pre.close()
+    assert (pre.queue.submitted, pre.queue.failed) == (1, 0)
+    assert all(rc.lookup(op) is not None for op in ops)

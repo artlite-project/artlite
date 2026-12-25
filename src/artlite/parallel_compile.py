@@ -238,8 +238,8 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
     todo = [i for i, d in enumerate(dirs) if d is None]
     specs = [ops[i].build_spec() for i in todo]
     if planning_active():
-        for spec in specs:
-            planned(spec)
+        for i, spec in zip(todo, specs):
+            planned(spec, render_cache.entry_of(ops[i]))
         for op in ops:
             op._mark_planned()
         return
@@ -251,7 +251,7 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
     width = min(jobs(), len(specs))
     built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs)
     for i, work_dir in zip(todo, built):
-        render_cache.store(ops[i], work_dir)
+        render_cache.store(render_cache.entry_of(ops[i]), work_dir)
         dirs[i] = work_dir
     for op, work_dir in zip(ops, dirs):
         op._attach(work_dir, device)

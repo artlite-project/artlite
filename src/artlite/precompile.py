@@ -2,8 +2,9 @@
 
 - ``BuildQueue``: background builds that wait behind the foreground ones on ``parallel_compile``'s pool.
 - ``Precompiler(cmds)``: run commands (tests, an app, a script) in planning mode (``planning``) in subprocesses and
-  build the designs they render in the background, so that the real run finds them in the cache. Rendering runs on one
-  thread per process (aie.iron), so several commands (a test session's shards) render at once. The test session does
+  build the designs they render in the background, so that the real run finds them in the cache, without rendering them
+  again (their builds go into the render manifest: ``operators.render_cache``). Rendering runs on one thread per process
+  (aie.iron), so several commands (a test session's shards) render at once. The test session does
   this for the selected tests (``tests/conftest.py``). From a shell: ``python -m artlite.precompile CMD ...`` builds
   everything CMD would compile, then exits.
 """
@@ -19,37 +20,49 @@ from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Connection, Listener
 
 from . import portable, settings
+from .operators import render_cache
 from .operators.build import BuildSpec, build, buildable
 from .parallel_compile import BACKGROUND, aiecc_jobs, get_pool, jobs
 
 
 class BuildQueue:
-    """Background builds of specs, in submission order, after any foreground work on the pool (each
-    spec once). A failed build is only counted: the operator's own ``compile()`` reports it.
-    ``close()`` before the process exits."""
+    """Background builds of specs, in submission order, after any foreground work on the pool (each spec once; the
+    render entries of all operators that share it go into the manifest once it is built). A failed build is only
+    counted: the operator's own ``compile()`` reports it. ``close()`` before the process exits."""
 
     def __init__(self) -> None:
-        self._seen: set[BuildSpec] = set()
+        self._entries: dict[BuildSpec, list[render_cache.Entry]] = {}  # (per spec those that wait for its build)
+        self._built: dict[BuildSpec, str] = {}  # (its build directory)
         self._futs: list[Future] = []
         self._lock = threading.Lock()
         self.failed = 0
 
-    def submit(self, spec: BuildSpec) -> None:
+    def submit(self, spec: BuildSpec, entry: render_cache.Entry | None = None) -> None:
         """(a spec this process does not build as rendered is left to the process that rendered it: ``buildable``)"""
         if not buildable(spec):
             return
         with self._lock:
-            if spec in self._seen:
-                return
-            self._seen.add(spec)
+            new, work_dir = spec not in self._entries, self._built.get(spec)
+            entries = self._entries.setdefault(spec, [])
+            if entry is not None and work_dir is None:
+                entries.append(entry)
+        if work_dir is not None:
+            render_cache.store(entry, work_dir)
+        if not new:
+            return
         pool = get_pool()
 
         def run() -> None:
             try:  # (no ARTLITE_MEASURE_II report: the operator's own compile prints it)
-                build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
+                work_dir = build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
             except Exception:  # noqa: BLE001 (counted: the operator's own compile reports it)
                 with self._lock:
                     self.failed += 1
+                return
+            with self._lock:
+                self._built[spec] = work_dir
+            for e in entries:  # (complete: a later one finds the build)
+                render_cache.store(e, work_dir)
 
         fut = pool.submit(run, priority=BACKGROUND)
         with self._lock:
@@ -57,7 +70,7 @@ class BuildQueue:
 
     @property
     def submitted(self) -> int:
-        return len(self._seen)
+        return len(self._entries)
 
     def wait(self) -> None:
         """Wait until every submitted build has finished."""
@@ -119,10 +132,10 @@ class Precompiler:
         with conn:
             while True:
                 try:
-                    spec = conn.recv()
+                    spec, entry = conn.recv()
                 except (OSError, EOFError):
                     return
-                self.queue.submit(spec)
+                self.queue.submit(spec, entry)
 
     def _stop(self) -> None:
         """Stop accepting connections (this method connects once to end the listener's wait), then wait for the readers
@@ -156,7 +169,7 @@ class Precompiler:
 def main() -> None:
     """python -m artlite.precompile CMD [ARGS...]: build every design CMD would compile (CMD runs
     in planning mode: no NPU, nothing else built), ARTLITE_COMPILE_JOBS at a time; then run CMD
-    normally, it finds them in the cache. E.g. ``python -m artlite.precompile python app.py``."""
+    normally, it finds them in the cache and renders none. E.g. ``python -m artlite.precompile python app.py``."""
     cmd = sys.argv[1:]
     if not cmd or cmd[0] in ("-h", "--help"):
         print(main.__doc__)

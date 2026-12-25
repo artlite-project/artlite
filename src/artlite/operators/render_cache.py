@@ -35,7 +35,7 @@ import os
 import sys
 import threading
 import types
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -235,14 +235,30 @@ def lookup(op: ArtcOperator | FusedElf) -> str | None:
     return work_dir
 
 
-def store(op: ArtcOperator | FusedElf, work_dir: str) -> None:
-    """Record the build directory of an operator just rendered and built."""
+class Entry(NamedTuple):
+    """An operator's entry without its build directory: what a process that renders it hands to the one that builds it
+    (picklable)."""
+
+    key: str
+    identity: str | None
+    label: str
+
+
+def entry_of(op: ArtcOperator | FusedElf) -> Entry | None:
+    """The entry of an operator, None: rendered every time."""
     key = _key(op)
     if key is None:
+        return None
+    return Entry(key, identity(op), type(op).__name__ if isinstance(op, ArtcOperator) else op.name)
+
+
+def store(of: Entry | None, work_dir: str) -> None:
+    """Record the build directory of an operator that was rendered and built (its ``entry_of``; None: nothing)."""
+    if of is None:
         return
-    entry: dict[str, Any] = {"work_dir": os.path.relpath(work_dir, cache.toolchain_dir()), "identity": identity(op),
-                             "label": type(op).__name__ if isinstance(op, ArtcOperator) else op.name}
-    path = _path(key)
+    entry: dict[str, Any] = {"work_dir": os.path.relpath(work_dir, cache.toolchain_dir()), "identity": of.identity,
+                             "label": of.label}
+    path = _path(of.key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
