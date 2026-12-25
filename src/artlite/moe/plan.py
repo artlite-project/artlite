@@ -18,7 +18,8 @@ than with whole chunks always). Two chunks of one expert are dealt as a pair, sl
 one, whose weights are read once for both (``expert_gemm``): the pairs of all the experts first, in turn, then the chunks
 left over, each column at most one chunk more than another. Column c's chunk k reads its tokens' rows into its slot k of
 the gathered inputs (XP) and writes its slot k of H and of Y; the combine finds token t's slot i output at ``pos[t, i]``
-(chunk slots of Y, column-major: column c's slots after column c - 1's capacity; ``ExpertGemmOperator.y_layout``)."""
+(chunk slots of Y, column-major: column c's slots after column c - 1's capacity; a slot's layout:
+``ExpertGemmOperator.y_layout``)."""
 
 from dataclasses import dataclass
 

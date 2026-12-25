@@ -38,8 +38,10 @@ always: its drains carry the tokens the sequence waits for). The control stream'
   task on each channel that has objects (``drain_taps``: a BD iterating over the chunk's C objects, BD set k % 2; block
   k + 2 waits for chunk k's drains by a shim lock, ``LOCKS``, which their BDs release once per object; an odd column's
   first block with weights of its own waits for all the chunks before it, whose weights came from the other column's
-  channel), the last chunk's with a token. The down's chunk slot is pass-major (``y_layout``): its C objects written
-  whole, one after the other (per token a C object holds ``vp`` runs of the pass's outputs).
+  channel), the last chunk's with a token. The down's Y is in mini-blocks of ``Y_BLOCK`` tokens (``y_layout``): per
+  mini-block its tokens' rows of each C object in turn (per token a C object holds ``vp`` runs of the pass's outputs),
+  so the runs of a token's row, which the combine gathers (16 to 26), lie ``Y_BLOCK`` rows apart: on 5 to 10 pages of
+  4 KB (Windows' NPU mappings), where a chunk's rows between them would put each on a page of its own.
 
 The pairs of columns start one after the other (``stagger``), so that they do not all load their strips at once.
 
@@ -112,6 +114,10 @@ from .plan import CHUNK, STRIP, Plan
 
 MAC_ROWS, M = 3, STRIP
 assert CHUNK == MAC_ROWS * M, "a chunk's tokens"
+# tokens of a mini-block of the down's Y (``ExpertGemmOperator.y_layout``). A smaller one puts a token's row on fewer
+# pages for the combine and cuts the down's writes into shorter runs; 16 and more cost the combine on 4 KB pages
+Y_BLOCK = 8
+assert M % Y_BLOCK == 0, "a MAC row's tokens in whole mini-blocks"
 N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row groups, from bit 20 PARO's slot items)
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
 BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: 0)
@@ -379,17 +385,18 @@ class ExpertGemmOperator(GemmQdOperator):
     def drain_taps(self, col0: int = 0) -> tuple[TensorAccessPattern, TensorAccessPattern]:
         """A chunk's C drains (bf16 units from its slot), row 0's and rows 1 and 2's: a BD iterating over the chunk's C
         objects (per pass and object ``vp``): "gu" H panels [group][N / 8][36] (a pass: its 4 panels of the rows'
-        groups; ``col0``: its outputs from that column of H's ``N``), "down" the pass-major ``y_layout`` (an object: its
-        rows' tokens whole)."""
+        groups; ``col0``: its outputs from that column of H's ``N``), "down" ``y_layout``'s mini-blocks (an object: its
+        rows' tokens in runs of ``Y_BLOCK``, a mini-block of every object apart)."""
         if self.kind == "gu":
             g, w = self.N // 8 * 36, self.n_out // 8 * 36  # (a token group's panels, a C object's: a pass's or its half's)
             assert col0 % 8 == 0 and col0 + self.passes * self.n_out <= self.N, col0
             return tuple(TensorAccessPattern((1, 1 << 30), g0 * g + col0 // 8 * 36, [self.passes * self.halves, 1, n, w],
                                              [w, 0, g, 1]) for g0, n in ((0, M // 8), (M // 8, 2 * M // 8)))
         assert col0 == 0
-        row = self.c_row  # (a C object: its tokens' rows of n_c values, the columns past n_out junk)
-        return tuple(TensorAccessPattern((1, 1 << 30), t0 * row, [self.passes * self.vp, 1, 1, n * row],
-                                         [CHUNK * row, 0, 0, 1]) for t0, n in ((0, M), (M, 2 * M)))
+        row, objects = self.c_row, self.passes * self.vp  # (an object's row: n_c values, the columns past n_out junk)
+        block = objects * Y_BLOCK * row  # (a mini-block of Y)
+        return tuple(TensorAccessPattern((1, 1 << 30), t0 // Y_BLOCK * block, [objects, 1, n // Y_BLOCK, Y_BLOCK * row],
+                                         [Y_BLOCK * row, 0, block, 1]) for t0, n in ((0, M), (M, 2 * M)))
 
     @functools.cached_property
     def a_bds(self) -> tuple[tuple[int, ...], tuple[int, ...], bool]:
@@ -500,11 +507,12 @@ class ExpertGemmOperator(GemmQdOperator):
 
     @property
     def y_layout(self) -> tuple[int, int, int, int, int]:
-        """(down) A chunk slot of Y (passes vp CHUNK row values): (passes, vp, tiles, run, row): per pass p and C object
-        v the chunk's tokens' rows of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of
-        the object's slots, ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at
-        ((p vp + v) CHUNK + token) row + t run + r. ``y_bfp16``: each 8 values a bfp16ebs8 block of 9 bytes, so a row
-        is 9 row / 8 bytes."""
+        """(down) Y: a chunk slot of passes vp CHUNK row values as CHUNK / ``Y_BLOCK`` mini-blocks [passes][vp]
+        [``Y_BLOCK``][row]; (passes, vp, tiles, run, row): per pass p and C object v the mini-block's tokens' rows of
+        ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of the object's slots,
+        ``GemmQOperator.slots``). The output o = p tiles vp run + t vp run + v run + r of the slot's token k is at
+        ((k // ``Y_BLOCK`` passes vp + p vp + v) ``Y_BLOCK`` + k % ``Y_BLOCK``) row + t run + r. ``y_bfp16``: each 8
+        values a bfp16ebs8 block of 9 bytes, so a row is 9 row / 8 bytes."""
         assert self.kind == "down"
         return self.passes, self.vp, self.tiles, self.slots * self.R, self.n_c
 
@@ -515,9 +523,10 @@ class ExpertGemmOperator(GemmQdOperator):
         if self.c_blocks:
             b = np.ascontiguousarray(y).view(np.uint8)
             y = bfp16.block_values(b.reshape(*y.shape[:-1], -1, 9)).reshape(*y.shape[:-1], -1)
-        v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], passes, vp, CHUNK, row)[..., :tiles * run]
-        v = v.reshape(*y.shape[:-1], passes, vp, CHUNK, tiles, run)
-        nd = v.ndim
+        blocks = (CHUNK // Y_BLOCK, passes, vp, Y_BLOCK)
+        v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], *blocks, row)[..., :tiles * run]
+        v = v.reshape(*y.shape[:-1], *blocks, tiles, run)
+        nd = v.ndim  # (mini-block, pass, object, token, tile, run -> mini-block, token, pass, tile, object, run)
         order = (*range(nd - 5), nd - 3, nd - 5, nd - 2, nd - 4, nd - 1)
         return v.transpose(order).reshape(*y.shape[:-1], CHUNK, passes * vp * tiles * run)
 

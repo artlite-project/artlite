@@ -521,6 +521,7 @@ COMBINES = [(0, False, (18, 1, 4, 32, 128)), (288, False, (18, 1, 4, 32, 128)), 
 def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
     """The combine alone (random outputs, bf16 or bfp16ebs8 blocks of 8; chunk slots at random tokens) against fp64:
     without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+    from artlite.moe.expert_gemm import Y_BLOCK
     from artlite.moe.gather import ds_row, wt_row
     from artlite.moe.plan import CHUNK
     from artlite.operators.fused import Library
@@ -540,7 +541,7 @@ def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
     def random(size: int) -> np.ndarray:
         return (rng.standard_normal(size).astype(np.float32) * 0.5).astype(bfloat16)
 
-    y = random(COLS * cap * p * v * CHUNK * row)
+    y = random(COLS * cap * p * v * CHUNK * row)  # (``ExpertGemmOperator.y_layout``'s mini-blocks)
     if y_bfp16:  # (blocks of different magnitudes)
         yf = y.astype(np.float32).reshape(-1, 8) * np.ldexp(1.0, rng.integers(-3, 3, (y.size // 8, 1))).astype(np.float32)
         blocks = bfp16.block_bytes(yf)
@@ -568,9 +569,9 @@ def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
     want = np.zeros((T, H))
     if ds_pitch:
         want += ds.reshape(T, dr)[:, :COLS * ds_pitch].astype(np.float64) * ws[:, None]
-    # (slot, pass, C object, token, tile, run -> pass, tile, object)
-    a = yv.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
-    a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
+    # (slot, mini-block, pass, C object, token, tile, run -> slot, mini-block, token, pass, tile, object, run)
+    a = yv.astype(np.float64).reshape(COLS * cap, CHUNK // Y_BLOCK, p, v, Y_BLOCK, row)[..., :tiles * run]
+    a = a.reshape(*a.shape[:-1], tiles, run).transpose(0, 1, 4, 2, 5, 3, 6).reshape(COLS * cap * CHUNK, H)
     want += (a[every] * w[:, :, None]).sum(1)
     err = rel_max(got[:n], want[:n])
     print(f"ds_pitch {ds_pitch}, y_bfp16 {y_bfp16}, layout {layout}: err max {err:.2e}")

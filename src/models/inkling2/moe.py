@@ -18,8 +18,8 @@
    (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one design; UD-Q4_K_M's
    Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; the
    experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part; rows of bfp16ebs8 blocks of 8 values, as
-   reading them bounds the combine); the combine (DL: per token sum_i w_i EY_i, bf16 rows; one per size and the downs'
-   layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
+   reading them bounds the combine, in mini-blocks of tokens: ``expert_gemm``); the combine (DL: per token sum_i w_i
+   EY_i, bf16 rows; one per size and the downs' layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
 
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""

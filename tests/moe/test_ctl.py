@@ -14,6 +14,7 @@ from artlite.moe import gather as MGA
 from artlite.moe.expert_gemm import ExpertGemmOperator, M
 from artlite.moe.gather import CHAIN, ROW_BDS, CombineOperator, GatherNormOperator
 from artlite.moe.plan import CHUNK, Plan
+from artlite.operators import bfp16
 from artlite.operators.design import COLS
 
 from .plans import random_plan, rows_of
@@ -244,12 +245,52 @@ def test_combine_streams(K: int, shared: bool, y_bfp16: bool) -> None:
             assert len(chain) == CHAIN and all(_packet(w) == ctl.XID for w in chain)
             got += chain
         want = []  # (address, words, a run's words, the runs, the words between their starts)
+        yb = EG.Y_BLOCK
         rb, rw = (row * 9 // 8, tiles * run * 9 // 32) if y_bfp16 else (2 * row, tiles * run // 2)  # (a row's bytes, run)
         for t in range(c * op.T // COLS, (c + 1) * op.T // COLS):
             for q in every[t]:
                 g, j = divmod(int(q), CHUNK)
-                want.append((y + (g * passes * vp * CHUNK + j) * rb, passes * vp * rw, rw, passes * vp, CHUNK * rb // 4))
+                b, r = divmod(j, yb)  # (the chunk slot's mini-block, the row in it)
+                want.append((y + ((g * CHUNK + b * yb) * passes * vp + r) * rb, passes * vp * rw, rw, passes * vp,
+                             yb * rb // 4))
         assert [(_address(w), w[0], w[3] >> 20, w[4] >> 20 & 0x3FF, (w[4] & 0xFFFFF) + 1) for w in got] == want
+
+
+@pytest.mark.parametrize("name", ["down", "third", "third_bfp16"])
+def test_y_rows(name: str) -> None:
+    """A down's Y: what its drains write, ``y_rows`` reads as the tokens' outputs, and the combine's rows (where its
+    ``streams`` point, walked as ``row_tap``) hold the same values."""
+    op = ExpertGemmOperator(cap=1, **GEMMS[name])
+    passes, vp, tiles, run, row = op.y_layout
+    slots, rng = 2, np.random.default_rng(0)
+    if op.c_blocks:  # (the C objects' units, ``row`` values a token's row)
+        blocks = bfp16.block_bytes(rng.standard_normal((slots * passes * vp * CHUNK * row // 8, 8)).astype(np.float32))
+        c = blocks.reshape(slots, passes * vp, CHUNK, -1).view(np.uint16)
+        values = bfp16.block_values(blocks).reshape(slots, passes * vp, CHUNK, row)
+    else:
+        c = values = rng.integers(0, 1 << 16, (slots, passes * vp, CHUNK, row), np.uint16)
+    y = np.zeros((slots, op.c_slot), np.uint16)
+    for (t0, n), tap in zip(((0, M), (M, 2 * M)), op.drain_taps()):  # (MAC row 0's objects, rows 1 and 2's)
+        (repeats, d2, d1, d0), (step, s2, s1, _) = tap.sizes, tap.strides
+        walk = (np.arange(d2)[:, None, None] * s2 + np.arange(d1)[:, None] * s1 + np.arange(d0)).reshape(-1)
+        for i in range(repeats):  # (an execution per C object, its tokens' rows in order)
+            y[:, tap.offset + i * step + walk] = c[:, i, t0:t0 + n].reshape(slots, -1)
+    want = values[..., :tiles * run].reshape(slots, passes, vp, CHUNK, tiles, run)
+    want = want.transpose(0, 3, 1, 4, 2, 5).reshape(slots, CHUNK, -1)
+    assert np.array_equal(op.y_rows(y), want)
+
+    E = passes * vp * tiles * run
+    comb = CombineOperator(E=E, T=COLS, ds_pitch=0, y_layout=op.y_layout, K=8, y_bfp16=op.c_blocks)
+    pos = rng.permutation(slots * CHUNK)[:COLS * 8].astype(np.int32).reshape(COLS, 8)
+    tap, base = comb.row_tap(), 0x7F00_0000_0000
+    walk = (np.arange(tap.sizes[2])[:, None] * tap.strides[2] + np.arange(tap.sizes[3])).reshape(-1)
+    for t, blocks in enumerate(_columns(comb, 0x7E01_2345_6000, MGA.BLOCK_BDS, pos, y=base)):  # (a token per column)
+        got = [w for b in blocks if ROW_BDS[0] in b.bds for w in _chain(b, b.tasks[0][1])]
+        for w, q in zip(got, pos[t], strict=True):
+            units = y.reshape(-1)[(_address(w) - base) // 2 + walk]
+            x = bfp16.block_values(units.view(np.uint8).reshape(-1, 9)).reshape(-1) if op.c_blocks else units
+            x = x.reshape(passes, vp, tiles, run).transpose(0, 2, 1, 3).reshape(-1)  # (the memtile's order)
+            assert np.array_equal(x, want[q // CHUNK, q % CHUNK]), (t, q)
 
 
 # expert GEMMs (``ExpertGemmOperator``'s arguments): MiniCPM5's Q4_K gate / up and Q6_K down (26 C objects per chunk and

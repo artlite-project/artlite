@@ -18,10 +18,11 @@ straight into the column's core, one row an object).
   shared expert (``ds_pitch`` 0: Inkling's) a token's DS row is its weights alone and the sum starts from zero. Y's
   values are bf16 or, ``y_bfp16``, bfp16ebs8 blocks of 8, which the core multiplies by the weight on the MMUL
   (the weight's bfp16 hi and lo parts times the identity, two products on the fp32 sum's 8 x 8 tiles). A row of Y
-  is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``), through the
-  column's memtile, which sends it on in output order. A token's ds row ends in its weights (``wt_row(K)`` fp32
-  [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes for up to 8 experts, 128 for up to 16, dedicated cache
-  lines past the GEMM's outputs, which the host writes per layer): a column's input is one strided transfer.
+  is read as its runs in its mini-block (``expert_gemm.ExpertGemmOperator.y_layout``: one per pass and C object,
+  ``Y_BLOCK`` rows apart), through the column's memtile, which sends it on in output order. A token's ds row ends in
+  its weights (``wt_row(K)`` fp32 [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes for up to 8 experts, 128
+  for up to 16, dedicated cache lines past the GEMM's outputs, which the host writes per layer): a column's input is one
+  strided transfer.
 
 Both read their per-layer lists from the host (``plan``): the gather norm the column's row groups (``groups``: bits 8 ..
 of the scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
@@ -59,7 +60,7 @@ from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i32
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
-from .expert_gemm import N_GROUPS, N_PARAM
+from .expert_gemm import N_GROUPS, N_PARAM, Y_BLOCK
 from .plan import CHUNK, STRIP, Plan
 
 CHAIN = 8  # rows per block (a token group)
@@ -328,12 +329,11 @@ class CombineOperator(_Gathered):
     """The delta of an MoE layer's T tokens (module docstring): arguments the control streams (per column ``cb_words``),
     DS (per token its shared-down row and weights: ``ds_row``), the output (T rows of E bf16). Column c takes tokens c T
     / COLS .. ; ``ds_pitch``: the shared down's column pitch, 0 without a shared expert (DS: the weights alone);
-    ``y_layout``: Y's chunk slots
-    (``ExpertGemmOperator.y_layout``), their values bf16 or (``y_bfp16``) bfp16ebs8 blocks of 8 (the down's option of
-    that name; E a multiple of 64); K: the experts per token, at most 16 (their weights the first K, the shared
-    expert's at ``shared_w(K)``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default
-    COLS; MoE's ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T
-    (``item_params``)."""
+    ``y_layout``: Y's mini-blocks (``ExpertGemmOperator.y_layout``), their values bf16 or (``y_bfp16``) bfp16ebs8 blocks
+    of 8 (the down's option of that name; E a multiple of 64); K: the experts per token, at most 16 (their weights the
+    first K, the shared expert's at ``shared_w(K)``). ``t_param``: a scratchpad parameter of the chunk's tokens in
+    ``t_unit``s (default COLS; MoE's ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every
+    T (``item_params``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int,
                  t_param: str = "", t_unit: int = 0, y_bfp16: bool = False):
@@ -359,11 +359,11 @@ class CombineOperator(_Gathered):
         return self._units(passes * vp * tiles * run)
 
     def row_tap(self) -> TensorAccessPattern:
-        """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a chunk's tokens (rows of
-        ``row`` values) apart."""
+        """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a mini-block's tokens
+        (``Y_BLOCK`` rows of ``row`` values) apart."""
         passes, vp, tiles, run, row = self.y_layout
         return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, self._units(tiles * run)],
-                                   [0, 0, self._units(CHUNK * row), 1])
+                                   [0, 0, self._units(Y_BLOCK * row), 1])
 
     @functools.cached_property
     def _blocks(self) -> _native.CtlBlocks:
@@ -376,8 +376,9 @@ class CombineOperator(_Gathered):
         argument it wrote (offset, bytes)."""
         passes, vp, _, _, row = self.y_layout
         rb = 2 * self._units(row)  # (bytes)
-        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, y=y, slot=passes * vp * CHUNK * rb,
-                                            row=rb, out=out, at=at)
+        # (a place, chunk slot * CHUNK + token, is row place % Y_BLOCK of Y's mini-block place // Y_BLOCK)
+        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, tokens=Y_BLOCK, y=y,
+                                            span=passes * vp * Y_BLOCK * rb, row=rb, out=out, at=at)
         return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     @property

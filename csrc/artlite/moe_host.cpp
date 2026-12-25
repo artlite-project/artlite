@@ -677,8 +677,8 @@ void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStre
   }
 }
 
-void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int chunk,
-                         uint64_t y, int64_t slot, int64_t row, const CtlOut& o) {
+void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int tokens,
+                         uint64_t y, int64_t span, int64_t row, const CtlOut& o) {
   check(b, 0, kChain);
   const int64_t rows = T / cols * k;  // (a column's)
   if (n < 1 || n > T || T % cols || rows % kChain)
@@ -690,7 +690,7 @@ void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int6
       for (int i = 0; i < kChain; i++) {
         const int64_t at = c * rows + r + i;
         const uint32_t place = uint32_t(pos[at < n * k ? at : 0]);
-        bases[i] = y + int64_t(place / chunk) * slot + int64_t(place % chunk) * row;
+        bases[i] = y + int64_t(place / tokens) * span + int64_t(place % tokens) * row;
       }
       w.put(r ? 1 : 0, bases, 0, r + kChain == rows);
     }

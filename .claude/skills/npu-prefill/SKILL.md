@@ -289,8 +289,10 @@ movement, **aie-kernel-perf-optimization**.
     blocks (`y_bfp16` of the down and of the combine) take 9/16 of them, where each C object's per-token run is made of
     whole blocks that the DMA can move (`y_fits_bfp16`: multiples of 32 values; Q6_K's 11-row tiles in pairs give runs
     of 88 and stay bf16), at one more rounding per value: whole prompts of 2048 tokens and more 1.2% (35B-A3B) to 2.9%
-    (MiniCPM5) shorter, with a KL below that of one bf16 step on the embeddings. What counts is the bytes, not their
-    order: reading each token's 8 rows as one run (token-major) left Qwen4's combine at the same time.
+    (MiniCPM5) shorter, with a KL below that of one bf16 step on the embeddings. On 2 MB pages what counts is the bytes,
+    not their order: reading each token's 8 rows as one run (token-major) left Qwen4's combine at the same time (on 4 KB
+    pages the pages a row visits count too: the down's mini-blocks, aie-kernel-perf-optimization
+    `reference/data-movement.md`).
   - The router (32 experts x [hi, lo] plus the shared gate's pair: 66 rows a column) runs in one pass of 10 tiles
     (`moe.gemm.router_tiles`: fp32 C at m 64 fits L1 one deep, drained while the next token chunk's MACs run), each
     weight k-tile against both planes of x in turn (`k_rep`), its row pairs summed by a vectorized epilogue

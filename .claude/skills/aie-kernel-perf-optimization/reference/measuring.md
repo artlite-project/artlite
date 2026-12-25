@@ -35,10 +35,10 @@ Where a design's time goes, measured on the hardware rather than inferred from s
 - Report the median and p10 over several reps. Desktop DRAM traffic shifts end-to-end time by ±15%, and a memory-heavy
   CPU job slows DMA-bound NPU work by up to 40%. Check `top` for a busy CPU first.
 - With an operator that reads short scattered rows, record how much of its host buffers is on 2 MB pages
-  (`AnonHugePages` in `/proc/self/smaps`): the kernel gives them only while it has free 2 MB blocks. An MoE combine
-  (4096 tokens, two outputs a token and expert in runs of up to 256 B) takes 6.3 ms on 2 MB pages, 12.6-14.1 on 4 KB
-  ones and 9.7 with a quarter to a third on 2 MB. Dropping the page cache and compacting the memory
-  (`/proc/sys/vm/drop_caches`, `compact_memory`) brings them back.
+  (`AnonHugePages` in `/proc/self/smaps`): the kernel gives them only while it has free 2 MB blocks. A gather whose runs
+  lie on a page each takes more than twice as long on 4 KB pages (`data-movement.md`, "Lay out a gathered output in
+  blocks of a few rows"). Dropping the page cache and compacting the memory (`/proc/sys/vm/drop_caches`,
+  `compact_memory`) brings them back.
 - The AIE clock runs at 1.81 GHz in turbo regardless of what the kernel does, so seconds = cycles / 1.81e9. (The H
   clock the driver reports is a lagging average, not the actual clock.)
 

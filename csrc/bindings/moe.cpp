@@ -191,18 +191,18 @@ void bind_moe(nb::module_& m) {
       "out"_a.noconvert(), "at"_a, "An expert GEMM's streams, column c's into out[c]: artlite::moe_expert_streams.");
   m.def(
       "moe_combine_streams",
-      [](const artlite::CtlBlocks& blocks, Array<const int32_t, 2> pos, int64_t T, int chunk, uint64_t y,
-         int64_t slot, int64_t row, Array<uint32_t, 2> out, uint64_t at) {
-        if (chunk < 1) throw artlite::Error("moe_combine_streams: the chunk's tokens");
+      [](const artlite::CtlBlocks& blocks, Array<const int32_t, 2> pos, int64_t T, int tokens, uint64_t y,
+         int64_t span, int64_t row, Array<uint32_t, 2> out, uint64_t at) {
+        if (tokens < 1) throw artlite::Error("moe_combine_streams: a mini-block's tokens");
         return streams(out, at, out.shape(0), [&](const artlite::CtlOut& o) {
           artlite::moe_combine_streams(blocks, pos.data(), int64_t(pos.shape(0)), T, int(pos.shape(1)),
-                                       int(out.shape(0)), chunk, y, slot, row, o);
+                                       int(out.shape(0)), tokens, y, span, row, o);
         });
       },
-      "blocks"_a, "pos"_a, nb::kw_only(), "T"_a, "chunk"_a, "y"_a, "slot"_a, "row"_a,
+      "blocks"_a, "pos"_a, nb::kw_only(), "T"_a, "tokens"_a, "y"_a, "span"_a, "row"_a,
       "out"_a.noconvert(), "at"_a,
-      "The combine's streams, column c's into out[c]; y: the outputs' address, slot, row: a chunk slot's bytes, a row's: "
-      "artlite::moe_combine_streams.");
+      "The combine's streams, column c's into out[c]; y: the outputs' address, tokens, span: a mini-block's rows and "
+      "bytes, row: a row's bytes: artlite::moe_combine_streams.");
   m.def(
       "moe_weights",
       [](Array<const float, 2> w, int64_t T, Array<float> out, int64_t pitch, int width, int shared,
