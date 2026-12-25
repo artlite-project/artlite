@@ -50,9 +50,9 @@ or spills.
   `operators/kmath/composite.situ_nd.cc.jinja`) keeps the loads in the iteration.
 - **A trip count that becomes a runtime value can take the schedule with it.** With a constant count the compiler proves
   that address constant, hoists the loads and spills them (16 reloads an iteration, II 53 all the same); with a runtime
-  count the loads stay, and in the prefill's gate / up the loop no longer pipelined: 104 cycles a step, a full strip's
-  epilogue 3750 cycles instead of 2123, while every output stayed right. Loading them before the loop (`hold=True`)
-  gives II 53 for both. After such a change measure every loop of the kernel, full trips included
+  count the loads stay, and in the prefill's gate / up the loop does not pipeline: 104 cycles a step, a full strip's
+  epilogue 3750 cycles instead of 2123, with every output right. Loading them before the loop (`hold=True`) gives
+  II 53 for both. After such a change measure every loop of the kernel, full trips included
   (`schedule_ledger measure` with the source before and after).
 - **At most two bfp16 panel streams per loop** (there are 2 `lf` registers). A third `BIn` stream's load state is
   spilled and reloaded every iteration: three streams (Q, K hi, K lo) run at II 12 per d-block, whereas two loops of
