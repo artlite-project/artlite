@@ -1,17 +1,23 @@
 """A chat answer run ahead of the next request (``models.server.ahead``, ``Engine.submit_ahead``) on ``fakes``' fake
 model: a client that drops the thoughts and one that returns them, a template that drops them, a tool call and its
-result, a request that comes while the run waits or runs, several lanes, what runs nothing ahead, the status routes, a
-failure and the shutdown."""
+result, a request that comes before it, while it renders, waits or runs, its pieces, several lanes, what runs nothing
+ahead, the status routes, a failure and the shutdown."""
 
 import contextlib
+import gc
 import json
+import logging
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
+from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
 
+from models.server import api
+from models.server.context import ApiContext
 from models.server.engine import AHEAD_MIN, Engine
 from models.server.jobs import Job
 
@@ -27,6 +33,7 @@ class Served:
     def __init__(self, model: FakeModel, npu: FakeNpu, engine: Engine):
         self.model, self.npu, self.engine = model, npu, engine
         self.client: TestClient | None = None
+        self.ctx: ApiContext | None = None
         self.submitted: list[Job] = []
         self.finished: list[Job] = []
         self.answers: list[Job] = []  # (the jobs whose answers they ran)
@@ -51,7 +58,11 @@ class Served:
 
     def quiet(self) -> None:
         """Time for a run ahead that should not come."""
-        time.sleep(0.2)
+        time.sleep(0.3)
+
+    def drops_thoughts(self) -> None:
+        """As after a request of a client that drops them."""
+        self.ctx.ahead.thoughts_back = False
 
 
 def keeping(model: FakeModel) -> None:
@@ -86,7 +97,14 @@ def served(*, keeps: bool = True, app: dict[str, object] | None = None, **kw: ob
     if keeps:
         keeping(model)
     s = Served(model, npu, engine)
-    with TestClient(app_of(engine, **{"n_ctx": 4096, "cache_answer": True} | (app or {}))) as client:
+
+    def context(*args: object) -> ApiContext:
+        s.ctx = ApiContext(*args)
+        return s.ctx
+
+    with mock.patch.object(api, "ApiContext", context):
+        served_app = app_of(engine, **{"n_ctx": 4096, "cache_answer": True} | (app or {}))
+    with TestClient(served_app) as client:
         assert wait_ready(engine, 5)
         s.client = client
         yield s
@@ -154,12 +172,14 @@ def test_client_drops_thoughts(exact: bool, turn: bool) -> None:
 def test_habit_of_the_last_client() -> None:
     """A request without earlier answers goes by the last client that showed whether it sends thoughts back."""
     with served() as s:
-        s.npu.replies = [["ok"], reply(1)]
-        ask(s, [user("q"), {"role": "assistant", "content": "a"}, user("more")])
+        s.npu.replies = [reply(0), reply(1), ["run"], reply(2)]  # (a run ahead's prompt takes a reply too)
+        messages = [user("q")]
+        messages += [echo(ask(s, messages)), user("more")]
+        ask(s, messages)
         s.ran(1)
         ask(s, [user("another conversation")])
         job = s.ran(2)
-        assert s.engine.cached == job.ids and words(N, "a1_")[-1] in s.model.tokenizer.decode_bytes(job.ids).decode()
+        assert s.engine.cached == job.ids and words(N, "a2_")[-1] in s.model.tokenizer.decode_bytes(job.ids).decode()
 
 
 def test_client_returns_thoughts() -> None:
@@ -179,6 +199,35 @@ def test_client_returns_thoughts() -> None:
         n = run_tokens(s.npu)
         s.ran(3)
         assert run_tokens(s.npu) == n and s.engine.cached == s.npu.seq[:s.npu.position]
+
+
+def test_answers_without_thoughts_show_nothing() -> None:
+    """An earlier answer without a thought, or one this server did not write, does not show that a client drops
+    thoughts: an answer with one waits until the client showed it, and a client that then returns it runs nothing."""
+    with served(exact=True, turns=("<|user|>", "<|user|>")) as s:
+        s.npu.replies = [["Hello."], reply(1), reply(2)]
+        messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "a"}, user("go on")]
+        r = ask(s, messages, chat_template_kwargs={"enable_thinking": False})
+        messages += [echo(r, thought=True), user("now think")]
+        r = ask(s, messages)
+        s.quiet()
+        assert s.ctx.ahead.thoughts_back is None and all(j.name == "request 1's answer" for j in s.submitted)
+        messages += [echo(r, thought=True), user("more")]
+        n = run_tokens(s.npu)
+        ask(s, messages)
+        assert s.ctx.ahead.thoughts_back is True and run_tokens(s.npu) - n < 12
+
+
+def test_answer_without_thought() -> None:
+    """An answer without a thought is sent back the same by every client: it runs ahead before any showed its habit."""
+    with served(keeps=False) as s:
+        s.npu.replies = [words(N, "w"), ["z"]]
+        messages = [user("q0")]
+        r = ask(s, messages, chat_template_kwargs={"enable_thinking": False})
+        job = s.ran(1)
+        messages += [echo(r), user("q1")]
+        r = ask(s, messages, chat_template_kwargs={"enable_thinking": False})
+        assert s.ctx.ahead.thoughts_back is None and r["timings"]["cache_n"] == len(job.ids) > AHEAD_MIN
 
 
 def test_template_drops_thoughts() -> None:
@@ -201,6 +250,7 @@ def test_tool_call() -> None:
     with served(app={"template": TOOLS_TEMPLATE}) as s:
         model, npu = s.model, s.npu
         npu.replies = [[*words(N, "t_"), "</think>", *words(N, "c_"), *call_pieces("get_weather", city="Paris")], ["z"]]
+        s.drops_thoughts()
         messages = [user("q"), {"role": "assistant", "content": "a"}, user("Q")]
         r = ask(s, messages, tools=[WEATHER])
         assert r["choices"][0]["finish_reason"] == "tool_calls"
@@ -265,7 +315,7 @@ def test_responses() -> None:
 
 
 @pytest.mark.parametrize("exact", [False, True], ids=["rewinds", "recurrent"])
-def test_request_stops_the_run(exact: bool) -> None:
+def test_request_stops_the_run(exact: bool, caplog: pytest.LogCaptureFixture) -> None:
     """A request that comes while an answer runs ahead stops it and runs next, from where the run or a checkpoint
     left the sequence; its tokens are its own."""
     with served(exact=exact, turns=("<|user|>", "")) as s:
@@ -279,7 +329,8 @@ def test_request_stops_the_run(exact: bool) -> None:
                 assert go.wait(5)
 
         npu.on_piece, npu.replies = piece, [reply(0), ["z"]]
-        messages = [user("q0"), {"role": "assistant", "content": "a"}, user("q1")]
+        s.drops_thoughts()
+        messages = [user("q0")]
         r = ask(s, messages)
         messages += [echo(r), user("q2")]
         assert running.wait(5)
@@ -289,8 +340,11 @@ def test_request_stops_the_run(exact: bool) -> None:
         t.start()
         wait_for(ahead.cancel.is_set)
         assert not out
+        time.sleep(0.1)  # (its wait, for the log)
+        caplog.set_level(logging.INFO, "artlite.server")
         go.set()
         t.join(10)
+        wait_for(lambda: "request 2 (none beside it, waited " in caplog.text)
         ids = model.chat(messages, think=True, preserve=True)
         assert s.finished[0] is ahead and out[0]["timings"]["cache_n"] < len(ahead.ids)  # (stopped before its end)
         assert npu.seq[:len(ids)] == ids and engine.cached == npu.seq[:npu.position] and lane.ahead is None
@@ -300,7 +354,8 @@ def test_stale_run_refused() -> None:
     """An answer whose run is submitted after its lane took other work does not run: the lane's sequence moved on."""
     with served() as s:
         s.npu.replies = [reply(0), ["z"]]
-        ask(s, [user("q0"), {"role": "assistant", "content": "a"}, user("q1")])
+        s.drops_thoughts()
+        ask(s, [user("q0")])
         job = s.ran(1)
         assert s.client.post("/completion", json={"prompt": "another"}).status_code == 200
         s.engine.submit_ahead(job, after=s.answers[0])
@@ -308,43 +363,162 @@ def test_stale_run_refused() -> None:
         assert s.engine._ahead is None and len(s.finished) == 1
 
 
-def test_waiting_run() -> None:
-    """Nothing runs ahead while another lane works; a request that comes then drops the run that waits."""
+@contextlib.contextmanager
+def busy_lane(s: Served) -> Iterator[None]:
+    """Lane 1 works on a completion for the duration."""
+    go, held = threading.Event(), threading.Event()
+
+    def hold(position: int) -> None:
+        held.set()
+        assert go.wait(5)
+
+    s.npu.lanes[1].on_piece = hold
+    t = threading.Thread(target=lambda: s.client.post("/completion", json={"prompt": "busy", "id_slot": 1}))
+    t.start()
+    try:
+        assert held.wait(5)
+        yield
+    finally:
+        go.set()
+        t.join(10)
+        s.npu.lanes[1].on_piece = None
+
+
+def test_other_lane_works() -> None:
+    """An answer that ends while another lane works does not run ahead; a run that waits for a busy lane (submitted as
+    it got busy) runs once that lane is done, unless a request comes first."""
     with served(lanes=2) as s:
         engine, npu = s.engine, s.npu
-        a, b = npu.lanes
-        go, held = threading.Event(), threading.Event()
-
-        def hold(position: int) -> None:
-            held.set()
-            assert go.wait(5)
-
-        b.on_piece, a.replies = hold, [reply(0), reply(1)]
-        messages = [user("q0"), {"role": "assistant", "content": "a"}, user("q1")]
-        for i, more in enumerate((False, True)):
-            go.clear()
-            held.clear()
-            t = threading.Thread(target=lambda: s.client.post("/completion", json={"prompt": "busy", "id_slot": 1}))
-            t.start()
-            assert held.wait(5)
+        a = npu.lanes[0]
+        npu.lanes[0].replies = [reply(0), reply(1)]
+        s.drops_thoughts()
+        messages = [user("q0")]
+        with busy_lane(s):
             ask(s, messages, id_slot=0)
-            wait_for(lambda i=i: len(s.submitted) == i + 1)
-            time.sleep(0.05)
-            assert engine._ahead is s.submitted[i] and engine.lanes[0].ahead is None and len(s.finished) == 0
-            if not more:
-                go.set()
-                t.join(10)
-                s.ran(1)
-                assert engine.lanes[0].cache.tokens == s.submitted[0].ids == a.seq[:a.position]
-                s.finished.clear()
+            s.quiet()
+            assert not s.submitted and engine._ahead is None
+        ask(s, messages, id_slot=0)
+        job = s.ran(1)
+        assert engine.lanes[0].cache.tokens == job.ids == a.seq[:a.position]
+        for comes in (False, True):
+            with busy_lane(s):
+                n = len(s.finished)
+                again = Job(ids=job.ids, emit=job.emit, sampling=job.sampling, max_tokens=0, ahead=True)
+                engine.submit_ahead(again, after=s.answers[0])
+                time.sleep(0.05)
+                assert engine._ahead is again and engine.lanes[0].ahead is None and len(s.finished) == n
+                if comes:
+                    r = s.client.post("/completion", json={"prompt": "x", "id_slot": 0})  # (its lane: at once)
+                    assert r.status_code == 200 and engine._ahead is None
+            s.quiet()
+            assert len(s.finished) == 2  # (the first of the two ran)
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["rewinds", "recurrent"])
+def test_run_in_pieces(exact: bool) -> None:
+    """A model that does not halt inside a chunk runs an answer ahead in pieces by its estimate (here 16 tokens), each
+    ending at a multiple of its group: a request that comes waits for one, and goes on from where it ended."""
+    with served(exact=exact, turns=("<|user|>", ""), chunk=4096) as s:
+        model, npu, engine = s.model, s.npu, s.engine
+        npu.prompt_seconds = lambda n, position=0: n / 40
+        npu.replies = [reply(0), ["run"], reply(2), ["z"]]  # (a run ahead's prompt takes a reply too)
+        s.drops_thoughts()
+        messages = [user("q0")]
+        pieces: list[int] = []
+
+        def recorded(run: Callable) -> Callable:
+            def call(tokens: list[int], **kw: object) -> object:
+                if engine.lanes[0].ahead is not None:
+                    pieces.append(len(tokens))
+                return run(tokens, **kw)
+            return call
+
+        npu.prompt, npu.forward = recorded(npu.prompt), recorded(npu.forward)
+        messages += [echo(ask(s, messages)), user("q1")]
+        job = s.ran(1)
+        assert len(pieces) > 2 and max(pieces) <= 16 and engine.cached == job.ids == npu.seq[:npu.position]
+
+        running, go = threading.Event(), threading.Event()
+
+        def piece(position: int) -> None:
+            if engine.lanes[0].ahead is not None and not running.is_set():
+                running.set()
+                assert go.wait(5)
+
+        npu.on_piece = piece
+        npu._piece = lambda size: npu.on_piece(npu.position)  # (no halt inside a chunk)
+        messages += [echo(ask(s, messages)), user("q2")]
+        assert running.wait(5)
+        ahead = engine.lanes[0].ahead
+        out: list[dict] = []
+        t = threading.Thread(target=lambda: out.append(ask(s, messages)))
+        t.start()
+        wait_for(ahead.cancel.is_set)
+        go.set()
+        t.join(10)
+        ids = model.chat(messages, think=True, preserve=True)
+        cached = out[0]["timings"]["cache_n"]
+        assert cached % 4 == 0 and ahead.kept < cached <= ahead.kept + 16 < len(ahead.ids)
+        assert npu.seq[:len(ids)] == ids and engine.cached == npu.seq[:npu.position]
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_request_before_the_renders(when: str) -> None:
+    """A request that follows an answer at once, or comes while the conversation renders ahead: nothing more renders
+    for that answer (a render holds Python's lock, the request's own would wait), also while the request itself still
+    renders."""
+    with served() as s:
+        model = s.model
+        renders: list[str] = []
+        running, go, own, release = (threading.Event() for _ in range(4))
+        chat_ids = model.chat
+
+        def slow(messages: list[dict[str, object]], **kw: object) -> list[int]:
+            last = messages[-1]["content"]
+            if last in ("0", "1"):
+                renders.append(last)
+                if when == "during" and not running.is_set():
+                    running.set()
+                    assert go.wait(5)
+            elif last == "q2" and when == "during":
+                own.set()
+                assert release.wait(5)
+            return chat_ids(messages, **kw)
+
+        model.chat = slow
+        s.npu.replies = [reply(0), reply(1), reply(2)]
+        s.drops_thoughts()
+        messages = [user("q0")]
+        with mock.patch("models.server.ahead.AHEAD_WAIT", 0.01 if when == "during" else 0.5):
+            r = ask(s, messages)
+            messages += [echo(r), user("q2")]
+            if when == "before":
+                ask(s, messages)
             else:
-                r = s.client.post("/completion", json={"prompt": "x", "id_slot": 0})  # (the run's own lane: at once)
-                assert r.status_code == 200 and engine._ahead is None
-                assert a.seq[:a.position] == engine.lanes[0].cache.tokens
+                assert running.wait(5)
+                t = threading.Thread(target=lambda: ask(s, messages))
+                t.start()
+                assert own.wait(5)  # (the request renders: the engine has not heard of it)
                 go.set()
-                t.join(10)
                 s.quiet()
-                assert not s.finished
+                assert renders == ["0"] and not s.submitted
+                release.set()
+                t.join(10)
+            assert s.ran(1).name == "request 2's answer"
+        assert renders == (["0", "0", "1"] if when == "during" else ["0", "1"]) and len(s.submitted) == 1
+
+
+def test_finished_work_not_kept() -> None:
+    """A lane holds no reference to the work it ran."""
+    with served() as s:
+        class Result:
+            pass
+
+        r = Result()
+        ref = weakref.ref(r)
+        s.engine.run(lambda r=r: r).result(5)
+        del r
+        wait_for(lambda: gc.collect() >= 0 and ref() is None)
 
 
 def test_nothing_runs() -> None:
@@ -352,11 +526,13 @@ def test_nothing_runs() -> None:
     messages = [user("q0"), {"role": "assistant", "content": "a"}, user("q1")]
     with served(app={"cache_answer": False}) as s:
         s.npu.replies = [reply(0)]
+        s.drops_thoughts()
         ask(s, messages)
         s.quiet()
         assert not s.submitted
     with served() as s:
         s.npu.replies = [reply(0), words(N, "w")]
+        s.drops_thoughts()
         ask(s, messages, cache_prompt=False)
         ask(s, [*messages[:2]])  # (its last message an answer: continued)
         s.quiet()
@@ -375,6 +551,7 @@ def test_status_and_shutdown() -> None:
                 assert go.wait(5)
 
         npu.on_piece, npu.replies = piece, [reply(0)]
+        s.drops_thoughts()
         r = s.client.post("/v1/chat/completions", headers={"X-Conversation-Id": "c"}, json={
             "messages": [user("q0"), {"role": "assistant", "content": "a"}, user("q1")], **THINK})
         assert r.status_code == 200 and running.wait(5)
@@ -400,7 +577,8 @@ def test_run_fails() -> None:
                 raise RuntimeError("boom")
 
         npu.on_piece, npu.replies = piece, [reply(0), ["fine"]]
-        messages = [user("q0"), {"role": "assistant", "content": "a"}, user("q1")]
+        s.drops_thoughts()
+        messages = [user("q0")]
         r = ask(s, messages)
         s.ran(1)
         npu.on_piece = None

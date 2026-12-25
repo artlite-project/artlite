@@ -3,7 +3,8 @@ for a recurrent model's checkpoints), then the tokens, each through the stop str
 call parser into the job's events, and the prompt cache told what the device holds at the end.
 
 A job that runs an answer ahead of the next request (``Job.ahead``, ``max_tokens`` 0) is a prompt like any other, with
-its checkpoints and its halt inside a chunk; its end is a log line, no event.
+its checkpoints and its halt inside a chunk; its end is a log line, no event. A model that does not halt inside its
+chunks runs it in pieces (``_pieces``): a request that comes waits for one, not for a chunk of seconds.
 
 Text the model did not sample is forced: a forced tool call's opener (``Calls.force``) at the prompt's end, or - after
 a thought, where one may come first - after the answer began and no call did; a thought's end (llama-server's
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
     from .engine import Engine, Lane
 
 log = logging.getLogger("artlite.server")
+PIECE = 2048  # tokens of a piece of an answer run ahead at most (``Generation._pieces``)
+PIECE_SECONDS = 0.5  # a piece's time at most by the model's estimate
 
 
 class Generation:
@@ -175,10 +178,29 @@ class Generation:
         if last is not None and not self.early:  # (all of it cached: a checkpoint of its end, with its logits)
             self.logits = last
         else:
+            for m in self._pieces(at, len(ids)):
+                npu.prompt(ids[at:m], progress=lambda i, b=at - kept: self._progress(b + i))
+                at = m
             self.logits = npu.forward(ids[at:] + self.early, progress=lambda i, b=at - kept: self._progress(b + i))
             self.due = ids + self.early
         self._forced(self.early)
         self.t1 = time.perf_counter()
+
+    def _pieces(self, at: int, end: int) -> list[int]:
+        """Where an answer run ahead splits its prompt from ``at`` to ``end``: pieces of ``PIECE_SECONDS`` at most by
+        the model's estimate (``NpuModel.prompt_seconds``), each ending at a multiple of ``group``, where the next
+        one's chunk can start. None for a request's prompt, nor where the model halts inside a chunk."""
+        npu, out = self.npu, []
+        if not self.job.ahead or getattr(npu.prefill, "HALTS", False):
+            return out
+        while True:
+            n = PIECE
+            while n > npu.group and (s := npu.prompt_seconds(n, at)) is not None and s > PIECE_SECONDS:
+                n //= 2
+            at = (at + max(n, npu.group)) // npu.group * npu.group
+            if at >= end:
+                return out
+            out.append(at)
 
     def _checkpoint(self) -> None:
         """The prompt end's checkpoint (``PromptCache.checkpoint``), once the first token's text was sent: the token
@@ -330,7 +352,9 @@ class Generation:
         how = f" ({how})" if how else ""
         t1 = self.t1
         # (how requests meet: the jobs that ran or waited when this one came, its wait for a lane)
-        came = f"{job.beside} beside it, waited {job.waited:.2f} s" if job.beside else "none beside it"
+        came = f"{job.beside} beside it" if job.beside else "none beside it"
+        if job.beside or job.waited > 0.05:  # (also for an answer that was running ahead)
+            came += f", waited {job.waited:.2f} s"
         log.info(f"{job.name} ({lane}{came}): {kept} cached tokens{how}; prompt: {len(ids) - kept} tokens in {t1 - self.t0:.2f} s "
                  f"({t['prompt_per_second']:.1f} tokens/s, {d1 - self.d0} dispatches); generation: {len(gen)} tokens "
                  f"in {t2 - t1:.2f} s ({t['predicted_per_second']:.2f} tokens/s): {passes} dispatches of "

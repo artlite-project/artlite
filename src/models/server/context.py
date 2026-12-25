@@ -88,6 +88,7 @@ class ApiContext:
         self.replies = Replies()
         self.prompts = PromptBuilder(self)
         self.ahead = RunAhead(self)
+        self.starting = 0  # (chat requests between ``start`` and the engine: nothing is rendered ahead meanwhile)
 
     @functools.cached_property
     def thought_end(self) -> str:
@@ -317,6 +318,15 @@ class ApiContext:
         """The job of a chat request (of ``api``: its overflow's words; ``cid``: the chat completion's id) and its
         queue of events. A request that continues its last message (``PromptBuilder.continuation``) gets the new text
         alone."""
+        self.starting += 1
+        try:
+            return await self._start(req, api=api, conv_id=conv_id, cid=cid)
+        finally:
+            self.starting -= 1
+
+    async def _start(self, req: ChatRequest, *, api: str, conv_id: str | None, cid: str
+                     ) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
+        """``start``."""
         prompts, options = self.prompts, self.options
         self.check(req)
         cont = prompts.continuation(req)

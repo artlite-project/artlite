@@ -122,6 +122,7 @@ class Job:
     arrived: float = 0.0
     beside: int = 0
     waited: float = 0.0
+    taken: int = 0  # (its lane's count of work when it took it: ``Lane.taken``)
     keeps: dict[int, tuple[int, int]] = field(default_factory=dict)
 
     def thought_end(self, *, empty: bool) -> str:

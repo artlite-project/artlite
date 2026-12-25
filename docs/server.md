@@ -581,11 +581,17 @@ Where the next prompt renders the last answer otherwise than the cached tokens, 
 (`--cache-answer`, on by default): once a chat answer ends and while no request waits, it runs the conversation with the
 answer as the client will send it back, up to where the next message begins, so the next prompt is only that message.
 This is for a client that does not send the thought back (it returns the content and the tool calls without
-`reasoning_content`: many scripts, Roo Code, Cline) and for a template that drops the earlier answers' thoughts. Whether
-a client sends thoughts back shows in the earlier answers of its requests; a first request goes by the last client that
-showed it (until one has, nothing runs ahead for it). Any request that arrives stops the run (between two dispatches of
-a long chunk, as a cancelled request stops) and runs next. Nothing runs ahead for fewer than 32 tokens, a continued
-message, a conversation with images, audio or video, or `cache_prompt: false`.
+`reasoning_content`: many scripts, Roo Code, Cline) and for a template that drops the earlier answers' thoughts.
+
+- Whether a client sends thoughts back shows in the earlier answers of its requests: one has `reasoning_content`, or an
+  answer that had a thought comes back without it. A request that shows neither goes by the last one that did; until one
+  has, an answer with a thought does not run ahead.
+- A request that arrives stops the run and runs next. The run goes in pieces of about half a second at most, and the
+  request waits for the running one (Inkling 2 stops inside a chunk, as a cancelled request does).
+- Asking for another answer to the same prompt (regenerate) after such a run processes the end of that prompt again
+  (its last message, or less).
+- Nothing runs ahead for fewer than 32 tokens, a continued message, a conversation with images, audio or video,
+  `cache_prompt: false`, or, with `-np`, an answer that ends while another request runs.
 
 ### Several requests at a time
 
