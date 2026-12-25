@@ -577,6 +577,16 @@ turn continues from there. When `--cache-ram` runs short, a saved conversation f
 first and last ones, the oldest first, then is cut back to where its first user message begins, then dropped. A
 request's `cache_prompt: false` starts from an empty cache.
 
+Where the next prompt renders the last answer otherwise than the cached tokens, the server runs that answer ahead
+(`--cache-answer`, on by default): once a chat answer ends and while no request waits, it runs the conversation with the
+answer as the client will send it back, up to where the next message begins, so the next prompt is only that message.
+This is for a client that does not send the thought back (it returns the content and the tool calls without
+`reasoning_content`: many scripts, Roo Code, Cline) and for a template that drops the earlier answers' thoughts. Whether
+a client sends thoughts back shows in the earlier answers of its requests; a first request goes by the last client that
+showed it (until one has, nothing runs ahead for it). Any request that arrives stops the run (between two dispatches of
+a long chunk, as a cancelled request stops) and runs next. Nothing runs ahead for fewer than 32 tokens, a continued
+message, a conversation with images, audio or video, or `cache_prompt: false`.
+
 ### Several requests at a time
 
 With `-np N`, Llama 3.x, Qwen3, Gemma 4, Flint, MiniCPM5, Inkling 2, LFM3, Spark-X, Qwen3.5-9B, Qwen3.6-27B, Qwen3.8-27B
@@ -835,6 +845,7 @@ Generation:
 | `-n N`, `--n-predict` | tokens to generate when a request does not say (default -1: until an end-of-sequence token or a full KV cache) |
 | `-np N`, `--parallel` | requests at a time (default 1): [Llama 3.x, Qwen3, Gemma 4, Flint, Inkling 2, LFM3, Spark-X, the 9B / 27B Qwen models, MiniCPM-V and MiniCPM5](#several-requests-at-a-time) generate for N at once, each with KV caches of `-c` positions; another model serves one at a time |
 | `--cache-prompt`, `--no-cache-prompt` | continue from the prefix a prompt shares with the cached tokens (default on) |
+| `--cache-answer`, `--no-cache-answer` | while no request waits, run the last chat answer again where the next request will render it otherwise than the cached tokens ([above](#requests); default on) |
 | `-cram N`, `--cache-ram` | MiB of host RAM for the prompt cache: the conversations it saves and the checkpoints (default 8192, at most half of the RAM still available once the model is loaded, in router mode that over `--models-max`; -1: no limit, 0: none saved) |
 | `-ctxcp N`, `--ctx-checkpoints` | checkpoints per conversation at most (Qwen3.5 / 3.6 / 3.8, Occamy, MiniCPM-V, LFM3, Inkling 2, Spark-X, Flint past 16384 positions; default 32) |
 | `--lookup`, `--no-lookup` | draft tokens from the prompt in the generation's steps ([artlite-cli](cli.md#text)'s; default on) |

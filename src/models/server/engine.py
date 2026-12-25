@@ -8,7 +8,14 @@ Several lanes: the jobs go to the idle lanes in arrival order, each to the lane 
 the one whose prompt cache keeps the most of its prompt where that is ``SIMILAR`` of it at least, else to the least
 recently used (llama-server's choice of a slot); the lanes' generations share their decode steps (``models.lanes``).
 What is no job (a ``Call``: readouts, answers, an image's encoder, a live stream's step) runs on lane 0 with the device
-held, as a prompt's chunks hold it: the other lanes' steps wait for it."""
+held, as a prompt's chunks hold it: the other lanes' steps wait for it.
+
+A chat answer that the next request renders otherwise than the device holds it (``ahead``) runs again while nobody waits
+(``submit_ahead``: a job with ``Job.ahead``, no token to generate): one such job waits at most, for the lane that ran
+the answer, and starts while the queue is empty and no lane is busy. Any other work removes a waiting one and cancels a
+running one, which stops as any cancelled prompt does; its lane counts as free. No job is given to a lane while such a
+run is stopping (a lane's choice reads the caches, which the run is changing), and it is no request: it is neither
+``current`` nor in the queue that ``waiting``, ``job_of``, ``cancel`` and ``Job.beside`` read."""
 
 import collections
 import concurrent.futures
@@ -38,6 +45,7 @@ log = logging.getLogger("artlite.server")
 CACHE_RAM = 8192 << 20  # the prompt cache's host memory by default at most (llama-server's --cache-ram)
 SIMILAR = 0.5  # a job goes to the idle lane that keeps the most of its prompt where that is this share of it at least
 # (llama-server's --slot-prompt-similarity), else to the least recently used
+AHEAD_MIN = 32  # an answer runs ahead where the lane's cache does not keep this many tokens of its prompt at least
 
 
 @dataclass(eq=False)
@@ -51,6 +59,8 @@ class Lane:
     thread: threading.Thread | None = None
     current: Job | None = None
     busy: bool = False  # (it runs a job or a call)
+    last: Job | Call | None = None  # (the job or call it took last)
+    ahead: Job | None = None  # (it runs an answer ahead: ``submit_ahead``; not ``busy``)
     dirty: bool = False  # (a failure: its next work resets its caches)
     used: int = 0  # (the engine's count of work done when its last ended: the least recently used lane's is lowest)
 
@@ -85,6 +95,7 @@ class Engine:
         self._queue: collections.deque[Job | Call] = collections.deque()
         self._cv = threading.Condition()
         self._stopping = False
+        self._ahead: Job | None = None  # (an answer that waits to run ahead: ``submit_ahead``)
         self._later: list[Callable[[], Any]] = []  # (what the warmup leaves to build: ``_build``)
         self._ready = threading.Event()
         self._ids = itertools.count(1)
@@ -115,7 +126,7 @@ class Engine:
         self._thread.start()
 
     def submit(self, job: Job | Call) -> None:
-        """Queue a job (after the ones waiting)."""
+        """Queue a job (after the ones waiting); an answer that runs ahead stops, one that waits to is dropped."""
         with self._cv:
             if self._stopping:
                 raise RuntimeError("the server is shutting down")
@@ -124,8 +135,27 @@ class Engine:
                 job.arrived = time.perf_counter()
                 job.beside = sum(lane.current is not None for lane in self.lanes) + \
                     sum(isinstance(j, Job) for j in self._queue)
+            self._drop_ahead()
             self._queue.append(job)
             self._cv.notify_all()
+
+    def submit_ahead(self, job: Job, *, after: Job) -> None:
+        """Run ``job`` (``Job.ahead``: the conversation with ``after``'s answer as the next request will hold it) on the
+        lane that ran ``after``, once no work runs or waits, in place of one that still waits; nothing where that lane
+        has taken other work since ``after`` (its sequence is another's then)."""
+        with self._cv:
+            if self._stopping or self.lanes[after.lane].last is not after:
+                return
+            job.lane, job.name = after.lane, f"{after.name}'s answer"
+            self._ahead = job
+            self._cv.notify_all()
+
+    def _drop_ahead(self) -> None:
+        """(with the lock) No answer waits to run ahead, and the one that runs stops."""
+        self._ahead = None
+        for lane in self.lanes:
+            if lane.ahead is not None:
+                lane.ahead.cancel.set()
 
     def run(self, fn: Callable[[], Any]) -> concurrent.futures.Future:
         """Run fn on the worker after the queued jobs (NPU work outside a generation); its result or exception."""
@@ -302,6 +332,7 @@ class Engine:
         """Shut down: cancel the running and the queued jobs, end the workers after the running ones' dispatches."""
         with self._cv:
             self._stopping = True
+            self._drop_ahead()
             for j in (*(lane.current for lane in self.lanes), *self._queue):
                 if j is not None:
                     j.cancel.set()
@@ -352,20 +383,34 @@ class Engine:
         self._serve(lanes[0])
 
     def _serve(self, lane: Lane) -> None:
-        """A lane's worker: the queue's work that goes to it (``_take``), one at a time, until the shutdown; lane 0's: what
-        is left to build (``_later``) while no work runs or waits."""
+        """A lane's worker: the queue's work that goes to it (``_take``), one at a time, until the shutdown; while no
+        work runs or waits, its answer that waits to run ahead, and, lane 0's, what is left to build (``_later``)."""
         while True:
             with self._cv:
                 while (work := self._take(lane)) is None:
                     if self._stopping:
                         return
-                    if self._later and lane.index == 0 and not self._queue and not any(x.busy for x in self.lanes):
-                        break
+                    if not self._queue and not any(x.busy for x in self.lanes):
+                        if self._ahead is not None and self._ahead.lane == lane.index:
+                            lane.ahead, self._ahead = self._ahead, None
+                            break
+                        if self._later and lane.index == 0:
+                            break
                     self._cv.wait()
                 if work is not None:
-                    lane.busy = True
+                    lane.busy, lane.last = True, work
+                    if self._ahead is not None and self._ahead.lane == lane.index:  # (the lane's sequence moves on)
+                        self._ahead = None
                 if isinstance(work, Job):
                     lane.current, work.lane, work.waited = work, lane.index, time.perf_counter() - work.arrived
+            if lane.ahead is not None:
+                try:
+                    self._job(lane, lane.ahead)
+                finally:
+                    with self._cv:
+                        lane.ahead = None
+                        self._cv.notify_all()
+                continue
             if work is None:
                 self._build()
                 continue
@@ -394,13 +439,16 @@ class Engine:
     def _take(self, lane: Lane) -> Job | Call | None:
         """(with the lock) The work ``lane`` runs now, taken from the queue: in arrival order each piece goes to a
         free lane - a call to lane 0, a job to ``_lane_of``'s (at the shutdown, when they are cancelled, to any) -,
-        and the first that goes to this one is it."""
+        and the first that goes to this one is it. No job while an answer runs ahead (it stops: ``submit``)."""
         free = {x.index for x in self.lanes if not x.busy}
+        ahead = any(x.ahead is not None for x in self.lanes)
         for i, work in enumerate(self._queue):
             if not free:
                 break
             if isinstance(work, Call):
                 to = 0 if 0 in free else None
+            elif ahead:  # (a lane's cache is changing: the choice of a lane waits until that run has stopped)
+                break
             else:
                 to = lane.index if self._stopping else self._lane_of(work, free)
             if to == lane.index:
@@ -443,10 +491,13 @@ class Engine:
 
     def _job(self, lane: Lane, job: Job) -> None:
         try:
+            if job.ahead and len(job.ids) - lane.cache.keeps(job.ids) < AHEAD_MIN:  # (too little to run)
+                return
             Generation(self, job, lane).run()
         except Cancelled:
-            log.info("%s: cancelled after %d of %d prompt tokens, %d generated", job.name,
-                     max(min(lane.npu.position, len(job.ids)) - job.kept, 0), len(job.ids) - job.kept, job.n_gen)
+            log.log(logging.DEBUG if job.ahead else logging.INFO,
+                    "%s: cancelled after %d of %d prompt tokens, %d generated", job.name,
+                    max(min(lane.npu.position, len(job.ids)) - job.kept, 0), len(job.ids) - job.kept, job.n_gen)
             job.emit("cancelled", {})
         except Exception as e:  # (a failure in the model: the job's error; the lane's caches start over)
             log.exception("%s failed", job.name)

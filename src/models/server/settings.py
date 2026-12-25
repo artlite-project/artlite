@@ -46,6 +46,7 @@ class Options:
     prefill_assistant: bool = True  # a conversation that ends with an answer continues it
     chat_template_kwargs: dict[str, Any] = field(default_factory=dict)  # under each request's
     cache_prompt: bool = True
+    cache_answer: bool = True  # a chat answer that the next request renders otherwise runs ahead of it (``ahead``)
     constraint: Constraint | None = None  # a request's structured output when it asks for none (--grammar, --json-schema)
     embedding: bool = False  # the embedding routes (llama-server's --embedding; with pooling rank: rerank too)
     pooling: str | None = None  # the embeddings' pooling (--pooling, else the model file's; None: none)
@@ -68,6 +69,7 @@ class Options:
                    reasoning_budget=args.reasoning_budget, reasoning_budget_message=args.reasoning_budget_message,
                    prefill_assistant=args.prefill_assistant,
                    chat_template_kwargs=args.chat_template_kwargs, cache_prompt=args.cache_prompt,
+                   cache_answer=args.cache_answer,
                    embedding=args.embedding or args.rerank, pooling=pooling, embd_normalize=args.embd_normalize,
                    sse_ping_interval=args.sse_ping_interval, slots=args.slots,
                    cors_origins=cli_options.parse_cors(args.cors_origins), build_info=cli_options.build_info())

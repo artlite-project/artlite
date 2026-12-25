@@ -23,14 +23,7 @@ from .jobs import timings
 from .schemas import ChatRequest, Message
 from .speech import chat_audio
 from .streaming import Format, collect, stream_response, usage
-from .tools import InputStream, ToolCall, custom_input, customs
-
-
-def call_message(c: ToolCall, arguments: str, custom: Collection[str]) -> dict[str, Any]:
-    """A complete tool call as a message's ``tool_calls`` entry (a custom tool's: its input)."""
-    if c.name in custom:
-        return {"id": c.id, "type": "custom", "custom": {"name": c.name, "input": custom_input(arguments)}}
-    return {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": arguments}}
+from .tools import InputStream, ToolCall, customs
 
 
 class ChatFormat(Format):
@@ -146,13 +139,8 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         custom = customs(req.tools).keys()  # (checked: ``start``)
         if not req.stream:
             blocks, done = await collect(j, events, request)
-            calls = [call_message(b.call, b.text, custom) for b in blocks.complete(done["n_calls"]) if b.kind == "call"]
-            message = {"role": "assistant", "content": blocks.text("text") or (None if calls else "")}
-            if blocks.text("thinking"):
-                message["reasoning_content"] = blocks.text("thinking")
-            if calls:
-                message["tool_calls"] = calls
-            choice = {"finish_reason": done["finish_reason"], "index": 0, "message": message}
+            choice = {"finish_reason": done["finish_reason"], "index": 0,
+                      "message": blocks.message(done["n_calls"], custom)}
             if done["probs"]:
                 choice["logprobs"] = {"content": done["probs"]}
             return {"choices": [choice], **head, "object": "chat.completion", "usage": usage(done),

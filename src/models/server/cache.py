@@ -307,9 +307,13 @@ class PromptCache:
                     out.add(g)
             elif kept % self.npu.group:
                 out.add(m)
-        if answer and (m := _find(ids, self.turn, last=True)) is not None:
+        if answer and (m := self.last_message(ids)) is not None:
             out.add(m)
         return sorted(m for m in out if kept < m < len(ids))
+
+    def last_message(self, ids: list[int] | Sequence) -> int | None:
+        """Where the last message of a prompt begins (the last ``turn`` tokens), or None: without them."""
+        return _find(ids, self.turn, last=True)
 
     def save_points(self, ids: list[int] | Sequence, kept: int) -> set[int]:
         """The positions inside a prompt (after ``kept``) where a recurrent model that ``saves`` leaves a checkpoint as

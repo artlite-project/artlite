@@ -2,6 +2,9 @@
 for a recurrent model's checkpoints), then the tokens, each through the stop strings, the thought split and the tool
 call parser into the job's events, and the prompt cache told what the device holds at the end.
 
+A job that runs an answer ahead of the next request (``Job.ahead``, ``max_tokens`` 0) is a prompt like any other, with
+its checkpoints and its halt inside a chunk; its end is a log line, no event.
+
 Text the model did not sample is forced: a forced tool call's opener (``Calls.force``) at the prompt's end, or - after
 a thought, where one may come first - after the answer began and no call did; a thought's end (llama-server's
 reasoning budget, ``textflow.ThoughtBudget``: its message and the template's end of a thought) once the thought took
@@ -312,6 +315,10 @@ class Generation:
         host's inputs)."""
         job, npu, ids, gen, kept, calls = self.job, self.npu, self.ids, self.gen, self.kept, self.calls
         t2 = time.perf_counter()
+        lane = f"lane {self.lane.index}, " if len(self.engine.lanes) > 1 else ""
+        if job.ahead:
+            log.info(f"{job.name}: {len(ids) - kept} tokens run ahead in {t2 - self.t0:.2f} s ({lane}{kept} cached)")
+            return
         t = self._times(t2)
         done: Done = {"finish_reason": self.finish, "stop_word": self.stop.word, "timings": t, "n_prompt": len(ids),
                       "n_cached": len(self.cache.tokens), "n_calls": calls.calls if calls is not None else 0,
@@ -324,7 +331,6 @@ class Generation:
         t1 = self.t1
         # (how requests meet: the jobs that ran or waited when this one came, its wait for a lane)
         came = f"{job.beside} beside it, waited {job.waited:.2f} s" if job.beside else "none beside it"
-        lane = f"lane {self.lane.index}, " if len(self.engine.lanes) > 1 else ""
         log.info(f"{job.name} ({lane}{came}): {kept} cached tokens{how}; prompt: {len(ids) - kept} tokens in {t1 - self.t0:.2f} s "
                  f"({t['prompt_per_second']:.1f} tokens/s, {d1 - self.d0} dispatches); generation: {len(gen)} tokens "
                  f"in {t2 - t1:.2f} s ({t['predicted_per_second']:.2f} tokens/s): {passes} dispatches of "

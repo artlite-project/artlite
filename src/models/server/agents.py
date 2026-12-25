@@ -40,7 +40,7 @@ import collections
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -80,6 +80,13 @@ class Block:
     index: int
     text: str = ""
     call: ToolCall | None = None
+
+
+def call_message(c: ToolCall, arguments: str, custom: Collection[str]) -> dict[str, Any]:
+    """A complete tool call as a chat message's ``tool_calls`` entry (a custom tool's: its input)."""
+    if c.name in custom:
+        return {"id": c.id, "type": "custom", "custom": {"name": c.name, "input": custom_input(arguments)}}
+    return {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": arguments}}
 
 
 KINDS = {"reasoning_content": "thinking", "content": "text", "tool_call": "call"}
@@ -124,6 +131,17 @@ class Blocks:
 
     def text(self, kind: str) -> str:
         return "".join(b.text for b in self.blocks if b.kind == kind)
+
+    def message(self, n_calls: int, custom: Collection[str]) -> dict[str, Any]:
+        """A whole answer as a chat completion's message (its first ``n_calls`` calls: ``complete``; ``custom``: the
+        custom tools' names)."""
+        calls = [call_message(b.call, b.text, custom) for b in self.complete(n_calls) if b.kind == "call"]
+        out: dict[str, Any] = {"role": "assistant", "content": self.text("text") or (None if calls else "")}
+        if self.text("thinking"):
+            out["reasoning_content"] = self.text("thinking")
+        if calls:
+            out["tool_calls"] = calls
+        return out
 
 
 def arguments(block: Block) -> dict[str, Any]:

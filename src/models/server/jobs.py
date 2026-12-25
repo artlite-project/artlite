@@ -96,6 +96,7 @@ class Job:
     grammar: Compiled | None = None  # the answer's structured output and calls (after the thought: ``GrammarMask``)
     ban: tuple[int, ...] = ()  # tokens never sampled (tool_choice none: a call's opener)
     cache_prompt: bool = True  # continue from the cached prefix
+    ahead: bool = False  # no request's: an answer run ahead of the next one (``Engine.submit_ahead``)
     answer_mark: bool = False  # the next prompt may render this answer's opener differently (``ApiContext.start``)
     progress: bool = False  # send prompt_progress events
     n_probs: int = 0  # per sampled token its probability and the n_probs most likely ones' (0: none; ``prob_entry``)

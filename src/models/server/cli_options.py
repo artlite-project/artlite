@@ -85,6 +85,10 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                           "Qwen4 among them, serves one at a time)")
     gen.add_argument("--cache-prompt", action=argparse.BooleanOptionalAction, default=True,
                      help="continue from the prefix a prompt shares with the cached tokens (default: on)")
+    gen.add_argument("--cache-answer", action=argparse.BooleanOptionalAction, default=True,
+                     help="while no request waits, run the last chat answer again where the next request will render "
+                          "it otherwise than the cached tokens (a client that does not send a thought back, a "
+                          "template that drops it), so that the next prompt is shorter (default: on)")
     gen.add_argument("-cram", "--cache-ram", type=int,
                      help="MiB of host RAM for the prompt cache: the conversations it saves and the checkpoints "
                           "(default: 8192, at most half of the RAM still available once the model is loaded, and in "

@@ -527,8 +527,9 @@ def make(*, reasoning: tuple[str, str] | None = None, load: object = None, visio
 
 def app_of(engine: Engine, *, template: str = TEMPLATE, readouts: Readouts | None = None, decision: str | None = None,
            **options: object) -> object:
-    """(``decision``: the model is a decision model of that type)"""
-    opts = {"alias": "fake", "n_ctx": 512, "sse_ping_interval": 0.05} | options
+    """(``decision``: the model is a decision model of that type; ``cache_answer`` is off here: a run ahead renders the
+    conversation again after a response, over what the tests read of the request's rendering)"""
+    opts = {"alias": "fake", "n_ctx": 512, "sse_ping_interval": 0.05, "cache_answer": False} | options
     return create_app(engine, Options(**opts), ModelInfo(path="/models/org/repo/fake.gguf", chat_template=template,
                                                          n_ctx_train=4096, n_vocab=VOCAB,
                                                          readouts=readouts or Readouts(),

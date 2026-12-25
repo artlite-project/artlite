@@ -1,12 +1,14 @@
 """What the model server's routes share (``ApiContext``): the engine, the settings and the model file's (``Options``,
 ``ModelInfo``), the request rules - sampling and what a request must satisfy, the prompt's fit, how a request becomes
 a job - and the state of the whole server: the fields already warned about, the stored Responses, the spoken
-replies. The prompts of chat requests: ``prompt.PromptBuilder``."""
+replies, whether clients send thoughts back. The prompts of chat requests: ``prompt.PromptBuilder``; their answers run
+ahead of the next request: ``ahead.RunAhead``."""
 
 import asyncio
 import dataclasses
 import functools
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -16,6 +18,7 @@ from ..sampling import TOP_K_ALL, Sampling
 from ..sequence import token_ids
 from ..templating import chat_template, effort_levels, thought_end
 from . import agents, call_grammar
+from .ahead import RunAhead
 from .constraints import constraint_of
 from .engine import Engine
 from .errors import ApiError, bad_request, not_supported, unavailable
@@ -84,6 +87,7 @@ class ApiContext:
         self.store = agents.Store()
         self.replies = Replies()
         self.prompts = PromptBuilder(self)
+        self.ahead = RunAhead(self)
 
     @functools.cached_property
     def thought_end(self) -> str:
@@ -238,17 +242,25 @@ class ApiContext:
             max_tokens: int | None = None, conv_id: str | None = None, tools: Calls | None = None,
             answer_mark: bool = False, grammar: structured.Compiled | None = None, ban: tuple[int, ...] = (),
             opened: bool | None = None, budget: tuple[int, str, str, bool] = (-1, "", "", False), cid: str = "",
-            continued: bool = False, chat: bool = False) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
+            continued: bool = False, chat: bool = False,
+            watch: Callable[[Job, str, dict[str, Any]], None] | None = None
+            ) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
         """A job for the prompt and its queue of events (filled from the worker thread; ``answer_mark``:
         ``Job.answer_mark``; ``grammar``: the answer's structured output, ``compile``; ``ban``: tokens it never
         has; ``opened``: the prompt ends inside a thought, None: where it ends with the open marker; ``budget``: the
-        thought's, ``thought_budget``; ``cid``: the chat completion's id; ``continued``, ``chat``: ``Job``'s)."""
+        thought's, ``thought_budget``; ``cid``: the chat completion's id; ``continued``, ``chat``: ``Job``'s;
+        ``watch``: told each event of the job on the event loop, after its queue)."""
         options = self.options
         loop, events = asyncio.get_running_loop(), asyncio.Queue()
 
+        def deliver(kind: str, data: dict[str, Any]) -> None:
+            events.put_nowait((kind, data))
+            if watch is not None:
+                watch(j, kind, data)  # (``j``: below; this runs on the event loop, after this method returned)
+
         def emit(kind: str, data: dict[str, Any]) -> None:
             try:
-                loop.call_soon_threadsafe(events.put_nowait, (kind, data))
+                loop.call_soon_threadsafe(deliver, kind, data)
             except RuntimeError:  # (the event loop closed: the server is gone)
                 pass
 
@@ -350,4 +362,5 @@ class ApiContext:
         return self.job(req, ids, think=think, reasoning=reasoning, max_tokens=req.max_completion_tokens,
                         conv_id=conv_id, tools=calls, answer_mark=mark, grammar=grammar, ban=ban,
                         opened=True if cont == "reasoning_content" else None, budget=budget, cid=cid,
-                        continued=cont is not None, chat=True)
+                        continued=cont is not None, chat=True,
+                        watch=self.ahead.watch(req, ids, tools=fns, cont=cont))
