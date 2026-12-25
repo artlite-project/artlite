@@ -212,7 +212,7 @@ def situ_table(linear_beta: float) -> np.ndarray:
     return (((v + 0x7FFF + ((v >> 16) & 1)) >> 16) << 16).astype(np.uint32).view(np.float32)
 
 
-def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32") -> Fn:
+def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32", hold: bool = False) -> Fn:
     """situ(g, u) = b tanh(g / b) sigmoid(g) lb tanh(u / lb) (b = ``beta``, lb = ``linear_beta``: Inkling's experts'
     activation) of n fp32 values (an array function: g in place, u, n a multiple of 16), within 3e-4 of
     max(|situ|, 1) (its output rounds to bf16 in a GEMV's hold buffer: 2e-3): with s = tanh(g / 4) the gate term is
@@ -224,7 +224,9 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32"
     inlined: the coefficients' broadcasts held across a caller's loop spill), within SITU_BF16 of max(|situ|, 1).
     ``lanes`` 64 with "bf16": as accurate in two pipelined passes over arrays, 64 values a step
     (``composite.situ_nd.cc.jinja``: the parts ``_table``, ``_nd``, ``_q``; ~1 cycle a value, the 32-lane vector
-    function ~4): the DiT's output core and the prefill's gate / up epilogue."""
+    function ~4): the DiT's output core and the prefill's gate / up epilogue. ``hold``: ``_nd`` loads its constants
+    before its loop, which spills them, instead of in each step (II 53 both ways): the epilogue's loop, whose step count
+    is a run-time value, does not pipeline with those loads (104 cycles a step)."""
     check("beta", beta, (4.0,))
     check("prec", prec, ("fp32", "bf16"))
     tag = f"{linear_beta:g}".replace(".", "p")
@@ -234,7 +236,8 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32"
                     ret="accum", func="situ", params={"beta": beta, "linear_beta": linear_beta, "prec": prec},
                     domain=(-1e4, 1e4), valid=(-3e38, 3e38), rel=SITU_BF16, floor=1.0,
                     variables={"lb": f"{linear_beta:g}", "x": f"{SITU_TANH12[2]:g}", "table": SITU_TABLE,
-                               "c": [f"{v:.9e}f" for v in situ_table(linear_beta)], "bound": bound(None, SITU_BF16)})
+                               "c": [f"{v:.9e}f" for v in situ_table(linear_beta)], "bound": bound(None, SITU_BF16),
+                               "hold": hold})
     if prec == "bf16":
         check("lanes", lanes, (32,))
         return make(f"situ_bf16_{tag}", "composite.situ_bf16.cc.jinja", inline=False,

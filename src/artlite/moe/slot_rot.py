@@ -2,8 +2,9 @@
 input rotated by the downs' shared rotation (``decode.rotated``; the decode's: ``hrot``), and the experts' gate / up
 GEMM (``expert_gemm``, its SiLU epilogue) writes h as bfp16 panels into its chunk slots (H: per slot [token group
 CHUNK / 8][K / 8 panels]). ``SlotRotOperator`` rotates each chunk's items in place before the downs read them: an item is
-``TOK`` tokens (4 token groups) of a strip's valid rows (``plan.strip_rows``; its last item's groups past them rotated too:
-never read, a marker among them no marker any more: the down computes the strip's other bands), ``prefill.rotate``'s kernel at its full width (the tokens in the vector lanes: the panels in, u = x w' fp32, the
+``TOK`` tokens (4 token groups) of a strip's valid rows (``plan.strip_rows``; its last item's groups past them rotated
+too, never read; a marker among them is no marker any more, and the down computes the strip's other bands),
+``prefill.rotate``'s kernel at its full width (the tokens in the vector lanes: the panels in, u = x w' fp32, the
 rounds, the panels out). Per column its 4 cores (rows 2 .. 5) take one rotation group each (K = 512: 4 groups of 128):
 an item's fill walks it core-major ([core][token group][16 panels]), the column's memtile splits it into the cores' parts
 and joins their outputs, which the drain writes back the same way. The rotation objects ([group][``OBJ``]: one object

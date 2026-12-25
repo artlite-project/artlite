@@ -48,11 +48,11 @@ struct MoeChunks {
 };
 
 /// The chunks of n tokens' routing (ids n x k) into p: an expert's (token, slot) pairs in token order, in the fewest
-/// chunks (``MoeChunks::deal``), taken by twos: chunks 2 i and 2 i + 1 of an expert are slot j of an even column and of the next one
-/// (``shared``: one stream of the expert's weights serves both). The columns take the pairs of all the experts in turn,
-/// then the experts' chunks left over; a slot's rows without a pair (``MoeChunks::run``): its first token. pos (n x k):
-/// the row (c cap + j) chunk + i of each pair. A column without a chunk takes one row of the first. Throws if a column
-/// needs more than cap.
+/// chunks (``MoeChunks::deal``), taken by twos: chunks 2 i and 2 i + 1 of an expert are slot j of an even column and of
+/// the next one (``shared``: one stream of the expert's weights serves both). The columns take the pairs of all the
+/// experts in turn, then the experts' chunks left over; a slot's rows without a pair (``MoeChunks::run``): its first
+/// token. pos (n x k): the row (c cap + j) chunk + i of each pair. A column without a chunk takes one row of the first.
+/// Throws if a column needs more than cap.
 void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, int32_t* pos);
 
 /// What an operator's control streams are made of (``moe.ctl.blocks``), the same for all of them.

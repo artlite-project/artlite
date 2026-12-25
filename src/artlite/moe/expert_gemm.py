@@ -25,10 +25,10 @@ always: its drains carry the tokens the sequence waits for). The control stream'
   memtile's S2MM, in finish-on-TLAST mode, takes as the whole piece; a MAC core that finds the marker in its strip's
   first panel (``chk``) writes no C;
 - the bands: the rows of a strip come in bands of 16, those with tokens first (``plan.strip_rows``), and the first panel
-  of the next band is a marker: the MAC cores multiply, activate and pack the bands before it alone (``bands``; a chunk of
-  up to three takes as long as its D objects: Inkling's NVFP4 experts 9.8 instead of 11.5 ms a layer with 64 tokens, 14.5
-  of 15.9 with 1024, 29.2 of 30.0 with 4096). In the gathered inputs the host writes the markers (``marks``), in H the
-  gate / up's cores, for the down;
+  of the next band is a marker: the MAC cores multiply, activate and pack the bands before it alone (``bands``; not with
+  a C tile in halves, ``csplit``; a chunk of up to three takes as long as its D objects: Inkling's NVFP4 experts 9.8
+  instead of 11.5 ms a layer with 64 tokens, 14.3 of 15.9 with 1024, 28.6 of 30.0 with 4096). In the gathered inputs the
+  host writes the markers (``marks``), in H the gate / up's cores, for the down;
 - D: the dequantized k-tiles, two objects on the dequantizing core and on each MAC core; a situ gate / up's MAC cores
   hold three (``d_mac``), so that the dequantizing core goes on while a pass's epilogue runs;
 - C: row 0's objects straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
@@ -213,6 +213,7 @@ class ExpertGemmOperator(GemmQdOperator):
             self.flow = Dataflow.make(self.geo)
         assert self.mc == 1 and self.flow.b_obj > 0
         self.bands = not self.csplit  # (a C tile in halves: its MMUL loop takes the bands by twos, all of them)
+        assert not (self.bands and self.act == "situ") or self.sxp == 1, "situ's bands: a C tile's, not a part's"
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
 

@@ -11,6 +11,8 @@
 // II 52). One pass of the whole chain does not pipeline: each 32- or 64-lane product takes a
 // 2048-bit accumulator, of which there are 5, and the post-pipeliner renames none (_nd: II ~52 per 64 values; _q: ~12
 // per 64 inside its caller's loop).
+{# (``hold``: the constants held all the same, spilled: II 53 with any step count, 1.3 KB of stack. Without it a constant
+   count lets the compiler hoist the loads itself, and with a run-time count the loop does not pipeline) #}
 
 // the constants: [clamp, -clamp, p0, p1, q1, q2] of g's term, 1, the same of u's term (kmath.situ_table)
 [[clang::always_inline]] inline void {{ name }}_table(bfloat16 *__restrict t)
@@ -72,7 +74,12 @@ template <int S>
     AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int j = 0; j < n; j++) {
         aie::vector<bfloat16, 64> N, D;
+{% if hold %}
+        // (the constants held across the loop: spilled, 1.3 KB of the caller's stack)
+        {{ name }}_nd1(aie::load_v<64>(g), aie::load_v<64>(u), t, t, N, D);
+{% else %}
         {{ name }}_nd1(aie::load_v<64>(g), aie::load_v<64>(u), t + 32 * (j >> 30), t + 32 * (j >> 29), N, D);
+{% endif %}
         aie::store_v(g_w, N);
         aie::store_v(u_w, D);
         g += S;

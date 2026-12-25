@@ -79,9 +79,10 @@ def test_route_bias(T: int) -> None:
 def test_plan(K: int, E: int, T: int) -> None:
     """A routing's chunks: every (token, slot) pair once, at its ``pos`` row of its expert's chunk; an expert's pairs in
     token order, ceil(r / CHUNK) chunks of equal whole bands (the last one: the rest) where those leave a band of every
-    strip free, else of CHUNK; an even column's first ``shared`` chunks and the next column's of the same experts, one after
-    the other, as many as there are; columns within one chunk of each other; a chunk's rows by strips (``strip_rows``), those without a pair its first token. A column's chunks and
-    gathered row groups within their fields of ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
+    strip free, else of CHUNK; an even column's first ``shared`` chunks and the next column's of the same experts, one
+    after the other, as many as there are; columns within one chunk of each other; a chunk's rows by strips
+    (``strip_rows``), those without a pair its first token. A column's chunks and gathered row groups within their
+    fields of ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
     rng = np.random.default_rng(T)
     ids, _ = MP.route(rng.standard_normal((T, E)).astype(np.float32) + np.linspace(0, 3, E, dtype=np.float32), K)
     cap = -(-(E + -(-T * K // CHUNK)) // COLS)

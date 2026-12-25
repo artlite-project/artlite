@@ -217,8 +217,8 @@ class MoEPrefill:
 
     def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object) -> None:
         """The rest of layer L's routed work (after ``host_route``): the markers in XP, the expert GEMMs' and the combine's
-        control streams (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)`` fp32: the shared
-        down writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
+        control streams (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)``
+        fp32: the shared down writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
         L_, n_, plan, wts, gate, runs, pool = self._routed
         assert (L_, n_) == (L, n), (L_, L)
         addr = functools.partial(self._addr, lib)

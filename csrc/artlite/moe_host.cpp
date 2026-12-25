@@ -602,10 +602,10 @@ ARTLITE_STREAM_FN void moe_marks(const MoeChunks& p, uint8_t* a, int64_t slot, i
   check(p);
   if (reinterpret_cast<uintptr_t>(a) % 64 || slot % 64 || group % 64)
     throw Error(std::format("moe_marks: slots of {} bytes, groups of {}", slot, group));
-  const auto panel = [](uint8_t* at, __m512i v) {  // (a panel's 72 bytes, and the next one's to the end of the line)
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(at), v);
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(at + 64), v);
-  };
+  // (a panel's 72 bytes, and the next one's to the end of the line; direct stores: a line that stayed in the cache could
+  // be written back over a later layer's rows)
+  alignas(64) uint8_t zeros[128] = {}, ones[128];
+  std::memset(ones, 0xFF, sizeof ones);
   for (int c = 0; c < p.cols; c++)
     for (int k = 0; k < p.counts[c]; k++) {
       const int64_t s = int64_t(c) * p.cap + k;
@@ -614,9 +614,10 @@ ARTLITE_STREAM_FN void moe_marks(const MoeChunks& p, uint8_t* a, int64_t slot, i
       for (int r = 0; r < strips; r++) {
         uint8_t* strip = a + s * slot + r * (MoeChunks::kStrip / kChain) * group;
         const int rows = std::clamp(n - r * run, 0, run);
-        if (!rows) panel(strip, _mm512_setzero_si512());
+        if (!rows) memory::stream_copy(strip, zeros, sizeof zeros);
         const int bands = std::max((rows + MoeChunks::kBand - 1) / MoeChunks::kBand, 1);
-        if (bands < kBands) panel(strip + bands * (MoeChunks::kBand / kChain) * group, _mm512_set1_epi32(-1));
+        if (bands < kBands)
+          memory::stream_copy(strip + bands * (MoeChunks::kBand / kChain) * group, ones, sizeof ones);
       }
     }
   _mm_sfence();

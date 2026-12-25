@@ -106,7 +106,7 @@ def _contracts() -> list[kmath.Fn]:
     fns += [kmath.act_vec(t, table_arg=a, inline=i)
             for t, a, i in itertools.product((kmath.SIGMOID, kmath.SILU), (False, True), (False, True))]
     fns += [kmath.situ(beta=4.0, linear_beta=25.0), kmath.situ(32, beta=4.0, linear_beta=25.0, prec="bf16")]
-    fns += [kmath.situ(64, beta=4.0, linear_beta=25.0, prec="bf16")]
+    fns += [kmath.situ(64, beta=4.0, linear_beta=25.0, prec="bf16", hold=h) for h in (False, True)]
     return fns + [kmath.table_pass(kmath.SILU, table_arg=True, n=640), kmath.silu_tanh(walk=(2, 128)),
                   kmath.act(kmath.SILU, table_arg=True, n=640, scale=2, clamp=16.0, walk=(10, 640))]
 

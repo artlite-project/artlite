@@ -7,11 +7,11 @@ straight into the column's core, one 4 KB row an object).
   (``prefill.norm``: bf16 x, 1 / rms as bf16 hi + lo) on each gathered token group of 8, so the panels match the
   norm's own panels (those of the router and the shared expert) for the same token. Only a chunk's groups of valid rows
   (the last one padded with the chunk's first token) are gathered and drained: the rest of its slot keeps finite panels
-  of earlier layers, whose outputs are never read. ``scales`` (Inkling's NVFP4 experts): each row group's panels times its chunk's
-  expert's gate / up scale (``group_scales``: per column a table after the norm weight in the weight object, which the
-  core holds; 1 / rms times the scale before its hi + lo split). Chunk k's first block pushes its drain (BD set k % 2,
-  released lock ``LOCKS`` k % 2; its block waits for chunk k - 2's drain by that lock), the last one with a token the
-  sequence waits for.
+  of earlier layers and markers (``expert_gemm``'s ``bands``), whose outputs are never read. ``scales`` (Inkling's NVFP4
+  experts): each row group's panels times its chunk's expert's gate / up scale (``group_scales``: per column a table
+  after the norm weight in the weight object, which the core holds; 1 / rms times the scale before its hi + lo split).
+  Chunk k's first block pushes its drain (BD set k % 2, released lock ``LOCKS`` k % 2; its block waits for chunk k - 2's
+  drain by that lock), the last one with a token the sequence waits for.
 - ``CombineOperator`` (the experts' outputs): per token t of the chunk (column c: tokens c T / COLS ..) the delta w_s
   ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down ds; the
   weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. Without a
@@ -199,12 +199,13 @@ class GatherNormOperator(_Gathered):
     def _blocks(self) -> _native.CtlBlocks:
         """The streams' blocks (``_native.moe_gather_streams``): a chunk's later ones (``_templates``), then its first
         ones, by (the stream's first block, drain set, the last chunk's), whose bases are its 8 rows, its slot's address,
-        its drain's words and its strips' rows: the drain BD whole and its push, the rows' BDs (the stream's first block: whole) and the
-        chain's push."""
+        its drain's words and its strips' rows: the drain BD whole and its push, the rows' BDs (the stream's first block:
+        whole) and the chain's push."""
         out = [self._templates[1]]
         # (a chunk's rows by strips, ``plan.strip_rows``: [strip][row][a row's part of its group's panels], whose second
         # size, the rows a strip has, and length, the last strip's end, the stream writes)
         part = self.group // CHAIN
+        assert part // 2 < 1 << 10, f"hidden size {self.E}: a row's part of {part // 2} words, one BD dimension"
         tap = TensorAccessPattern((1, 2), 0, [1, CHUNK // STRIP, STRIP, part], [0, STRIP * part, part, 1])
         for first in (False, True):
             for parity in (0, 1):

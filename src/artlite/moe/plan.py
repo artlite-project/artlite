@@ -10,15 +10,15 @@ largest are of sigmoid(l) + bias, the weights still of sigmoid(l), times a scale
 
 A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order (the rows without a pair repeat its
 first token, their outputs never read). Its rows are 3 strips of ``STRIP``, a MAC core's each, which computes a k-tile in
-bands of ``BAND`` rows, those with a pair: a chunk takes as long as its fullest strip's bands. So up to STRIP pairs go
-into the first strip, more into all three, their bands dealt evenly (``strip_rows``), and the ceil(r / CHUNK) chunks of an
-expert of r pairs share them evenly where that leaves each strip a band short (else whole chunks and the rest: Inkling
-2's NVFP4 experts 1.5% faster with 1024 and 4096 tokens than with whole chunks always). Two chunks of
-one expert are dealt as a pair, slot j of an even column and of the next one, whose weights are read once for both
-(``expert_gemm``): the pairs of all the experts first, in turn, then the chunks left over, each column at most one chunk
-more than another. Column c's chunk k reads its tokens' rows into its slot k of the gathered inputs (XP) and writes its
-slot k of H and of Y; the combine finds token t's slot i output at ``pos[t, i]`` (chunk slots of Y, column-major: column
-c's slots after column c - 1's capacity; ``ExpertGemmOperator.y_layout``)."""
+bands of ``BAND`` rows, those with a pair (``expert_gemm``'s ``bands``: a C tile in halves takes all four): a chunk takes
+as long as its fullest strip's bands. So up to STRIP pairs go into the first strip, more into all three, their bands
+dealt evenly (``strip_rows``), and the ceil(r / CHUNK) chunks of an expert of r pairs share them evenly where that leaves
+each strip a band short (else whole chunks and the rest: Inkling 2's NVFP4 experts 1.5% faster with 1024 and 4096 tokens
+than with whole chunks always). Two chunks of one expert are dealt as a pair, slot j of an even column and of the next
+one, whose weights are read once for both (``expert_gemm``): the pairs of all the experts first, in turn, then the chunks
+left over, each column at most one chunk more than another. Column c's chunk k reads its tokens' rows into its slot k of
+the gathered inputs (XP) and writes its slot k of H and of Y; the combine finds token t's slot i output at ``pos[t, i]``
+(chunk slots of Y, column-major: column c's slots after column c - 1's capacity; ``ExpertGemmOperator.y_layout``)."""
 
 from dataclasses import dataclass
 
