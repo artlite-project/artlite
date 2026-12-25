@@ -25,6 +25,7 @@ seen: a module global changed at runtime (``fused.layout.SEGMENT_BYTES`` is part
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import enum
 import functools
@@ -56,8 +57,8 @@ class _NoKey(Exception):
 
 
 @functools.cache
-def _sources() -> str:
-    """Hash of the artlite and models packages' sources (Python, kernel headers)."""
+def sources() -> str:
+    """Hash of the artlite and models packages' sources (Python, kernel headers), as this process first reads them."""
     h = hashlib.sha256()
     for root, dirs, files in (w for p in _PKGS for w in os.walk(p)):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
@@ -203,12 +204,9 @@ def identity(op: ArtcOperator | FusedElf) -> str | None:
     return _op_key(op) if isinstance(op, ArtcOperator) else _fused_key(op)
 
 
-def _key(op: ArtcOperator | FusedElf) -> str | None:
-    """The manifest key of a render, None: render it."""
-    k = identity(op)
-    if k is None:
-        return None
-    return hashlib.sha256(repr((k, _sources(), sys.version_info[:2])).encode()).hexdigest()[:32]
+def _key(k: str) -> str:
+    """The manifest key of a render of identity ``k``."""
+    return hashlib.sha256(repr((k, sources(), sys.version_info[:2])).encode()).hexdigest()[:32]
 
 
 def _path(key: str) -> str:
@@ -216,11 +214,11 @@ def _path(key: str) -> str:
 
 
 def lookup(op: ArtcOperator | FusedElf) -> str | None:
-    """The build directory of an operator whose render is in the manifest (its artifacts present), else None."""
-    key = _key(op)
-    if key is None:
+    """The build directory of an operator whose render is in the manifest (complete, its artifacts present), else None."""
+    k = identity(op)
+    if k is None:
         return None
-    path = _path(key)
+    path = _path(_key(k))
     try:
         with open(path) as f:
             entry = json.load(f)
@@ -228,7 +226,8 @@ def lookup(op: ArtcOperator | FusedElf) -> str | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     artifacts = ("main.pdi", "insts.bin") if isinstance(op, ArtcOperator) else op.artifacts
-    if not all(os.path.exists(os.path.join(work_dir, n)) for n in artifacts):
+    if not all(os.path.exists(os.path.join(work_dir, n)) for n in artifacts) or \
+            os.path.exists(os.path.join(work_dir, cache.IN_PROGRESS)):  # (a rebuild in place: running, or killed)
         return None
     cache.touch(path)
     cache.touch_entry(work_dir)
@@ -237,30 +236,34 @@ def lookup(op: ArtcOperator | FusedElf) -> str | None:
 
 class Entry(NamedTuple):
     """An operator's entry without its build directory: what a process that renders it hands to the one that builds it
-    (picklable)."""
+    (picklable), with the hash of the ``sources`` it rendered from."""
 
     key: str
-    identity: str | None
+    identity: str
     label: str
+    sources: str
 
 
 def entry_of(op: ArtcOperator | FusedElf) -> Entry | None:
     """The entry of an operator, None: rendered every time."""
-    key = _key(op)
-    if key is None:
+    k = identity(op)
+    if k is None:
         return None
-    return Entry(key, identity(op), type(op).__name__ if isinstance(op, ArtcOperator) else op.name)
+    return Entry(_key(k), k, type(op).__name__ if isinstance(op, ArtcOperator) else op.name, sources())
 
 
 def store(of: Entry | None, work_dir: str) -> None:
-    """Record the build directory of an operator that was rendered and built (its ``entry_of``; None: nothing)."""
-    if of is None:
+    """Record the build directory of an operator that was rendered and built by this process (its ``entry_of``; None:
+    nothing). An entry of other sources (a planning process of another checkout) stays out: its spec was built with this
+    process's kernel headers. What cannot be written costs the next compile its render, no more."""
+    if of is None or of.sources != sources():
         return
     entry: dict[str, Any] = {"work_dir": os.path.relpath(work_dir, cache.toolchain_dir()), "identity": of.identity,
                              "label": of.label}
     path = _path(of.key)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(entry, f)
-    os.replace(tmp, path)
+    with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w") as f:
+            json.dump(entry, f)
+        os.replace(tmp, path)

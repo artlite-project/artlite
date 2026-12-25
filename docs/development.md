@@ -134,8 +134,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   in the first section that uses it, a later one lists what it shares). `compile_all(ops)` builds many in
   parallel: use it wherever several designs are compiled before anything runs (`parallel_map` for other compile
   work). `ARTLITE_COMPILE_JOBS` bounds the builds and the processes that render at once (the tests' planning,
-  `--dump-designs`, the ledger's apps); `python -m artlite.precompile CMD ...` fills the cache for any command, its render
-  manifest too.
+  `--dump-designs`, the ledger's apps); `python -m artlite.precompile CMD ...` fills the cache for any command, the
+  manifest of its renders included.
 - Every compile runs `operators/checks.py`: each core's deepest kernel call against its Worker `stack_size`, kernel
   signatures against the design, rounding kernels that do not set the rounding mode, runtime-library arithmetic
   (`ARTLITE_SKIP_CHECKS=1` skips them).

@@ -3,11 +3,12 @@ without rendering, its own or one a planning process rendered (no NPU)."""
 
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from artlite import precompile
+from artlite import cache, planning, precompile
 from artlite.operators import FusedOperator
 from artlite.operators import render_cache as rc
 
@@ -67,10 +68,11 @@ def test_hit() -> None:
     assert all(os.path.exists(os.path.join(os.path.dirname(f2.elf_path), n)) for n in f2.artifacts)
 
 
+@pytest.mark.skipif(planning.planning_active(), reason="host only")
 def test_precompiled() -> None:
     """A design that a planning process rendered and this one built (``precompile``) is in the manifest: its compile
     attaches it without rendering, and so does another operator's whose render gives the same design."""
-    ops = [SiluOperator(size=1024), SiluOperator(size=1024, repeat=1)]  # (other arguments, the same design)
+    ops = [SiluOperator(size=3072), SiluOperator(size=3072, repeat=1)]  # (other arguments, the same design)
     keys = {e.key for op in ops if (e := rc.entry_of(op)) is not None}
     assert len(keys) == 2
     for key in keys:
@@ -78,7 +80,7 @@ def test_precompiled() -> None:
             os.remove(rc._path(key))
     assert all(rc.lookup(op) is None for op in ops)
     code = ("from tests.operators.elementwise import SiluOperator\n"
-            "SiluOperator(size=1024).compile()\nSiluOperator(size=1024, repeat=1).compile()")
+            "SiluOperator(size=3072).compile()\nSiluOperator(size=3072, repeat=1).compile()")
     pre = precompile.Precompiler([[sys.executable, "-c", code]], cwd=os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))))
     try:
@@ -87,3 +89,48 @@ def test_precompiled() -> None:
         pre.close()
     assert (pre.queue.submitted, pre.queue.failed) == (1, 0)
     assert all(rc.lookup(op) is not None for op in ops)
+
+
+@pytest.fixture
+def entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SiluOperator, Path]:
+    """An operator and a complete build directory, in a cache of their own."""
+    monkeypatch.setattr(cache, "toolchain_dir", lambda *parts: str(tmp_path.joinpath(*parts)))
+    build = tmp_path / "rtc_x"
+    build.mkdir()
+    for name in ("main.pdi", "insts.bin"):
+        (build / name).write_bytes(b"x")
+    return SiluOperator(size=3072), build
+
+
+def test_entry_of_other_sources(entries: tuple[SiluOperator, Path]) -> None:
+    """The entry of a planning process of another checkout is not recorded (its spec was built with this one's kernel
+    headers); this checkout's is."""
+    op, build = entries
+    entry = rc.entry_of(op)
+    assert entry is not None and rc.lookup(op) is None
+    rc.store(entry._replace(sources="another"), str(build))
+    assert rc.lookup(op) is None
+    rc.store(entry, str(build))
+    assert rc.lookup(op) == str(build)
+
+
+def test_entry_of_unfinished_build(entries: tuple[SiluOperator, Path]) -> None:
+    """A build directory that is being rebuilt in place, or whose rebuild was killed, is no hit."""
+    op, build = entries
+    rc.store(rc.entry_of(op), str(build))
+    (build / cache.IN_PROGRESS).touch()
+    assert rc.lookup(op) is None
+    (build / cache.IN_PROGRESS).unlink()
+    assert rc.lookup(op) == str(build)
+
+
+def test_store_fails(entries: tuple[SiluOperator, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """An entry that cannot be written (a full disk, a file another process reads on Windows) is only missing."""
+    op, build = entries
+
+    def full(*_: object) -> None:
+        raise OSError("no space")
+
+    monkeypatch.setattr(os, "replace", full)
+    rc.store(rc.entry_of(op), str(build))
+    assert rc.lookup(op) is None

@@ -1,7 +1,7 @@
 """Planning mode (``ARTLITE_PLANNING=1``): a process that runs code to learn which designs it compiles, without
 building them or opening the NPU. ``compile()`` hands each rendered spec to the process that started this one
-(``planned``: its ``precompile.Precompiler``) with its entry of the render manifest, and what needs a built design (``PLANNED``) or the NPU (``no_device``)
-raises ``PlanStop``. Subprocesses inherit the mode."""
+(``planned``: its ``precompile.Precompiler``) with its entry of the render manifest, and what needs a built design
+(``PLANNED``) or the NPU (``no_device``) raises ``PlanStop``. Subprocesses inherit the mode."""
 
 from __future__ import annotations
 

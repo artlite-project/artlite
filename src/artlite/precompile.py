@@ -109,6 +109,7 @@ class Precompiler:
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         **portable.group_options()) for cmd in cmds]
         self.queue = BuildQueue()
+        render_cache.sources()  # (as the builds start: an edit while the commands render voids their entries)
         self._accepter = threading.Thread(target=self._accept, name="artlite-plan", daemon=True)
         self._accepter.start()
 
@@ -169,7 +170,7 @@ class Precompiler:
 def main() -> None:
     """python -m artlite.precompile CMD [ARGS...]: build every design CMD would compile (CMD runs
     in planning mode: no NPU, nothing else built), ARTLITE_COMPILE_JOBS at a time; then run CMD
-    normally, it finds them in the cache and renders none. E.g. ``python -m artlite.precompile python app.py``."""
+    normally, it finds them in the cache without rendering them. E.g. ``python -m artlite.precompile python app.py``."""
     cmd = sys.argv[1:]
     if not cmd or cmd[0] in ("-h", "--help"):
         print(main.__doc__)
