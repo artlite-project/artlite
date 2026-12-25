@@ -51,10 +51,9 @@ def test_teacher_forced(quant: str) -> None:
     """The NPU's next-token distributions as close to the fp32 model's (``ref.Model`` without llama.cpp's activation
     rounding) as llama.cpp's decode and prompt runs are: KL(ref || NPU) within 1.5x their mean KL(ref || llama.cpp),
     the argmax agreement with the reference over the tokens whose top two it has at least 1 apart (a mixture of experts
-    flips near-tied experts on either side's rounding). Measured (UD-Q4_K_XL): 0.0021 against 0.0016 for two llama.cpp
-    builds whose decode runs are 0.0027 apart. Each build's decode and prompt runs share its rounding (0.0019 .. 0.0022
-    apart), so their distance is no yardstick for another implementation's: against one build's decode the NPU's same
-    logits measured 0.0018 or 0.0037."""
+    flips near-tied experts on either side's rounding). Measured: UD-Q4_K_XL 0.0012 against 0.0016, UD-Q4_K_M 0.0011
+    against 0.0016. A llama.cpp build's decode and prompt runs share its rounding (0.0019 .. 0.0022 apart), while two builds'
+    decode runs are 0.0027 apart: their distance is no yardstick for another implementation's."""
     path = _path(quant)
     tokens = llama_tokenize(path, essay("founders.txt"))[:128]
     want = cached_ref(path, "fp32_logits", (model_key(path), tokens),
@@ -97,8 +96,8 @@ def test_prefill_quality(P: int, quant: str) -> None:
     """An essay prompt of P tokens through the prefill (its chunks, the last token's logits from the chunk), then 64 tokens
     teacher-forced as decode steps, against llama.cpp's decode of the same tokens: KL of the next-token distributions and
     argmax agreement over the sure tokens, next to llama.cpp's own prompt run (a prompt graph over the first P tokens,
-    then decode graphs) against its decode: within 2x its KL (P 1024 / 2560: 0.0018 / 0.0025 against 0.0015 / 0.0015;
-    our decode steps over the prompt 0.0018 / 0.0020), the same argmax."""
+    then decode graphs) against its decode: within 2x its KL (UD-Q4_K_XL, P 1024 / 2560: 0.0024 / 0.0020 against
+    0.0023 / 0.0021), the same argmax."""
     path = _path(quant)
     Q = 64
     tokens = llama_tokenize(path, essays())[:P + Q]

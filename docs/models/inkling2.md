@@ -133,8 +133,8 @@ they, the full visits' caches and the convs' state take 1.5 GB at 33K positions 
 GB at 132K. Without the prefill the rings hold 2048 positions (0.9 GB at 33K). The prefill's own buffers take 1.8 GB
 (its temporaries that are never alive at once share one buffer). The convs' state holds the last positions only, so a
 conversation goes back only to a checkpoint (artlite-server takes them). The drafter: 0.30 GB of weights, 54 MB of
-caches at 4K positions, 184 MB at 33K (with the prefill its sliding-window layers take the model's ring; without it 36
-and 138 MB). With `-np` above 1 the drafter is not loaded.
+caches at 4K positions, 185 MB at 33K (with the prefill its sliding-window layers take the model's ring; without it 36
+and 139 MB). With `-np` above 1 the drafter is not loaded.
 
 ## Speed and accuracy (Strix Halo)
 
@@ -144,10 +144,8 @@ and 138 MB). With `-np` above 1 the drafter is not loaded.
 | generation (greedy, 256 tokens, essay summary) | 13.2 tokens/s | 11.6 tokens/s |
 | ... with the DSpark drafter | 16.7 tokens/s | 13.6 tokens/s |
 
-UD-Q4_K_M: a step 0.4 ms shorter than UD-Q4_K_XL's (its experts' 1.80 GB against 1.86), prompts as fast as UD-Q4_K_XL's
-(its last 4 layers' expert gate / up 17% faster in the prefill, ~0.5% of a chunk); its accuracy against llama.cpp's runs
-of its file is UD-Q4_K_XL's (the table below: KL 0.0025, 0.0016, 0.0025; greedy text 629 of 640 tokens llama.cpp's top
-one, the others near ties).
+UD-Q4_K_M: prompts take the same time, a step 1.0 ms less (13.4 tokens/s against 13.2 after 1K: its experts' 1.80 GB a
+token against 1.86).
 
 The tokens of a step share its dense weights' stream; each further token (drafts, or other requests with `-np`) adds the
 experts it routes to. Drafts (the DSpark drafter's, the context's) keep the text the same as the model writes alone.
@@ -161,12 +159,17 @@ The drafter's work a round is one dispatch of its injections and block (7.6 ms w
 Markov head on the host; a prompt's drafter records ~1% of its time. Its drafts accepted, teacher-forced on the model's
 own greedy text (of the 3 a round verifies): code 1.8, math 2.0, prose 2.2, chat 1.0.
 
-Accuracy against llama.cpp's CPU runs of the same file:
+Accuracy of each file, next to llama.cpp's own on the CPU (in brackets). The first row is the KL from a float32 run of the
+model, the next two from llama.cpp's decode, where the brackets hold its prompt graph's distance from its decode:
 
-| | |
-|---|---|
-| teacher-forced decode, an essay's first 128 tokens | KL 0.0012 (llama.cpp's own prompt graph against its decode: 0.0016), argmax the same on every clear token |
-| a prompt through the prefill (1024, 2560 essay tokens), then 64 teacher-forced steps | KL 0.0024, 0.0020 (llama.cpp's own prompt graph against its decode: 0.0023, 0.0021), argmax the same on every clear token |
-| greedy text, 128 tokens after a chat, code, math, a long instruction, an essay (prompts through the prefill) | 628 of 640 tokens llama.cpp's top one, the 12 others within 1 logit of it |
+| | UD-Q4_K_XL | UD-Q4_K_M |
+|---|---|---|
+| decode steps over an essay's first 128 tokens | 0.0012 (0.0016) | 0.0011 (0.0016) |
+| 64 steps after a prompt of 1024 essay tokens through the prefill | 0.0024 (0.0023) | 0.0025 (0.0023) |
+| ... of 2560 tokens | 0.0020 (0.0021) | 0.0020 (0.0022) |
+| greedy text, 128 tokens after a chat, code, math, a long instruction and an essay: tokens that are llama.cpp's top one | 628 of 640 | 627 of 640 |
+
+Where the reference's choice is clear, the most likely token is the same in every row; the greedy texts' other tokens are
+within 1 logit of llama.cpp's top one.
 
 Design: the module docstrings of `src/models/inkling2/`, `src/artlite/decode/{attn,route}.py` and `src/artlite/moe/`.
