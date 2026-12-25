@@ -683,7 +683,7 @@ def test_shutdown_serves_the_queue() -> None:
         time.sleep(0.05)
         assert not events and not future.done()
         engine.stop()
-        assert isinstance(future.exception(timeout=5), RuntimeError) and events[-1] == "cancelled"
+        assert "shutting down" in str(future.exception(timeout=5)) and events[-1] == "cancelled"
         go.set()
         engine.join(5)
         assert not any(x.thread and x.thread.is_alive() for x in engine.lanes) and not engine._thread.is_alive()

@@ -40,8 +40,9 @@ from ..detokenizer import StreamDecoder
 from ..lfm3a.speech import SR, VOICES, Reply, SpeechStats, pcm16, wav_header
 from .app_base import NO_CACHE, CancellingResponse, attended, sse
 from .engine import Engine
-from .errors import bad_request, not_supported, server_error
+from .errors import bad_request, not_supported, server_error, shutting_down
 from .ids import hex_id
+from .jobs import Cancelled
 
 log = logging.getLogger("artlite.server")
 MAX_FRAMES = 512  # (a request's frames by default: llama-server's n_predict, 41 s)
@@ -69,13 +70,13 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
 
     def generate(text: str, voice: str, lang: str, seed: int, frames: int
                  ) -> tuple[asyncio.Queue[tuple[str, Any]], threading.Event]:
-        """The generation on the worker: its queue of ("audio", samples), then ("done", stats) or ("error", message)."""
+        """The generation on the worker: its queue of ("audio", samples), then ("done", stats) or ("error", ApiError)."""
         def produce(push: Callable[[tuple[str, Any]], None], cancel: threading.Event) -> None:
             st = SpeechStats()
             for y in engine.model.tts(text, voice=voice, language=lang, seed=None if seed < 0 else seed,
                                       max_frames=frames, stats=st):
                 if cancel.is_set():
-                    break
+                    raise Cancelled
                 if len(y):
                     push(("audio", y))
             push(("done", st))
@@ -94,7 +95,7 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
             if kind == "audio":
                 parts.append(x)
             elif kind == "error":
-                raise server_error(x)
+                raise x
             else:
                 return (np.concatenate(parts) if parts else np.zeros(0, np.float32)), x
         raise server_error("the generation ended early")
@@ -154,7 +155,7 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
                 if kind == "audio":
                     yield pcm16(x) if fmt == "wav" else np.asarray(x, "<f4").tobytes()
                 elif kind == "error":
-                    log.error("/tts: %s", x)
+                    raise x
         return audio_stream(body(), cancel, mt)
 
     @api.post("/v1/audio/speech")
@@ -192,7 +193,7 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
                     if kind == "audio":
                         yield pcm16(x)
                     elif kind == "error":
-                        log.error("/v1/audio/speech: %s", x)
+                        raise x
             return audio_stream(body(), cancel, "audio/pcm")
 
         async def events() -> AsyncIterator[str]:
@@ -206,15 +207,15 @@ def add_speech(api: APIRouter, engine: Engine) -> None:
                     use = {"input_tokens": x.prompt, "output_tokens": x.frames, "total_tokens": x.prompt + x.frames}
                     yield sse({"type": "speech.audio.done", "usage": use}, ensure_ascii=True)
                 else:
-                    yield sse({"type": "error", "error": {"message": x}}, ensure_ascii=True)
+                    yield sse({"type": "error", "error": {"message": x.message}}, ensure_ascii=True)
         return audio_stream(events(), cancel, "text/event-stream")
 
 
 def worker(engine: Engine, produce: Callable[[Callable[[tuple[str, Any]], None], threading.Event], None], *,
            taken: bool = True) -> tuple[asyncio.Queue[tuple[str, Any]], threading.Event]:
-    """``produce(push, cancel)`` on the engine's worker (``taken``: the device's sequence lost to the prompt cache;
-    else produce tells the cache what the device holds), its items into an asyncio queue; an exception: ("error",
-    message)."""
+    """``produce(push, cancel)`` on the engine's worker (``taken``: the device's sequence lost to the prompt cache, and
+    nothing runs once ``cancel`` is set, by the caller or the shutdown; else produce tells the cache what the device
+    holds and always runs), its items into an asyncio queue; a failure: ("error", ApiError)."""
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     cancel = threading.Event()
@@ -225,20 +226,19 @@ def worker(engine: Engine, produce: Callable[[Callable[[tuple[str, Any]], None],
     def run() -> None:
         try:
             if taken:
-                if cancel.is_set():  # (its client went away while it waited)
-                    push(("error", "the request was cancelled"))
-                    return
                 engine.recover()
             produce(push, cancel)
+        except Cancelled:  # (its client went away, or the shutdown, which its request hears of)
+            push(("error", shutting_down()))
         except Exception as e:  # (the request's error)
             log.exception("speech failed")
-            push(("error", f"{type(e).__name__}: {e}"))
+            push(("error", server_error(f"{type(e).__name__}: {e}")))
 
     def ended(call: concurrent.futures.Future) -> None:
-        if (e := call.exception()) is not None:  # (it never ran: the server shuts down)
-            push(("error", str(e)))
+        if (e := call.exception()) is not None:  # (it never ran: ``shutting_down``)
+            push(("error", e))
 
-    engine.run(run).add_done_callback(ended)
+    engine.run(run, cancel=cancel if taken else None).add_done_callback(ended)
     return q, cancel
 
 
@@ -333,7 +333,7 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
         for kind, x in model.voice_reply(msgs, mode=mode, seed=None if seed is None else int(seed),
                                          max_tokens=max_tokens, stats=st, reply=said):
             if cancel.is_set():
-                break
+                raise Cancelled
             if kind == "text":
                 n += 1
                 if piece := dec.feed(x):
@@ -364,7 +364,7 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
             elif kind == "audio":
                 parts.append(x)
             elif kind == "error":
-                raise server_error(x)
+                raise x
             else:
                 st, n = x
         return "".join(text), np.concatenate(parts) if parts else np.zeros(0, np.float32), st, n
@@ -399,5 +399,5 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
                             **({"usage": usage(*x)} if inc else {}))
                 yield "data: [DONE]\n\n"
             else:
-                yield sse({"error": {"message": x, "type": "server_error"}}, ensure_ascii=True)
+                yield sse(x.body(), ensure_ascii=True)
     return audio_stream(events(), cancel, "text/event-stream")

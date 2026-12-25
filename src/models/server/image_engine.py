@@ -105,6 +105,8 @@ class ImageEngine:
             if self._stopping:
                 raise RuntimeError("the server is shutting down")
             self._queue.append(job)
+            if self._stopping:  # (the shutdown's signal handler ran in this thread meanwhile)
+                job.cancel.set()
             self._cv.notify_all()
 
     def stop(self) -> None:

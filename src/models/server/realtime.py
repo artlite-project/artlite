@@ -13,16 +13,18 @@ worker between other requests' jobs (the stream's text sequence back through the
 restored when a clip ran meanwhile).
 
 Every session is a ``Session``: it receives the client's JSON events and dispatches each by its ``type`` to a handler
-(``handlers``; a handler that returns True ends the session), and answers what no handler takes with an error event."""
+(``handlers``; a handler that returns True ends the session), and answers what no handler takes with an error event. A
+handler's long work ends early once the client has left (``attended``)."""
 
 import asyncio
 import base64
 import binascii
+import collections
 import contextlib
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
 import numpy as np
@@ -36,6 +38,7 @@ from ..templating import file_template
 from . import call_grammar
 from .conversation import Conversation
 from .engine import Engine
+from .errors import ApiError
 from .ids import hex_id
 from .speech import speaks, worker
 from .tools import Calls, Syntax, functions, syntax_of, visible_parts
@@ -59,17 +62,31 @@ def _responses_tools(tools: object) -> list[dict[str, Any]]:
 
 class Session:
     """A realtime websocket session: the server's events out (``event``, ``error``), the client's in (``loop``).
-    A subclass sets ``handlers`` (the client's event types to coroutines of the event; True ends the session)."""
+    A subclass sets ``session`` (the session's object) and ``handlers`` (the client's event types to coroutines of the
+    event; True ends the session)."""
+
+    session: dict[str, Any]
 
     def __init__(self, ws: WebSocket):
         self.ws = ws
         self.handlers: dict[str, Handler] = {}
+        self.inbox: collections.deque[str | bytes] = collections.deque()  # (the client's events that ``attended`` read)
+        self.reading: asyncio.Future[str | bytes] | None = None  # (its read that goes on)
 
     async def event(self, ev: dict[str, Any]) -> None:
         await self.ws.send_text(json.dumps({"event_id": hex_id("event_", 8), **ev}))
 
     async def error(self, message: str, kind: str = "invalid_request_error") -> None:
         await self.event({"type": "error", "error": {"type": kind, "code": None, "message": message, "param": None}})
+
+    async def failed(self, e: Exception) -> None:
+        """(in the exception's handler) A failure (the model's, the shutdown) told to the client, where it has not left
+        (WebSocketDisconnect)."""
+        if isinstance(e, WebSocketDisconnect):
+            raise e
+        if not isinstance(e, ApiError):
+            log.exception("realtime session failed")
+        await self.error(str(e) if isinstance(e, ApiError) else f"{type(e).__name__}: {e}", "server_error")
 
     async def pcm(self, ev: dict[str, Any]) -> np.ndarray | None:
         """An ``input_audio_buffer.append``'s samples (base64 PCM16 as float32); None (the client told): not base64."""
@@ -80,19 +97,63 @@ class Session:
             return None
         return np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
 
-    async def before(self) -> None:
-        """Before each event's handler."""
+    async def read(self) -> str | bytes:
+        """The client's next frame, text or binary (WebSocketDisconnect: it has left)."""
+        frame = await self.ws.receive()
+        if frame["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(frame["code"], frame.get("reason"))
+        return frame.get("text") or frame.get("bytes") or ""
+
+    async def receive(self) -> str | bytes:
+        """The client's next event."""
+        if self.inbox:
+            return self.inbox.popleft()
+        reading, self.reading = self.reading, None
+        return await (reading or self.read())
+
+    async def attended(self, work: Coroutine[Any, Any, None]) -> None:
+        """A handler's long ``work``, the client's events read meanwhile: once it has left, the work is cancelled
+        (WebSocketDisconnect)."""
+        task = asyncio.ensure_future(work)
+        try:
+            while not task.done():
+                if self.reading is None:
+                    self.reading = asyncio.ensure_future(self.read())
+                    self.reading.add_done_callback(lambda f: f.cancelled() or f.exception())  # (retrieved)
+                await asyncio.wait([task, self.reading], return_when=asyncio.FIRST_COMPLETED)
+                if self.reading.done():
+                    self.inbox.append(self.reading.result())
+                    self.reading = None
+            return task.result()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def run(self) -> None:
+        """The session, until a handler ends it or its client leaves; a failure (the model's, the shutdown) is its last
+        event."""
+        try:
+            await self.event({"type": "session.created", "session": self.session})
+            try:
+                await self.loop()
+            except Exception as e:  # noqa: BLE001 (told to the client)
+                await self.failed(e)
+            await self.ws.close()
+        except WebSocketDisconnect:  # (nobody to tell)
+            pass
+        finally:
+            if self.reading is not None:
+                self.reading.cancel()
 
     async def loop(self) -> None:
         """The client's events, each to its handler, until a handler returns True."""
         while True:
             try:
-                ev = json.loads(await self.ws.receive_text())
+                ev = json.loads(await self.receive())
                 kind = ev.get("type") if isinstance(ev, dict) else None
             except ValueError:
                 await self.error("invalid JSON")
                 continue
-            await self.before()
             handler = self.handlers.get(kind) if isinstance(kind, str) else None
             if handler is None:
                 await self.error(f"unknown event type: {kind}")
@@ -167,36 +228,11 @@ class LiveAsrSession(Session):
     async def clear(self, ev: dict[str, Any]) -> None:
         await self.event({"type": "input_audio_buffer.cleared"})
 
-    async def calls_grammar(self, syntax: Syntax | None) -> structured.Compiled | None:
-        """The grammar of the reply's tool calls (``call_grammar.answer``: the session's ``tool_choice``, as a chat
-        request's), or None: no tools, ``tool_choice`` none. ValueError: a choice it does not take, a strict tool's
-        schema that does not compile."""
-        if syntax is None:
-            return None
-        choice, names = self.session.get("tool_choice") or "auto", [f["function"]["name"] for f in self.fns]
-        name = choice.get("name") if isinstance(choice, dict) and choice.get("type") == "function" else None
-        if choice == "none":
-            return None
-        if choice not in ("auto", "required") and name not in names:
-            raise ValueError(f"tool_choice {choice!r}: auto, none, required or {{type: function, name}} of a tool")
-        calls = Calls(syntax, self.fns, parallel=name is None, choice="auto" if choice == "auto" else "required",
-                      name=name, strict=self.strict)
-        v = await run_in_threadpool(self.engine.vocab)
-        return await run_in_threadpool(structured.compiled, call_grammar.answer(calls, v), v)
-
     async def run(self) -> None:
-        await self.event({"type": "session.created", "session": self.session})
-        try:
-            await self.loop()
-        except WebSocketDisconnect:
-            return
-        except Exception as e:  # (a failure in the model: the session's error)
-            log.exception("realtime transcription failed")
-            await self.error(f"{type(e).__name__}: {e}", "server_error")
+        await super().run()
         live = self.live
         log.info("realtime transcription: %d chunks; the encoder %.2f s, the text %.2f s", live.chunks,
                  live.stream.t_encode, live.t_text)
-        await self.ws.close()
 
 
 class TranscriptionSession(Session):
@@ -239,6 +275,11 @@ class TranscriptionSession(Session):
             return final
         item = hex_id("item_", 12)
         await self.event({"type": "input_audio_buffer.committed", "previous_item_id": self.prev, "item_id": item})
+        await self.attended(self.transcript(x, item))
+        self.prev = item
+        return final
+
+    async def transcript(self, x: np.ndarray, item: str) -> None:
         text = []
         language = self.session["audio"]["input"]["transcription"]["language"] or ""
         async with contextlib.aclosing(self.transcribe(x, language)) as pieces:
@@ -248,40 +289,10 @@ class TranscriptionSession(Session):
                                   "delta": piece})
         await self.event({"type": f"{TRANSCRIPTION_EVENT}.completed", "item_id": item, "content_index": 0,
                           "transcript": "".join(text)})
-        self.prev = item
-        return final
 
     async def clear(self, ev: dict[str, Any]) -> None:
         self.buf.clear()
         await self.event({"type": "input_audio_buffer.cleared"})
-
-    async def calls_grammar(self, syntax: Syntax | None) -> structured.Compiled | None:
-        """The grammar of the reply's tool calls (``call_grammar.answer``: the session's ``tool_choice``, as a chat
-        request's), or None: no tools, ``tool_choice`` none. ValueError: a choice it does not take, a strict tool's
-        schema that does not compile."""
-        if syntax is None:
-            return None
-        choice, names = self.session.get("tool_choice") or "auto", [f["function"]["name"] for f in self.fns]
-        name = choice.get("name") if isinstance(choice, dict) and choice.get("type") == "function" else None
-        if choice == "none":
-            return None
-        if choice not in ("auto", "required") and name not in names:
-            raise ValueError(f"tool_choice {choice!r}: auto, none, required or {{type: function, name}} of a tool")
-        calls = Calls(syntax, self.fns, parallel=name is None, choice="auto" if choice == "auto" else "required",
-                      name=name, strict=self.strict)
-        v = await run_in_threadpool(self.engine.vocab)
-        return await run_in_threadpool(structured.compiled, call_grammar.answer(calls, v), v)
-
-    async def run(self) -> None:
-        await self.event({"type": "session.created", "session": self.session})
-        try:
-            await self.loop()
-        except WebSocketDisconnect:
-            return
-        except Exception as e:  # (a failure in the model: the session's error)
-            log.exception("realtime transcription failed")
-            await self.error(f"{type(e).__name__}: {e}", "server_error")
-        await self.ws.close()
 
 
 class ConversationSession(Session):
@@ -349,10 +360,6 @@ class ConversationSession(Session):
         await self.item_done({"id": item, "object": "realtime.item", "type": "message", "role": "user",
                               "status": "completed", "content": [{"type": "input_audio"}]})
         return True
-
-    async def before(self) -> None:
-        if self.task is not None and self.task.done() and self.task.exception() is not None:
-            log.error("realtime response failed: %s", self.task.exception())
 
     # ------------------------------------------------------------------
     # The client's events
@@ -462,7 +469,7 @@ class ConversationSession(Session):
         if not self.conv.open and not self.conv.results:
             await self.error("response.create: commit audio or create a message first", "conversation_empty")
             return
-        self.task = asyncio.create_task(self.respond(ev.get("response") or {}))
+        self.task = asyncio.create_task(self.answer(ev.get("response") or {}))
 
     async def cancel_response(self, ev: dict[str, Any]) -> None:
         if self.stop is not None:
@@ -471,6 +478,14 @@ class ConversationSession(Session):
     # ------------------------------------------------------------------
     # A response
     # ------------------------------------------------------------------
+
+    async def answer(self, over: dict[str, Any]) -> None:
+        """``respond``, its failure told to the client."""
+        with contextlib.suppress(WebSocketDisconnect):
+            try:
+                await self.respond(over)
+            except Exception as e:  # noqa: BLE001 (told to the client)
+                await self.failed(e)
 
     async def respond(self, over: dict[str, Any]) -> None:
         """A response (``over``: the request's own ``output_modalities`` and ``max_output_tokens``): the reply
@@ -518,7 +533,7 @@ class ConversationSession(Session):
             elif kind == "audio":
                 await out.audio(x)
             elif kind == "error":
-                await self.error(x, "server_error")
+                await self.error(x.message, "server_error")
                 status = "failed"
                 break
             else:
@@ -547,13 +562,8 @@ class ConversationSession(Session):
         return await run_in_threadpool(structured.compiled, call_grammar.answer(calls, v), v)
 
     async def run(self) -> None:
-        await self.event({"type": "session.created", "session": self.session})
         try:
-            await self.loop()
-        except WebSocketDisconnect:
-            if self.stop is not None:
-                self.stop.set()
-            return
+            await super().run()
         finally:
             if self.task is not None and not self.task.done():
                 if self.stop is not None:

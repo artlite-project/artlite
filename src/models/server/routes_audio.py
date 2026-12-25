@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .app_base import sse
 from .context import ApiContext
-from .errors import bad_request, not_supported
+from .errors import bad_request, cancelled, not_supported, server_error
 from .schemas import chat_request
 from .streaming import Format, collect, events_of, stream_response, usage
 
@@ -77,7 +77,7 @@ async def transcribe(ctx: ApiContext, x: np.ndarray, language: str) -> AsyncIter
                     if k == "content":
                         yield v
             elif kind in ("error", "cancelled"):
-                raise RuntimeError(f"the transcription failed: {data}")
+                raise server_error(data["message"]) if kind == "error" else cancelled()
     finally:
         j.cancel.set()  # (nothing when it ended; the session's client went away)
 

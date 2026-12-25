@@ -6,9 +6,12 @@ browser:
 """
 
 import argparse
+import asyncio
 import base64
+import collections
 import contextlib
 import functools
+import gc
 import json
 import os
 import signal
@@ -17,7 +20,7 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -25,6 +28,7 @@ import numpy as np
 import openai
 import pytest
 import uvicorn
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from websockets.sync.client import connect as ws_connect
 
@@ -34,7 +38,9 @@ from models.sequence import MEDIA
 from models.server import main as server_main
 from models.server import ui
 from models.server.engine import Engine
+from models.server.errors import ApiError
 from models.server.jobs import Job
+from models.server.realtime import TranscriptionSession
 from models.server.settings import ModelInfo
 from models.templating import chat_template
 
@@ -1550,7 +1556,99 @@ def test_disconnect_speech(path: str, body: dict) -> None:
         waits.join(5)
         assert not waits.is_alive() and not made
         t.join(5)
-        assert "shutting down" in next(r.text for r in answers if r.status_code == 500)
+        assert any(r.status_code == 503 and "shutting down" in r.text for r in answers)
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "go " * 400}], "logprobs": True,
+                              "response_format": ANSWER}),
+    ("/v1/embeddings", {"input": "go " * 400}),
+    ("/v1/audio/speech", {"input": "hello"}),
+    ("/v1/audio/speech", {"input": "hello", "response_format": "pcm"}),
+    ("/tts", {"input": "hello", "stream": True}),
+], ids=["decision", "embedding", "speech", "speech-samples", "tts-stream"])
+def test_shutdown(path: str, body: dict) -> None:
+    """The server's shutdown stops what runs between two chunks, and answers it with an error; a stream of samples has no
+    place for one: its connection closes within the response."""
+    model, npu, engine = _speaker()
+    npu.delay = 0.05
+
+    def frames(_text: str, **_kw: object) -> Iterator[np.ndarray]:
+        for _ in range(60):
+            npu._run([0])
+            yield np.full(480, 0.1, np.float32)
+
+    model.tts = frames
+    with live(engine, embedding=True, pooling="mean") as url, ThreadPoolExecutor(1) as pool:
+        r = pool.submit(httpx.post, url + path, json=body, timeout=10)
+        while npu.dispatches < 3:
+            time.sleep(0.002)
+        engine.stop()
+        if "stream" in body or body.get("response_format") == "pcm":
+            with pytest.raises(httpx.RemoteProtocolError, match="incomplete"):
+                r.result()
+        else:
+            assert r.result().status_code == 503 and "shutting down" in r.result().text
+        assert npu.dispatches < 25
+
+
+def test_shutdown_while_submitting() -> None:
+    """The shutdown's signal handler runs in the thread that submits, also within ``submit``: that work ends too."""
+    _, npu, engine = make()
+
+    class Queue(collections.deque):
+        def append(self, work: object) -> None:
+            engine.stop()
+            super().append(work)
+
+    assert wait_ready(engine, 5)
+    engine._queue = Queue()
+    with pytest.raises(ApiError, match="shutting down"):
+        engine.run(lambda: npu._run([0])).result(5)
+    engine.join(5)
+    assert npu.dispatches == 0
+
+
+def test_shutdown_realtime() -> None:
+    """A conversation's events after the shutdown: a response that cannot start answers the error, and so does input, whose
+    failure ends the session."""
+    _, _, engine = _speaker()
+    assert wait_ready(engine, 5)
+    with TestClient(app_of(engine)) as client, client.websocket_connect("/v1/realtime") as ws:
+        ws.send_json({"type": "conversation.item.create", "item": {"type": "message", "role": "user",
+                                                                    "content": [{"type": "input_text", "text": "hi"}]}})
+        while ws.receive_json()["type"] != "conversation.item.done":
+            pass
+        engine.stop()
+        for ev in ({"type": "response.create"}, {"type": "input_audio_buffer.append",
+                                                 "audio": base64.b64encode(bytes(3200)).decode()}):
+            ws.send_json(ev)
+            assert "shutting down" in ws.receive_json()["error"]["message"]
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_json()
+        assert e.value.code == 1000
+
+
+def test_realtime_transcription_stopped() -> None:
+    """The shutdown stops a session's transcription: the error, then the socket closes; so does the model's failure."""
+    for failure in (None, ValueError("boom")):
+        model, npu, engine = make(audio=True, delay=0.02)
+        model.gguf = types.SimpleNamespace(meta={})
+        npu.replies = [[f" w{i}" for i in range(400)]]
+        with TestClient(app_of(engine)) as client, client.websocket_connect("/v1/realtime?intent=transcription") as ws:
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(320000)).decode()})
+            ws.send_json({"type": "input_audio_buffer.commit"})
+            while not ws.receive_json()["type"].endswith(".delta"):
+                pass
+            if failure is None:
+                engine.stop()
+            else:
+                npu._run = lambda _ids, e=failure: (_ for _ in ()).throw(e)
+            while (ev := ws.receive_json())["type"] != "error":
+                pass
+            assert ev["error"]["message"] == ("the request was cancelled" if failure is None else "ValueError: boom")
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
 
 def test_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1932,19 +2030,87 @@ def test_realtime_transcription_offline() -> None:
             assert "ASR" in str(model.rendered[0][0]["content"])
 
 
-def test_realtime_transcription_left() -> None:
-    """A client that leaves its session ends the transcription that runs."""
-    model, npu, engine = make(audio=True, delay=0.02)
+@pytest.mark.parametrize("when", ["waits", "prompt", "text"])
+def test_realtime_transcription_left(when: str) -> None:
+    """A client that leaves its session ends its transcription: one that waits (its encoder never runs), whose prompt
+    runs, or whose text comes."""
+    model, npu, engine = make(audio=True, delay=0.05, chunk=1)
     model.gguf = types.SimpleNamespace(meta={})
     npu.replies = [[f" w{i}" for i in range(400)]]
     pcm = base64.b64encode((np.full(60 * 16000, 0.25) * 32768).astype("<i2").tobytes()).decode()  # (a long transcript's)
+    first = threading.Event()
     with live(engine) as url:
+        if when == "waits":
+            engine.run(lambda: first.wait(10))
         with ws_connect("ws" + url.removeprefix("http") + "/v1/realtime?intent=transcription") as ws:
             ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": pcm}))
             ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
-            while not json.loads(ws.recv(5))["type"].endswith(".delta"):
-                pass
-        assert idle(engine) and npu.dispatches < 200
+            if when == "text":
+                while not json.loads(ws.recv(5))["type"].endswith(".delta"):
+                    pass
+            while not (engine.waiting() if when == "waits" else npu.dispatches):
+                time.sleep(0.002)
+            work = engine._queue[0] if when == "waits" else engine.current
+        assert work.cancel.wait(5)
+        first.set()
+        assert idle(engine) and npu.dispatches < 40 and len(model.threads) == (when != "waits")
+        assert (when == "text") == (npu.replies == [])
+
+
+@pytest.mark.parametrize(("at", "fails"), [(".committed", False), (".delta", False), (".delta", True), (".completed", False)])
+def test_realtime_transcription_left_at_an_event(at: str, fails: bool, caplog: pytest.LogCaptureFixture) -> None:
+    """A client that leaves right after an event, also as its transcription fails or ends: the session ends quietly, no
+    task of it left with an exception that nobody took."""
+    left = asyncio.Event()
+    sent = [{"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(3200)).decode()},
+            {"type": "input_audio_buffer.commit", "final": True}]
+
+    class Socket:
+        async def receive(self) -> dict:
+            if sent:
+                return {"type": "websocket.receive", "text": json.dumps(sent.pop(0))}
+            await left.wait()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send_text(self, text: str) -> None:
+            if left.is_set():
+                raise WebSocketDisconnect(1006)
+            if json.loads(text)["type"].endswith(at):
+                left.set()
+
+        async def close(self) -> None:
+            await self.send_text("")
+
+    async def transcribe(_samples: np.ndarray, _language: str) -> AsyncIterator[str]:
+        yield "one"
+        if fails:
+            raise RuntimeError("the transcription failed")
+
+    asyncio.run(TranscriptionSession(Socket(), "fake", transcribe).run())
+    gc.collect()
+    assert left.is_set() and "never retrieved" not in caplog.text
+
+
+def test_realtime_transcription_events_meanwhile() -> None:
+    """What the client sends while a buffer is transcribed is answered after it, in order; its events come in text or
+    binary frames."""
+    model, npu, engine = make(audio=True, delay=0.02)
+    model.gguf = types.SimpleNamespace(meta={})
+    npu.replies = [["one", " two"], ["three"]]
+    pcm = base64.b64encode((np.full(1600, 0.25) * 32768).astype("<i2").tobytes()).decode()
+    with TestClient(app_of(engine)) as client, client.websocket_connect("/v1/realtime?intent=transcription") as ws:
+        ws.send_json({"type": "input_audio_buffer.append", "audio": pcm})
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        ws.send_bytes(b"\x00\x01")  # (no event)
+        ws.send_bytes(json.dumps({"type": "input_audio_buffer.append", "audio": pcm}).encode())
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        ws.send_json({"type": "input_audio_buffer.commit", "final": True})
+        said = []
+        while len(said) < 3:
+            ev = ws.receive_json()
+            if ev["type"].endswith(".completed") or ev["type"] == "error":
+                said.append(ev.get("transcript") or ev["error"]["message"])
+        assert said == ["one two", "invalid JSON", "three"]
 
 
 def test_realtime_unknown_event_types() -> None:

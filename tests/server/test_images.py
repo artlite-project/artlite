@@ -5,6 +5,7 @@ image routes, and ``main``'s path for a diffusers directory. The pipeline is MOS
 stand-in text encoder and decoder (``test_cli``), and for what takes time a pipeline whose steps the test holds."""
 
 import base64
+import collections
 import contextlib
 import functools
 import io
@@ -396,6 +397,21 @@ def test_shutdown() -> None:
         assert out[0].json()["error"]["message"] == "the request was cancelled"
         r = client.post("/v1/images/generations", json={"prompt": "a"})
         assert r.status_code == 503 and "shutting down" in r.json()["error"]["message"]
+
+
+def test_shutdown_while_submitting() -> None:
+    """The shutdown's signal handler runs in the thread that submits, also within ``submit``: that request ends too."""
+    pipe = SlowPipe()
+    engine, app = start(pipe)
+
+    class Queue(collections.deque):
+        def append(self, job: object) -> None:
+            engine.stop()
+            super().append(job)
+
+    engine._queue = Queue()
+    with TestClient(app) as client:
+        assert client.post("/v1/images/generations", json={"prompt": "a"}).status_code == 503 and not pipe.calls
 
 
 def test_loading() -> None:

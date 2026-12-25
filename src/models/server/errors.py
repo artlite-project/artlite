@@ -33,8 +33,13 @@ def server_error(message: str) -> ApiError:
 
 
 def unavailable(message: str) -> ApiError:
-    """503: the server cannot answer now (loading, shutting down)."""
+    """503: the server cannot answer now (loading)."""
     return ApiError(503, "unavailable_error", message)
+
+
+def shutting_down() -> ApiError:
+    """503: work that comes, waits or runs at the shutdown."""
+    return unavailable("the server is shutting down")
 
 
 def cancelled() -> ApiError:

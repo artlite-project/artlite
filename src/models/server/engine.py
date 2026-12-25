@@ -39,6 +39,7 @@ from ..sampling import argmax
 from ..sequence import Sequence
 from . import answers
 from .cache import PromptCache, common_prefix
+from .errors import shutting_down
 from .generation import Generation
 from .jobs import Call, Cancelled, Failed, Job
 
@@ -98,6 +99,7 @@ class Engine:
         self._stopping = False
         self._ahead: Job | None = None  # (an answer that waits to run ahead: ``submit_ahead``)
         self._later: list[Callable[[], Any]] = []  # (what the warmup leaves to build: ``_build``)
+        self._calling: Call | None = None  # (the call that runs)
         self._ready = threading.Event()
         self._ids = itertools.count(1)
         self._done = itertools.count(1)  # (``Lane.used``)
@@ -130,7 +132,7 @@ class Engine:
         """Queue a job (after the ones waiting); an answer that runs ahead stops, one that waits to is dropped."""
         with self._cv:
             if self._stopping:
-                raise RuntimeError("the server is shutting down")
+                raise shutting_down()
             if isinstance(job, Job):
                 job.name = job.name or f"request {next(self._ids)}"
                 job.arrived = time.perf_counter()
@@ -138,6 +140,8 @@ class Engine:
                     sum(isinstance(j, Job) for j in self._queue)
             self._drop_ahead()
             self._queue.append(job)
+            if self._stopping:  # (the shutdown's signal handler ran in this thread meanwhile)
+                job.cancel.set()
             self._cv.notify_all()
 
     def submit_ahead(self, job: Job, *, after: Job) -> None:
@@ -164,9 +168,10 @@ class Engine:
             if lane.ahead is not None:
                 lane.ahead.cancel.set()
 
-    def run(self, fn: Callable[[], Any]) -> concurrent.futures.Future:
-        """Run fn on the worker after the queued jobs (NPU work outside a generation); its result or exception."""
-        return self._queued(Call(fn))
+    def run(self, fn: Callable[[], Any], *, cancel: threading.Event | None = None) -> concurrent.futures.Future:
+        """Run fn on the worker after the queued jobs (NPU work outside a generation); its result or exception.
+        ``cancel``: the caller's event, set where fn need not run, and by the shutdown, for fn to read while it runs."""
+        return self._queued(Call(fn, cancel or threading.Event()))
 
     def _queued(self, call: Call) -> concurrent.futures.Future:
         self.submit(call)
@@ -349,11 +354,12 @@ class Engine:
         return len(jobs)
 
     def stop(self) -> None:
-        """Shut down: cancel the running and the queued jobs, end the workers after the running ones' dispatches."""
+        """Shut down: cancel the running and the queued jobs and calls, end the workers after the running ones'
+        dispatches."""
         with self._cv:
             self._stopping = True
             self._drop_ahead()
-            for j in (*(lane.current for lane in self.lanes), *self._queue):
+            for j in (*(lane.current for lane in self.lanes), self._calling, *self._queue):
                 if j is not None:
                     j.cancel.set()
             self._cv.notify_all()
@@ -424,6 +430,8 @@ class Engine:
                 if isinstance(work, Job):
                     lane.current, work.lane, work.waited = work, lane.index, time.perf_counter() - work.arrived
                     work.taken = lane.taken
+                elif work is not None:
+                    self._calling = work
             if lane.ahead is not None:
                 try:
                     self._job(lane, lane.ahead)
@@ -443,6 +451,8 @@ class Engine:
             finally:
                 with self._cv:
                     lane.busy, lane.current, lane.used = False, None, next(self._done)
+                    if self._calling is work:
+                        self._calling = None
                     self._cv.notify_all()
 
     def _build(self) -> None:
@@ -506,10 +516,12 @@ class Engine:
             return
         try:
             if call.cancel.is_set():
-                raise RuntimeError("the server is shutting down")
+                raise Cancelled
             self.begin()
             with self.npu.device():
                 call.future.set_result(call.fn())
+        except Cancelled:  # (its client went away, or the shutdown, which its request hears of)
+            call.future.set_exception(shutting_down())
         except Exception as e:  # noqa: BLE001 (the caller's: its future)
             call.future.set_exception(e)
 

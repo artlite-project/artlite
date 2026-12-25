@@ -56,7 +56,8 @@ async def attended[T](work: Awaitable[T], request: Request, gone: Callable[[], o
 
 class CancellingResponse(StreamingResponse):
     """A streamed response whose work stops when the response ends, early or not (its client went away): ``on_end``
-    (a function, or a coroutine function) runs then."""
+    (a function, or a coroutine function) runs then. A body with no place for an error (audio samples) raises its
+    ``ApiError``: the connection closes before the response's last chunk, which the client sees as a failure."""
 
     def __init__(self, body: AsyncIterator[Any], *, on_end: Callable[[], Awaitable[None] | None],
                  media_type: str | None = None, headers: dict[str, str] | None = None, status_code: int = 200):
@@ -66,6 +67,8 @@ class CancellingResponse(StreamingResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
+        except ApiError as e:
+            log.error("%s: %s", scope["path"], e)
         finally:
             if inspect.isawaitable(done := self.on_end()):
                 await done

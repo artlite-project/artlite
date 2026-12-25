@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from . import answers
 from .app_base import attended, sse
 from .context import ApiContext
-from .errors import bad_request, unavailable
+from .errors import bad_request
 from .ids import hex_id
 from .jobs import timings
 from .schemas import ChatRequest, Message
@@ -94,11 +94,8 @@ async def decide(ctx: ApiContext, req: ChatRequest, head: dict[str, Any], *, req
     t0 = time.perf_counter()
     texts = [opts.text(v).encode() for v in opts.values]
     await ctx.vocab()  # (the model's tokens: built aside, in a thread)
-    try:
-        logprobs = await attended(asyncio.wrap_future(
-            ctx.engine.answers(ids, texts, cache_prompt=req.cache_prompt is not False)), request)
-    except RuntimeError as e:
-        raise unavailable(str(e)) from None
+    logprobs = await attended(asyncio.wrap_future(
+        ctx.engine.answers(ids, texts, cache_prompt=req.cache_prompt is not False)), request)
     best = int(max(range(len(logprobs)), key=lambda i: logprobs[i]))
     n_out = len(model.tokenizer.encode_plain(texts[best].decode()))
     t = timings(cache_n=0, prompt_n=len(ids), prompt_s=time.perf_counter() - t0, predicted_n=n_out, predicted_s=0.0)

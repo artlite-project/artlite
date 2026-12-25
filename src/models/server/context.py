@@ -22,7 +22,7 @@ from . import agents, call_grammar
 from .ahead import RunAhead
 from .constraints import constraint_of
 from .engine import Engine
-from .errors import ApiError, bad_request, not_supported, unavailable
+from .errors import ApiError, bad_request, not_supported
 from .jobs import Job
 from .prompt import PromptBuilder, system_first, takes_parts
 from .schemas import ChatRequest, GenerationRequest, Message
@@ -286,10 +286,7 @@ class ApiContext:
                 grammar=grammar, ban=ban, lane=req.id_slot if req.id_slot is not None and req.id_slot >= 0 else None,
                 budget=budget[0], budget_message=budget[1], budget_end=budget[2], control=budget[3], cid=cid,
                 continued=continued, chat=chat)
-        try:
-            self.engine.submit(j)
-        except RuntimeError as e:
-            raise unavailable(str(e)) from None
+        self.engine.submit(j)
         return j, events
 
     def thought_budget(self, req: ChatRequest) -> tuple[int, str, str, bool]:
