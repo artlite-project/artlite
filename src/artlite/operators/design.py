@@ -119,13 +119,13 @@ def stream_walk(n: int, dims: Sequence[tuple[int, int]],
 _WALK_SIZE_PARAMS = ("tap", "sizes", "emits", "what")
 
 
-def _check_padded_walk_size(tap: TensorAccessPattern | None, sizes: list[int], emits: int, what: str) -> None:
+def _check_padded_walk_size(tap: TensorAccessPattern | None, sizes: list[int], emits: int | None, what: str) -> None:
     """IRON's check that a padded ``to_stream`` emits exactly one consumer object, relaxed to whole objects:
     a memtile object may pad into several (GemmQd's planar weights: 4 k-tiles -> 4 L1 objects); a walk with all-zero
     padding (``stream_walk``) may emit less than an object (a partial read) or more (rows read past their end, into
     the next): only towards a shim, whose drains set the transfer lengths (GemmQd's packed C rows, whole-line
     windows)."""
-    if tap is not None and tap.padding is not None:
+    if tap is not None and tap.padding is not None and emits is not None:
         n = math.prod(tap.padded_sizes)
         partial = not any(b or a for b, a in tap.padding)
         if n % emits == 0 or partial:
@@ -146,7 +146,7 @@ def install_iron_patches() -> None:
     if current is not _original_check_walk_size or tuple(inspect.signature(current).parameters) != _WALK_SIZE_PARAMS:
         raise RuntimeError(f"mlir_aie {version('mlir_aie')}: aie.iron.dataflow.objectfifo._check_walk_size is not "
                            f"{_WALK_SIZE_PARAMS}: the relaxed walk-size check of operators/design.py does not apply")
-    _objectfifo._check_walk_size = _check_padded_walk_size
+    _objectfifo._check_walk_size = _check_padded_walk_size  # ty: ignore[invalid-assignment]  # (the patch)
 
 
 def packet_flow(module: Module, pkt_id: int, src: tuple[int, int], channel: int,

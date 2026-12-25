@@ -9,6 +9,7 @@ import pytest
 from aie.ir import Location, Module
 from aie.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
 from aie.iron.controlflow import range_
+from aie.iron.dataflow import objectfifo
 from aie.iron.device import NPU2, Tile
 from aie.passmanager import PassManager
 
@@ -206,3 +207,17 @@ def test_interleave_pools(parts: int, rows: int, depth: int) -> None:
             done[k] += 1
             moved[k] += b.at.size
         assert locks == init
+
+
+@pytest.mark.parametrize("emits", [None, 4, 16])
+def test_padded_walk_size(emits: int | None) -> None:
+    """The relaxed walk-size check (``design.install_iron_patches``) of a padded walk: whole objects of it pass, and so
+    does a walk over a link's stream, for which IRON gives no object size (None)."""
+    walk = stream_walk(8, [(2, 4), (4, 1)], pad=[(0, 0), (0, 4)])
+    objectfifo._check_walk_size(walk, [8], emits, "a walk")
+
+
+def test_padded_walk_size_refuses() -> None:
+    walk = stream_walk(8, [(2, 4), (4, 1)], pad=[(0, 0), (0, 4)])
+    with pytest.raises(ValueError, match="emits 16 elements"):
+        objectfifo._check_walk_size(walk, [8], 5, "a walk")
