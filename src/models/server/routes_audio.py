@@ -137,4 +137,4 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                 return {"task": "transcribe", "duration": samples / SR, "text": words,
                         "segments": [{"id": i, **seg} for i, seg in enumerate(segs)], "usage": asr_usage(done)}
             return {"type": "transcript.text.done", "text": text, "usage": asr_usage(done)}
-        return await stream_response(j, events, ctx.ping_of(req), TranscriptFormat())
+        return await stream_response(j, events, ctx.ping_of(req), TranscriptFormat(), request=request)

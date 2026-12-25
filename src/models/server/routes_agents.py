@@ -87,7 +87,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         if not req.stream:
             out.blocks, done = await collect(j, events, request)
             return out.message(done)
-        return await stream_response(j, events, ctx.ping_of(req), AnthropicFormat(out))
+        return await stream_response(j, events, ctx.ping_of(req), AnthropicFormat(out), request=request)
 
     @api.post("/v1/messages/count_tokens")
     async def count_tokens(body: dict[str, Any]) -> dict[str, int]:
@@ -133,7 +133,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                 store.put(r, inputs)
             return r
         return await stream_response(j, events, ctx.ping_of(req),
-                                     ResponsesFormat(out, store=store if keep else None, inputs=inputs))
+                                     ResponsesFormat(out, store=store if keep else None, inputs=inputs), request=request)
 
     @api.post("/v1/responses/input_tokens")
     @api.post("/responses/input_tokens")

@@ -1399,15 +1399,16 @@ def test_openai_client() -> None:
         assert r.choices[0].message.content == "Bye" and r.usage.completion_tokens == 2
 
 
-@pytest.mark.parametrize("stream", [True, False])
-def test_disconnect(stream: bool) -> None:
-    """A client that goes away (the UI's Stop aborts its request) cancels its generation."""
-    _model, npu, engine = make(delay=0.01)
-    npu.replies = [[f" w{i}" for i in range(1000)], ["next"]]
+@pytest.mark.parametrize("stream, words", [(True, 1), (True, 400), (False, 1), (False, 400)])
+def test_disconnect(stream: bool, words: int) -> None:
+    """A client that goes away (the UI's Stop aborts its request) cancels its generation, while its prompt runs too
+    (``words``: 2.5 s of it; a streamed response starts with its first event only)."""
+    _model, npu, engine = make(delay=0.05)
+    npu.replies = [[f" w{i}" for i in range(1000)]] * (words == 1) + [["next"]]
     with live(engine) as url:
-        body = {"messages": [{"role": "user", "content": "go"}], "stream": stream}
+        body = {"messages": [{"role": "user", "content": "go " * words}], "stream": stream, "sse_ping_interval": 30}
         with httpx.Client(timeout=10) as client:
-            if stream:
+            if stream and words == 1:
                 with client.stream("POST", f"{url}/v1/chat/completions", json=body) as r:
                     next(line for line in r.iter_lines() if '" w' in line)  # (a token, then away)
             else:
@@ -1416,9 +1417,9 @@ def test_disconnect(stream: bool) -> None:
         t0 = time.perf_counter()
         while engine.current is not None and time.perf_counter() - t0 < 5:
             time.sleep(0.01)
-        assert engine.current is None and npu.position < 500  # (cancelled long before the reply's end)
-        assert httpx.post(f"{url}/v1/chat/completions", json={**body, "stream": False}).json()["choices"][0][
-            "message"]["content"] == "next"
+        assert engine.current is None and npu.position < 200  # (long before the prompt's or the reply's end)
+        assert httpx.post(f"{url}/v1/chat/completions", json={"messages": [{"role": "user", "content": "go"}]}).json()[
+            "choices"][0]["message"]["content"] == "next"
 
 
 def test_main(monkeypatch: pytest.MonkeyPatch) -> None:

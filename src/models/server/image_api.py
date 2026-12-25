@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from .. import check_options
 from ..infotext import SAMPLER_NAMES
-from .app_base import add_unsupported, key_check, new_app
+from .app_base import CLIENT_POLL_S, add_unsupported, key_check, new_app
 from .errors import ApiError, bad_request, cancelled, not_supported, unavailable
 from .image_engine import ImageEngine, ImageJob, Picture, Progress
 from .jobs import Cancelled
@@ -67,7 +67,6 @@ NO_IMAGES = ("The current model does not generate images: start artlite-server -
              "directory (MOSS-Image, Stable Diffusion 1.5)")
 MAX_STEPS = 1000  # (the training timesteps of both pipelines' schedules)
 MAX_IMAGES = 100  # (a txt2img request's)
-POLL = 0.5  # seconds between the checks that a waiting request's client is still there
 
 
 def add_refusals(router: APIRouter, paths: tuple[str, ...], message: str) -> None:
@@ -198,7 +197,7 @@ def create_image_app(engine: ImageEngine, options: ImageOptions) -> FastAPI:
         done.add_done_callback(lambda f: f.cancelled() or f.exception())  # (retrieved, should the handler be gone)
         try:
             while not done.done():
-                await asyncio.wait([done], timeout=POLL)
+                await asyncio.wait([done], timeout=CLIENT_POLL_S)
                 if not done.done() and await request.is_disconnected():
                     job.cancel.set()
             return done.result()

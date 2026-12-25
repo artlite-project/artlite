@@ -147,7 +147,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                     "timings": done["timings"]}
         fmt = ChatFormat(head, timings=bool(req.timings_per_token),
                          include_usage=bool((req.stream_options or {}).get("include_usage")), custom=custom)
-        return await stream_response(j, events, ctx.ping_of(req), fmt)
+        return await stream_response(j, events, ctx.ping_of(req), fmt, request=request)
 
     @api.post("/v1/chat/completions/control")
     async def control(body: dict[str, Any]) -> dict[str, Any]:

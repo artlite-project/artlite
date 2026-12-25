@@ -27,6 +27,7 @@ ANTHROPIC = "/v1/messages"  # (the routes under it answer errors in Anthropic's 
 SDAPI = "/sdapi/"  # (the routes under it answer errors in AUTOMATIC1111's shape)
 NOT_SUPPORTED = ["/infill", "/lora-adapters", "/metrics"]
 NO_CACHE = {"Cache-Control": "no-cache"}
+CLIENT_POLL_S = 0.5  # seconds between the checks that a waiting request's client is still there
 
 
 def sse(data: object, *, ensure_ascii: bool = False) -> str:

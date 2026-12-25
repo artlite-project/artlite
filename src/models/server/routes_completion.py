@@ -91,7 +91,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             blocks, done = await collect(j, events, request)
             return fmt.body(blocks.text("text"), done["finish_reason"], done["probs"], usage=usage(done),
                             timings=done["timings"])
-        return await stream_response(j, events, ctx.ping_of(req), fmt)
+        return await stream_response(j, events, ctx.ping_of(req), fmt, request=request)
 
     @api.post("/completion")
     @api.post("/completions")
@@ -119,4 +119,4 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             blocks, done = await collect(j, events, request)
             return final(blocks.text("text"), done)
         fmt = LlamaCompletionFormat(final, n_prompt=n_prompt, timings=bool(req.timings_per_token))
-        return await stream_response(j, events, ctx.ping_of(req), fmt)
+        return await stream_response(j, events, ctx.ping_of(req), fmt, request=request)

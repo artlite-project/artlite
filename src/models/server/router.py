@@ -75,7 +75,17 @@ from artlite import portable, settings
 
 from .. import pipeline_class
 from . import cli_options
-from .app_base import NO_CACHE, CancellingResponse, add_ui, add_unsupported, key_check, key_valid, new_app, sse
+from .app_base import (
+    CLIENT_POLL_S,
+    NO_CACHE,
+    CancellingResponse,
+    add_ui,
+    add_unsupported,
+    key_check,
+    key_valid,
+    new_app,
+    sse,
+)
 from .catalog import Catalog, Entry, read_preset, stamped
 from .errors import ApiError, bad_request, not_supported
 from .image_api import NO_IMAGES, ignored_fields, images_only, progress_body, sampler_list, scheduler_list, sd_model
@@ -94,7 +104,6 @@ POSTED = ["/v1/chat/completions", "/chat/completions", "/v1/chat/completions/con
 FORMS = ("multipart/form-data", "application/x-www-form-urlencoded")
 CONVERSATIONS = 1024  # conversations whose model the router remembers (the UI's Stop)
 PROGRESS_S = 0.5  # seconds between a load's progress events
-CLIENT_POLL_S = 0.5  # seconds between the checks that a request's client is still there, until its model answers
 STOP_GRACE_S = 30.0  # seconds a model's server has to stop before it is killed (a request stops at its next token or
 # prompt chunk: a 27B model's 4096-token chunk takes ~15 s; a load does not stop before it ends)
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Request
 
 from .agents import Blocks
-from .app_base import NO_CACHE, CancellingResponse, sse
+from .app_base import CLIENT_POLL_S, NO_CACHE, CancellingResponse, sse
 from .errors import cancelled, server_error
 from .jobs import Job
 
@@ -31,14 +31,21 @@ async def events_of(events: Events, ping: float) -> AsyncIterator[tuple[str, dic
             return
 
 
-async def opened(j: Job, events: Events, ping: float) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+async def opened(j: Job, events: Events, ping: float, *, request: Request
+                 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """A stream's events (``events_of``) once its job's first one or first ping has come: a job that fails before
-    either answers with the HTTP error a request without streaming gets."""
+    either answers with the HTTP error a request without streaming gets. The client going away meanwhile (a long
+    prompt's seconds) cancels the job; later the response's end does."""
     it = events_of(events, ping)
+    opening = asyncio.ensure_future(anext(it))
     try:
-        first = await anext(it)
+        while not (await asyncio.wait([opening], timeout=CLIENT_POLL_S))[0]:
+            if await request.is_disconnected():
+                j.cancel.set()
+        first = opening.result()
     except BaseException:  # (the handler cancelled: shutdown)
         j.cancel.set()
+        opening.cancel()
         raise
     if first[0] == "error":
         raise server_error(first[1]["message"])
@@ -60,9 +67,9 @@ async def collect(j: Job, events: Events, request: Request) -> tuple[Blocks, dic
     loop = asyncio.get_running_loop()
     check = loop.time()
     try:
-        async for kind, data in events_of(events, 0.5):
-            if loop.time() >= check:  # (every half second)
-                check = loop.time() + 0.5
+        async for kind, data in events_of(events, CLIENT_POLL_S):
+            if loop.time() >= check:
+                check = loop.time() + CLIENT_POLL_S
                 if await request.is_disconnected():
                     j.cancel.set()
             if kind == "delta":
@@ -115,10 +122,9 @@ class Format:
         return [sse(e.body())]
 
 
-async def stream_response(j: Job, events: Events, ping: float, fmt: Format) -> CancellingResponse:
-    """The job's events as server-sent events of ``fmt``; the response ending early (its client went away) cancels the
-    job."""
-    evs = await opened(j, events, ping)
+async def stream_response(j: Job, events: Events, ping: float, fmt: Format, *, request: Request) -> CancellingResponse:
+    """The job's events as server-sent events of ``fmt``; its client going away cancels the job."""
+    evs = await opened(j, events, ping, request=request)
 
     async def body() -> AsyncIterator[str]:
         for chunk in fmt.start():
