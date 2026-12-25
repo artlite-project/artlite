@@ -139,6 +139,10 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   bits (aie2p-coding `reference/dma.md`). AxQoS stays 0 (AGENTS.md).
 - **Coherence**: host writes reach the NPU through a clflush before the dispatch (`OverlayDevice.flush`) or
   `memory::stream_copy`; NPU writes are fetched before the host reads them (`docs/development.md` "NPU pitfalls").
+- **State across phases**: a phase may read what the one before left in L1. An MoE's experts take the router phase's x
+  panels and 1 / rms (`decode/design.moe.cc.jinja`), so no phase that brings an input may run between the two; a
+  message product there ran without a hang and put every later layer off. Check a reordered step by its outputs (states,
+  records, logits) against the plain step's from the same inputs before timing it.
 - **State across dispatches**: the cores' positions in their streams persist across dispatches (`vision.seq`'s NOP
   parity), and what a design keeps on the array beyond its configuration (pages, memtile stores) is gone after another
   context has run or was created or the device has suspended (`OverlayDevice.set_prologue`).

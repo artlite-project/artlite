@@ -48,6 +48,12 @@ or spills.
   with none (`formats/q3k.mmv.cc.jinja` `_q3k_mm`). Inlined into a large kernel, the walk itself can become a loop-carried
   pointer; an address that is constant but not provably so (`t + 32 * (j >> 30)` with `j` below 2^30:
   `operators/kmath/composite.situ_nd.cc.jinja`) keeps the loads in the iteration.
+- **A trip count that becomes a runtime value can take the schedule with it.** With a constant count the compiler proves
+  that address constant, hoists the loads and spills them (16 reloads an iteration, II 53 all the same); with a runtime
+  count the loads stay, and in the prefill's gate / up the loop no longer pipelined: 104 cycles a step, a full strip's
+  epilogue 3750 cycles instead of 2123, while every output stayed right. Loading them before the loop (`hold=True`)
+  gives II 53 for both. After such a change measure every loop of the kernel, full trips included
+  (`schedule_ledger measure` with the source before and after).
 - **At most two bfp16 panel streams per loop** (there are 2 `lf` registers). A third `BIn` stream's load state is
   spilled and reloaded every iteration: three streams (Q, K hi, K lo) run at II 12 per d-block, whereas two loops of
   two streams each run at II 4. With K stored as [d-block][hi | lo] (one stream), a single loop pops each Q panel once

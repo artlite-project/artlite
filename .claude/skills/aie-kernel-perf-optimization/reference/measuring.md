@@ -65,7 +65,10 @@ its interaction with the DMA (a standalone kernel can hide behind a stream that 
   (0.270 ms a chunk with and without it), 18% where aiecc places them (0.286 -> 0.235). Ablate with both placements.
 - **Price a broadcast before building it** (rows that every column reads for itself): let one column read all of them
   and the others only what they cannot do without. The step still waits for the full column, so what it gains is the
-  DDR traffic; the broadcast's own waits come on top. Doubling the reads does not tell: it loads the cores too.
+  DDR traffic; the broadcast's own waits come on top. Doubling the reads does not tell: it loads the cores too. Where
+  the runs are short, their count binds and not the bytes, and the one channel left has as many as each column had: of
+  the 135 us that an item of Inkling's blend spends on its gates' 32-byte runs, one reader for all eight columns saves
+  30; the same bytes in 2 KB runs save 86.
 - **A library program** (`fused.Library.run`): drop every item of one operator kind and time the rest. The difference
   is that kind's share, including its `ConfigureOp`s (e.g., a Gemma prefill chunk broken down by operator kind).
 - **When the ablations add up** (full ≈ floor + piece A + piece B, e.g., gate/up's 1.18 ms ≈ 0.81 ms DMA floor +
@@ -165,6 +168,9 @@ column's). For an MM2S channel: `MEMORY_STARVATION` (36 / 37: it waits for DDR, 
 at 8 B per cycle), the two add up to the time the channel has a task (a decode step's LM head: 3018 us = 1474 + 1530 +
 14). `--gate CLASS` counts them in one class's segments only. Backpressure on one column does not stall the DDR port,
 which serves the other columns in the meantime; the actual loss is a segment's time minus its bytes at the port's rate.
+To split one stream's time exactly, count its port of the shim's switch: the port goes into `Event_Port_Selection_0`
+(0x3FF00: MM2S0 and MM2S1 are slave ports 5 and 9, S2MM0 and S2MM1 master ports 4 and 5), and `PORT_RUNNING_0` (78) and
+`PORT_STALLED_0` (79) then count the cycles that move 8 bytes and those that wait for the array.
 
 Time the same thing on both sides of a comparison: `artlite-cli`'s "dispatches of N ms" measures `overlay.step`,
 including the host's work inside it, while a `Transaction.durations` entry measures the dispatch alone (35B-A3B:
@@ -213,6 +219,11 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
   - Equal: the schedule is accurate, and further gains must come from the schedule.
 - **Lock stall** over the whole dispatch means waiting for data or for output space. When it dominates the GEMM cores,
   the stream (or the producer core) is pacing them.
+- **A stall's share decides nothing by itself**: a placement that took the memory stalls of a Q8_0 expert gate / up from
+  12% of its MAC cores' compute to 1% left its time as it was (the weights' stream binds). Time the item, with as many
+  chunks a column as the model gives it: with 11 a column the columns' staggered start (`moe.expert_gemm`) hid most of
+  what a placement of the NVFP4 gate / up gains (0.2 to 1.7%), with 16 and 32 even ones it was 4 to 5%, and in a prompt's
+  chunk, whose columns are uneven, 2.8%.
 - The stall counters (start == stop) cover the whole dispatch, not just the window, so they give per-window numbers
   only where the windows cover the dispatch (as in a harness). For a window over only some of a design's calls (e.g.,
   one format's tiles in an overlay), compare its cycles with the static cost, and compare the step time with the region

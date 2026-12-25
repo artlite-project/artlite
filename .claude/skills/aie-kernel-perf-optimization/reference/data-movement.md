@@ -207,7 +207,7 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   **And compute only those**: with the valid rows first in a strip, the same marker as the first panel after them tells the
   core how many 16-row bands to multiply (`expert_gemm`, the bands), and the rows of a work item are dealt so that its
   fullest core has the fewest bands. What it gives ends where the weights' stream binds: a k-tile of three bands of four
-  takes as long as one of one. Inkling's NVFP4 experts: -15% with 64 tokens, -9% with 1024, -3% with 4096.
+  takes as long as one of one. Inkling's NVFP4 experts: -15% with 64 tokens, -10% with 1024, -5% with 4096.
 - **Read each byte of a tile once.** A gather of fixed-size units wastes the rest of a unit when a part is smaller:
   Gemma's 512-column Q4_0 tiles have a 1 KB header, read as a 4 KB slice-sized unit per K chunk (1.33x the tile bytes).
   A single unit holding the headers of 4 consecutive K chunks (`GemmQOperator.hg`, `hdr_groups`) reads the bytes once
