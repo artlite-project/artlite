@@ -32,8 +32,10 @@ if TYPE_CHECKING:
     from .engine import Engine, Lane
 
 log = logging.getLogger("artlite.server")
-PIECE = 2048  # tokens of a piece of an answer run ahead at most (``Generation._pieces``)
-PIECE_SECONDS = 0.5  # a piece's time at most by the model's estimate
+# an answer run ahead goes in pieces (``Generation._pieces``) of PIECE_LEAST to PIECE tokens, each of PIECE_SECONDS at
+# most by the model's estimate or, of a model whose chunks have a floor near that (the weights stream once per chunk),
+# a quarter more than the shortest piece takes
+PIECE, PIECE_LEAST, PIECE_SECONDS = 2048, 256, 0.5
 
 
 class Generation:
@@ -187,17 +189,21 @@ class Generation:
         self.t1 = time.perf_counter()
 
     def _pieces(self, at: int, end: int) -> list[int]:
-        """Where an answer run ahead splits its prompt from ``at`` to ``end``: pieces of ``PIECE_SECONDS`` at most by
-        the model's estimate (``NpuModel.prompt_seconds``), each ending at a multiple of ``group``, where the next
-        one's chunk can start. None for a request's prompt, nor where the model halts inside a chunk."""
+        """Where an answer run ahead splits its prompt from ``at`` to ``end`` (the constants above, by
+        ``NpuModel.prompt_seconds``), each piece ending at a multiple of ``group``, where the next one's chunk can
+        start. None for a request's prompt, nor where the model halts inside a chunk."""
         npu, out = self.npu, []
         if not self.job.ahead or getattr(npu.prefill, "HALTS", False):
             return out
+        group = npu.group
+        least = max(PIECE_LEAST, group)
         while True:
-            n = PIECE
-            while n > npu.group and (s := npu.prompt_seconds(n, at)) is not None and s > PIECE_SECONDS:
-                n //= 2
-            at = (at + max(n, npu.group)) // npu.group * npu.group
+            p, n = -(-at // group) * group, PIECE  # (an estimate from inside a group counts no chunk)
+            if (s := npu.prompt_seconds(least, p)) is not None:
+                limit = max(PIECE_SECONDS, 1.25 * s)
+                while n > least and npu.prompt_seconds(n, p) > limit:
+                    n //= 2
+            at = (at + n) // group * group
             if at >= end:
                 return out
             out.append(at)

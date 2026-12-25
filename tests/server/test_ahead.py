@@ -416,11 +416,14 @@ def test_other_lane_works() -> None:
 
 @pytest.mark.parametrize("exact", [False, True], ids=["rewinds", "recurrent"])
 def test_run_in_pieces(exact: bool) -> None:
-    """A model that does not halt inside a chunk runs an answer ahead in pieces by its estimate (here 16 tokens), each
-    ending at a multiple of its group: a request that comes waits for one, and goes on from where it ended."""
-    with served(exact=exact, turns=("<|user|>", ""), chunk=4096) as s:
+    """A model that does not halt inside a chunk runs an answer ahead in pieces by its estimate (here a chunk's floor
+    of 0.6 s: pieces of the least size), each ending at a multiple of its group: a request that comes waits for one, and
+    goes on from where it ended."""
+    with served(exact=exact, turns=("<|user|>", ""), chunk=4096) as s, \
+            mock.patch("models.server.generation.PIECE_LEAST", 16):
         model, npu, engine = s.model, s.npu, s.engine
-        npu.prompt_seconds = lambda n, position=0: n / 40
+        # (as ``ChunkPrefill``'s: no chunk starts inside a group)
+        npu.prompt_seconds = lambda n, position=0: 0.0 if position % 4 else 0.6 + n / 40
         npu.replies = [reply(0), ["run"], reply(2), ["z"]]  # (a run ahead's prompt takes a reply too)
         s.drops_thoughts()
         messages = [user("q0")]
@@ -436,7 +439,7 @@ def test_run_in_pieces(exact: bool) -> None:
         npu.prompt, npu.forward = recorded(npu.prompt), recorded(npu.forward)
         messages += [echo(ask(s, messages)), user("q1")]
         job = s.ran(1)
-        assert len(pieces) > 2 and max(pieces) <= 16 and engine.cached == job.ids == npu.seq[:npu.position]
+        assert 3 <= len(pieces) <= 4 and max(pieces) <= 16 and engine.cached == job.ids == npu.seq[:npu.position], pieces
 
         running, go = threading.Event(), threading.Event()
 
