@@ -6,7 +6,6 @@ several sequences: ``lanes``."""
 import contextlib
 import copy
 import dataclasses
-import functools
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -86,15 +85,17 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     _table: HeadTable  # (the drafter's head, where ``_follows``)
     _lanes: "tuple[OverlayModel, ...] | None" = None  # (``lanes``; None: the model alone)
     _rounds: Rounds | None = None  # several lanes: what joins their rounds and gives one the device (``lanes.Rounds``)
+    _threads: ThreadPoolExecutor | None = None  # (``_pool``, once read)
     _round: Request | None = None  # (the lane's last round, where it asked ``_rounds`` for it: ``_overhead``)
     # a model's attributes by what its lanes do with them (``_open_lanes`` refuses one on neither list): one object or
     # value for all of them (the device's side, the model's options) ...
-    LANE_SHARED: ClassVar[tuple[str, ...]] = ("overlay", "prefill", "cfg", "eos_token_ids", "generates", "_w_out", "_pool",
-                                              "_lanes", "_rounds", "DRAFTS", "lookup", "context", "softcap", "drafter")
+    LANE_SHARED: ClassVar[tuple[str, ...]] = ("overlay", "prefill", "cfg", "eos_token_ids", "generates", "_w_out",
+                                              "_threads", "_lanes", "_rounds", "DRAFTS", "lookup", "context", "softcap",
+                                              "drafter")
     # ... or each lane's own, from the class's defaults on (a sequence's state, its generations' counters, the drafter's
     # calibration, the planner)
     LANE_OWN: ClassVar[tuple[str, ...]] = (
-        "seq", "position", "slot", "carry", "rounds", "_rounds_of", "_round", "_offer", "planner", "t_npu", "t_host",
+        "seq", "position", "slot", "carry", "rounds", "_rounds_of", "_round", "_offer", "_planner", "t_npu", "t_host",
         "dispatches",
         "drafted", "accepted", "drafted_ctx", "accepted_ctx", "forced", "blocks", "t_draft", "_t_row", "_kept_at",
         "_chain_at", "_chains", "_made")
@@ -108,9 +109,11 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         logits = np.asarray(logits, np.float32)
         return np.tanh(logits / self.softcap) * np.float32(self.softcap) if self.softcap else logits
 
-    @functools.cached_property
+    @property
     def _pool(self) -> ThreadPoolExecutor:
-        return ThreadPoolExecutor(1)  # (a prompt chunk's inputs while the previous chunk runs)
+        if self._threads is None:
+            self._threads = ThreadPoolExecutor(1)  # (a prompt chunk's inputs while the previous chunk runs)
+        return self._threads
 
     def _open(self) -> None:
         """Load the overlay: its weights pack while the prefill's designs compile, then the drafters'

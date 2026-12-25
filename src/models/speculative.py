@@ -3,7 +3,6 @@
 decides: ``drafts.Planner``), the drafter's calibration (``_worth``, ``_keep``, ``_more``) and the counters of its
 rounds. A model on a decode overlay (``overlay_model.OverlayModel``) takes it."""
 
-import functools
 import time
 from collections.abc import Iterator, Sequence
 from typing import Any
@@ -65,11 +64,14 @@ class SpeculativeMixin:
     blocks = 0  # dispatches of a block drafter (its drafts of a round in one)
     drafted_ctx = accepted_ctx = 0  # the context's of them
     forced = 0  # draft tokens a grammar forced (``Mask.forced``: kept by construction)
+    _planner: Planner | None = None  # (``planner``, once read)
 
-    @functools.cached_property
+    @property
     def planner(self) -> Planner:
         """(across the model's generations: its steps' times, the drafts' acceptance)"""
-        return Planner(self.STEP_COST)
+        if self._planner is None:
+            self._planner = Planner(self.STEP_COST)
+        return self._planner
 
     @property
     def _drafting(self) -> bool:

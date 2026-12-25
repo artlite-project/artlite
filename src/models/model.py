@@ -1,7 +1,6 @@
 """The host side of a model file (``Model``: tokenizer, chat template, default sampling, what it takes and gives:
 ``Capabilities``); ``load`` puts it on the NPU (``npu_model.NpuModel``)."""
 
-import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -107,11 +106,14 @@ class Model:
     tokenizer: Tokenizer
     eos_token_ids: tuple[int, ...] | set[int]
     _npu: NpuModel | None = None  # (the model on the NPU, once ``load``ed)
+    _marks: Marks | None = None  # (``marks``, once read)
 
-    @functools.cached_property
+    @property
     def marks(self) -> Marks:
         """``markers`` as the parsers of the generated text take them (``detokenizer.Marks``)."""
-        return Marks(self.tokenizer, self.markers)
+        if self._marks is None:
+            self._marks = Marks(self.tokenizer, self.markers)
+        return self._marks
 
     def vocab(self) -> structured.Vocab:
         """The model's tokens for structured output (``structured.vocab``: built on the first call). ValueError: a

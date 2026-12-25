@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import sys
 from typing import TYPE_CHECKING, Self
@@ -56,6 +55,7 @@ class ArtcOperator:
     # (calls the stack check cannot see in the object: (pattern of a caller's linked name, template of its callees'
     # names expanded with the caller's match), ``checks.stack_usage``)
     INDIRECT_CALLS: tuple[tuple[str, str], ...] = ()
+    _arg_specs: tuple[ArgSpec, ...] | None = None  # (``arg_specs``, once read)
     periodic = False  # (its runtime sequence has periodic regions, which only a ``Library`` writes out: ``fused.repeat``)
 
     def __new__(cls, *args: object, **kwargs: object) -> Self:
@@ -144,11 +144,13 @@ class ArtcOperator:
         """
         raise NotImplementedError
 
-    @functools.cached_property
+    @property
     def arg_specs(self) -> tuple[ArgSpec, ...]:
         """``get_arg_spec()``, made once per operator object (its constructor sets the fields it depends on): building
         a prefill's runlists asks for argument sizes at every item of every chunk program."""
-        return tuple(self.get_arg_spec())
+        if self._arg_specs is None:
+            self._arg_specs = tuple(self.get_arg_spec())
+        return self._arg_specs
 
     def build_spec(self) -> BuildSpec:
         """Render the operator: its kernel source and MLIR design (``compile`` = this + ``build``)."""

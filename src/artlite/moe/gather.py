@@ -124,7 +124,7 @@ class _Gathered(ArtcOperator):
         """Block 0: one row object."""
         return self.row_words
 
-    @functools.cached_property
+    @property
     def _templates(self) -> list[ctl.Template]:
         """The blocks (``ctl.template``; bases: a chain's 8 rows): the first writes the chain's row BDs whole, the
         later ones their address words; both push the chain."""
@@ -206,7 +206,8 @@ class GatherNormOperator(_Gathered):
         ones, by (the stream's first block, drain set, the last chunk's), whose bases are its 8 rows, its slot's address,
         its drain's words and its strips' rows: the drain BD whole and its push, the rows' BDs (the stream's first block:
         whole) and the chain's push."""
-        out = [self._templates[1]]
+        templates = self._templates
+        out = [templates[1]]
         # (a chunk's rows by strips, ``plan.strip_rows``: [strip][row][a row's part of its group's panels], whose second
         # size, the rows a strip has, and length, the last strip's end, the stream writes)
         part = self.group // CHAIN
@@ -222,7 +223,7 @@ class GatherNormOperator(_Gathered):
                               (len(words) + 8, -1, CHAIN + 2, rel[4] - (tap.sizes[2] << 20))]
                     words += ctl.bd_packets(DRAIN_BDS[parity], rel)
                     words += ctl.push(txn.S2MM, 0, DRAIN_BDS[parity], token=last)
-                    base_t, base_s = self._templates[0 if first else 1]
+                    base_t, base_s = templates[0 if first else 1]
                     off = len(words)
                     words += base_t.tolist()
                     slots += [(lo + off, hi + off, b, o) for lo, hi, b, o in base_s.tolist()]
