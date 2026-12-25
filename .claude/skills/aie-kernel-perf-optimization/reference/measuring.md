@@ -67,8 +67,8 @@ its interaction with the DMA (a standalone kernel can hide behind a stream that 
   and the others only what they cannot do without. The step still waits for the full column, so what it gains is the
   DDR traffic; the broadcast's own waits come on top. Doubling the reads does not tell: it loads the cores too. Where
   the runs are short, their count binds and not the bytes, and the one channel left has as many as each column had: of
-  the 135 us that an item of Inkling's blend spends on its gates' 32-byte runs, one reader for all eight columns saves
-  30; the same bytes in 2 KB runs save 86.
+  the 135 us that an item of Inkling's blend would spend on gates in 32-byte runs, one reader for all eight columns
+  saves 30, the same bytes in 2 KB runs 86. So its GEMMs write them packed (`plan_phase(panels=True)`).
 - **A library program** (`fused.Library.run`): drop every item of one operator kind and time the rest. The difference
   is that kind's share, including its `ConfigureOp`s (e.g., a Gemma prefill chunk broken down by operator kind).
 - **When the ablations add up** (full ≈ floor + piece A + piece B, e.g., gate/up's 1.18 ms ≈ 0.81 ms DMA floor +

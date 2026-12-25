@@ -24,10 +24,12 @@ Walks:
 
 Links and FIFOs:
 - `cons().split` and `prod().join` offsets are in **elements**, not bytes.
-- `split` cannot de-interleave: the link lowering cuts the memtile pool into consecutive segments. Deliver
-  `[K rows | V rows]` from the shim and split at the boundary. A `split` link writes its input segment by segment: the
-  input FIFO's `from_stream` walks one segment (`offsets[i + 1] - offsets[i]` elements), and each output's `to_stream`
-  walks that output's segment.
+- `split` cannot de-interleave: the link lowering cuts the memtile pool into consecutive segments. Deliver `[K rows | V
+  rows]` from the shim and split at the boundary. Where equal parts' rows would be short runs of the shim,
+  `l1_layout.interleave_pools` replaces the pool's DMA programs, for a split or a join: the whole side then streams row
+  0 of every part, row 1 of every part, .. (Inkling's blend: runs of 576 bytes instead of 144, 274 us an item instead
+  of 314). A `split` link writes its input segment by segment: the input FIFO's `from_stream` walks one segment
+  (`offsets[i + 1] - offsets[i]` elements), and each output's `to_stream` walks that output's segment.
 - A join's segments must match what each input sends per joined object. A mismatch (for example, a core object grown to
   two query blocks while the join's offsets still describe one) does not fail at build time; the dispatch hangs
   (TIMEOUT, state 8). An input may send its segment as smaller objects (a core's 288-byte chunks fill a 46 KB segment),
