@@ -377,9 +377,10 @@ def test_qsa_selection(sizes: str) -> None:
 
 
 LONG = 53248  # (the long run's first position: past 4 x 12288, where the select's keys spill into the helper's scratch)
-# (the pieces' test: segments of 512 groups, 4 pieces at LONG; logits apart at most: the attention's partials merged in
-# another order, its outputs ~1e-2 apart, ``tests/decode/test_attn256.py``'s ``test_attention_qsa_pieces``)
-PIECE_SEG, PIECE_TOL = 512, 2e-2
+# (the pieces' test: segments of 512 groups, 4 pieces at LONG; a token's logits apart at most: the attention's partials
+# merged in another order, its outputs ~1e-2 apart, ``tests/decode/test_attn256.py``'s ``test_attention_qsa_pieces``; a
+# token at a near tie of its router that takes another expert: ~5e-2)
+PIECE_SEG, PIECE_TOL, FLIP_TOL = 512, 2e-2, 1e-1
 POOL = 97  # (the long run's distinct block keys: the threshold's ties spread over both of the select's key buffers)
 
 
@@ -599,9 +600,10 @@ def check_ones(lsteps: str, got: dict, ones: dict) -> None:
 
 def test_qsa_pieces_long(lsteps: str) -> None:
     """The long run with segments of ``PIECE_SEG`` groups (4 pieces a sub-step; the gather's words of each checked in
-    each step): its steps of several slots bit-identical to steps of one, and its logits within ``PIECE_TOL`` of the
-    run without pieces."""
+    each step): its steps of several slots bit-identical to steps of one, and every token's logits within ``PIECE_TOL`` of
+    the run without pieces, but for one at most that takes another expert (``FLIP_TOL``)."""
     got = long(lsteps, seg=PIECE_SEG)
     check_ones(lsteps, got, long(lsteps, ones=True, seg=PIECE_SEG))
-    for t, ((lg, _), (lw, _)) in enumerate(zip(got["out"], long(lsteps)["out"], strict=True)):
-        assert token_rel(lg, lw) <= PIECE_TOL, (t, token_rel(lg, lw))
+    errs = [token_rel(g[None], w[None]) for (lg, _), (lw, _) in zip(got["out"], long(lsteps)["out"], strict=True)
+            for g, w in zip(lg, lw, strict=True)]
+    assert sum(e > PIECE_TOL for e in errs) <= 1 and max(errs) <= FLIP_TOL, errs
