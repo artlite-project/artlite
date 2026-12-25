@@ -4,12 +4,14 @@ its n-gram heads' hashes (``Engram.rows``: the native hash of a window of tokens
 value projections read, the activations llama.cpp's CPU rounds to bf16 for their BF16 weights too).
 
 The table (unsloth's: 160M rows of 128 IQ4_NL values, 11.5 GB, the second of the model's files) is never copied: the
-rows are read from the file with plain reads (``_native.FileReads.read_rows``: each thread's rows' pages asked for at
-once first, then read; a 4096-token prompt chunk's 65536 rows from a cold SSD in ~0.26 s, ~10 ms from the file cache, a
-decode step's 16 in ~20 us), then decoded (the native gather: AVX-512 IQ4_NL, the other types through the row
-dequantization). No mapping of the file holds their pages: read through it, a prompt's rows stayed in the process
-(RSS: 1.2 GB after an 8K prompt, 2.3 GiB after a 1K one with the table in the file cache, the faults mapping the pages
-around each row).
+rows are read from the file (``_native.FileReads.read_rows``: each thread's rows' pages asked for at once first), then
+decoded (the native gather: AVX-512 IQ4_NL, the other types through the row dequantization). Linux preads them: a
+4096-token prompt chunk's 65536 rows from a cold SSD in ~0.26 s, ~10 ms from the file cache, a decode step's 16 in ~20
+us. Windows copies them from a view of the file: such a chunk's ``embed`` in ~0.27 s cold, ~90 ms from the file cache
+(1.5 s and 0.3 s with an overlapped ``ReadFile`` per row; measured on Krackan Point, Windows 11, with a table of Q8_0
+rows). None of the table's pages stay in the process (Windows takes the view's out of the working set after each call):
+left there, a prompt's rows are resident memory (on Linux, read through a mapping: 1.2 GB after an 8K prompt, 2.3 GiB
+after a 1K one with the table in the file cache, the faults mapping the pages around each row).
 
 A position's window is the ``ngram - 1`` tokens before it in its sequence (``before``: fewer at the sequence's start;
 an image position's token is ``EngramConfig.image``)."""

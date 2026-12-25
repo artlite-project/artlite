@@ -73,7 +73,7 @@ def test_gather(tmp_path: Path, qtype: str) -> None:
     e, w = _engram(tmp_path / "t.gguf", qtype)
     if qtype == "IQ4_NL":
         assert np.array_equal(w, IQ4_NL.dequantize_rows(np.ascontiguousarray(e.table)).reshape(w.shape))
-    for n in (300, 3000):
+    for n in (0, 300, 3000):
         rows = np.random.default_rng(n).integers(0, len(w), n).astype(np.int32)
         assert np.array_equal(e.gather(rows).astype(np.float32), bf16_round(w[rows]))
     tokens = [3, 4, EOS, 5, 6]
@@ -85,6 +85,30 @@ def test_gather(tmp_path: Path, qtype: str) -> None:
         e.gather(bad)
     with pytest.raises(Error, match="row 414 of a table of 414"):
         _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.uint16))
+
+
+def test_read_rows(tmp_path: Path) -> None:
+    """``FileReads.read_rows``: rows at base + row x stride, repeated and unsorted, one item of rows and several, the
+    last one ending at the file's end; a row outside the file refuses before any is read."""
+    data = np.random.default_rng(0).integers(0, 256, 3 << 20, np.uint8)
+    path = tmp_path / "rows"
+    data.tofile(path)
+    size, width, stride = len(data), 72, 1000
+    count = (size - width) // stride + 1
+    base = size - width - (count - 1) * stride
+    reads = _native.FileReads([str(path)], False, 4)
+    for n in (0, 1, 64, 256, 257, 20000):
+        rows = np.random.default_rng(n).integers(0, count, n).astype(np.int32)
+        rows[:1] = count - 1
+        out = np.empty((n, width), np.uint8)
+        reads.read_rows(0, base, stride, rows, out)
+        assert np.array_equal(out, data[base + rows[:, None].astype(np.int64) * stride + np.arange(width)]), n
+    for row, step in ((-1, stride), (count, stride), (2**31 - 1, stride), (2, 2**63)):  # (the last: past 2^64)
+        out = np.zeros((2, width), np.uint8)
+        with pytest.raises(Error, match=f"row {row} .* outside a file of {size}"):
+            reads.read_rows(0, base, step, np.array([0, row], np.int32), out)
+        assert not out.any()
+    reads.read_rows(0, base, stride, np.zeros(2, np.int32), np.empty((2, 0), np.uint8))
 
 
 def test_model_table() -> None:

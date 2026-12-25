@@ -88,9 +88,9 @@ inline size_t view_granularity() {
 #endif
 }
 
-// A file mapping's whole pages inside [addr, addr + n) leave the process (they stay in the system's file cache and come
-// back on the next access): MADV_DONTNEED; on Windows VirtualUnlock, which takes pages that are not locked out of the
-// working set.
+// The pages [addr, addr + n) of a file mapping leave the process (they stay in the system's file cache and come back on
+// the next access): MADV_DONTNEED; on Windows VirtualUnlock, which takes pages that are not locked out of the working
+// set, and also takes a range of part pages (every page with a byte of it goes).
 inline void drop_pages(void* addr, size_t n) {
 #ifdef _WIN32
   ::VirtualUnlock(addr, n);
@@ -272,13 +272,15 @@ inline FILE* open_file(std::string_view path, const char* mode) {
 #endif
 }
 
-// A file opened for reading at offsets from several threads, and for read-only views of its bytes.
+// A file opened for reading at offsets from several threads, and for read-only views of its bytes. `scattered`: what is
+// read of it lies apart (Windows: FILE_FLAG_RANDOM_ACCESS instead of FILE_FLAG_SEQUENTIAL_SCAN).
 class File {
  public:
-  explicit File(const std::string& path) {
+  explicit File(const std::string& path, [[maybe_unused]] bool scattered = false) {
 #ifdef _WIN32
+    const DWORD flags = scattered ? FILE_FLAG_RANDOM_ACCESS : FILE_FLAG_SEQUENTIAL_SCAN;
     h_ = ::CreateFileW(wide_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                       nullptr, OPEN_EXISTING, flags, nullptr);
     if (h_ == INVALID_HANDLE_VALUE)
       throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "cannot open '" + path + "'");
     map_ = ::CreateFileMappingW(h_, nullptr, PAGE_READONLY, 0, 0, nullptr);  // (none of an empty file: map fails)

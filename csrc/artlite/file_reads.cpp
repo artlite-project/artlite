@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <functional>
@@ -39,6 +40,9 @@ struct FileReads::Impl {
     Native h;
     uint64_t size;
     bool direct;  // (opened past the file cache: its reads aligned)
+#ifdef _WIN32
+    const uint8_t* view;  // (of a buffered file, unless empty: what read_rows copies from)
+#endif
   };
   std::vector<File> files;
   bool direct = true;  // (every file's reads past the file cache)
@@ -51,6 +55,23 @@ struct FileReads::Impl {
   size_t n = 0, next = 0, done = 0;
   bool stop = false;
   std::exception_ptr error;
+
+  ~Impl() {
+    {
+      std::lock_guard lock(m);
+      stop = true;
+    }
+    cv.notify_all();
+    for (auto& t : threads) t.join();
+    for (File& f : files) {
+#ifdef _WIN32
+      if (f.view) platform::File::unmap(const_cast<uint8_t*>(f.view), f.size);
+      ::CloseHandle(f.h);
+#else
+      ::close(f.h);
+#endif
+    }
+  }
 
   void run(size_t count, const std::function<void(size_t)>& f) {
     if (count == 0) return;
@@ -134,6 +155,7 @@ struct FileReads::Impl {
 FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigned threads) : impl_(new Impl) {
   Impl& im = *impl_;
   im.direct = direct;
+  im.files.reserve(paths.size());  // (no throw between a file's open and its place in the list, which closes it)
   for (const std::string& path : paths) {
     Impl::File f{};
     f.direct = direct;
@@ -149,12 +171,13 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
     }
     if (f.h == INVALID_HANDLE_VALUE)
       throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "cannot open '" + path + "'");
+    Impl::File& kept = im.files.emplace_back(f);
     LARGE_INTEGER size;
-    if (!::GetFileSizeEx(f.h, &size)) {
-      ::CloseHandle(f.h);
+    if (!::GetFileSizeEx(f.h, &size))
       throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "GetFileSizeEx");
-    }
-    f.size = static_cast<uint64_t>(size.QuadPart);
+    kept.size = static_cast<uint64_t>(size.QuadPart);
+    if (!kept.direct && kept.size)  // (the view outlives the File's handles)
+      kept.view = static_cast<const uint8_t*>(platform::File(path, true).map(0, kept.size));
 #else
     f.h = direct ? ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECT) : -1;
     if (f.h < 0) {  // (a file system without O_DIRECT, tmpfs: buffered)
@@ -163,35 +186,17 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
     }
     if (f.h < 0) throw std::system_error(errno, std::generic_category(), "cannot open '" + path + "'");
     if (!f.direct) ::posix_fadvise(f.h, 0, 0, POSIX_FADV_RANDOM);  // (no read-ahead around a row)
+    Impl::File& kept = im.files.emplace_back(f);
     struct stat st;
-    if (::fstat(f.h, &st) != 0) {
-      ::close(f.h);
-      throw std::system_error(errno, std::generic_category(), "fstat");
-    }
-    f.size = static_cast<uint64_t>(st.st_size);
+    if (::fstat(f.h, &st) != 0) throw std::system_error(errno, std::generic_category(), "fstat");
+    kept.size = static_cast<uint64_t>(st.st_size);
 #endif
     im.direct = im.direct && f.direct;
-    im.files.push_back(f);
   }
   for (unsigned i = 1; i < std::max(1u, threads); i++) im.threads.emplace_back([&im] { im.loop(); });
 }
 
-FileReads::~FileReads() {
-  Impl& im = *impl_;
-  {
-    std::lock_guard lock(im.m);
-    im.stop = true;
-  }
-  im.cv.notify_all();
-  for (auto& t : im.threads) t.join();
-  for (Impl::File& f : im.files) {
-#ifdef _WIN32
-    ::CloseHandle(f.h);
-#else
-    ::close(f.h);
-#endif
-  }
-}
+FileReads::~FileReads() = default;
 
 bool FileReads::direct() const { return impl_->direct; }
 
@@ -230,24 +235,45 @@ void FileReads::read_rows(uint32_t file, uint64_t base, uint64_t stride, size_t 
   if (file >= im.files.size()) throw Error(std::format("FileReads: file {} of {}", file, im.files.size()));
   const Impl::File& f = im.files[file];
   if (f.direct) throw Error("FileReads: rows are buffered reads (a FileReads opened without direct)");
-  const size_t items = (rows.size() + kRowItem - 1) / kRowItem;
-  im.run(items, [&](size_t k) {
-    const size_t i0 = k * kRowItem, i1 = std::min(rows.size(), (k + 1) * kRowItem);
-#ifndef _WIN32
-    // (the item's pages asked for at once first: the disk's reads issued together, a 4096-token chunk's 65536 rows from
-    // a cold SSD in ~0.3 s instead of ~1 s read one by one; in the file cache it costs ~1 us a row)
-    for (size_t i = i0; i < i1; i++)
-      if (rows[i] >= 0)
-        ::posix_fadvise(f.h, static_cast<off_t>(base + static_cast<uint64_t>(rows[i]) * stride),
-                        static_cast<off_t>(row_bytes), POSIX_FADV_WILLNEED);
+  // (every row checked before any is read: those from 0 to `last` lie in the file, none of them unless row 0 does)
+  const bool first = base <= f.size && row_bytes <= f.size - base;
+  const uint64_t last = first && stride ? (f.size - base - row_bytes) / stride : UINT64_MAX;
+  for (const int32_t row : rows)
+    if (!first || row < 0 || static_cast<uint64_t>(row) > last)
+      throw Error(std::format("FileReads: row {} ({} bytes at {} + row x {}) outside a file of {}", row, row_bytes,
+                              base, stride, f.size));
+  if (rows.empty() || row_bytes == 0) return;  // (posix_fadvise takes a length of 0 as the rest of the file)
+  const auto at = [&](int32_t row) { return base + static_cast<uint64_t>(row) * stride; };
+  im.run((rows.size() + kRowItem - 1) / kRowItem, [&](size_t k) {
+    const size_t i0 = k * kRowItem;
+    const auto item = rows.subspan(i0, std::min(kRowItem, rows.size() - i0));
+    uint8_t* dst = out + i0 * row_bytes;
+    // (the item's pages asked for at once first: the disk's reads issued together)
+#ifdef _WIN32
+    WIN32_MEMORY_RANGE_ENTRY ranges[kRowItem];
+    for (size_t i = 0; i < item.size(); i++) ranges[i] = {const_cast<uint8_t*>(f.view + at(item[i])), row_bytes};
+    ::PrefetchVirtualMemory(::GetCurrentProcess(), item.size(), ranges, 0);
+    for (size_t i = 0; i < item.size(); i++) std::memcpy(dst + i * row_bytes, ranges[i].VirtualAddress, row_bytes);
+#else
+    // (a 4096-token chunk's 65536 rows from a cold SSD in ~0.3 s instead of ~1 s read one by one; in the file cache the
+    // hint costs less than 0.2 us a row)
+    for (const int32_t row : item)
+      ::posix_fadvise(f.h, static_cast<off_t>(at(row)), static_cast<off_t>(row_bytes), POSIX_FADV_WILLNEED);
+    for (size_t i = 0; i < item.size(); i++)
+      if (im.read_at(f, dst + i * row_bytes, row_bytes, at(item[i])) < row_bytes)
+        throw Error(std::format("FileReads: a short read of {} bytes at {}", row_bytes, at(item[i])));
 #endif
-    for (size_t i = i0; i < i1; i++) {
-      const uint64_t at = base + static_cast<uint64_t>(rows[i]) * stride;
-      if (rows[i] < 0 || at + row_bytes > f.size || im.read_at(f, out + i * row_bytes, row_bytes, at) < row_bytes)
-        throw Error(std::format("FileReads: row {} ({} bytes at {}) past the end of a file of {}", rows[i], row_bytes,
-                                at, f.size));
-    }
   });
+#ifdef _WIN32
+  // (the copied pages out of the working set. VirtualUnlock walks its whole range: a few rows, which may lie gigabytes
+  // apart, one by one; more in one call over the span they lie in)
+  if (rows.size() <= kRowItem) {
+    for (const int32_t row : rows) platform::drop_pages(const_cast<uint8_t*>(f.view + at(row)), row_bytes);
+  } else {
+    const auto [lo, hi] = std::ranges::minmax(rows);
+    platform::drop_pages(const_cast<uint8_t*>(f.view + at(lo)), at(hi) - at(lo) + row_bytes);
+  }
+#endif
 }
 
 void page_hint(const uint8_t* map, size_t size, PageHint hint, std::span<const int64_t> offsets, size_t nbytes) {

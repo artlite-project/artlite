@@ -141,7 +141,8 @@ void bind_gguf(nb::module_& m) {
           },
           "file"_a, "base"_a, "stride"_a, "rows"_a, "out"_a.noconvert(),
           "Rows of out.shape[1] bytes at file offset base + row stride of file `file` into out (n x row bytes), "
-          "buffered reads (a FileReads opened without direct).");
+          "through the file cache (a FileReads opened without direct), none of the file's pages staying in the "
+          "process; a row outside the file raises Error before any is read.");
 }
 
 }  // namespace artlite::bindings

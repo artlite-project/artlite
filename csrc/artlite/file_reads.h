@@ -2,8 +2,8 @@
 
 // Reads of a model's files at scattered offsets from a few threads at once (file_reads.cpp): an expert pool's experts
 // (decode misses, a prefill's staging), past the system's file cache when the experts do not fit in it, and Qwen4's
-// n-gram rows through it, so that no mapping of the file holds their pages in the process. And the hints for the pages of
-// the mappings it does have (page_hint).
+// n-gram rows through it, none of the table's pages staying in the process. And the hints for the pages of a file
+// mapping (page_hint).
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -29,7 +29,7 @@ class FileReads {
   /// The files of `paths`, read by `threads` threads (the caller among them). `direct`: past the system's file cache
   /// (Linux O_DIRECT; Windows FILE_FLAG_NO_BUFFERING, written after llama.cpp's MoE cache and untested) where the file
   /// system allows it (`direct()` says whether every file opened so), else buffered. Throws std::system_error for a
-  /// file that does not open.
+  /// file that does not open (Windows: or a buffered file that cannot be mapped, read_rows' view of it).
   FileReads(const std::vector<std::string>& paths, bool direct, unsigned threads);
   ~FileReads();
   FileReads(const FileReads&) = delete;
@@ -38,13 +38,17 @@ class FileReads {
   bool direct() const;
 
   /// Read every range into its destination, in pieces of at most 1 MB over the threads (a direct read's offset, bytes
-  /// and dst multiples of kAlign). Returns once all are read; throws Error for a failed or short read (one past the end
-  /// of its file but for the last bytes of its last page).
+  /// and dst multiples of kAlign). Returns once all are read; throws std::system_error for a failed read, Error for a
+  /// short one (past the end of its file but for the last bytes of its last page).
   void read(std::span<const Read> reads);
 
   /// Rows `rows[0 .. n)` of `row_bytes` each, at file offset base + row * stride of file `file`, into out (n x
-  /// row_bytes), buffered reads only (a direct read per row would read a page for a few bytes): Qwen4's n-gram rows,
-  /// from the file cache or the disk without a mapping. Throws Error for a failed or short read.
+  /// row_bytes), through the system's file cache only (a direct read per row would read a page for a few bytes):
+  /// Qwen4's n-gram rows. A thread asks for the pages of its rows at once, so that the disk reads them together, then
+  /// copies them: Linux with pread, Windows from a view of the file (ReadFile row by row is several times slower
+  /// there), whose pages leave the working set before the call returns. Throws Error for a row outside the file, before
+  /// any is read, and on Linux for a short read (std::system_error for a failed one); on Windows a disk error while
+  /// copying ends the process, as for every file mapping.
   void read_rows(uint32_t file, uint64_t base, uint64_t stride, size_t row_bytes, std::span<const int32_t> rows,
                  uint8_t* out);
 
