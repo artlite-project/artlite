@@ -232,8 +232,8 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32"
     tag = f"{linear_beta:g}".replace(".", "p")
     c = situ_coefficients(linear_beta)
     if prec == "bf16" and lanes == 64:
-        return make(f"situ64_{tag}", "composite.situ_nd.cc.jinja", inline=True, lanes=lanes, arg="bfpair",
-                    ret="accum", func="situ", params={"beta": beta, "linear_beta": linear_beta, "prec": prec},
+        return make(f"situ64_{tag}{'_held' if hold else ''}", "composite.situ_nd.cc.jinja", inline=True, lanes=lanes,
+                    arg="bfpair", ret="accum", func="situ", params={"beta": beta, "linear_beta": linear_beta, "prec": prec},
                     domain=(-1e4, 1e4), valid=(-3e38, 3e38), rel=SITU_BF16, floor=1.0,
                     variables={"lb": f"{linear_beta:g}", "x": f"{SITU_TANH12[2]:g}", "table": SITU_TABLE,
                                "c": [f"{v:.9e}f" for v in situ_table(linear_beta)], "bound": bound(None, SITU_BF16),
