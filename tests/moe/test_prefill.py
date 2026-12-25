@@ -75,6 +75,7 @@ EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flin
            ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5),  # (every expert format once)
            *((f"{MINICPM}:exps-{q}", 3) for q in ("Q8_0", "Q5_K", *RANDOM))]
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
+Y_BLOCKS = [("35B-A3B", 5), ("minicpm5", 3)]  # (downs of 16-row tiles: their rows also as bfp16 blocks, ``y_bfp16``)
 _state: dict[str, object] = {}
 
 
@@ -304,7 +305,8 @@ def test_expert_gemms(model: str, L: int) -> None:
     Q6_K / Q4_K downs; Occamy's Q3_K and IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups; the GSQ files'
     formats), the largest errors within 4.5e-2 and 2e-2 of the largest values, on the rows computed (the bands before the
     markers in A, ``ExpertGemmOperator.marks``, and in H); an inactive chunk's rows 64 .. (but the column's last chunk's)
-    untouched; columns of 1 .. cap chunks."""
+    untouched; columns of 1 .. cap chunks. ``Y_BLOCKS``: the down writing bfp16ebs8 blocks too (``y_bfp16``), its rows
+    the bf16 ones rounded to such blocks, bit for bit."""
     from artlite.moe import plan as MP
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
@@ -316,7 +318,8 @@ def test_expert_gemms(model: str, L: int) -> None:
     gu_r, dn_r = img.region(L, "exp_gu"), img.region(L, "exp_down")
     gu = ExpertGemmOperator.of("gu", gu_r, cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", dn_r, cap=cap, out=H)
-    lib = Library(f"t_moe_eg_{model}{L}", [gu, dn]).compile().load()
+    dnb = ExpertGemmOperator.of("down", dn_r, cap=cap, out=H, y_bfp16=True) if (model, L) in Y_BLOCKS else None
+    lib = Library(f"t_moe_eg_{model}{L}", [gu, dn, *([dnb] if dnb else [])]).compile().load()
     dev = lib.device
     plan = random_plan(np.random.default_rng(L), cap=cap, E=FILLED if ":" in model else cfg.n_experts)
     plan.sizes[1] = np.minimum(plan.sizes[1], M)  # (a column whose only rows 64 .. are its last chunk's)
@@ -350,6 +353,16 @@ def test_expert_gemms(model: str, L: int) -> None:
         return tuple(b.numpy().view(np.int16).copy() for b in (Hb, Yb))
 
     got = run(plan)
+    if dnb:  # (the same H, the down's rows as blocks)
+        Bb = artlite.from_numpy(np.full(COLS * cap * dnb.c_slot, UNSET, np.int16).view(bfloat16), dev)
+        cbb = artlite.empty((COLS * dnb.cb_words * 2,), dtype=bfloat16, device=dev)
+        cbd, b = (device_address(x, 0, lib._ctx) for x in (cbb, Bb))
+        dnb.streams(plan, slab=w + dn_r.offset, half_bytes=dn_r.col_stride, a=h, c=b, at=cbd,
+                    out=cbb._raw.map().view(np.uint32).reshape(COLS, -1))
+        cbb._raw.sync_to_device()
+        lib.run([(2, [cbd, h, b])], bufs=[x._raw for x in (Wd, *bufs, cbb, Bb)])
+        Bb.sync_from_device()
+        yb = dnb.y_rows(Bb.numpy().view(np.int16).reshape(COLS, cap, -1))[..., :H]
     own = run(dataclasses.replace(plan, shared=np.zeros_like(plan.shared)))  # (every chunk with weights of its own)
     hr, ho = (p[0].reshape(COLS, cap, -1) for p in (got, own))
     hv = hr.view(bfloat16)
@@ -369,6 +382,8 @@ def test_expert_gemms(model: str, L: int) -> None:
             assert (yr[c, k, rows:] == UNSET).all() and not (yr[c, k, :rows] == UNSET).all(axis=1).any(), (c, k)
             assert np.array_equal(*(h.reshape(CHUNK // 8, -1)[r[::8] // 8] for h in (hr[c, k], ho[c, k]))), (c, k)
             assert np.array_equal(yr[c, k, r], yo[c, k, r]), (c, k)
+            if dnb:
+                assert np.array_equal(yb[c, k, r], bfp16.values(yv[c, k, r].astype(np.float32))), (c, k)
             got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)
             with np.errstate(over="ignore"):  # (NVFP4's random scales: gates below -709)
                 act = hg / (1 + np.exp(-hg)) * hu
@@ -492,20 +507,26 @@ def test_moe_block(model: str, L: int) -> None:
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
 
 
-@pytest.mark.parametrize("ds_pitch", [0, 288])
-def test_combine(ds_pitch: int) -> None:
-    """The combine alone (random bf16 outputs; chunk slots at random tokens) against fp64: without a shared
-    expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+# (ds_pitch, y_bfp16, Y's layout (passes, vp, tiles, run, row)): bf16 rows with and without a shared expert; rows of
+# bfp16 blocks: Inkling's NVFP4 and Q8_0 downs', and runs that the memtile reorders (vp 2)
+COMBINES = [(0, False, (18, 1, 4, 32, 128)), (288, False, (18, 1, 4, 32, 128)), (0, True, (18, 1, 4, 32, 128)),
+            (0, True, (18, 1, 8, 16, 128)), (288, True, (9, 2, 4, 32, 128))]
+
+
+@pytest.mark.parametrize(("ds_pitch", "y_bfp16", "layout"), COMBINES, ids=lambda x: str(x).replace(" ", ""))
+def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
+    """The combine alone (random outputs, bf16 or bfp16ebs8 blocks of 8; chunk slots at random tokens) against fp64:
+    without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
     from artlite.moe.gather import ds_row, wt_row
     from artlite.moe.plan import CHUNK
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
     H, K, T, cap = 2304, 8, 256, 4
-    layout = p, v, tiles, run, row = (18, 1, 4, 32, 128)  # (passes, vp, tiles, run, row)
-    kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layout, "K": K}
+    p, v, tiles, run, row = layout
+    kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layout, "K": K, "y_bfp16": y_bfp16}
     op, other = CombineOperator(T=T, **kw), CombineOperator(T=64, **kw)  # (a library's two)
-    lib = Library(f"t_combine{ds_pitch}", [op, other]).compile().load()
+    lib = Library(f"t_combine{ds_pitch}_{p}_{tiles}_{int(y_bfp16)}", [op, other]).compile().load()
     dev = lib.device
     rng = np.random.default_rng(ds_pitch)
     n = T - 3  # (the padding tokens' rows: the first token's first)
@@ -516,6 +537,12 @@ def test_combine(ds_pitch: int) -> None:
         return (rng.standard_normal(size).astype(np.float32) * 0.5).astype(bfloat16)
 
     y = random(COLS * cap * p * v * CHUNK * row)
+    if y_bfp16:  # (blocks of different magnitudes)
+        yf = y.astype(np.float32).reshape(-1, 8) * np.ldexp(1.0, rng.integers(-3, 3, (y.size // 8, 1))).astype(np.float32)
+        blocks = bfp16.block_bytes(yf)
+        yv, y = bfp16.block_values(blocks).reshape(-1), blocks.reshape(-1).view(bfloat16)
+    else:
+        yv = y
     ds = random(T * dr)
     weights = ds.view(np.float32).reshape(T, -1)[:, COLS * ds_pitch // 2:]
     assert weights.shape[1] == wt_row(K)
@@ -538,11 +565,11 @@ def test_combine(ds_pitch: int) -> None:
     if ds_pitch:
         want += ds.reshape(T, dr)[:, :COLS * ds_pitch].astype(np.float64) * ws[:, None]
     # (slot, pass, C object, token, tile, run -> pass, tile, object)
-    a = y.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
+    a = yv.astype(np.float64).reshape(COLS * cap, p, v, CHUNK, row)[..., :tiles * run]
     a = a.reshape(COLS * cap, p, v, CHUNK, tiles, run).transpose(0, 3, 1, 4, 2, 5).reshape(COLS * cap * CHUNK, H)
     want += (a[every] * w[:, :, None]).sum(1)
     err = rel_max(got[:n], want[:n])
-    print(f"ds_pitch {ds_pitch}: err max {err:.2e}")
+    print(f"ds_pitch {ds_pitch}, y_bfp16 {y_bfp16}, layout {layout}: err max {err:.2e}")
     assert err < 8e-3
 
 

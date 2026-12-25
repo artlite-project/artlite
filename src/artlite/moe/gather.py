@@ -1,6 +1,6 @@
 """An MoE layer's gathered streams in the prefill: the rows each column's control stream reads at data-dependent
 addresses (``ctl``: per group of ``CHAIN`` rows a block that rewrites the chain's row BDs and pushes it; the rows
-straight into the column's core, one 4 KB row an object).
+straight into the column's core, one row an object).
 
 - ``GatherNormOperator`` (the experts' inputs, XP): column c's chunks' rows of the residual x (bf16, its tokens per
   ``plan.Plan``) as RMSNorm(x) w panels, chunk k into the column's slot k: the post-attention norm's arithmetic
@@ -15,7 +15,9 @@ straight into the column's core, one 4 KB row an object).
 - ``CombineOperator`` (the experts' outputs): per token t of the chunk (column c: tokens c T / COLS ..) the delta w_s
   ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down ds; the
   weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. Without a
-  shared expert (``ds_pitch`` 0: Inkling's) a token's DS row is its weights alone and the sum starts from zero. A row of Y
+  shared expert (``ds_pitch`` 0: Inkling's) a token's DS row is its weights alone and the sum starts from zero. Y's
+  values are bf16 or, ``y_bfp16`` (Inkling's), bfp16ebs8 blocks of 8, which the core multiplies by the weight on the MMUL
+  (the weight's bfp16 hi and lo parts times the identity, two products on the fp32 sum's 8 x 8 tiles). A row of Y
   is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``), through the
   column's memtile, which sends it on in output order. A token's ds row ends in its weights (``wt_row(K)`` fp32
   [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes for up to 8 experts, 128 for up to 16, dedicated cache
@@ -93,6 +95,8 @@ class _Gathered(ArtcOperator):
 
     shared = True  # (the combine's: a shared expert's ds rows)
 
+    y_bfp16 = False  # (the combine's: Y's rows as bfp16ebs8 blocks of 8 values)
+
     K = 8  # (the combine's experts per token: its weights' layout; the gather norm's source holds the combine's
     # kernels too, as for up to 8)
 
@@ -103,7 +107,7 @@ class _Gathered(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, E=self.E, C=256, eps=repr(self.eps), WT=wt_row(self.K), SW=shared_w(self.K),
                            COLS=COLS, DP=self.ds_pitch or self.E // COLS, plain=self.plain, scales=self.scales,
-                           NG=self.n_groups, shared=self.shared)
+                           NG=self.n_groups, shared=self.shared, y_bfp16=self.y_bfp16)
 
     @property
     def row_n(self) -> int:
@@ -325,31 +329,41 @@ class CombineOperator(_Gathered):
     DS (per token its shared-down row and weights: ``ds_row``), the output (T rows of E bf16). Column c takes tokens c T
     / COLS .. ; ``ds_pitch``: the shared down's column pitch, 0 without a shared expert (DS: the weights alone);
     ``y_layout``: Y's chunk slots
-    (``ExpertGemmOperator.y_layout``); K: the experts per token, at most 16 (their weights the first K, the shared
+    (``ExpertGemmOperator.y_layout``), their values bf16 or (``y_bfp16``) bfp16ebs8 blocks of 8 (the down's option of
+    that name; E a multiple of 64); K: the experts per token, at most 16 (their weights the first K, the shared
     expert's at ``shared_w(K)``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default
     COLS; MoE's ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T
     (``item_params``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int,
-                 t_param: str = "", t_unit: int = 0):
+                 t_param: str = "", t_unit: int = 0, y_bfp16: bool = False):
         assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= 16
         self.T, self.y_layout, self.K = T, tuple(y_layout), K
         self.t_param, self.t_unit = t_param, t_unit
         self.shared = ds_pitch > 0
+        self.y_bfp16 = y_bfp16
         passes, vp, tiles, run, row = self.y_layout
         assert passes * vp * tiles * run >= E and run % 2 == 0 and row >= tiles * run
+        if y_bfp16:  # (a DMA moves whole words, 32 values of blocks: a pass's row, and where vp reorders them a tile's run)
+            assert E % 64 == 0 and tiles * run % 32 == 0 and row % 32 == 0, (E, self.y_layout)
+            assert vp == 1 or run % 32 == 0, f"bfp16 rows of Y in runs of {run} values: not whole words"
         super().__init__(E=E, ds_pitch=ds_pitch)
+
+    def _units(self, values: int) -> int:
+        """bf16 units of ``values`` values of Y."""
+        return values * 9 // 16 if self.y_bfp16 else values
 
     @property
     def row_n(self) -> int:
         passes, vp, tiles, run, _ = self.y_layout
-        return passes * vp * tiles * run
+        return self._units(passes * vp * tiles * run)
 
     def row_tap(self) -> TensorAccessPattern:
         """A row of Y from its address (``streams``): passes x vp runs of tiles x run values, a chunk's tokens (rows of
         ``row`` values) apart."""
         passes, vp, tiles, run, row = self.y_layout
-        return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, tiles * run], [0, 0, CHUNK * row, 1])
+        return TensorAccessPattern((1, 1 << 30), 0, [1, 1, passes * vp, self._units(tiles * run)],
+                                   [0, 0, self._units(CHUNK * row), 1])
 
     @functools.cached_property
     def _blocks(self) -> _native.CtlBlocks:
@@ -361,8 +375,9 @@ class CombineOperator(_Gathered):
         (uint32, (COLS, ``cb_words``): the first argument, at device address ``at``). Returns the byte ranges of the
         argument it wrote (offset, bytes)."""
         passes, vp, _, _, row = self.y_layout
-        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, y=y, slot=2 * passes * vp * CHUNK * row,
-                                            row=2 * row, out=out, at=at)
+        rb = 2 * self._units(row)  # (bytes)
+        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, y=y, slot=passes * vp * CHUNK * rb,
+                                            row=rb, out=out, at=at)
         return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     @property
@@ -392,6 +407,9 @@ class CombineOperator(_Gathered):
         k_co = Kernel(f"{p}_co", "kernel.o", [acc_ty, out_ty])
         # (Y's rows: shim -> memtile -> the core in output order: per pass, tile and C object its run)
         passes, vp, tiles, run, _ = self.y_layout
+        if self.y_bfp16 and vp == 1:  # (output order already: a pass's row whole, as a tile's run of blocks may end
+            tiles, run = 1, tiles * run  # inside a word)
+        run = self._units(run)
         order = stream_walk(self.row_n, [(passes, vp * tiles * run), (tiles, run), (vp, tiles * run), (run, 1)])
         y3 = [ObjectFifo(row_ty, name=f"mcy{c}", depth=2, transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]
         yf = [y3[c].cons().forward(obj_type=row_ty, name=f"mcy1{c}", depth=2, tile=Tile(c, 1), to_stream=order)

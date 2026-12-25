@@ -286,9 +286,10 @@ movement, **aie-kernel-perf-optimization**.
   - The host's step between a chunk's pieces (the routing, the work lists, the control streams) is C++ on one thread
     (`csrc/artlite/moe_host.cpp`): what of it runs before the NPU can go on is dead time in every layer.
   - The down projection's outputs (bf16, 4 KB per pair) are ~40% of its bytes and ~80% of the combine's. Rows of bfp16
-    blocks would halve them, if each C object's per-token run is made of whole blocks that the DMA can move (multiples
-    of 32 values; Q6_K's 11-row tiles in pairs give runs of 88). The combine itself is not bound by them: reading each
-    token's 8 rows as one run (token-major) left Qwen4's combine at the same 119-123 ms per 4096-token chunk.
+    blocks (`y_bfp16` of the down and of the combine: Inkling's) take 9/16 of them, where each C object's per-token run
+    is made of whole blocks that the DMA can move (multiples of 32 values; Q6_K's 11-row tiles in pairs give runs of
+    88), at one more rounding per value. What counts is the bytes, not their order: reading each token's 8 rows as one
+    run (token-major) left Qwen4's combine at the same 119-123 ms per 4096-token chunk.
   - The router (32 experts x [hi, lo] plus the shared gate's pair: 66 rows a column) runs in one pass of 10 tiles
     (`moe.gemm.router_tiles`: fp32 C at m 64 fits L1 one deep, drained while the next token chunk's MACs run), each
     weight k-tile against both planes of x in turn (`k_rep`), its row pairs summed by a vectorized epilogue

@@ -130,6 +130,9 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
 // slot 1's{{ " | .." if slots > 2 }}], from the slots' MAC tiles a0 .. (m x {{ n }}, 8x8 row-major sub-blocks): per token row its
 // 8-value items (``pack_plan``), each a sub-block row of one slot or lanes of several slots' rows shifted into place (a
 // row's values as two 32-lane halves h<slot>0, h<slot>1)
+{% if c_blocks %}
+// (the rows as bfp16ebs8 blocks of 8 values, {{ n_c * 9 // 8 }} bytes a row: aligned items alone, no shifted windows)
+{% endif %}
 {% if bands %}
 // (the first nbr 16-row bands' rows alone)
 {% endif %}
@@ -139,7 +142,13 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
     const aie::vector<bfloat16, 8> z8 = aie::zeros<bfloat16, 8>();
     const aie::vector<bfloat16, 32> z = aie::zeros<bfloat16, 32>();
 {% endif %}
+{% if c_blocks %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BOut<aie_dm_resource::c> o(reinterpret_cast<al::panel *>(c));
+    const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
+{% else %}
     bfloat16 *__restrict dst = c;
+{% endif %}
     // (one loop over the rows, the MAC tiles walked [band][row] in 2-D: 1040 cycles a call at m = 64, n = 64; the
     // (band, row) nest: 1195)
 {% for sl in range(slots) %}
@@ -150,6 +159,8 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
     // (shifted windows: a body past the post-pipeliner's II 60 (Q6_K's 11-row tiles in 4 slots: mv 70), unpipelined
     // either way; without the pre-RA pipeliner's attempt, 2 spills instead of 9: 3875 instead of 4451 cycles a call)
     AIE_PREPARE_FOR_POSTPIPELINING
+{% elif c_blocks %}
+    AIE_PREPARE_FOR_POSTPIPELINING  // (II 16 a row of 128 values, as the bf16 rows'; the pre-RA pipeliner's: 24 and spills)
 {% endif %}
 {% if bands %}
     AIE_LOOP_MIN_ITERATION_COUNT(16)
@@ -159,6 +170,14 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
         const bfloat16 *__restrict s{{ sl }} = w{{ sl }};
         w{{ sl }} = add_2d_ptr(w{{ sl }}, d{{ sl }});
 {% endfor %}
+{% if c_blocks %}
+{% for g in range(n_c // 64) %}
+        {
+            const aie::vector<bfloat16, 64> v = al::concat({% for item in pack_plan.items[8 * g:8 * g + 8] %}aie::load_v<8>(s{{ item[0][0] }} + {{ item[0][1] // 8 * 64 }}){{ ", " if not loop.last }}{% endfor %});
+            o.push(aie::mul(v, one).template to_vector<bfp16ebs8>());
+        }
+{% endfor %}
+{% else %}
 {% if pack_plan.halves %}
 {% for sl in range(slots) %}
         const aie::vector<bfloat16, 32> h{{ sl }}0 = al::concat({% for j in range(4) %}{{ "aie::load_v<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
@@ -179,6 +198,7 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
 {% endif %}
 {% endfor %}
         dst += {{ n_c }};
+{% endif %}
     }
 }
 

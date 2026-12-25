@@ -51,6 +51,26 @@ __attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st{{ ",
     aie::store_v(st->inv.lo, al::rep8(lo.template extract<8>(0)));
 }
 
+{% if y_bfp16 %}
+// ao[j] = ai[j] + y[j] (h + l) in fp32 ({{ E }} values, y: bfp16ebs8 blocks of 8; h, l: the bfp16 halves of a weight
+// times the identity, so that an MMUL of 8 blocks y h^T is the 8 x 8 values y[r][c] h, exact; ai, ao one buffer, distinct
+// parameters)
+[[clang::always_inline]] inline void {{ p }}_acc(const al::panel *__restrict py, const float *__restrict ai,
+                                           float *__restrict ao, const al::BV &h, const al::BV &l)
+{
+    al::BIn<aie_dm_resource::a> y(py);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int j = 0; j < {{ E // 64 }}; j++) {
+        const al::BV v = y.pop();
+        al::MM8 c(aie::accum<accfloat, 64>(aie::load_v<64>(ai)));  // (two MACs on it: II 4; al::mac2: II 7)
+        ai += 64;
+        c.mac(v, aie::op_transpose(l));
+        c.mac(v, aie::op_transpose(h));
+        aie::store_v(ao, c.to_accum().template to_vector<float>());
+        ao += 64;
+    }
+}
+{% else %}
 // ao[j] = ai[j] + y[j] (h + l) in fp32 ({{ E }} values; ai, ao one buffer: each value read before it is written,
 // distinct parameters so that a store and the next iteration's load are independent: II 4 instead of 16)
 [[clang::always_inline]] inline void {{ p }}_acc(const bfloat16 *__restrict py, const float *__restrict ai,
@@ -67,6 +87,7 @@ __attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st{{ ",
         ao += 32;
     }
 }
+{% endif %}
 }  // namespace
 
 extern "C" {
@@ -184,9 +205,18 @@ void {{ p }}_cy(const bfloat16 *__restrict y, const {{ p }}_cobj *__restrict obj
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float w = obj->w[i];
+{% if y_bfp16 %}
+    // w I (the diagonal of an 8 x 8 panel) as bfp16 hi + lo
+    const aie::vector<float, 64> wI = aie::select(aie::zeros<float, 64>(), aie::broadcast<float, 64>(w),
+                                                  aie::mask<64>::from_uint64(0x8040201008040201ull));
+    al::BV h, l;
+    al::split_hilo(aie::accum<accfloat, 64>(wI), al::neg_eye(), h, l);
+    {{ p }}_acc(reinterpret_cast<const al::panel *>(y), acc, acc, h, l);
+{% else %}
     const bfloat16 wh = (bfloat16)w;
     const bfloat16 wl = (bfloat16)(w - (float)wh);
     {{ p }}_acc(y, acc, acc, aie::broadcast<bfloat16, 32>(wh), aie::broadcast<bfloat16, 32>(wl));
+{% endif %}
 }
 
 // acc -> bf16 (one rounding)

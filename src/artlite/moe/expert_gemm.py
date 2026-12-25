@@ -31,7 +31,10 @@ always: its drains carry the tokens the sequence waits for). The control stream'
   with 4096). In the gathered inputs the host writes the markers (``marks``), in H the gate / up's cores, for the down;
 - D: the dequantized k-tiles, two objects on the dequantizing core and on each MAC core; a situ gate / up's MAC cores
   hold three (``d_mac``), so that the dequantizing core goes on while a pass's epilogue runs;
-- C: row 0's objects straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
+- C: a gate / up's as bfp16 panels, a down's as rows of bf16 or (``y_bfp16``) of bfp16ebs8 blocks of 8 values, 9 bytes a
+  block, packed from the MAC tiles: the combine reads them on the DDR, its bound, in 9 / 16 of the bytes (a rounding more
+  per value of an expert's output);
+- C's objects: row 0's straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
   task on each channel that has objects (``drain_taps``: a BD iterating over the chunk's C objects, BD set k % 2; block
   k + 2 waits for chunk k's drains by a shim lock, ``LOCKS``, which their BDs release once per object; an odd column's
   first block with weights of its own waits for all the chunks before it, whose weights came from the other column's
@@ -98,9 +101,9 @@ from ..formats import FORMATS, KT, gu_tiles, slot
 from ..formats.common import table_copies
 from ..gemm.dataflow import Dataflow
 from ..gemm.gemm_qd import D_DEPTH, GemmQdOperator
-from ..gemm.geometry import Geometry, L1Plan, gu_groups, planar
+from ..gemm.geometry import Geometry, L1Plan, gu_groups, pack_plan, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
-from ..operators import templating
+from ..operators import bfp16, templating
 from ..operators.base import ArgSpec
 from ..operators.design import COLS, packet_flow, range32, stream_walk
 from ..operators.l1_layout import pin_l1_buffers, ring_pools
@@ -152,13 +155,16 @@ class ExpertGemmOperator(GemmQdOperator):
 
     def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int, K: int, tile_bytes: int, kc: int,
                  kc_group: int, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
-                 situ_lb: float = 25.0, a_pitch: int = 0, third: int = 0, ablate: tuple[str, ...] = ()):
+                 situ_lb: float = 25.0, a_pitch: int = 0, third: int = 0, ablate: tuple[str, ...] = (),
+                 y_bfp16: bool = False):
         """expert_halves: the expert's parts this operator streams (1, 2); qt: a gate / up's ``Region.qt`` tail
         (super-blocks); act: the gate / up's activation ("silu", "situ" of linear beta ``situ_lb``); a_pitch: (down) the
         columns of a token's A (its gate / up's H, of whole passes: ``out`` of that operator; default its K); third: (down)
-        the columns of the expert's third part, after the halves' (module docstring)."""
+        the columns of the expert's third part, after the halves' (module docstring); y_bfp16: (down) its rows of Y as
+        bfp16ebs8 blocks of 8 values (``y_layout``)."""
         assert kind in ("gu", "down") and expert_halves in (1, 2) and (not qt or (kind == "gu" and expert_halves == 1))
-        assert not (a_pitch or third) or kind == "down"
+        assert not (a_pitch or third or y_bfp16) or kind == "down"
+        self.c_blocks = y_bfp16
         self.kind, self.cap, self.eh, self.a_pitch, self.third = kind, cap, expert_halves, a_pitch, third
         # (the MAC cores' D objects; the dequantizing core's: ``D_DEPTH``)
         self.d_mac = D_DEPTH + (kind == "gu" and act == "situ")
@@ -216,11 +222,14 @@ class ExpertGemmOperator(GemmQdOperator):
         assert self.act != "situ" or (self.sxp == 1 and not self.csplit), "situ's bands: a C tile's, not a part's"
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
+        if y_bfp16:  # (the pack: a row's panels of 64 values, 8 whole sub-block rows each)
+            packed = pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
+            assert self.n_c % 64 == 0 and not packed.halves, f"bfp16 rows of Y: {self.R}-row tiles, {self.n_c} values a row"
 
     @classmethod
     def of(cls, kind: str, region: object, *, cap: int, out: int, expert_halves: int = 2, act: str = "silu",
            situ_lb: float = 25.0, row_tiles: int = 0, a_pitch: int = 0, third: object = None,
-           ablate: tuple[str, ...] = ()) -> "ExpertGemmOperator":
+           ablate: tuple[str, ...] = (), y_bfp16: bool = False) -> "ExpertGemmOperator":
         """The operator of a layer's slab region ("exp_gu" / "exp_down"; Inkling's "exp_gu<u>" / "exp_dn<u>";
         ``row_tiles``: a gate / up's rows an item, default all; ``third``: the region of the down's third part)."""
         (b,) = region.blocks
@@ -237,6 +246,8 @@ class ExpertGemmOperator(GemmQdOperator):
             kw["third"] = third.K // t.G
         if kind == "gu" and region.qt:
             kw["qt"] = region.qt
+        if y_bfp16:
+            kw["y_bfp16"] = True
         return cls(kind=kind, fmt=b.fmt, R=b.R, row_tiles=row_tiles or b.tiles, G=b.G, K=region.K_in if kind == "gu" else region.K,
                    tile_bytes=region.tile_bytes, kc=region.kc, kc_group=region.kc_group, cap=cap, out=out, **kw,
                    **({"ablate": ablate} if ablate else {}))
@@ -245,9 +256,11 @@ class ExpertGemmOperator(GemmQdOperator):
         return super().get_kernel_src() + _CHK.render(p=self.p, m=M, kt=KT)
 
     def _buffers(self, g: Geometry, lp: L1Plan) -> dict[str, tuple[int, int]]:
-        """(the MAC cores' D objects: ``d_mac``)"""
+        """(the MAC cores' D objects: ``d_mac``; C objects of bfp16 blocks: ``y_bfp16``)"""
         out = super()._buffers(g, lp)
         out["D"] = (self.d_mac, out["D"][1])
+        if self.c_blocks:
+            out["C"] = (out["C"][0], g.m * g.n_c * 9 // 8)
         return out
 
     def _dq_buffers(self, g: Geometry, b_depth: int) -> dict[str, tuple[int, int]]:
@@ -274,7 +287,12 @@ class ExpertGemmOperator(GemmQdOperator):
     @property
     def c_slot(self) -> int:
         """bf16 units of a chunk's C."""
-        return CHUNK * self.N * 9 // 16 if self.c_bfp16 else CHUNK * self.N
+        return CHUNK * self.N * 9 // 16 if self.c_bfp16 or self.c_blocks else CHUNK * self.N
+
+    @property
+    def c_row(self) -> int:
+        """(down) bf16 units of a token's row in a C object."""
+        return self.n_c * 9 // 16 if self.c_blocks else self.n_c
 
     @functools.cached_property
     def b0_words(self) -> int:
@@ -364,9 +382,9 @@ class ExpertGemmOperator(GemmQdOperator):
             return tuple(TensorAccessPattern((1, 1 << 30), g0 * g + col0 // 8 * 36, [self.passes * self.halves, 1, n, w],
                                              [w, 0, g, 1]) for g0, n in ((0, M // 8), (M // 8, 2 * M // 8)))
         assert col0 == 0
-        obj = CHUNK * self.n_c  # (a C object: its tokens' rows of n_c, the columns past n_out junk)
-        return tuple(TensorAccessPattern((1, 1 << 30), t0 * self.n_c, [self.passes * self.vp, 1, 1, n * self.n_c],
-                                         [obj, 0, 0, 1]) for t0, n in ((0, M), (M, 2 * M)))
+        row = self.c_row  # (a C object: its tokens' rows of n_c values, the columns past n_out junk)
+        return tuple(TensorAccessPattern((1, 1 << 30), t0 * row, [self.passes * self.vp, 1, 1, n * row],
+                                         [CHUNK * row, 0, 0, 1]) for t0, n in ((0, M), (M, 2 * M)))
 
     @functools.cached_property
     def a_bds(self) -> tuple[tuple[int, ...], tuple[int, ...], bool]:
@@ -480,13 +498,18 @@ class ExpertGemmOperator(GemmQdOperator):
         """(down) A chunk slot of Y (passes vp CHUNK row values): (passes, vp, tiles, run, row): per pass p and C object
         v the chunk's tokens' rows of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of
         the object's slots, ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at
-        ((p vp + v) CHUNK + token) row + t run + r."""
+        ((p vp + v) CHUNK + token) row + t run + r. ``y_bfp16``: each 8 values a bfp16ebs8 block of 9 bytes, so a row
+        is 9 row / 8 bytes."""
         assert self.kind == "down"
         return self.passes, self.vp, self.tiles, self.slots * self.R, self.n_c
 
     def y_rows(self, y: np.ndarray) -> np.ndarray:
-        """(host) Chunk slots of Y (..., c_slot) -> their tokens' outputs in order (..., CHUNK, passes vp tiles run)."""
+        """(host) Chunk slots of Y (..., c_slot) -> their tokens' outputs in order (..., CHUNK, passes vp tiles run): the
+        elements of ``y``, or with ``y_bfp16`` (the slots' bytes) the blocks' float32 values."""
         passes, vp, tiles, run, row = self.y_layout
+        if self.c_blocks:
+            b = np.ascontiguousarray(y).view(np.uint8)
+            y = bfp16.block_values(b.reshape(*y.shape[:-1], -1, 9)).reshape(*y.shape[:-1], -1)
         v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], passes, vp, CHUNK, row)[..., :tiles * run]
         v = v.reshape(*y.shape[:-1], passes, vp, CHUNK, tiles, run)
         nd = v.ndim
@@ -508,9 +531,10 @@ class ExpertGemmOperator(GemmQdOperator):
         strip = m * self.KA * 9 // 16  # (a row's A strip, bf16 units)
         A_l2_ty = np.ndarray[(MR * strip,), np.dtype[bfloat16]]
         A_l1_ty = np.ndarray[(df.a_l1,), np.dtype[bfloat16]]
-        c_elems = df.c_l1
-        C_l1_ty = np.ndarray[(c_elems,) if cb else (m, self.n_c), np.dtype[bfloat16]]
-        C12_ty = np.ndarray[((MR - 1) * c_elems,) if cb else ((MR - 1) * m, self.n_c), np.dtype[bfloat16]]
+        flat = cb or self.c_blocks
+        c_elems = m * self.c_row if self.c_blocks else df.c_l1
+        C_l1_ty = np.ndarray[(c_elems,) if flat else (m, self.n_c), np.dtype[bfloat16]]
+        C12_ty = np.ndarray[((MR - 1) * c_elems,) if flat else ((MR - 1) * m, self.n_c), np.dtype[bfloat16]]
         acc_ty = np.ndarray[(m // 2 if self.csplit else m, n), np.dtype[bfloat16]]  # (csplit: a tile's first half)
         sx_ty = np.ndarray[(m * n // 2 // self.sxp,), np.dtype[bfloat16]]
         dqb = self._dq_buffers(self.geo, self.plan.b_depth)

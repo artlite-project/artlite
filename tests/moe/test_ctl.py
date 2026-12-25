@@ -221,13 +221,16 @@ def test_gather_streams(scales: bool) -> None:
         assert next(it, None) is None
 
 
-@pytest.mark.parametrize(("K", "shared"), [(8, True), (16, True), (6, True), (8, False)])
-def test_combine_streams(K: int, shared: bool) -> None:
+@pytest.mark.parametrize(("K", "shared", "y_bfp16"), [(8, True, False), (16, True, False), (6, True, False),
+                                                      (8, False, False), (8, False, True), (8, True, True)])
+def test_combine_streams(K: int, shared: bool, y_bfp16: bool) -> None:
     """The combine: the rows of Y that its blocks' chains push arrive token by token, slot 0 .. K - 1 (the core weighs a
     token's i-th row with its i-th weight), each in its layout's runs (not ``shared``: Inkling's, without a shared
-    expert); the tokens past the chunk's: the first token's first row."""
+    expert; ``y_bfp16``: rows of blocks, 9 bytes a block of 8 values); the tokens past the chunk's: the first token's
+    first row."""
     layout = passes, vp, tiles, run, row = (8, 2, 4, 32, 128) if shared else (18, 1, 4, 32, 128)
-    op = CombineOperator(E=2048 if shared else 2304, T=256, ds_pitch=256 if shared else 0, y_layout=layout, K=K)
+    op = CombineOperator(E=2048 if shared else 2304, T=256, ds_pitch=256 if shared else 0, y_layout=layout, K=K,
+                         y_bfp16=y_bfp16)
     n = 250
     pos = np.random.default_rng(K).permutation(40 * CHUNK)[:n * K].astype(np.int32).reshape(n, K)
     y = 0x7F00_0000_0000
@@ -241,11 +244,11 @@ def test_combine_streams(K: int, shared: bool) -> None:
             assert len(chain) == CHAIN and all(_packet(w) == ctl.XID for w in chain)
             got += chain
         want = []  # (address, words, a run's words, the runs, the words between their starts)
+        rb, rw = (row * 9 // 8, tiles * run * 9 // 32) if y_bfp16 else (2 * row, tiles * run // 2)  # (a row's bytes, run)
         for t in range(c * op.T // COLS, (c + 1) * op.T // COLS):
             for q in every[t]:
                 g, j = divmod(int(q), CHUNK)
-                want.append((y + 2 * (g * passes * vp * CHUNK * row + j * row), passes * vp * tiles * run // 2,
-                             tiles * run // 2, passes * vp, CHUNK * row // 2))
+                want.append((y + (g * passes * vp * CHUNK + j) * rb, passes * vp * rw, rw, passes * vp, CHUNK * rb // 4))
         assert [(_address(w), w[0], w[3] >> 20, w[4] >> 20 & 0x3FF, (w[4] & 0xFFFFF) + 1) for w in got] == want
 
 
@@ -262,7 +265,9 @@ GEMMS = {"gu": {"kind": "gu", "fmt": "Q4_K", "R": 16, "row_tiles": 32, "G": 1, "
 GEMMS["units"] = GEMMS["unit"] | {"row_tiles": 72, "out": 1152}
 GEMMS["third"] = {"kind": "down", "fmt": "NVFP4", "R": 16, "row_tiles": 72, "G": 2, "K": 1024, "tile_bytes": 9216, "kc": 1024,
                   "kc_group": 1, "out": 2304, "third": 128}
+GEMMS["third_bfp16"] = GEMMS["third"] | {"y_bfp16": True}  # (Y's rows as bfp16 blocks: the drains)
 PLACES = {"units": {"col0": 576, "parts": ((0, 14), (1824768, 4))}, "third": {"third": 2985984}}
+PLACES["third_bfp16"] = PLACES["third"]
 
 
 @dataclass
@@ -336,7 +341,7 @@ def test_expert_streams(name: str, pairs: bool) -> None:
     cap = 6
     op, place = ExpertGemmOperator(cap=cap, **GEMMS[name]), PLACES.get(name, {})
     *_, ahead = op.a_bds
-    assert ahead == (name not in ("down", "third"))
+    assert ahead == (name not in ("down", "third", "third_bfp16"))
     rng = np.random.default_rng(3)
     assert 0 < op.stagger * 3 <= 256
     for op.STAGGER_FROM in (cap + 1, 1, 1, 3):

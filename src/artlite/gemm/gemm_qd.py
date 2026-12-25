@@ -75,6 +75,7 @@ class GemmQdOperator(GemmQOperator):
     p = kernel_prefix("gqd")
     mac_stack = MAC_STACK  # (the MAC cores' Worker stack: the pinned layouts start after it)
     bands = False  # (the MAC kernels run over a strip's first bands, their number the last argument: the experts')
+    c_blocks = False  # (packed row groups' rows as bfp16ebs8 blocks of 8 values: an expert's down, ``y_bfp16``)
 
     def __init__(self, *, mac_rows: int = 3, m: int = 64, pingpong: bool | None = None, **kw: object):
         """``M``: the tokens the caller uses; the operator runs ``M`` padded to a multiple of
@@ -374,6 +375,7 @@ class GemmQdOperator(GemmQOperator):
                                   us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False, c_u8=self.c_u8,
                                   pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
                                   if self.c_pack and self.slots > 1 else None, bands=self.bands, steps0=8,
+                                  c_blocks=self.c_blocks,
                                   **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
 
     def get_mlir_artifact(self) -> Module:
