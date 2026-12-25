@@ -586,8 +586,10 @@ an answer of 250-350 tokens sent back without its thought, the next question's p
 0.68-0.93 s on the 35B-A3B, and 0.49-0.52 s instead of 0.70-0.77 s on Inkling 2 Mini.
 
 - Whether a client sends thoughts back shows in the earlier answers of its requests: one has `reasoning_content`, or an
-  answer that had a thought comes back without it. A request that shows neither goes by the last one that did; until one
-  has, an answer with a thought does not run ahead.
+  answer that had a thought comes back without it. The answers of a running tool loop and those of finished turns are
+  told apart: some clients send the thoughts back until the loop ends and drop them with the next question. What a
+  request does not show, as at the start of a conversation, is as the last request with the same tools showed it (their
+  names tell one client from another); until one has, an answer with a thought does not run ahead.
 - A request that arrives stops the run and runs next. The run goes in pieces (half a second, or what a model's
   shortest chunk takes where that is longer: ~0.7 s on the 35B-A3B), and the request waits for the running one
   (Inkling 2 stops inside a chunk, as a cancelled request does).

@@ -39,6 +39,15 @@ log = logging.getLogger("artlite.server")
 NEXT = ("0", "1")  # two contents of the next message: its own tokens begin where their renderings differ
 AHEAD_WAIT = 0.1  # seconds from an answer to its first render
 REMEMBERED = 256  # keys of answers that had a thought (``answer_keys``), the latest
+CLIENTS = 64  # clients whose habits are kept, the latest
+
+# whether a client sends an answer's thought back: while its tool loop runs, and once the next question follows (None:
+# not known)
+Habit = tuple[bool | None, bool | None]
+
+
+def without_thoughts(messages: list[Message]) -> list[Message]:
+    return [m.model_copy(update={"reasoning_content": None}) if m.reasoning_content else m for m in messages]
 
 
 def answer_keys(message: Message) -> list[int]:
@@ -54,21 +63,39 @@ class RunAhead:
 
     def __init__(self, ctx: ApiContext):
         self.ctx = ctx
-        self.thoughts_back: bool | None = None  # (the last client whose request showed it; None: none did yet)
+        self.habits: dict[tuple[str, ...], Habit] = {}  # (by the names of a client's tools, the latest last)
         self._thought: dict[int, None] = {}  # (``answer_keys`` of the answers that had a thought, the oldest first)
         self._tasks: set[asyncio.Task] = set()
 
-    def returns_thoughts(self, messages: list[Message]) -> bool | None:
-        """Whether a request's client sends an answer's thought back. Its earlier answers say so: one has
-        ``reasoning_content``; else one that had a thought here comes back without it: no. Answers that show neither
-        (none, ones without a thought, ones this server did not write) leave what the last request that showed it did
-        (None: none has yet)."""
-        answers = [m for m in messages if m.role == "assistant"]
-        if any(m.reasoning_content for m in answers):
-            self.thoughts_back = True
-        elif any(k in self._thought for m in answers for k in answer_keys(m)):
-            self.thoughts_back = False
-        return self.thoughts_back
+    def habit(self, messages: list[Message], tools: list[dict[str, Any]]) -> Habit:
+        """The habit of a request's client, which its tools tell from others: some send the thoughts back until the tool
+        loop ends and drop all of a turn's with the next question. The answers since the last question and those before
+        it show it, each for their own part: one has ``reasoning_content``; else one that had a thought here comes back
+        without it: no (answers without a thought and ones this server did not write show nothing). A part that a
+        request does not show (a new conversation, its first tool loop) is as the client's last one showed it."""
+        turn, result = 0, False  # (the last question's index: a text behind a tool's result is the client's own)
+        for i, m in enumerate(messages):
+            if m.role in ("assistant", "tool"):
+                result = m.role == "tool"
+            elif m.role == "user" and not result:
+                turn = i
+        client = tuple(t["function"]["name"] for t in tools)
+        known = self.habits.pop(client, (None, None))
+        shown: list[bool | None] = []
+        for part in (messages[turn:], messages[:turn]):
+            answers = [m for m in part if m.role == "assistant"]
+            shown.append(True if any(m.reasoning_content for m in answers) else
+                         False if any(k in self._thought for m in answers for k in answer_keys(m)) else None)
+        loop, after = shown
+        # A thought dropped in the loop does not come back later. Where the client has sent them back in its loops, the
+        # text behind the result was the next question instead.
+        if loop is False:
+            loop, after = bool(known[0] and result and messages[-1].role == "user"), False
+        loop, after = known[0] if loop is None else loop, known[1] if after is None else after
+        self.habits[client] = loop, after
+        while len(self.habits) > CLIENTS:
+            del self.habits[next(iter(self.habits))]
+        return loop, after
 
     def _remember(self, answer: Message) -> None:
         """An answer that had a thought."""
@@ -81,8 +108,8 @@ class RunAhead:
         """What watches the events of the job of a chat request (its prompt ``ids``, the template's functions ``tools``,
         ``cont``: ``PromptBuilder.continuation``) to run its answer ahead, or None: nothing runs ahead (the server's
         option, a continued message, media in the conversation, whose encoder would run again, or a non-causal model).
-        An answer with a thought runs only for a client that has shown whether it sends thoughts back."""
-        thoughts = self.returns_thoughts(req.messages)
+        An answer with a thought runs only for a client that has shown whether it sends such an answer's back."""
+        loop, after = self.habit(req.messages, tools)
         if not self.ctx.options.cache_answer or cont is not None or isinstance(ids, Sequence) or \
                 not self.ctx.engine.npu.causal:
             return None
@@ -93,24 +120,27 @@ class RunAhead:
                 blocks.feed(data["parts"])
             elif kind == "done" and j.cache_prompt:
                 answer = Message.model_validate(blocks.message(data["n_calls"], customs(req.tools).keys()))
+                messages, calls = [*req.messages, answer], bool((answer.model_extra or {}).get("tool_calls"))
+                sent = loop if calls else after
                 if answer.reasoning_content:  # (what the next request holds of it depends on the client)
                     self._remember(answer)
-                    if thoughts is None:
+                    if sent is None:
                         return
-                    if not thoughts:
-                        answer.reasoning_content = None
-                task = asyncio.create_task(self._run(j, req, tools, answer))
+                if sent is False:  # (a user message ends the turn: its other answers' thoughts go too)
+                    messages = [*req.messages, *without_thoughts([answer])] if calls else without_thoughts(messages)
+                task = asyncio.create_task(self._run(j, req, tools, messages))
                 self._tasks.add(task)  # (the loop keeps no reference of its own)
                 task.add_done_callback(self._tasks.discard)
 
         return watch
 
-    async def _run(self, j: Job, req: ChatRequest, tools: list[dict[str, Any]], answer: Message) -> None:
-        """Submit the run of job ``j``'s ``answer``."""
+    async def _run(self, j: Job, req: ChatRequest, tools: list[dict[str, Any]], messages: list[Message]) -> None:
+        """Submit the run of job ``j``'s answer, the last of ``messages`` (the conversation as the client will send
+        it)."""
         engine = self.ctx.engine
         await asyncio.sleep(AHEAD_WAIT)
         try:
-            ids = await self._next_prompt(j, req, tools, answer)
+            ids = await self._next_prompt(j, req, tools, messages)
         except ApiError as e:  # (a template that takes no such next message)
             log.debug("%s's answer does not run ahead: %s", j.name, e.message)
             return
@@ -126,16 +156,16 @@ class RunAhead:
         has had no other work since."""
         return not self.ctx.starting and self.ctx.engine.idle_after(j)
 
-    async def _next_prompt(self, j: Job, req: ChatRequest, tools: list[dict[str, Any]], answer: Message
+    async def _next_prompt(self, j: Job, req: ChatRequest, tools: list[dict[str, Any]], messages: list[Message]
                            ) -> list[int] | None:
-        """The start of the prompt that follows job ``j``'s ``answer``, up to where its next message begins, or None:
-        the run is no longer wanted."""
-        calls = (answer.model_extra or {}).get("tool_calls")
+        """The start of the prompt that follows ``messages`` (job ``j``'s answer the last), up to where its next message
+        begins, or None: the run is no longer wanted."""
+        calls = (messages[-1].model_extra or {}).get("tool_calls")
 
         async def render(text: str) -> list[int]:
             after = [Message.model_validate({"role": "tool", "tool_call_id": c["id"], "content": text})
                      for c in calls] if calls else [Message(role="user", content=text)]
-            ids, _ = await self.ctx.prompts.render([*req.messages, answer, *after], req.chat_template_kwargs,
+            ids, _ = await self.ctx.prompts.render([*messages, *after], req.chat_template_kwargs,
                                                    effort=req.reasoning_effort, tools=tools)
             return ids
 

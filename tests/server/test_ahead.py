@@ -1,10 +1,11 @@
 """A chat answer run ahead of the next request (``models.server.ahead``, ``Engine.submit_ahead``) on ``fakes``' fake
-model: a client that drops the thoughts and one that returns them, a template that drops them, a tool call and its
-result, a request that comes before it, while it renders, waits or runs, its pieces, several lanes, what runs nothing
-ahead, the status routes, a failure and the shutdown."""
+model: a client that drops the thoughts and one that returns them, a template that drops them, tool loops, a request
+that comes before it, while it renders, waits or runs, its pieces, several lanes, what runs nothing ahead, the status
+routes, a failure and the shutdown."""
 
 import contextlib
 import gc
+import itertools
 import json
 import logging
 import threading
@@ -60,9 +61,19 @@ class Served:
         """Time for a run ahead that should not come."""
         time.sleep(0.3)
 
+    def settled(self) -> None:
+        """Once the last answer has run ahead, or will not."""
+        engine = self.engine
+
+        def nothing_runs() -> bool:
+            with engine._cv:
+                return engine._ahead is None and not any(lane.ahead for lane in engine.lanes)
+
+        wait_for(lambda: not self.ctx.ahead._tasks and nothing_runs())
+
     def drops_thoughts(self) -> None:
         """As after a request of a client that drops them."""
-        self.ctx.ahead.thoughts_back = False
+        self.ctx.ahead.habits = {(): (False, False), ("get_weather",): (False, False)}
 
 
 def keeping(model: FakeModel) -> None:
@@ -169,8 +180,8 @@ def test_client_drops_thoughts(exact: bool, turn: bool) -> None:
         assert npu.seq[:len(ids)] == ids and engine.cached == npu.seq[:npu.position]
 
 
-def test_habit_of_the_last_client() -> None:
-    """A request without earlier answers goes by the last client that showed whether it sends thoughts back."""
+def test_habit_in_a_new_conversation() -> None:
+    """A request without earlier answers goes by what its client showed before."""
     with served() as s:
         s.npu.replies = [reply(0), reply(1), ["run"], reply(2)]  # (a run ahead's prompt takes a reply too)
         messages = [user("q")]
@@ -211,11 +222,11 @@ def test_answers_without_thoughts_show_nothing() -> None:
         messages += [echo(r, thought=True), user("now think")]
         r = ask(s, messages)
         s.quiet()
-        assert s.ctx.ahead.thoughts_back is None and all(j.name == "request 1's answer" for j in s.submitted)
+        assert s.ctx.ahead.habits[()] == (None, None) and all(j.name == "request 1's answer" for j in s.submitted)
         messages += [echo(r, thought=True), user("more")]
         n = run_tokens(s.npu)
         ask(s, messages)
-        assert s.ctx.ahead.thoughts_back is True and run_tokens(s.npu) - n < 12
+        assert s.ctx.ahead.habits[()] == (None, True) and run_tokens(s.npu) - n < 12
 
 
 def test_answer_without_thought() -> None:
@@ -227,7 +238,7 @@ def test_answer_without_thought() -> None:
         job = s.ran(1)
         messages += [echo(r), user("q1")]
         r = ask(s, messages, chat_template_kwargs={"enable_thinking": False})
-        assert s.ctx.ahead.thoughts_back is None and r["timings"]["cache_n"] == len(job.ids) > AHEAD_MIN
+        assert s.ctx.ahead.habits[()] == (None, None) and r["timings"]["cache_n"] == len(job.ids) > AHEAD_MIN
 
 
 def test_template_drops_thoughts() -> None:
@@ -262,6 +273,84 @@ def test_tool_call() -> None:
         assert r["timings"]["cache_n"] == len(job.ids) and r["timings"]["prompt_n"] < 12
         assert npu.seq[:len(job.ids)] == job.ids and "c_39 call get_weather" in \
             model.tokenizer.decode_bytes(job.ids).decode()
+
+
+class Agent:
+    """A client with a tool of its own, whose turns are tool loops (``text``: it puts a text behind each result): its
+    ``messages`` with their thoughts, of which it sends those of ``habit`` (while a loop runs, once the next question
+    follows), and what its requests ``ran``, by its name for each."""
+
+    def __init__(self, s: Served, habit: tuple[bool, bool], *, tool: str, text: bool = False):
+        self.s, self.habit, self.text = s, habit, text
+        self.tool = {"type": "function", "function": WEATHER["function"] | {"name": tool}}
+        self.messages: list[dict[str, object]] = []
+        self.question = 0  # (the last one's index)
+        self.ran: dict[object, int] = {}
+
+    def ask(self, text: str) -> None:
+        self.question = len(self.messages)
+        self.messages.append(user(text))
+
+    def answer(self, name: object, replies: Iterator[int], *, call: bool) -> None:
+        """The next answer, with a call and its result or without (all but a first word are the same in every answer:
+        the fake's vocabulary is small)."""
+        s, i = self.s, next(replies)
+        calls = call_pieces(self.tool["function"]["name"], city="Paris") if call else []
+        s.npu.replies = [[f"t{i}", *words(N, "t")[1:], "</think>", f"a{i}", *words(N, "a")[1:], *calls], ["z"]]
+        sent = [m if self.habit[i < self.question] else {k: v for k, v in m.items() if k != "reasoning_content"}
+                for i, m in enumerate(self.messages)]
+        r = ask(s, sent, tools=[self.tool])
+        s.settled()
+        self.ran[name] = r["timings"]["prompt_n"]
+        self.messages.append(echo(r, thought=True))
+        for c in self.messages[-1].get("tool_calls") or []:
+            self.messages += [{"role": "tool", "tool_call_id": c["id"], "content": "sunny"},
+                              *([user("it is noon")] if self.text else [])]
+
+    def again(self) -> set[object]:
+        """The requests that ran the answer before them again (the others: their own messages alone)."""
+        return {name for name, n in self.ran.items() if n > N // 2}
+
+
+# clients' habits, and the requests (conversation, turn, request of the turn) that run the answer before them again, as
+# the client had not shown yet what they would hold: on a model that rewinds and on a recurrent one (the template writes
+# a call otherwise than the model: it runs an answer with one again too)
+CLIENTS = {"all": ((True, True), set(), {(0, 0, 1)}),
+           "none": ((False, False), {(0, 0, 1)}, {(0, 0, 1)}),
+           "loop": ((True, False), {(0, 1, 0)}, {(0, 0, 1), (0, 1, 0)})}
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["results", "results-and-text"])
+@pytest.mark.parametrize("clients", list(itertools.combinations(CLIENTS, 2)), ids="-".join)
+@pytest.mark.parametrize("exact", [False, True], ids=["rewinds", "recurrent"])
+def test_tool_loops(exact: bool, clients: tuple[str, str], text: bool) -> None:
+    """Conversations of two agents in turn, which send different thoughts back: but for each one's first requests
+    (``CLIENTS``), a request has only its own messages to run."""
+    with served(exact=exact, app={"template": TOOLS_TEMPLATE}) as s, mock.patch("models.server.ahead.AHEAD_WAIT", 0.01):
+        replies = itertools.count()
+        agents = {c: Agent(s, CLIENTS[c][0], tool=f"tool_{c}", text=text) for c in clients}
+        for conversation in range(2):
+            for a in agents.values():
+                a.messages = []
+                for turn in range(2):
+                    a.ask(f"q{conversation}_{turn}")
+                    for k in range(3):
+                        a.answer((conversation, turn, k), replies, call=k < 2)
+        for c, a in agents.items():
+            assert a.again() == CLIENTS[c][1 + exact], (c, a.ran)
+
+
+def test_question_behind_a_result() -> None:
+    """The user stops a tool loop and asks on, behind a result: a client that drops the thoughts of finished turns alone
+    drops them there, and still sends the next loop's back."""
+    with served(app={"template": TOOLS_TEMPLATE}) as s, mock.patch("models.server.ahead.AHEAD_WAIT", 0.01):
+        replies = itertools.count()
+        a = Agent(s, (True, False), tool="get_weather")
+        for turn in range(3):
+            a.ask(f"q{turn}")
+            for k in range(3):
+                a.answer((turn, k), replies, call=True)
+        assert a.again() == {(1, 0), (2, 0)}, a.ran
 
 
 def test_anthropic() -> None:
