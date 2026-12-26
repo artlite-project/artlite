@@ -7,6 +7,10 @@ Qwen3.5's A = -exp(A_log) within an ulp: another exp; its fused GDN projections 
 tokenizer.json (gigatoken; Gemma 4: its tokenizer on the converted file) on the essay corpus and the TEXTS of
 test_tokenizer.py, its chat prompt against the converted file's (no NPU). On the NPU (slow) a checkpoint gives the same teacher-forced logits as its converted file."""
 
+import json
+import struct
+from pathlib import Path
+
 import gigatoken
 import numpy as np
 import pytest
@@ -166,6 +170,34 @@ def test_moss_image_dit() -> None:
             ("shared_block_modulation.weight", "shared_block_modulation.weight", ((3072, 18432), "BF16"))):
         assert hf.tensor_info[name][:2] == info, name
         assert np.array_equal(hf.tensor(name).dequantize().reshape(hf.hf_f32(hf_name).shape), hf.hf_f32(hf_name)), name
+
+
+def test_moss_image_fused_qkv(tmp_path: Path) -> None:
+    """A MOSS-Image DiT with fused Q, K and V projections (ComfyUI's single-file repack) reads as the same tensors as
+    one that has them apart, in place."""
+    rng = np.random.default_rng(5)
+    q, k, v = (rng.standard_normal((8, 6)).astype(np.float32) for _ in "qkv")
+    norm = rng.standard_normal(6).astype(np.float32)
+    parts = {"apart": {f"layers.0.proj.{c}.weight": w for c, w in zip("qkv", (q, k, v), strict=True)},
+             "fused": {"layers.0.proj.qkv.weight": np.concatenate([q, k, v])}}
+    files = {}
+    for case, tensors in parts.items():
+        (tmp_path / case).mkdir()
+        (tmp_path / case / "config.json").write_text(json.dumps({"_class_name": "MOSSImageTransformer", "num_layers": 1}))
+        header, data = {}, b""
+        for name, w in {**tensors, "layers.0.q_norm.weight": norm}.items():
+            header[name] = {"dtype": "F32", "shape": w.shape, "data_offsets": [len(data), len(data) + w.nbytes]}
+            data += w.tobytes()
+        head = json.dumps(header).encode()
+        head += b" " * (-len(head) % 8)
+        (tmp_path / case / "model.safetensors").write_bytes(struct.pack("<Q", len(head)) + head + data)
+        files[case] = HfModel(str(tmp_path / case))
+    apart, fused = files["apart"], files["fused"]
+    assert set(fused.hf_names()) == set(apart.hf_names()) and set(fused.tensor_info) == set(apart.tensor_info)
+    for name in apart.tensor_info:
+        assert fused.tensor_info[name][:2] == apart.tensor_info[name][:2], name
+        assert np.array_equal(fused.tensor(name).dequantize(), apart.tensor(name).dequantize()), name
+        assert fused.computed(name) == apart.computed(name)  # (matrices in place, vectors as F32)
 
 
 def test_moss_image_text_encoder() -> None:

@@ -905,13 +905,25 @@ class _MossImage(_Adapter):
     ``feed_forward_length``, ``attention.head_count``, ``rope.freq_base``, ``text_embedding_length``,
     ``time_embedding_length`` = the sinusoid's width, ``latent_channels``), its tensors under their checkpoint names with
     ``layers.<i>.`` as ``blk.<i>.`` (vectors as F32, matrices as stored), but ``rope.bands`` (constants the official
-    makes again at load, in fp32)."""
+    makes again at load, in fp32). ComfyUI's single-file repack fuses each layer's Q, K and V projections
+    (``proj.qkv.weight``, their rows concatenated): read as the three tensors, in place (``_split_qkv``)."""
 
     arch = "moss_image"
 
     def __init__(self, hf: HfModel):
         self.hf, self.hp = hf, hf.hparams
         self.block_count = int(self.hp.get("num_layers", 42))
+        self._split_qkv()
+
+    def _split_qkv(self) -> None:
+        for name in [n for n in self.hf._hf if n.startswith("layers.") and n.endswith(".proj.qkv.weight")]:
+            e = self.hf._hf.pop(name)
+            rows, nbytes = e.shape[0] // 3, e.nbytes // 3
+            if e.shape[0] % 3:
+                raise ValueError(f"{self.hf.path}: {name}: {e.shape[0]} rows are not a fused Q, K and V")
+            for i, c in enumerate("qkv"):
+                self.hf._hf[name.replace(".qkv.", f".{c}.")] = dataclasses.replace(
+                    e, shape=(rows, *e.shape[1:]), offset=e.offset + i * nbytes, nbytes=nbytes)
 
     def write_metadata(self, w: gguf.GGUFWriter) -> None:
         hp = self.hp
