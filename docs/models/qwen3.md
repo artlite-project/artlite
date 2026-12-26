@@ -27,12 +27,15 @@ $ARTLITE_MODELS_DIR/
 ```
 
 vllm-sr's own GGUF of Decision-2.0-Kai is a llama.cpp fork's format (`qwen3` with a `decision2` type) that neither
-llama.cpp nor Artlite reads; llama.cpp's converter (its `requirements/requirements-convert_hf_to_gguf.txt`) makes the
-`vllm-decision2` file from the checkpoint:
+llama.cpp nor Artlite reads; llama.cpp's converter makes the `vllm-decision2` file from the checkpoint. The checkpoint's
+tokenizer needs transformers 5.17 or newer, where the converter's own `requirements/` pin an older one:
 
 ```bash
 uvx --from huggingface_hub hf download vllm-sr/Decision-2.0-Kai-0.6B --local-dir ~/.artlite/models/vllm-sr/Decision-2.0-Kai-0.6B
-python llama.cpp/convert_hf_to_gguf.py ~/.artlite/models/vllm-sr/Decision-2.0-Kai-0.6B --outtype q8_0 \
+git clone --depth 1 https://github.com/ggml-org/llama.cpp
+uv run --no-project --isolated --index https://download.pytorch.org/whl/cpu \
+    --with torch --with "transformers>=5.17" --with sentencepiece --with protobuf \
+    python llama.cpp/convert_hf_to_gguf.py ~/.artlite/models/vllm-sr/Decision-2.0-Kai-0.6B --outtype q8_0 \
     --outfile ~/.artlite/models/vllm-sr/Decision-2.0-Kai-0.6B/Decision-2.0-Kai-0.6B-Q8_0.gguf
 ```
 

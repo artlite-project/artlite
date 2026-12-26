@@ -63,7 +63,7 @@ with a warning that names them: its output may be wrong.
 
 | architecture | model | files |
 |---|---|---|
-| llama | Llama 3.2 1B Instruct | unsloth Q4_0, Q4_1, Q4_K_M, BF16; lmstudio-community Q3_K_L, its checkpoint directory (BF16); bartowski Q6_K; MaziyarPanahi Q5_K_M |
+| llama | Llama 3.2 1B Instruct | unsloth Q4_0, Q4_1, Q4_K_M, BF16; lmstudio-community Q3_K_L, Q4_K_M, its checkpoint directory (BF16); bartowski Q6_K; MaziyarPanahi Q5_K_M |
 | | Llama 3.2 3B Instruct | unsloth Q4_K_M, BF16; bartowski Q4_0, Q5_K_M; MaziyarPanahi Q2_K, Q3_K_M |
 | | Llama 3.1 8B Instruct | lmstudio-community Q4_K_M; bartowski Q4_K_S; z-lab's PARO checkpoint (int4) |
 | | MiniCPM5-1B, MiniCPM5-2B ([MiniCPM5](minicpm5.md)) | openbmb Q4_K_M |

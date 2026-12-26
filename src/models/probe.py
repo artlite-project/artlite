@@ -456,7 +456,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="artlite-probe", description=__doc__.split("\n\n")[0])
     p.add_argument("--seconds", type=float, default=1.0, help="seconds of dispatches per measurement (default: 1)")
     p.add_argument("--pages", action="store_true",
-                   help="instead: what the NPU's address translation costs rows on separate pages (~2 minutes)")
+                   help="instead: what the NPU's address translation costs rows on separate pages (~1.5 minutes)")
     p.add_argument("--diagnose", action="store_true",
                    help="instead: everything that can make Artlite slower here, measured and recorded (~5 minutes; "
                         "Linux: as root, sudo $(which artlite-probe) --diagnose); prints a report and writes a JSON "

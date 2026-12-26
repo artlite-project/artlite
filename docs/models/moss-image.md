@@ -49,7 +49,8 @@ Only its `transformer/` differs from SFT's: beside a downloaded SFT, its `text_e
 SFT's.
 
 The text encoder can also come from a Qwen3.5-9B GGUF file (`--text-encoder`, below), but the directory still needs
-`text_encoder/config.json` and `tokenizer/`.
+`text_encoder/config.json` and `tokenizer/`: `--exclude "text_encoder/model*"` in the download leaves out the rest of
+the text encoder (16.8 GB).
 
 ## Options
 

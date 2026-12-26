@@ -73,8 +73,8 @@ Speed and accuracy (E4B Q4_0, Strix):
 
 | | |
 |---|---|
-| generation | 17.4 tokens/s at a short context, 16.5 at 600 positions (a dispatch of one token 56-59 ms; streaming the 3.0 GB of weights and the inputs at the NPU's DDR read ceiling takes 54.6 ms) |
-| prompt | 2345 tokens/s at 1032 tokens, 2750 at 8000 (`--no-prefill`: decode steps of 4 tokens, 121) |
+| generation | 16.7 tokens/s after a prompt of 1K tokens, 13.7 after 32K (a dispatch of one token 56-59 ms up to 600 positions; streaming the 3.0 GB of weights and the inputs at the NPU's DDR read ceiling takes 54.6 ms) |
+| prompt | 2716 tokens/s at 1K tokens, 3115 at 8K, 2530 at 32K (`--no-prefill`: decode steps of 4 tokens, 121) |
 | accuracy vs the fp32 evaluation of the same file | teacher-forced KL 0.00023 / 0.00026 at 1 / 4 tokens per dispatch (34 tokens, argmax agreement 100%) |
 | after a prompt through the prefill | KL 0.00020 (34 tokens); its KV caches within 1-3% of the decode path's at every position through layer 11 (deeper layers amplify the prefill's rounding at a few positions) |
 | the PARO checkpoint | a dispatch of one token 53.9 ms (the Q4_0 file's 55.6); prompts at 3150 tokens/s at 1024 tokens, 3390 at 2048 (the Q4_0 file's 3040, 3170; `artlite-bench -p 1024,2048`); teacher-forced KL 0.00029 at 1 and 4 tokens per dispatch against the checkpoint computed exactly (34 tokens after a prompt through the prefill, argmax agreement 100%) |
