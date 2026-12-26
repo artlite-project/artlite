@@ -13,6 +13,7 @@ import re
 
 from artlite.gguf_model import GGUFFile
 
+from ..detokenizer import DATA
 from ..templating import render_chat
 
 SPACE = "▁"
@@ -38,6 +39,7 @@ class GemmaTokenizer:
         self._special_re = re.compile("|".join(re.escape(n) for n in names))
         users = sorted((n for n in names if self.types[self.special[n]] == T_USER), key=len, reverse=True)
         self._user_re = re.compile("|".join(re.escape(n) for n in users) or "(?!)")
+        self.plain_data = False  # (marks in a text, ``models.tokenizer.marked``: the server's --no-chat-input-special)
         self._bytes = {i: int(t[3:5], 16) for i, t in enumerate(self.tokens) if self.types[i] == T_BYTE}
 
     def _merge_ranks(self) -> dict[str, int]:
@@ -99,16 +101,18 @@ class GemmaTokenizer:
 
     def encode(self, text: str, *, add_bos: bool = False) -> list[int]:
         """Token ids of ``text``; special tokens written in the text (``<|turn>``, ...) become
-        their ids."""
+        their ids (``plain_data``: but those that are marked)."""
         out: list[int] = [self.bos] if add_bos else []
         pos = 0
-        for m in self._special_re.finditer(text):
-            if m.start() > pos:
-                self._text(text[pos:m.start()], out)
-            out.append(self.special[m.group()])
-            pos = m.end()
-        if pos < len(text):
-            self._text(text[pos:], out)
+        for m in (*self._special_re.finditer(text), None):
+            part = text[pos:m.start() if m is not None else None]
+            if self.plain_data:
+                part = part.replace(DATA, "")
+            if part:
+                self._text(part, out)
+            if m is not None:
+                out.append(self.special[m.group()])
+                pos = m.end()
         return out
 
     def encode_plain(self, text: str) -> list[int]:

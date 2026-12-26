@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 import jinja2
@@ -23,6 +25,7 @@ from ..model import MEDIA_MARKER
 from ..sequence import data_bytes, token_ids
 from ..structured import ends_inside, prompt_thinks
 from ..templating import CONTINUE, SWITCHES, TEMPLATE_RESERVED, chat_template, switches
+from ..tokenizer import marked, texts_of
 from .app_base import attended
 from .errors import bad_request
 from .fetch import with_images
@@ -147,12 +150,11 @@ class PromptBuilder:
                                           f"text{' and ' + ' and '.join(takes) if takes else ' only'}")
                 content = parts if ctx.typed or any(p["type"] in MEDIA_TYPES for p in parts) else \
                     "\n".join(p["text"] for p in parts)
-            d: dict[str, object] = ctx.replies.said_as({**(m.model_extra or {}), "role": role,
-                                                        "content": content or ""})
+            d: dict[str, object] = {**(m.model_extra or {}), "role": role, "content": content or ""}
             if m.reasoning_content:
                 d["reasoning_content"] = m.reasoning_content
-            try:
-                out.append(call_arguments(d))
+            try:  # (an earlier spoken reply as the model said it, its control tokens too)
+                out.append(ctx.replies.said_as(self.as_text(call_arguments(d))))
             except ValueError as e:
                 raise bad_request(str(e)) from None
         if not out:
@@ -232,6 +234,19 @@ class PromptBuilder:
             return messages
         return await with_images(messages, private=self.ctx.options.media_allow_private_urls)
 
+    @functools.cached_property
+    def controls(self) -> re.Pattern[str]:
+        """The texts of the control tokens; the tokenizer reads marked ones as text from here on (``marked``)."""
+        tokenizer: Any = self.ctx.engine.model.tokenizer
+        tokenizer.plain_data = True
+        pieces, special = tokenizer.vocabulary()
+        return texts_of([pieces[i].decode("utf-8", "replace") for i in special if pieces[i]])
+
+    def as_text[T](self, value: T) -> T:
+        """Messages or tools as they are; with ``--no-chat-input-special`` the control tokens that their texts spell stay
+        text (a file about chat templates would else begin and end turns)."""
+        return value if self.ctx.options.chat_input_special else marked(value, self.controls)
+
     async def render(self, messages: list[Message], kwargs: dict[str, Any] | None, *, effort: str | None = None,
                      media: bool = False, tools: list[dict[str, Any]] | None = None, cont: str | None = None,
                      request: Request | None = None) -> tuple[list[int] | Sequence, bool]:
@@ -253,7 +268,7 @@ class PromptBuilder:
         msgs = self.messages_of(messages, media=media)
         if cont is not None:
             variables = {**variables, "continue_final_message": cont}
-        tools = tools or None
+        tools = self.as_text(tools) or None
 
         async def run(variables: dict[str, Any]) -> list[int] | Sequence:
             def chat() -> list[int] | Sequence:

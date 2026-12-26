@@ -250,6 +250,11 @@ def as_data[T](gguf: GGUFFile, value: T) -> T:
     types = np.asarray(gguf.meta["tokenizer.ggml.token_type"])
     controls = texts_of(list(json.loads(gguf.strings_json("tokenizer.ggml.tokens", np.flatnonzero(types == T_CONTROL)))))
 
+    return marked(value, controls)
+
+
+def marked[T](value: T, controls: re.Pattern[str]) -> T:
+    """``value`` (dicts and lists of strings) with each text that ``controls`` finds in its strings marked (``DATA``)."""
     def mark(v: object) -> object:
         if isinstance(v, str):
             return controls.sub(lambda m: m[0][0] + DATA + m[0][1:], v)

@@ -221,6 +221,10 @@ web chat), Anthropic's Messages API at `/v1/messages` (Claude Code, the Anthropi
 `/v1/responses` (Codex CLI, the OpenAI Agents SDK). All three run as the same chat request: tool calls, thoughts and
 the prompt cache work alike.
 
+The text of a control token (`<|im_end|>`) in a message or a tool's result is the token, as in llama-server, so a file
+about chat templates that an agent reads can end its turn for the model; with `--no-chat-input-special` it stays text
+(Qwen4's always does).
+
 ```bash
 artlite-server -m lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf -rea on -c 131072
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none claude          # Claude Code
