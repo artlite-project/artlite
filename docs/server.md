@@ -683,14 +683,19 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   Files Artlite does not run (another architecture, tensor types without kernels, [files it would compute
   wrong](models/README.md#tested-files)) are skipped with a log line that says why. Drafters (`mtp-`, `<name>-mtp-`,
   `dflash-`, the `-DFlash2-GGUF` repositories) and vision encoders are not
+  A model split into several files ([Qwen4](models/qwen4.md#model-files)) is one model, listed when all its files are
+  there (else a log line names the missing one), and a folder of one quantization is left out of the name:
+  `UD-IQ4_XS/` in unsloth's repository gives `unsloth/Qwen4-35B-A3B-GGUF:IQ4_XS`.
   listed as separate models. An image pipeline's diffusers directory is one model ([below](#image-models)). Gemma 4, the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) and a dense Qwen file without an MTP
   layer (Qwen3.6 27B) find their `mtp-` drafters automatically (Qwen3.8 27B uses the DFlash2 repository's drafter, else
   its own MTP layer, as a file of unsloth's `-MTP-GGUF` repositories does; Qwen4 its repository's
   `MTP/dflash-*-Q4_K_M.gguf`, else its MTP block; Flint uses its DFlash2 repository's drafter; a preset's `spec-type`
-  and `spec-draft-model` choose another). A model gets the `mmproj` file in its directory that matches its type and
-  width (Qwen3.5 / 3.6 / 3.8: Qwen3-VL's; LFM3-VL-2B: its own; MiniCPM-V 4.7: its own, `mmproj-model-f16.gguf`,
+  and `spec-draft-model` choose another). A model gets the `mmproj` file in its directory (or above its quantization's
+  folder) that matches its type and
+  width (Qwen3.5 / 3.6 / 3.8, Qwen4: Qwen3-VL's; LFM3-VL-2B: its own; MiniCPM-V 4.7: its own, `mmproj-model-f16.gguf`,
   preferred over the 4x one; Inkling 2: its own, `mmproj-F16.gguf`; LFM3-Audio-2B: its speech encoder, and
-  `/v1/models` lists the model's `audio` input).
+  `/v1/models` lists the model's `audio` input). With it, Qwen4 and Qwen3.8 27B draft with their MTP layer, since their
+  DFlash2 drafters take no images: an empty `mmproj` in a preset (below) gives the DFlash2 drafter back, for text only.
 - **Loading.** A request for a model that is not loaded loads it and waits. `--models-max` models (default 1) are
   loaded at a time: a load first unloads the least recently used model that has no request running, or waits for
   one, so a model is never unloaded under a request. Each model runs in a separate server process, with the
@@ -700,7 +705,7 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   models take turns on the NPU: one process's dispatches run while no other's do (a side model beside a chat model:
   below).
 - **API.** `GET /v1/models` lists every model with its status: `unloaded` (`failed` and the reason when its last load
-  failed), `loading`, `loaded`; `?reload=1` reads the directory again, and a running model whose file changed
+  failed), `loading`, `loaded`; `?reload=1` reads the directory again, and a running model whose files changed
   unloads. `POST /models/load` and `/models/unload` take `{"model": ...}` (an unload cancels the model's running
   request); `GET /models/sse` streams the status changes. `/props` describes the router (`role: router`);
   `/props?model=`, `/slots?model=` and the requests go to the model they name (a transcription's form field

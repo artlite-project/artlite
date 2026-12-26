@@ -86,7 +86,7 @@ from .app_base import (
     new_app,
     sse,
 )
-from .catalog import Catalog, Entry, read_preset, stamped
+from .catalog import Catalog, Entry, read_preset, stamp
 from .errors import ApiError, bad_request, not_supported
 from .image_api import NO_IMAGES, ignored_fields, images_only, progress_body, sampler_list, scheduler_list, sd_model
 from .image_engine import Progress
@@ -290,7 +290,7 @@ class Router:
                 self.load_later(entry)
 
     async def reload(self) -> None:
-        """Scan the models again: a running model whose file or server's options changed, or that is gone, stops."""
+        """Scan the models again: a running model whose files or server's options changed, or that is gone, stops."""
         async with self._scan_lock:
             try:
                 await asyncio.to_thread(self.catalog.scan)
@@ -302,18 +302,13 @@ class Router:
         for inst in list(self.instances.values()):
             entry = self.catalog.entries.get(inst.entry.id)
             if entry is None or self.signature(entry) != inst.signature:
-                self._stop(inst, "its file or options changed" if entry else "it is gone")
+                self._stop(inst, "its files or options changed" if entry else "it is gone")
         if not first:
             self._publish({"model": "*", "event": "models_reload"})
 
     def signature(self, entry: Entry) -> tuple:
         """What a model's server is started from (a changed one restarts it)."""
-        try:
-            st = os.stat(stamped(entry.path))
-            stamp = (st.st_size, st.st_mtime_ns)
-        except OSError:
-            stamp = ()
-        return (entry.path, stamp, tuple(self.catalog.argv(entry)))
+        return (entry.path, stamp(entry.path), tuple(self.catalog.argv(entry)))
 
     def close(self) -> None:
         """(any thread) The shutdown: stop every model's server and the spare, end the feeds, cancel the requests

@@ -10,7 +10,7 @@ import os
 import numpy as np
 import pytest
 
-from artlite.gguf_model import _SPLIT_NAME
+from artlite.gguf_model import SPLIT_NAME
 from artlite.hf_model import is_checkpoint, open_weights
 from artlite.model_config import MODELS_DIR
 
@@ -39,7 +39,7 @@ def test_skeleton(rel: str) -> None:
     with open(sk.file_of(rel), encoding="utf-8") as f:
         assert _ids(json.load(f)) == _ids(json.loads(sk.dumps(sk.capture(rel)))), \
             f"{rel} changed: python -m tests.skeletons add {rel}"
-    split = _SPLIT_NAME.match(os.path.basename(real))
+    split = SPLIT_NAME.match(os.path.basename(real))
     if split and int(split.group(2)) != 1:  # (a later file of a split model: read with its first)
         return
     if os.path.isdir(real) and not is_checkpoint(real):  # (JSON files alone, which a checkpoint beside them reads: a

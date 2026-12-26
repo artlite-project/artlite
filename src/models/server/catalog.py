@@ -5,8 +5,15 @@ A model's id is ``<directory>:<quantization>`` - ``lmstudio-community/Llama-3.2-
 llama-server names the files of its Hugging Face cache, which the web UI groups by repository - with the file name's
 last ``-`` / ``.`` part as the quantization when it names one, else the file's type (``general.file_type``:
 ``Occamy-1.0.APEX-I-MiniPlus-V2.1-Abliterated.gguf`` is ``:IQ3_XXS``); ``<directory>:<file name>`` when the directory
-has two of one quantization, the file name alone at the directory's top. Its path in the directory (what ``-m`` takes)
-and its file name (when no other file has it) resolve to it too.
+has two of one quantization, the file name alone at the directory's top. The directory is the repository's: a folder of
+one quantization in it (unsloth's ``UD-IQ4_XS/``, bartowski's ``Qwen4-35B-A3B-Q8_0/``: ``Catalog._repository``) is left
+out, unless two files would then have one id. Its path in the directory (what ``-m`` takes) and its file name (when no
+other file has it) resolve to it too.
+
+A model split into several files (gguf-split's ``<name>-00001-of-0000N.gguf``) is one model, its first file, named
+without the files' numbers; one with a file missing is skipped with a log line that names it. Its other files are
+passed over, under another name too (the n-gram table in ``ngram/`` of ISTA-DASLab's Qwen4 repository, which the user
+links beside a build).
 
 A file is served when Artlite has its architecture (``models.ARCHITECTURES``) and a tile format for the type of each
 of its matrices (``formats.has_tile_format``), and nothing in it that Artlite would compute wrong
@@ -20,13 +27,14 @@ model of its own. An image model takes its server's options only (``cli_options.
 ``[*]``'s others are a chat model's and are left out of its command line.
 
 Drafters (``mtp-``, ``dspark-``, ``dflash-``, ``eagle3-``: their models find them themselves) and vision or speech
-encoders (architecture ``clip``) are not separate models; split files are not read. An encoder goes with a model of
-its directory whose class takes its projector type (``Model.projectors``) and its width; of several, the one of the
-shortest name (``mmproj-model-f16.gguf``, not ``mmproj-model-f16-4x.gguf``); a checkpoint directory with a vision tower
-(``hf_model.has_vision_tower``) is its own. Reading a header takes ~0.1 s (its
-vocabulary's strings are skipped one by one): the headers are cached in ``<cache>/server/models.json`` by path, size
-and modification time (an image model: ``model_index.json``'s), with each model's last load time (the web UI's loading
-bar).
+encoders (architecture ``clip``) are not separate models. An encoder goes with a model of its directory, or of a folder
+of one quantization in it, whose class takes its projector type (``Model.projectors``) and its width; of several, the
+one of the shortest name (``mmproj-model-f16.gguf``, not ``mmproj-model-f16-4x.gguf``); a checkpoint directory with a
+vision tower (``hf_model.has_vision_tower``) is its own. A Qwen4 paired with its encoder drafts with its MTP block: the
+DFlash2 drafter takes no images (a preset's empty ``mmproj`` gives it back). Reading a header takes ~0.1 s (its
+vocabulary's strings are skipped one by one): the headers are cached in ``<cache>/server/models.json`` by path and the
+size and modification time of each of the model's files (``stamp``), with each model's last load time (the web UI's
+loading bar).
 
 The preset file is llama-server's (``--models-preset``): an INI file whose ``[*]`` section holds options of every
 model, a section named by a model's id or alias the options of that model, and any other section a separate model,
@@ -46,12 +54,14 @@ import os
 import re
 import tempfile
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
 from artlite import cache as cache_dir
 from artlite import lora, settings
 from artlite.formats import has_tile_format
+from artlite.gguf_model import SPLIT_NAME, NotFirstFileError, split_paths
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
 from artlite.model_config import refusal
 
@@ -61,11 +71,11 @@ from .cli_options import FILES, IMAGE, IMAGE_ONLY, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
 
-VERSION = 5  # of the cache file (a header's fields)
+VERSION = 6  # of the cache file (a header's fields)
 DRAFTERS = ("mtp-", "dspark-", "dflash-", "eagle3-")
-SPLIT = re.compile(r"-(\d{5})-of-\d{5}$")
 TAG = re.compile(r"[-.]([A-Za-z0-9_]+)$")
 QUANT = re.compile(r"[IPT]?Q\d|B?F(16|32|64)|MXFP\d|NVFP\d", re.IGNORECASE)  # (a quantization's name)
+QUANT_FOLDER = re.compile(rf"(UD-)?({QUANT.pattern})\w*", re.IGNORECASE)
 PRESET_KEYS = ("model", "alias", "load-on-startup")  # a preset's keys that are no options of a model's server
 TRUE, FALSE = ("1", "true", "on", "yes", "enabled"), ("0", "false", "off", "no", "disabled")
 # what reading a model's header raises for one Artlite cannot run
@@ -99,8 +109,9 @@ class Entry:
 
     @property
     def name(self) -> str:
-        """The file's name without .gguf (the log's)."""
-        return os.path.basename(self.path).removesuffix(".gguf")
+        """The file's name without .gguf and a split model's file numbers."""
+        name = os.path.basename(self.path)
+        return m[1] if (m := SPLIT_NAME.match(name)) else name.removesuffix(".gguf")
 
     @property
     def tag(self) -> str:
@@ -121,10 +132,20 @@ def image_header(path: str) -> dict[str, Any]:
         return {"pipeline": json.load(f)["_class_name"]}
 
 
-def stamped(path: str) -> str:
-    """The file whose size and modification time tell that a model changed: an image model's model_index.json, else the
-    model's path."""
-    return os.path.join(path, "model_index.json") if is_diffusers(path) else path
+def stamp(path: str) -> list[list[int] | None]:
+    """What tells that a model changed: the size and modification time of its path, of each file of a split model, or of
+    an image model's model_index.json (None: not there)."""
+    m = SPLIT_NAME.match(os.path.basename(path))
+    paths = ([os.path.join(path, "model_index.json")] if is_diffusers(path) else
+             split_paths(path, int(m[3])) if m and int(m[2]) == 1 else [path])
+    out: list[list[int] | None] = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            out.append([st.st_size, st.st_mtime_ns])
+        except OSError:
+            out.append(None)
+    return out
 
 
 def components(path: str) -> list[str]:
@@ -317,14 +338,12 @@ class Catalog:
             log.debug("the models cache %s: %s", self.cache_file, e)
 
     def _header(self, path: str) -> dict[str, Any]:
-        """A model's header, from the cache when its file's size and modification time are the cached ones."""
-        image = is_diffusers(path)
-        st = os.stat(stamped(path))
+        """A model's header, from the cache when its files' sizes and modification times are the cached ones."""
+        now = stamp(path)
         key = os.path.realpath(path)
         c: dict[str, Any] | None = self._cache.get(key)
-        if c is None or c.get("size") != st.st_size or c.get("mtime_ns") != st.st_mtime_ns:
-            c = {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
-                 "header": image_header(path) if image else header(path)}
+        if c is None or c.get("stamp") != now:
+            c = {"stamp": now, "header": image_header(path) if is_diffusers(path) else header(path)}
             with self._lock:
                 self._cache[key] = c
                 self._dirty = True
@@ -393,12 +412,15 @@ class Catalog:
             stem = os.path.basename(path).removesuffix(".gguf")
             if stem.startswith(DRAFTERS) or "-mtp-" in stem:  # (an uploader's prefixed drafter: occamy-1.0-mtp-Q8_0)
                 continue
-            if m := SPLIT.search(stem):
-                if m[1] == "00001":
-                    self._skip(rel, "a split file")
+            if (m := SPLIT_NAME.match(os.path.basename(path))) and int(m[2]) != 1:  # (its first file is the model)
+                first = f"{m[1]}-00001-of-{m[3]}.gguf"
+                if not os.path.exists(os.path.join(os.path.dirname(path), first)):
+                    self._skip(rel, f"a split model's file without its first one, {first}")
                 continue
             try:
                 h = self._header(path)
+            except NotFirstFileError:  # (a split model's file under a name of its own: module docstring)
+                continue
             except HEADER_ERRORS as e:
                 self._skip(rel, e)
                 continue
@@ -453,7 +475,9 @@ class Catalog:
                         and "qwen3vl_merger" in model_class(entry.header["arch"]).projectors:
                     entry.mmproj = entry.path  # (its own tower)
                 else:
-                    entry.mmproj = self._encoder(entry, encoders.get(os.path.dirname(entry.path), []))
+                    folders = dict.fromkeys([os.path.dirname(entry.path), self._repository(entry.path)])
+                    found = (self._encoder(entry, encoders.get(d, [])) for d in folders)
+                    entry.mmproj = next((m for m in found if m is not None), None)
                 # (an encoder file's, else what the model's own files take, such as a built-in tower)
                 entry.media = self._media(entry.mmproj) if entry.mmproj else self._own_media(entry)
             entry.options = opts
@@ -481,27 +505,39 @@ class Catalog:
         rel = os.path.relpath(path, self.models_dir)
         return path if rel.startswith("..") else rel.replace(os.sep, "/")
 
+    def _repository(self, path: str) -> str:
+        """The directory of a file's repository: the file's, or the one above when the file's is a folder of one
+        quantization, named by it (``Q8_0``, ``UD-IQ4_XS``) or as the split model in it."""
+        folder, name = os.path.split(path)
+        m, own = SPLIT_NAME.match(name), os.path.basename(folder)
+        if folder != self.models_dir and (QUANT_FOLDER.fullmatch(own) or m is not None and m[1] == own):
+            return os.path.dirname(folder)
+        return folder
+
     def _ids(self, models: list[tuple[str, dict[str, Any]]]) -> dict[str, Entry]:
         """The entries of the directory's models, by id (module docstring)."""
         entries = [Entry(id="", path=path, header=h) for path, h in models]
-        tags: dict[tuple[str, str], int] = {}
-        names: dict[str, int] = {}
-        for e in entries:
-            d = os.path.dirname(self.rel(e.path))
-            tags[d, e.tag] = tags.get((d, e.tag), 0) + 1
-            names[os.path.basename(e.path)] = names.get(os.path.basename(e.path), 0) + 1
+        names = Counter(os.path.basename(e.path) for e in entries)
+
+        def ids(e: Entry) -> list[str]:
+            """A file's possible ids, by preference; the last one is no other file's."""
+            repo, d = ("" if x == self.models_dir else self.rel(x)
+                       for x in (self._repository(e.path), os.path.dirname(e.path)))
+            tag = [f"{repo}:{e.tag}"] if repo and e.tag else []
+            file = os.path.basename(e.path).removesuffix(".gguf")
+            return [*tag, f"{repo}:{e.name}" if repo else e.name, f"{d}:{file}" if d else file]
+
+        files = [e for e in entries if not os.path.isdir(e.path)]
+        taken = Counter(i for e in files for i in set(ids(e)))
         out: dict[str, Entry] = {}
         for e in entries:
-            rel = self.rel(e.path)
-            d = os.path.dirname(rel)
+            rel, base = self.rel(e.path), os.path.basename(e.path)
+            nested = names[base] == 1 and rel != base
             if os.path.isdir(e.path):  # (a checkpoint or diffusers directory: its repository)
-                e.id, e.names = rel, [rel]
-                if e.image and d and names[os.path.basename(rel)] == 1:
-                    e.names.append(os.path.basename(rel))
-                out[e.id] = e
-                continue
-            e.id = (f"{d}:{e.tag}" if e.tag and tags[d, e.tag] == 1 else f"{d}:{e.name}") if d else e.name
-            e.names = [rel] + ([os.path.basename(rel)] if names[os.path.basename(rel)] == 1 and d else [])
+                e.id, e.names = rel, [rel] + ([base] if e.image and nested else [])
+            else:
+                own = ids(e)
+                e.id, e.names = next((i for i in own if taken[i] == 1), own[-1]), [rel] + ([base] if nested else [])
             out[e.id] = e
         return out
 

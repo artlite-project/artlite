@@ -17,6 +17,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -51,13 +52,16 @@ CHILD = [sys.executable, os.path.abspath(__file__), "--child"]
 
 def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
                qtype: GGMLQuantizationType = GGMLQuantizationType.Q4_0, projector: str = "minicpmv4_7",
-               audio: str | None = None, omni: bool = False, strings: dict[str, str] | None = None) -> str:
+               audio: str | None = None, omni: bool = False, strings: dict[str, str] | None = None,
+               split: bool = False) -> str:
     """A small GGUF file: a model of ``arch`` with one matrix of ``qtype`` and the metadata ``strings``, or a vision
     encoder (``arch="clip"``; with ``audio``: a speech encoder of that projector instead; ``omni``: LFM3-Omni's, a vision
-    tower, a speech encoder and a speech generator); written next to the path and moved there (a server may have the old
-    one mapped)."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    w = GGUFWriter(path + ".tmp", arch)
+    tower, a speech encoder and a speech generator); ``split``: the model in two files, as gguf-split names them (the
+    first one's path returned); written next to the path and moved there (a server may have the old one mapped)."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    tmp = tempfile.mkdtemp(dir=folder)
+    w = GGUFWriter(os.path.join(tmp, os.path.basename(path)), arch, split_max_tensors=int(split))
     if omni:
         for k in ("vision", "audio", "gen_audio"):
             w.add_bool(f"clip.has_{k}_encoder", True)
@@ -92,15 +96,18 @@ def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
-    os.replace(path + ".tmp", path)
-    return path
+    written = sorted(os.listdir(tmp))
+    for name in written:
+        os.replace(os.path.join(tmp, name), os.path.join(folder, name))
+    os.rmdir(tmp)
+    return os.path.join(folder, written[0])
 
 
 @pytest.fixture
 def models_dir(tmp_path: object) -> str:
     """org/a-GGUF: two quantizations and a drafter; org/vl-GGUF: a qwen35 model and two vision encoders;
     org/bad-GGUF: a file of a type without a tile format, one of an unknown architecture, one with RoPE scaling; a file
-    at the top; a split file."""
+    at the top."""
     d = str(tmp_path / "models")
     for name in ("a-Q4_0.gguf", "a-Q8_0.gguf", "mtp-a-Q4_0.gguf"):
         write_gguf(f"{d}/org/a-GGUF/{name}")
@@ -111,7 +118,6 @@ def models_dir(tmp_path: object) -> str:
     write_gguf(f"{d}/org/bad-GGUF/other-Q4_0.gguf", arch="phi3")
     write_gguf(f"{d}/org/bad-GGUF/yarn-Q4_0.gguf", strings={"llama.rope.scaling.type": "yarn"})
     write_gguf(f"{d}/top.gguf")
-    write_gguf(f"{d}/org/split-GGUF/s-Q4_0-00001-of-00002.gguf")
     return d
 
 
@@ -165,6 +171,78 @@ def test_catalog_qwen3vl(tmp_path: object) -> None:
     entries = catalog_of(d, tmp_path).scan()
     assert os.path.basename(entries["org/q-GGUF:Q4_K_M"].mmproj) == "mmproj-q-BF16.gguf"
     assert entries["org/q-GGUF:Q4_K_M"].media == ["image"]
+
+
+def test_catalog_split(tmp_path: object, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A split model is one entry, its first file, in the layouts of Qwen4's repositories: unsloth's folder per
+    quantization (left out of the id, the encoder beside it), bartowski's folder named as the model, ISTA-DASLab's flat
+    files with the second one a link to ``ngram/``. A file missing: skipped, by name. A change of any file is one of the
+    model."""
+    caplog.set_level("INFO")
+    d = str(tmp_path / "models")
+    u, i = f"{d}/unsloth/q-GGUF", f"{d}/ista/q-GGUF"
+    first = write_gguf(f"{u}/UD-IQ4_XS/q-UD-IQ4_XS.gguf", arch="qwen4exp", n_embd=96, split=True)
+    assert os.path.basename(first) == "q-UD-IQ4_XS-00001-of-00002.gguf"
+    write_gguf(f"{u}/UD-Q4_K_XL/q-UD-Q4_K_XL.gguf", arch="qwen4exp", n_embd=96, split=True)
+    write_gguf(f"{u}/v2/q-Q4_0.gguf", arch="qwen4exp", n_embd=96)  # (no quantization's folder)
+    write_gguf(f"{u}/mmproj-BF16.gguf", arch="clip", n_embd=96, projector="qwen3vl_merger")
+    write_gguf(f"{d}/bartowski/q-GGUF/q-Q8_0/q-Q8_0.gguf", split=True)
+    flat = write_gguf(f"{i}/q-IQ3_S.gguf", arch="qwen4exp", split=True).replace("-00001-", "-00002-")
+    os.mkdir(f"{i}/ngram")
+    os.rename(flat, f"{i}/ngram/q-ngram-Q8_0.gguf")
+    os.symlink("ngram/q-ngram-Q8_0.gguf", flat)
+    os.remove(write_gguf(f"{i}/q-IQ2_S.gguf", split=True).replace("-00001-", "-00002-"))
+    os.remove(write_gguf(f"{i}/q-Q3_K.gguf", split=True))
+    cat = catalog_of(d, tmp_path)
+    entries = cat.scan()
+    IQ4 = "unsloth/q-GGUF:IQ4_XS"
+    assert list(entries) == ["bartowski/q-GGUF:Q8_0", "ista/q-GGUF:IQ3_S", "unsloth/q-GGUF/v2:Q4_0", IQ4,
+                             "unsloth/q-GGUF:Q4_K_XL"]
+    e = entries[IQ4]
+    assert e.path == first and e.name == "q-UD-IQ4_XS" and e.mmproj == f"{u}/mmproj-BF16.gguf" and e.media == ["image"]
+    assert cat.argv(e) == ["-m", first, "-a", IQ4, "--mmproj", e.mmproj]
+    assert cat.find("unsloth/q-GGUF/UD-IQ4_XS/q-UD-IQ4_XS-00001-of-00002.gguf") is e
+    assert e.header["n_params"] == 96 * 256 + 96  # (both files' tensors)
+    assert entries["unsloth/q-GGUF/v2:Q4_0"].mmproj is None and entries["ista/q-GGUF:IQ3_S"].mmproj is None
+    logged = sorted(r.getMessage() for r in caplog.records if r.getMessage().startswith("not served"))
+    assert len(logged) == 2, logged
+    assert logged[0].startswith("not served: ista/q-GGUF/q-IQ2_S-00001-of-00002.gguf (") and \
+        "q-IQ2_S-00002-of-00002.gguf is missing: the model is split into 2 files" in logged[0]
+    assert logged[1] == ("not served: ista/q-GGUF/q-Q3_K-00002-of-00002.gguf (a split model's file without its first "
+                         "one, q-Q3_K-00001-of-00002.gguf)")
+    # the header cache and a running model's signature: any of the files
+    read: list[str] = []
+    real = catalog_module.header
+    monkeypatch.setattr(catalog_module, "header", lambda p: read.append(p) or real(p))
+    router = router_of(cat, spare=False)
+    before = router.signature(e)
+    table = f"{i}/ngram/q-ngram-Q8_0.gguf"
+    catalog_of(d, tmp_path).scan()
+    assert first not in read and router.signature(e) == before
+    read.clear()
+    os.utime(first.replace("-00001-", "-00002-"), ns=(1, 1))
+    os.utime(table, ns=(1, 1))
+    assert set(catalog_of(d, tmp_path).scan()) == set(entries) and router.signature(e) != before
+    assert {first, flat.replace("-00002-", "-00001-")} <= set(read)
+    os.remove(table)
+    assert "ista/q-GGUF:IQ3_S" not in catalog_of(d, tmp_path).scan()
+    # the models directory is the repository, or the quantization's folder
+    top = catalog_of(u, tmp_path).scan()
+    assert top["q-UD-IQ4_XS"].mmproj == e.mmproj
+    assert list(catalog_of(f"{u}/UD-IQ4_XS", tmp_path).scan()) == ["q-UD-IQ4_XS"]
+
+
+def test_catalog_same_names(tmp_path: object) -> None:
+    """Files whose ids would be one without their quantization's folder or their file numbers: an id each."""
+    d = str(tmp_path / "models")
+    write_gguf(f"{d}/org/a-GGUF/a-Q4_0.gguf")
+    write_gguf(f"{d}/org/a-GGUF/a-Q4_0.gguf", split=True)
+    write_gguf(f"{d}/org/a-GGUF/Q4_0/a-Q4_0.gguf")
+    write_gguf(f"{d}/org/a-GGUF/Q8_0/a-Q8_0.gguf")
+    entries = catalog_of(d, tmp_path).scan()
+    assert {i: os.path.relpath(e.path, f"{d}/org/a-GGUF") for i, e in entries.items()} == {
+        "org/a-GGUF:a-Q4_0": "a-Q4_0.gguf", "org/a-GGUF:a-Q4_0-00001-of-00002": "a-Q4_0-00001-of-00002.gguf",
+        "org/a-GGUF/Q4_0:a-Q4_0": "Q4_0/a-Q4_0.gguf", "org/a-GGUF:Q8_0": "Q8_0/a-Q8_0.gguf"}
 
 
 def test_catalog_audio(tmp_path: object) -> None:
@@ -325,7 +403,7 @@ def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPa
     skipped = caplog.text
     assert "bad-TQ1_0.gguf (TQ1_0 tensors: no tile format)" in skipped and "architecture 'phi3'" in skipped
     assert "yarn-Q4_0.gguf (yarn RoPE scaling (rope.scaling.*) is not supported)" in skipped
-    assert "s-Q4_0-00001-of-00002.gguf (a split file)" in skipped and "mtp-" not in skipped
+    assert "mtp-" not in skipped
     assert c.argv(vl)[:6] == ["-m", vl.path, "-a", vl.id, "--mmproj", vl.mmproj]
     # the header cache: a second catalog reads no header, a changed file again
     read: list[str] = []
@@ -990,8 +1068,6 @@ if __name__ == "__main__":
     a.add_argument("--port", type=int, default=8080)
     a.add_argument("--path", help="the UI's files (default: the pinned build)")
     args = a.parse_args()
-    import tempfile
-
     with tempfile.TemporaryDirectory() as tmp:
         for name in ("org/a-GGUF/a-1B-Q4_0.gguf", "org/a-GGUF/a-1B-Q8_0.gguf", "org/s-GGUF/slow-3B-Q4_K_M.gguf",
                      "org/f-GGUF/fail-1B-Q4_0.gguf"):

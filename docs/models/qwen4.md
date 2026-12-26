@@ -132,7 +132,9 @@ Either drafter also takes draft tokens from the prompt where the text repeats it
 
 With its mmproj (`--mmproj`, unsloth's `mmproj-BF16.gguf`) Qwen4 takes images through the Qwen3-VL vision encoder
 ([qwen35](qwen35.md#images-qwen35--36--38-qwen4)); an image's tokens enter the n-gram hash as its image token, as in
-llama.cpp. An image of more than 4096 tokens is resized under that bound first: through artlite-server a question
+llama.cpp. artlite-server's [router mode](../server.md#several-models-router-mode) pairs the mmproj by itself, so there
+Qwen4 drafts with its MTP block; an empty `mmproj` in a preset file leaves the images out and lets it draft with DFlash2.
+An image of more than 4096 tokens is resized under that bound first: through artlite-server a question
 about a 4K frame gets its first token after 6.73 s (resized to 2720 x 1536), and after 19.0 s at its own size (8160
 tokens: `--image-max-tokens 8160` or more); smaller photos: [below](#speed-and-accuracy-strix-halo).
 

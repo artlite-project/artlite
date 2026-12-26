@@ -434,7 +434,12 @@ _GGML_NAMES = {6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16",
 _FUSED = {"attn_qkv_gate": ("attn_qkv", "attn_gate"), "ssm_beta_alpha": ("ssm_beta", "ssm_alpha")}
 
 
-_SPLIT_NAME = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")  # (gguf-split's file names: llama_split_path)
+# gguf-split's file names (llama_split_path): the model's name, the file's number, the number of files
+SPLIT_NAME = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
+
+
+class NotFirstFileError(ValueError):
+    """A split model opened by another of its files than the first."""
 
 
 def split_paths(path: str, count: int) -> list[str]:
@@ -442,7 +447,7 @@ def split_paths(path: str, count: int) -> list[str]:
     ``<prefix>-%05d-of-%05d.gguf``)."""
     if count <= 1:
         return [path]
-    m = _SPLIT_NAME.match(os.path.basename(path))
+    m = SPLIT_NAME.match(os.path.basename(path))
     if m is None or int(m.group(2)) != 1 or int(m.group(3)) != count:
         raise ValueError(f"{path}: the first of {count} files is named <prefix>-00001-of-{count:05d}.gguf")
     folder = os.path.dirname(path)
@@ -529,11 +534,15 @@ class GGUFFile:
         self.arch = str(self.meta.get("general.architecture", ""))
         count = int(self.meta.get("split.count", 1))
         if count > 1 and int(self.meta.get("split.no", 0)) != 0:
-            raise ValueError(f"{path}: file {int(self.meta['split.no']) + 1} of a split model (open its first file)")
+            raise NotFirstFileError(f"{path}: file {int(self.meta['split.no']) + 1} of a split model (open its first "
+                                    "file)")
         self.shards: list[tuple[str, np.ndarray]] = [(path, self.data)]
         self._shard: dict[str, int] = {}  # (a tensor of another file than the first: that file's index in ``shards``)
         tensors = [(t, 0) for t in h.tensors]
         for i, p in enumerate(split_paths(path, count)[1:], 1):
+            if not os.path.exists(p):
+                raise FileNotFoundError(f"{p} is missing: the model is split into {count} files, which must be in one "
+                                        "directory")
             s = _read_header(p)
             if int(s.meta.get("split.no", -1)) != i or int(s.meta.get("split.count", 0)) != count:
                 raise ValueError(f"{p}: not file {i + 1} of {count} of {path}'s model")

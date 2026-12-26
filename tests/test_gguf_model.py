@@ -10,7 +10,7 @@ from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, IQ4_NL, I
 
 from artlite import _native
 from artlite.formats import FORMATS
-from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, UE4M3_HALF, GGUFFile
+from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, UE4M3_HALF, GGUFFile, NotFirstFileError
 from artlite.model_config import qwen_mtp_of
 
 from .tensors import random_tensor
@@ -193,10 +193,10 @@ def test_split_model(tmp_path: Path) -> None:
     g.release()
     g.willneed("t2.weight")
     assert np.array_equal(g.tensor("t2.weight").raw, raws[2])
-    with pytest.raises(ValueError, match="file 2 of a split model"):
+    with pytest.raises(NotFirstFileError, match="file 2 of a split model"):
         GGUFFile(paths[1])
     Path(paths[2]).unlink()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match="m-00003-of-00003.gguf is missing: the model is split into 3 files"):
         GGUFFile(paths[0])
 
 
