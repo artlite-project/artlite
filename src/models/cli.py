@@ -103,12 +103,15 @@ def arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--jinja", action="store_true",
                    help="llama-cli's switch to Jinja chat templates: always on (accepted, no effect)")
     p.add_argument("-n", "--n-predict", type=int, default=-1,
-                   help="tokens to generate (default: -1, until an end-of-sequence token or a full KV cache)")
+                   help="tokens to generate (default: -1, until an end-of-sequence token or a full KV cache; a "
+                        "transcription: at most what its audio's length allows)")
     p.add_argument("-c", "--ctx-size", type=int, default=0,
                    help="KV cache positions (default: 0, prompt + n-predict tokens + 256, rounded up to a multiple of 4096)")
     p.add_argument("--temp", type=float, help="sampling temperature (default: the model's; 0: greedy)")
     p.add_argument("--top-k", type=int, help="sample among the k most likely tokens (default: the model's)")
     p.add_argument("--top-p", type=float, help="nucleus sampling threshold (default: the model's)")
+    p.add_argument("--min-p", type=float, help="drop tokens below this fraction of the most likely one's probability "
+                   "(default: the model's, 0)")
     p.add_argument("--repeat-penalty", type=float,
                    help="divide the logits of the last --repeat-last-n tokens by this (default: the model's; 1: none)")
     p.add_argument("--repeat-last-n", type=int,
@@ -160,7 +163,8 @@ def arg_parser() -> argparse.ArgumentParser:
                           "fast as it goes, or paced as a microphone's (realtime: each chunk's latency)")
     spk = p.add_argument_group("speech out (LFM3-Audio)")
     spk.add_argument("--tts", metavar="TEXT", help="speak the text (the model's tts template) into the WAV file -o")
-    spk.add_argument("--voice", default="female", choices=("female", "male"), help="the voice (default: female)")
+    spk.add_argument("--voice", default="female", choices=("female", "male"),
+                     help="--tts's voice (default: female); a spoken reply (--speak) is always in the female one")
     spk.add_argument("--speak", metavar="WAV", help="answer -p / -f and the --image / --video / --audio files in "
                      "interleaved text and speech: the text to stdout as it comes, the speech into this WAV file")
     img = p.add_argument_group("images (a diffusers directory: MOSS-Image, Stable Diffusion 1.5; defaults: the "
@@ -348,6 +352,8 @@ def voice_reply(args: argparse.Namespace, options: dict[str, object]) -> None:
     its speech into the WAV file; the frames and times to stderr."""
     from .lfm3a.speech import SR, SpeechStats, wav
 
+    if args.voice != "female":  # (a system prompt that asks for another does not reliably change it)
+        fail(f"--voice {args.voice} is --tts's: a spoken reply (--speak) is always in the female voice")
     t0 = time.perf_counter()
     try:
         model = open_model(args.model, **options)
@@ -464,14 +470,16 @@ def main(argv: list[str] | None = None) -> None:
                                       f"without text generation (artlite-server's routes read it out)")
         if "reasoning_effort" in variables:  # (the template's spelling of a level: ``Model.efforts``)
             variables["reasoning_effort"] = model.efforts.get(variables["reasoning_effort"], variables["reasoning_effort"])
-        budget = max(args.n_predict, 0)
+        limit, budget = args.n_predict, max(args.n_predict, 0)
         if args.audio and not (args.image or args.video or args.system_prompt) and args.prompt is None and not args.file:
-            # (a transcription: the model's ASR prompt; room for its transcripts where -n gives none)
+            # (a transcription: the model's ASR prompt; without -n at most its audio's length in tokens, as the
+            # server's: a transcript that loops ends)
             clips = [load_audio(a) for a in args.audio]
             turns = model.transcription(media_parts(audio=clips), language=args.language)
             prompts = [model.chat(m, think=args.think, variables=variables) for m in turns]
             base, rate = model.transcript_tokens
-            budget = budget or base + rate * max(len(c) for c in clips) // SR
+            if limit < 0:
+                limit = budget = base + rate * max(len(c) for c in clips) // SR
         else:
             prompts = [model.prompt(text, system=args.system_prompt, raw=args.raw, think=args.think, images=args.image,
                                     audio=args.audio, videos=args.video, variables=variables)]
@@ -480,9 +488,9 @@ def main(argv: list[str] | None = None) -> None:
         think = args.think if args.raw else structured.prompt_thinks(model.tokenizer, token_ids(ids), model.reasoning,
                                                                      args.think, blocks=model.blocks)
         sampling = model.sampling(think=think)
-        given = {"temp": args.temp, "top_k": args.top_k, "top_p": args.top_p, "repeat_penalty": args.repeat_penalty,
-                 "repeat_last_n": args.repeat_last_n, "presence_penalty": args.presence_penalty,
-                 "frequency_penalty": args.frequency_penalty}
+        given = {"temp": args.temp, "top_k": args.top_k, "top_p": args.top_p, "min_p": args.min_p,
+                 "repeat_penalty": args.repeat_penalty, "repeat_last_n": args.repeat_last_n,
+                 "presence_penalty": args.presence_penalty, "frequency_penalty": args.frequency_penalty}
         sampling = dataclasses.replace(sampling, **{k: v for k, v in given.items() if v is not None})
         if args.greedy:
             sampling = dataclasses.replace(sampling, temp=0.0)
@@ -529,7 +537,7 @@ def main(argv: list[str] | None = None) -> None:
         t1 = time.perf_counter()
         npu_s, host_s, passes = npu.t_npu, npu.t_host, npu.dispatches
         n = 0
-        for token in npu.generate(logits, args.n_predict, sampling, ids, mask):
+        for token in npu.generate(logits, limit, sampling, ids, mask):
             n += 1
             if token not in model.eos_token_ids:
                 print(out.feed(token), end="", flush=True)

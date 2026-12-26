@@ -1,10 +1,12 @@
 """artlite-cli's image path (models.cli.generate_image): the options reach the pipeline's ``txt2img`` under its names,
 the defaults are the pipeline's (MOSS-Image's the official's), refusals come before the load, ``--size``'s forms, the
 output files' names, a drawn seed and a cut prompt reported. MOSS-Image runs on a tiny random DiT with a stand-in text
-encoder and decoder, Stable Diffusion 1.5 on networks that return zeros (no NPU). Slow, on the NPU: artlite-cli makes the
+encoder and decoder, Stable Diffusion 1.5 on networks that return zeros (no NPU). Its text path on the server tests' fakes: the
+sampling options, a transcription's token limit, a spoken reply's voice. Slow, on the NPU: artlite-cli makes the
 committed poster512 image (test_pipeline's ``test_image`` bound) in a subprocess."""
 
 import argparse
+import dataclasses
 import functools
 import inspect
 import os
@@ -19,6 +21,7 @@ from PIL import Image
 from artlite.model_config import moss_image_dir, sd15_dir
 from models import cli, is_diffusers
 from models.cli import image_size, main, output_paths
+from models.lfm3a.speech import wav
 from models.moss_image import pipeline as moss
 from models.moss_image.dit import MAX_PIXELS, T_MAX
 from models.moss_image.sizes import fit_size
@@ -28,6 +31,7 @@ from models.server import cli_options
 from .model_files import require
 from .moss_image import make_goldens, ref
 from .moss_image.test_pipeline import IMAGE_BOUND, TEXT_DIM, tiny_dir
+from .server.fakes import FakeAudio, FakeNpu
 
 LONG = "a prompt the stand-in text encoder counts as 5000 tokens"
 
@@ -183,6 +187,36 @@ def test_lora_option(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cli_options.arg_parser(env=True).parse_args(twice).lora == want
     with pytest.raises(SystemExit, match="--lora is an image model's option"):
         main(["-m", "x.gguf", "-p", "hi", "--lora", "a.safetensors"])
+
+
+def test_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The sampling options reach ``generate`` (the others stay the model's); a transcription without -n ends at the
+    tokens its audio's length allows (``Model.transcript_tokens``), with -n there; ``--speak`` in another voice than the
+    model's is refused before the load."""
+    calls: list[tuple[int, object]] = []
+
+    class Npu(FakeNpu):
+        def generate(self, logits: np.ndarray, max_tokens: int, sampling: object, *args: object, **kw: object) -> object:
+            calls.append((max_tokens, sampling))
+            return super().generate(logits, max_tokens, sampling, *args, **kw)
+
+    model = FakeAudio()
+    monkeypatch.setattr(model.audio, "t_encode", 0.0, raising=False)
+    monkeypatch.setattr(model, "load", lambda **kw: Npu(model, capacity=kw["capacity"]), raising=False)
+    monkeypatch.setattr(cli, "open_model", lambda *a, **kw: model)
+    monkeypatch.setattr(cli, "is_diffusers", lambda path: False)
+    main(["-m", "x.gguf", "-p", "hi", "--min-p", "0.05", "--top-k", "5"])
+    assert capsys.readouterr().out == "ok"
+    assert calls.pop() == (-1, dataclasses.replace(model.sampling(), min_p=0.05, top_k=5))
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(wav(np.zeros(3 * 16000, np.float32), 16000))
+    base, rate = model.transcript_tokens
+    for given, limit in (([], base + 3 * rate), (["-n", "9"], 9)):
+        main(["-m", "x.gguf", "--audio", str(clip), *given])
+        assert calls.pop()[0] == limit
+    monkeypatch.setattr(cli, "open_model", lambda *a, **kw: pytest.fail("opened"))
+    with pytest.raises(SystemExit, match="--voice male is --tts's"):
+        main(["-m", "x.gguf", "-p", "hi", "--speak", str(tmp_path / "a.wav"), "--voice", "male"])
 
 
 def test_size_forms() -> None:

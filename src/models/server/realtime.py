@@ -300,9 +300,9 @@ class ConversationSession(Session):
     session's ``instructions`` (the system prompt), ``tools`` (the Responses API's functions; the model's calls as
     ``function_call`` items, their outputs back as ``function_call_output`` items), ``output_modalities`` (left out: the
     model speaks or not by itself; ["text"], ["audio"]: speech, then text; ["text", "audio"]: interleaved),
-    ``max_output_tokens``, the voice (``audio.output.voice``: female, male); the user turns' audio
-    (``input_audio_buffer.append``: PCM16 at 16 kHz, run on the model as it arrives; ``.commit``), text and images
-    (``conversation.item.create``: ``input_text``, ``input_image`` parts of data URLs: a camera frame);
+    ``max_output_tokens`` (the voice, ``audio.output.voice``, stays female: the one the model answers in); the user
+    turns' audio (``input_audio_buffer.append``: PCM16 at 16 kHz, run on the model as it arrives; ``.commit``), text and
+    images (``conversation.item.create``: ``input_text``, ``input_image`` parts of data URLs: a camera frame);
     ``response.create`` generates the reply on the engine's worker after the turn's last rows, streamed as
     ``response.output_text.delta`` and ``response.output_audio.delta`` (base64 PCM16 at 24 kHz) between the
     ``response.*`` start and done events; ``response.cancel`` stops it. The instructions and tools are fixed at the
@@ -386,10 +386,6 @@ class ConversationSession(Session):
         for k in ("instructions", "output_modalities", "max_output_tokens", "type", "tools", "tool_choice"):
             if k in up:
                 session[k] = up[k]
-        v = ((up.get("audio") or {}).get("output") or {}).get("voice")
-        if v in ("female", "male"):
-            session["audio"]["output"]["voice"] = v
-            session["instructions"] = session["instructions"] or ("" if v == "female" else "Respond in a male voice.")
         await self.event({"type": "session.updated", "session": session})
 
     async def append(self, ev: dict[str, Any]) -> None:

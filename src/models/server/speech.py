@@ -8,10 +8,10 @@ the codec makes them (every 4 frames, 320 ms of speech).
   WAV of unknown length, its sizes 0xFFFFFFFF, or the samples as they come); a JSON body or a form. ``speaker_ref``:
   400 (the model has no voice encoder); ``top_k`` / ``top_p`` are not used (llama.cpp ignores them for LFM3-Audio too).
 - chat completions with ``modalities`` ["text", "audio"] and ``audio`` {voice, format} (OpenAI's chat audio output,
-  ``chat_audio``): a spoken reply (``Lfm.voice_reply``: interleaved text and speech; ["audio"]: speech, then text) as
-  ``message.audio`` {id, data
-  (base64 WAV, or 16-bit PCM for ``format`` pcm16), transcript, expires_at}, streamed as ``delta.audio`` (the
-  transcript's pieces, base64 16-bit chunks). An earlier reply in the messages (an assistant message with ``audio``
+  ``chat_audio``; voice: ``female`` only, the one the model answers in): a spoken reply (``Lfm.voice_reply``:
+  interleaved text and speech; ["audio"]: speech, then text) as ``message.audio`` {id, data (base64 WAV, or 16-bit PCM
+  for ``format`` pcm16), transcript, expires_at}, streamed as ``delta.audio`` (the transcript's pieces, base64 16-bit
+  chunks). An earlier reply in the messages (an assistant message with ``audio``
   {id} the server still holds, ``REPLIES`` of them) goes in as the model said it (``Replies``: its text and frames).
 - ``/v1/audio/speech`` (OpenAI's TTS): ``input``, ``voice`` (female, male: 400 with the list otherwise),
   ``response_format`` (``wav``, the default here: no mp3 / opus / aac / flac encoders, 400; a whole file; ``pcm``:
@@ -310,15 +310,12 @@ async def chat_audio(engine: Engine, body: dict[str, Any], msgs: list[dict[str, 
         raise not_supported("The current model does not support speech output.")
     a = body.get("audio") or {}
     voice = str(a.get("voice") or "female").lower()
-    if voice not in VOICES:
-        raise bad_request(f"audio.voice {voice!r}: the model's voices are {', '.join(VOICES)}")
+    if voice != "female":  # (a system prompt that asks for another does not reliably change it)
+        raise bad_request(f"audio.voice {voice!r}: a spoken reply is always in the female voice")
     stream = bool(body.get("stream"))
     fmt = str(a.get("format") or ("pcm16" if stream else "wav"))
     if fmt not in ("wav", "pcm16") or (stream and fmt != "pcm16"):
         raise bad_request(f"audio.format {fmt!r}: wav or pcm16 (streamed: pcm16)")
-    if voice != "female":
-        msgs = [{"role": "system", "content": f"Respond with interleaved text and audio, in a {voice} voice."}] + \
-            [m for m in msgs if m.get("role") != "system"]
     seed = body.get("seed")
     max_tokens = int(body.get("max_completion_tokens") or body.get("max_tokens") or 1024)
     mode = "audio" if "text" not in (body.get("modalities") or []) else "mixed"  # (["audio"]: speech, then text)

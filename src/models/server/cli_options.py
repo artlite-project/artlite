@@ -104,7 +104,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
                      "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                      "packed from the model file when a token routes to them, with less memory and slower prompts and "
-                     "steps (no drafter, one sequence)")
+                     "steps (one sequence)")
     gen.add_argument("--temp", type=float, help="sampling temperature (default: the model's; 0: greedy)")
     gen.add_argument("--top-k", type=int, help="sample among the k most likely tokens (default: the model's)")
     gen.add_argument("--top-p", type=float, help="nucleus sampling threshold (default: the model's)")

@@ -1856,7 +1856,8 @@ def test_chat_audio() -> None:
     """Chat completions with audio output (modalities text and audio: interleaved; audio alone: speech first): the
     spoken reply's transcript and its WAV (or
     pcm16) in message.audio, streamed as delta.audio pieces; a later turn's assistant message with that audio id goes to
-    the model as it was said (its text and its frames' feedback rows); an unknown voice or format: 400."""
+    the model as it was said (its text and its frames' feedback rows); a voice but the reply's one, an unknown format:
+    400."""
     model = FakeSpeaker()
     npu = FakeNpu(model)
     engine = engine_of(lambda: (model, npu), warmup=False)
@@ -1890,7 +1891,8 @@ def test_chat_audio() -> None:
         assert np.array_equal(said[1]["row"], np.full(8, 0.5, np.float32))
         client.post("/v1/chat/completions", json={"messages": msgs, "modalities": ["audio"]})
         assert model.spoken[-1]["mode"] == "audio"  # (speech, then text: <|audio_start|>)
-        for audio, word in (({"voice": "alloy"}, "female, male"), ({"format": "mp3"}, "wav or pcm16")):
+        for audio, word in (({"voice": "alloy"}, "the female voice"), ({"voice": "male"}, "the female voice"),
+                            ({"format": "mp3"}, "wav or pcm16")):
             r = client.post("/v1/chat/completions", json={"messages": msgs, "modalities": ["text", "audio"], "audio": audio})
             assert r.status_code == 400 and word in r.json()["error"]["message"]
 

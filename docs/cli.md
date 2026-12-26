@@ -36,11 +36,12 @@ generation speeds go to stderr.
 | `--chat-template-kwargs JSON` | chat template variables as a JSON object (`{"tools_in_user_message": false}`, `{"date_string": "26 Jul 2024"}`, ...) |
 | `--chat-template JINJA_TEMPLATE`, `--chat-template-file FILE` | a Jinja chat template, or a file holding one, in place of the model file's (`tokenizer.chat_template`); it gets the variables the file's gets (`enable_thinking`, `bos_token`, ...); where it opens or closes the thought itself (inline switches such as `<\|think_off\|>` in the prompt), that decides over `--think` |
 | `--jinja` | accepted and ignored: chat templates always render with Jinja (llama-cli's switch to them) |
-| `-n N`, `--n-predict` | tokens to generate (default -1: until an end-of-sequence token or a full KV cache) |
+| `-n N`, `--n-predict` | tokens to generate (default -1: until an end-of-sequence token or a full KV cache; a transcription: `--audio`, below) |
 | `-c N`, `--ctx-size` | KV cache positions (default 0: prompt + `-n` tokens + 256, rounded up to a multiple of 4096) |
 | `--temp X` | sampling temperature (default: the model's; 0: greedy) |
 | `--top-k N` | sample among the k most likely tokens (default: the model's) |
 | `--top-p X` | nucleus sampling threshold (default: the model's) |
+| `--min-p X` | drop tokens below this fraction of the most likely one's probability (default: the model's, 0) |
 | `--repeat-penalty X` | divide the logits of the last `--repeat-last-n` tokens, the prompt's too, by X (multiply the negative ones) (default: the model's; 1: none) |
 | `--repeat-last-n N` | the tokens the penalties look back at (default: the model's, 64; 0: none) |
 | `--presence-penalty X`, `--frequency-penalty X` | subtract X, or X times their count, from those tokens' logits (default: the model's, 0) |
@@ -51,7 +52,7 @@ generation speeds go to stderr.
 | `--no-prefill` | run the prompt as decode steps |
 | `--no-lookup` | no draft tokens from the prompt, below |
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
-| `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
+| `-md FILE`, `--spec-draft-model`, `--model-draft` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
 | `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, Inkling 2, MOSS), below |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default: all of them where the free memory holds them, else the most it holds; 0: all), the others packed from the model file when a token routes to them: less memory, below |
@@ -64,7 +65,7 @@ generation speeds go to stderr.
 | `--language LANG` | a transcription's language (LFM3-Audio: a code, `en`, `de`, ..., or a name; default: the model tells) |
 | `--live [fast\|realtime]` | live transcription (English) of the `--audio` files: the text while the audio streams in, 0.1 s at a time, as fast as it goes or (`realtime`) as a microphone's; stderr reports the NPU's share of the audio's time and (`realtime`) each chunk's latency |
 | `--tts TEXT` | speak the text ([LFM3-Audio, LFM3-Omni](models/lfm3.md#speech-output) with its mmproj; llama.cpp's `llama-tts`) into the WAV file `-o` (default `output.wav`; 24 kHz, 16-bit): the model's tts template in `--language` (a code, `en`, `de`, `fr`, ..., or a name; default `en`), `-s` its seed, `-n` its frames of 80 ms at most (default 512); stderr reports the frames and the time per frame |
-| `--voice female\|male` | the voice of `--tts` and `--speak` (default `female`) |
+| `--voice female\|male` | the voice of `--tts` (default `female`; `--speak` answers in the female voice only) |
 | `--speak WAV` | answer `-p` / `-f` and the `--image`, `--video`, `--audio` files with interleaved text and speech (LFM3-Audio, LFM3-Omni): the text to stdout as it comes, the speech into the WAV file |
 
 The model's sampling settings: Llama temperature 0.7, top-k 50; Gemma 4 temperature 1.0, top-k 64, top-p 0.95; Qwen3

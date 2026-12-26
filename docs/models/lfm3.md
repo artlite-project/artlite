@@ -260,7 +260,8 @@ llama-server do:
   prompt whatever the text's length, as llama.cpp's.
 - **Spoken replies** (`--speak`, a chat's `modalities: ["text", "audio"]`, artlite-server's realtime conversations):
   the model's interleaved text and speech (blocks of 6 text tokens and 12 frames; after `<|text_end|>` speech until its
-  end, then text), the text printed as it comes; a question can be audio (`--audio`).
+  end, then text), the text printed as it comes; a question can be audio (`--audio`). They are in the female voice: a
+  system prompt that asks for a male one does not reliably change it.
 
 A frame (80 ms of speech) is a decode step of the language model without its LM head (the hidden state read from the
 LM head's input), then the mmproj's depthformer on the vision overlay: 12 codebooks in 3 passes of 4 (a frame's own
@@ -381,10 +382,12 @@ $ARTLITE_MODELS_DIR/LiquidAI/d1-2B-GGUF/         LiquidAI/d1-2B-GGUF
 
 ```bash
 artlite-server -m LiquidAI/d1-2B-GGUF/d1-2B-Q4_0.gguf --mmproj LiquidAI/d1-2B-GGUF/mmproj-d1-2B-Q8_0.gguf
-curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '{"state": "I was charged twice
-  this month, please refund one of them.", "questions": {"refund": {"type": "noul", "instructions": "Is the customer
-  asking for a refund?"}, "team": {"type": "choice", "instructions": "Which team should handle this?", "criteria":
-  {"billing": "Charges, refunds", "technical": "App faults"}}}}'
+curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '{
+  "state": "I was charged twice this month, please refund one of them.",
+  "questions": {
+    "refund": {"type": "noul", "instructions": "Is the customer asking for a refund?"},
+    "team": {"type": "choice", "instructions": "Which team should handle this?",
+             "criteria": {"billing": "Charges, refunds", "technical": "App faults"}}}}'
 ```
 
 A request's pictures (`images`, or a chat state's `image_url` parts: [Decisions](../server.md#decisions)) head its

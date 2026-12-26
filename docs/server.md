@@ -357,9 +357,11 @@ LM head (an option label's logit is the host's, from the file's row: Kev-4B's we
 
 ```bash
 artlite-server -m ggml-org/vllm-d3-lite-GGUF/vllm-d3-lite-Q8_0.gguf
-curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '{"state": "I was charged twice for
-  my order and nobody replied.", "questions": {"route": {"type": "choice", "instructions": "Which team?",
-  "criteria": {"billing": null, "shipping": null}}, "angry": {"type": "noul", "instructions": "Is the customer angry?"}}}'
+curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '{
+  "state": "I was charged twice for my order and nobody replied.",
+  "questions": {
+    "route": {"type": "choice", "instructions": "Which team?", "criteria": {"billing": null, "shipping": null}},
+    "angry": {"type": "noul", "instructions": "Is the customer angry?"}}}'
 ```
 
 The decision types artlite-server reads: vllm-d3, pplx-decider, openjev, lev, nimble (the logits of the options' label
@@ -436,13 +438,15 @@ generation run on the NPU worker between requests, its samples (24 kHz) streamed
 - `/v1/audio/speech` (OpenAI's text to speech; Open WebUI's TTS uses it): `input`, `voice` (`female`, `male`),
   `response_format` (`wav`, the default here: a whole file; `pcm`: 16-bit samples, streamed; mp3, opus, aac and flac
   answer 400: no encoders), `speed` 1, `stream_format` (`sse`: `speech.audio.delta` events of base64 chunks, then
-  `speech.audio.done`). The `openai` package's `audio.speech.create` works with `response_format="wav"`.
+  `speech.audio.done`). It speaks American English, at most 512 frames (41 s): `/tts` takes a language and a length.
+  The `openai` package's `audio.speech.create` works with `response_format="wav"`.
 - `/v1/realtime` (without `intent=transcription`): a realtime conversation, as llama-server's. `session.update` sets
   `instructions` (the system prompt), `tools` (the Responses API's functions), `output_modalities` (left out: the model
   answers in text or switches to speech by itself; `["text"]`; `["audio"]`: speech, then text; `["text", "audio"]`:
-  interleaved), `max_output_tokens` and the voice (`audio.output.voice`); the instructions and tools are fixed at the
-  first audio or message. A user turn is audio (`input_audio_buffer.append`: PCM16 at 16 kHz, `.commit`), text and
-  images (`conversation.item.create` with `input_text` and `input_image` parts of data URLs: a camera frame);
+  interleaved) and `max_output_tokens`; the voice (`audio.output.voice`) stays `female`, the one the model answers in;
+  the instructions and tools are fixed at the first audio or message. A user turn is audio (`input_audio_buffer.append`:
+  PCM16 at 16 kHz, `.commit`), text and images (`conversation.item.create` with `input_text` and `input_image` parts of
+  data URLs: a camera frame);
   `response.create` (its `response.output_modalities` override the session's) streams `response.output_text.delta`
   and `response.output_audio.delta` (base64 PCM16 at 24 kHz) between the `response.*` start and done events;
   `response.cancel` stops it. A call of a function is a `function_call` item (its arguments as
@@ -453,9 +457,9 @@ generation run on the NPU worker between requests, its samples (24 kHz) streamed
   each reply stays as the model said it (its text and frames).
 - Chat completions with `modalities: ["text", "audio"]` and `audio: {"voice": "female", "format": "wav"}` (OpenAI's
   chat audio output): a spoken reply (the model's interleaved text and speech; `modalities: ["audio"]`: speech, then
-  text) as `message.audio` (`id`, `data`: base64
-  WAV, or 16-bit PCM for `format: "pcm16"`; `transcript`, `expires_at`), streamed as `delta.audio` (the transcript's
-  pieces, base64 16-bit chunks; `format: "pcm16"`). An assistant message with an earlier reply's `audio: {"id": ...}`
+  text; in the `female` voice only, another answers 400) as `message.audio` (`id`, `data`: base64 WAV, or 16-bit PCM for
+  `format: "pcm16"`; `transcript`, `expires_at`), streamed as `delta.audio` (the transcript's pieces, base64 16-bit
+  chunks; `format: "pcm16"`). An assistant message with an earlier reply's `audio: {"id": ...}`
   goes back to the model as the reply was said (its text and frames), as its transcript once the server forgot it (it
   keeps the last 256).
 
@@ -865,7 +869,7 @@ Generation:
 | `-cram N`, `--cache-ram` | MiB of host RAM for the prompt cache: the conversations it saves and the checkpoints (default 8192, at most half of the RAM still available once the model is loaded, in router mode that over `--models-max`; -1: no limit, 0: none saved) |
 | `-ctxcp N`, `--ctx-checkpoints` | checkpoints per conversation at most (Qwen3.5 / 3.6 / 3.8, Occamy, MiniCPM-V, LFM3, Inkling 2, Spark-X, Flint past 16384 positions; default 32) |
 | `--lookup`, `--no-lookup` | draft tokens from the prompt in the generation's steps ([artlite-cli](cli.md#text)'s; default on) |
-| `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark`, `-md FILE`, `--spec-draft-model` | the model's drafter, as [artlite-cli](cli.md)'s (default `auto`: the one found by its file name) |
+| `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark`, `-md FILE`, `--spec-draft-model`, `--model-draft` | the model's drafter, as [artlite-cli](cli.md)'s (default `auto`: the one found by its file name) |
 | `--spec-draft-n-max N` | draft tokens per step at most, as [artlite-cli](cli.md)'s; a request's `speculative.n_max` lowers it for its generation |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
 | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`, `--frequency-penalty` | sampling defaults (default: the model's), as [artlite-cli](cli.md)'s |
