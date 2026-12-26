@@ -51,10 +51,11 @@ CHILD = [sys.executable, os.path.abspath(__file__), "--child"]
 
 def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
                qtype: GGMLQuantizationType = GGMLQuantizationType.Q4_0, projector: str = "minicpmv4_7",
-               audio: str | None = None, omni: bool = False) -> str:
-    """A small GGUF file: a model of ``arch`` with one matrix of ``qtype``, or a vision encoder (``arch="clip"``; with
-    ``audio``: a speech encoder of that projector instead; ``omni``: LFM3-Omni's, a vision tower, a speech encoder and
-    a speech generator); written next to the path and moved there (a server may have the old one mapped)."""
+               audio: str | None = None, omni: bool = False, strings: dict[str, str] | None = None) -> str:
+    """A small GGUF file: a model of ``arch`` with one matrix of ``qtype`` and the metadata ``strings``, or a vision
+    encoder (``arch="clip"``; with ``audio``: a speech encoder of that projector instead; ``omni``: LFM3-Omni's, a vision
+    tower, a speech encoder and a speech generator); written next to the path and moved there (a server may have the old
+    one mapped)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     w = GGUFWriter(path + ".tmp", arch)
     if omni:
@@ -82,6 +83,8 @@ def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
         w.add_bos_token_id(0)
         w.add_eos_token_id(1)
         w.add_file_type(2)
+        for key, value in (strings or {}).items():
+            w.add_string(key, value)
         block, nbytes = {GGMLQuantizationType.Q4_0: (32, 18), GGMLQuantizationType.TQ1_0: (256, 54)}[qtype]
         w.add_tensor("token_embd.weight", np.zeros((n_embd, 256 // block * nbytes), np.uint8), raw_dtype=qtype)
         w.add_tensor("output_norm.weight", np.ones(n_embd, np.float32))
@@ -96,8 +99,8 @@ def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
 @pytest.fixture
 def models_dir(tmp_path: object) -> str:
     """org/a-GGUF: two quantizations and a drafter; org/vl-GGUF: a qwen35 model and two vision encoders;
-    org/bad-GGUF: a file of a type without a tile format, one of an unknown architecture; a file at the top; a split
-    file."""
+    org/bad-GGUF: a file of a type without a tile format, one of an unknown architecture, one with RoPE scaling; a file
+    at the top; a split file."""
     d = str(tmp_path / "models")
     for name in ("a-Q4_0.gguf", "a-Q8_0.gguf", "mtp-a-Q4_0.gguf"):
         write_gguf(f"{d}/org/a-GGUF/{name}")
@@ -106,6 +109,7 @@ def models_dir(tmp_path: object) -> str:
     write_gguf(f"{d}/org/vl-GGUF/mmproj-model-f16-4x.gguf", arch="clip", n_embd=96)
     write_gguf(f"{d}/org/bad-GGUF/bad-TQ1_0.gguf", qtype=GGMLQuantizationType.TQ1_0)
     write_gguf(f"{d}/org/bad-GGUF/other-Q4_0.gguf", arch="phi3")
+    write_gguf(f"{d}/org/bad-GGUF/yarn-Q4_0.gguf", strings={"llama.rope.scaling.type": "yarn"})
     write_gguf(f"{d}/top.gguf")
     write_gguf(f"{d}/org/split-GGUF/s-Q4_0-00001-of-00002.gguf")
     return d
@@ -320,6 +324,7 @@ def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPa
     assert os.path.basename(vl.mmproj) == "mmproj-model-f16.gguf"  # (the shortest name)
     skipped = caplog.text
     assert "bad-TQ1_0.gguf (TQ1_0 tensors: no tile format)" in skipped and "architecture 'phi3'" in skipped
+    assert "yarn-Q4_0.gguf (yarn RoPE scaling (rope.scaling.*) is not supported)" in skipped
     assert "s-Q4_0-00001-of-00002.gguf (a split file)" in skipped and "mtp-" not in skipped
     assert c.argv(vl)[:6] == ["-m", vl.path, "-a", vl.id, "--mmproj", vl.mmproj]
     # the header cache: a second catalog reads no header, a changed file again

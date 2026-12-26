@@ -87,7 +87,7 @@ from artlite.decode.protocol import (
 )
 from artlite.decode.vring import tails
 from artlite.gguf_model import GGUFFile, QTensor
-from artlite.model_config import GemmaConfig
+from artlite.model_config import GemmaConfig, check_file, tensor_names
 from artlite.operators.design import COLS
 from artlite.operators.util import bf16_bits, rup
 from artlite.overlay import Sequence, Transaction
@@ -101,6 +101,10 @@ PAIR = 2 * C_LEN  # outputs of a K-pair phase per pair of C objects (slot 0's C_
 FLAGS = {"pre": F_RESID | F_EMITR, "q": F_POST | F_NORM | F_KPAIR, "o": F_VOUT | F_PZERO | F_EMITR,
          "gate_up": F_POST | F_NORM | F_GU | F_KPAIR, "down": F_VOUT | F_PZERO | F_EMITR, "lm": F_POST | F_NORM | F_KPAIR}
 LAYER = ("q", "att", "o", "gate_up", "down")
+TENSORS = tensor_names(  # (rope_freqs: the model's own)
+    "nextn.pre_projection nextn.post_projection token_embd output_norm rope_freqs",
+    "attn_norm attn_q attn_q_norm attn_output post_attention_norm ffn_norm ffn_gate ffn_up ffn_down post_ffw_norm "
+    "layer_output_scale")
 
 
 def pair_rows(n: int, R: int, gu: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -124,6 +128,7 @@ class DraftImage(TileImage):
     def __init__(self, gguf: GGUFFile, cfg: GemmaConfig):
         if gguf.arch != "gemma4-assistant":
             raise ValueError(f"{gguf.path}: architecture {gguf.arch!r}, expected gemma4-assistant")
+        check_file(gguf, TENSORS)
         m = gguf.arch_meta
         self.cfg, H = cfg, cfg.hidden_size
         self.d = d = int(m("embedding_length"))

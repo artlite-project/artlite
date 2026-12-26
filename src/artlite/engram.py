@@ -34,8 +34,6 @@ class Engram:
     """A model's n-gram table and hash (``cfg``) over its mapped file ``gguf``."""
 
     def __init__(self, gguf: GGUFFile, cfg: EngramConfig):
-        if "per_layer_token_embd.scale" in gguf:
-            raise NotImplementedError(f"{gguf.path}: an n-gram table with a scale (FP8 rows)")
         t = gguf.tensor(TABLE)
         if t.cols != cfg.dim or t.rows < max(o + n for o, n in zip(cfg.offsets, cfg.sizes, strict=True)):
             raise ValueError(f"{gguf.path}: {TABLE} ({t.rows}, {t.cols}) holds no rows of {cfg.dim} for the hash's "

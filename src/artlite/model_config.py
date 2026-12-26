@@ -14,7 +14,9 @@ it, so nothing else spells the location.
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -23,6 +25,8 @@ from typing import Any, ClassVar
 import numpy as np
 
 from . import settings
+
+log = logging.getLogger("artlite")
 
 MODELS_DIR = settings.MODELS_DIR.get()
 # a llama.cpp source tree with a CPU build (build/bin/libllama.so): the tests' golden tensors and token ids
@@ -33,11 +37,80 @@ LLAMA_ORGS = ("lmstudio-community", "bartowski", "MaziyarPanahi")
 LLAMA_ORG = LLAMA_ORGS[0]
 # the ``general.sampling.*`` keys the models take
 SAMPLING_KEYS = ("top_k", "top_p", "min_p", "temp", "penalty_repeat", "penalty_last_n")
+# the drafters' architectures: what is wrong in one costs accepted tokens, never the text
+DRAFTER_ARCHS = ("dflash", "gemma4-assistant")
+# the matrices' scales that the models' code applies (NVFP4 files'), by architecture (names as ``tensor_names``')
+SCALES = {arch: ("blk.ffn_gate_up_exps.scale", "blk.ffn_down_exps.scale") for arch in ("inkling2_loop", "inkling2")}
 
 
 def _sampling(gguf: Any) -> dict[str, float]:
     """The sampling a file asks for: its ``general.sampling.*`` values by the keys' last parts (``SAMPLING_KEYS``)."""
     return {k: float(gguf.meta[key]) for k in SAMPLING_KEYS if (key := f"general.sampling.{k}") in gguf.meta}
+
+
+def tensor_names(model: str, layer: str) -> frozenset[str]:
+    """The tensors a model's code reads (``TENSORS`` of its configuration), from their names in a file without
+    ``.weight``: the model's, and a layer's without ``blk.<layer>.`` (here ``blk.<name>``)."""
+    return frozenset([*model.split(), *(f"blk.{name}" for name in layer.split())])
+
+
+def _tensor_kinds(gguf: Any) -> dict[str, str]:
+    """A file's tensors by their names as ``tensor_names``': the first of each."""
+    kinds: dict[str, str] = {}
+    for name in gguf.tensor_info:
+        kinds.setdefault(re.sub(r"^blk\.\d+\.", "blk.", name).removesuffix(".weight"), name)
+    return kinds
+
+
+def _rope_scaling(gguf: Any) -> str | None:
+    """A file's RoPE scaling, or None: as llama.cpp reads it, a file that names no type scales linearly, and a linear
+    factor of 1 is none."""
+    m = gguf.arch_meta
+    kind = str(m("rope.scaling.type", "linear"))
+    factor = float(m("rope.scaling.factor", m("rope.scale_linear", 0.0))) or 1.0
+    return None if kind == "none" or kind == "linear" and factor == 1.0 else f"{kind} RoPE scaling (rope.scaling.*)"
+
+
+def refusal(gguf: Any) -> str | None:
+    """Why Artlite would compute a file (``artlite.gguf_model.GGUFFile``) wrong, or None: weights stored in another
+    basis (PrismML's Bonsai 2: ``prism.hadamard.*``), matrices whose scales the model's code does not apply (llama.cpp's
+    ``<matrix>.scale`` of NVFP4 files, a factor of the whole matrix or of an expert) and RoPE scaling (a drafter's:
+    ``check_file`` warns)."""
+    if any(key.startswith("prism.hadamard.") for key in gguf.meta):
+        return "weights in a Hadamard basis (prism.hadamard.*, as PrismML's Bonsai 2 files) are not supported"
+    scales = [name for kind, name in _tensor_kinds(gguf).items()
+              if kind.endswith(".scale") and kind not in SCALES.get(gguf.arch, ())]
+    if scales:
+        return (f"matrices with separate scales ({scales[0]}, as in NVFP4 files) are not supported: take another "
+                "quantization")
+    if gguf.arch not in DRAFTER_ARCHS and (scaling := _rope_scaling(gguf)) is not None:
+        return f"{scaling} is not supported"
+    return None
+
+
+@functools.cache
+def _warn(text: str) -> None:
+    """A warning, once (a load reads a file's configuration several times)."""
+    log.warning("%s", text)
+
+
+def check_file(gguf: Any, tensors: frozenset[str] | None = None) -> None:
+    """Every configuration's check of its file: NotImplementedError for a ``refusal``, a warning for the tensors that the
+    model's code does not read (it reads ``tensors``: ``tensor_names``; None: not checked) and for a drafter's RoPE
+    scaling. NVFP4's ``.input_scale`` is for engines that quantize the activations."""
+    if (why := refusal(gguf)) is not None:
+        raise NotImplementedError(f"{gguf.path}: {why}")
+    drafter = gguf.arch in DRAFTER_ARCHS
+    effect = "its drafts may be worse" if drafter else "its output may be wrong"
+    if drafter and (scaling := _rope_scaling(gguf)) is not None:
+        _warn(f"{gguf.path}: {scaling} is ignored: {effect}")
+    if tensors is None:
+        return
+    unread = [re.sub(r"^blk\.\d+", "blk.*", name) for kind, name in _tensor_kinds(gguf).items()
+              if kind not in tensors and not kind.endswith((".scale", ".input_scale"))]
+    if unread:
+        more = f", {len(unread) - 4} more" if len(unread) > 4 else ""
+        _warn(f"{gguf.path}: tensors that Artlite does not read ({', '.join(unread[:4])}{more}): {effect}")
 
 
 def model_path(path: str) -> str:
@@ -526,14 +599,18 @@ class LlamaConfig:
     # (llama.cpp's end-of-generation tokens: Llama 3's, Qwen3's, MiniCPM5's)
     EOG: ClassVar[tuple[str, ...]] = ("<|end_of_text|>", "<|eom_id|>", "<|eot_id|>", "<|im_end|>", "<|endoftext|>",
                                       "</s>")
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output rope_freqs cls.output cls.output.bias decision.option_norm "
+        "decision.option_norm.bias decision.query_norm decision.query_norm.bias decision.key decision.query "
+        "decision.option_mlp decision.option_mlp.bias decision.query_mlp decision.scorer_out",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm ffn_norm ffn_gate ffn_up ffn_down")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> LlamaConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
-        if m("rope.scaling.type", "none") != "none":
-            raise NotImplementedError(f"{gguf.path}: RoPE scaling {m('rope.scaling.type')!r}")
         hidden, heads = int(m("embedding_length")), int(m("attention.head_count"))
         hd = int(m("attention.key_length", hidden // heads))
         assert int(m("rope.dimension_count", hd)) == hd and int(m("attention.value_length", hd)) == hd
@@ -604,10 +681,16 @@ class GemmaConfig:
     max_position_embeddings: int
     eos_token_ids: tuple[int, ...]
 
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output rope_freqs per_layer_model_proj per_layer_proj_norm per_layer_token_embd",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm post_attention_norm ffn_norm ffn_gate "
+        "ffn_up ffn_down post_ffw_norm inp_gate proj post_norm layer_output_scale")
+
     @classmethod
     def from_gguf(cls, gguf: Any) -> GemmaConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch == "gemma4", f"{gguf.path}: architecture {gguf.arch!r}, expected gemma4"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         n = int(m("block_count"))
         kv = m("attention.head_count_kv")
@@ -702,11 +785,16 @@ class LfmConfig:
     causal: bool
 
     ARCHS: ClassVar[tuple[str, ...]] = ("lfm3",)
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm rope_freqs",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm attn_gate post_attention_norm "
+        "shortconv.conv shortconv.in_proj shortconv.out_proj ffn_norm ffn_gate ffn_up ffn_down post_ffw_norm")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> LfmConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         n = int(m("block_count"))
         kv = [int(x) for x in m("attention.head_count_kv")]
@@ -806,11 +894,15 @@ class SparkConfig:
     ARCHS: ClassVar[tuple[str, ...]] = ("spark2_5",)
     moe: ClassVar[bool] = False  # (``decode.attn256.AttnConfig``)
     causal: ClassVar[bool] = True
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output",
+        "attn_norm attn_qkv attn_gate attn_output ffn_norm ffn_gate ffn_up ffn_down")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> SparkConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         n = int(m("block_count"))
         swa = [bool(x) for x in m("attention.sliding_window_pattern")]
@@ -902,11 +994,16 @@ class FlintConfig:
     EOG: ClassVar[tuple[str, ...]] = ("<|end_of_text|>", "<|user|>", "<|observation|>")
     moe: ClassVar[bool] = True
     causal: ClassVar[bool] = True
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm attn_sinks ffn_norm ffn_gate ffn_up "
+        "ffn_down ffn_gate_inp ffn_gate_exps ffn_up_exps ffn_down_exps ffn_gate_shexp ffn_up_shexp ffn_down_shexp")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> FlintConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         n = int(m("block_count"))
         swa = [bool(x) for x in m("attention.sliding_window_pattern")]
@@ -1018,6 +1115,10 @@ class MiniCPM5Config:
     EOG: ClassVar[tuple[str, ...]] = ("</s>", "<|im_end|>")
     moe: ClassVar[bool] = True
     causal: ClassVar[bool] = True
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output",
+        "attn_norm attn_q attn_k attn_v attn_output attn_gate ffn_norm ffn_gate ffn_up ffn_down ffn_gate_inp "
+        "exp_probs_b.bias ffn_gate_exps ffn_up_exps ffn_down_exps ffn_gate_shexp ffn_up_shexp ffn_down_shexp")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> MiniCPM5Config:
@@ -1025,6 +1126,7 @@ class MiniCPM5Config:
         that has it; the shared expert's size is the experts' times ``expert_shared_count``. ValueError: a key the file
         must have is missing; NotImplementedError: a variant of the architecture that this code does not run."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
 
         def need(key: str) -> Any:
@@ -1033,8 +1135,6 @@ class MiniCPM5Config:
                 raise ValueError(f"{gguf.path}: no {full} in the metadata")
             return value
 
-        if m("rope.scaling.type", "none") != "none":
-            raise NotImplementedError(f"{gguf.path}: RoPE scaling {m('rope.scaling.type')!r}")
         hd = int(need("attention.key_length"))
         value_hd, rot = int(m("attention.value_length", hd)), int(m("rope.dimension_count", hd))
         if value_hd != hd or rot != hd:
@@ -1173,11 +1273,22 @@ class InklingConfig:
     _ROOT_CTRL: ClassVar[dict[str, str]] = {"q": "attn", "k": "k", "v": "v", "ffn": "mlp"}
     EOG: ClassVar[tuple[str, ...]] = ("<|endoftext|>",)  # (llama.cpp's end-of-generation tokens beside the EOS)
     MIX_EPS: ClassVar[float] = 1e-6  # (the depth mixes' and controllers' unweighted RMS norms)
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd token_embd_norm output output_norm output_res_query loop_res_query loop_kv_res_query",
+        "attn_norm attn_q attn_k attn_v attn_output attn_gate attn_q_clip attn_sink_proj attn_rel attn_rel_bias "
+        "attn_rel_clip attn_k_conv attn_v_conv attn_k_conv_proj attn_v_conv_proj attn_q_inp_norm attn_k_inp_norm "
+        "attn_v_inp_norm attn_post_conv attn_res_query ffn_norm ffn_gate_inp exp_probs_b.bias ffn_gate_up_exps "
+        "ffn_down_exps ffn_post_conv ffn_res_query loop_msg_query loop_q_ctrl_down loop_q_ctrl_gain "
+        "loop_q_ctrl_forget loop_k_ctrl_down loop_k_ctrl_gain loop_k_ctrl_forget loop_v_ctrl_down loop_v_ctrl_gain "
+        "loop_v_ctrl_forget loop_ffn_ctrl_down loop_ffn_ctrl_gain loop_ffn_ctrl_forget loop_attn_down loop_attn_gain "
+        "loop_attn_forget loop_k_down loop_k_gain loop_k_forget loop_v_down loop_v_gain loop_v_forget loop_mlp_down "
+        "loop_mlp_gain loop_mlp_forget")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> InklingConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         if gguf.arch == "inkling2_loop":
             layout, n = "loop", int(m("block_count"))
@@ -1400,11 +1511,22 @@ class QwenConfig:
     gdn_sigmoid: bool = False
 
     ARCHS: ClassVar[tuple[str, ...]] = ("qwen35", "qwen35moe", "qwen4exp")
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output cls.output cls.output.bias per_layer_token_embd output_hc_norm output_hc_down "
+        "output_hc_up",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm attn_qkv attn_gate ssm_a ssm_alpha "
+        "ssm_beta ssm_conv1d ssm_dt.bias ssm_norm ssm_out post_attention_norm ffn_gate ffn_up ffn_down ffn_gate_inp "
+        "ffn_gate_inp_shexp ffn_gate_exps ffn_up_exps ffn_down_exps ffn_gate_shexp ffn_up_shexp ffn_down_shexp "
+        "hc_attn_norm hc_attn_down hc_attn_down_inject hc_attn_up hc_ffn_norm hc_ffn_down hc_ffn_down_inject hc_ffn_up "
+        "indexer.k_norm indexer.k_proj indexer.q_norm indexer.q_proj ple_conv1d ple_key ple_value ple_norm_conv ple_norm_key "
+        "ple_norm_query nextn.eh_proj nextn.enorm nextn.hnorm nextn.shared_head_norm nextn.hc_head_norm "
+        "nextn.hc_head_down nextn.hc_head_up")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> QwenConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         q4 = gguf.arch == "qwen4exp"
         moe = gguf.arch == "qwen35moe" or q4 and int(m("expert_count", 0)) > 0
@@ -1521,6 +1643,11 @@ class DFlashConfig:
     rope_base: float
     causal: bool  # (the block's rows attend to the block's rows up to their own: RadixArk's Qwen4 drafter)
 
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "fc enc.output_norm output_norm selector_hidden selector_predecessor selector_successor",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm attn_conv_base attn_conv_proj ffn_norm "
+        "ffn_gate ffn_up ffn_down ffn_conv_base ffn_conv_proj")
+
     @property
     def hidden_size(self) -> int:
         return self.hidden
@@ -1529,6 +1656,7 @@ class DFlashConfig:
     def from_gguf(cls, gguf: Any) -> DFlashConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch == "dflash", f"{gguf.path}: architecture {gguf.arch!r}, expected dflash"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         return cls(layers=int(m("block_count")), hidden=int(m("embedding_length")), ffn=int(m("feed_forward_length")),
                    heads=int(m("attention.head_count")), kv_heads=int(m("attention.head_count_kv")),
@@ -1582,6 +1710,11 @@ class DSpineConfig:
     hidden_size = DFlashConfig.hidden_size
     rope_theta = DFlashConfig.rope_theta
 
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "fc enc.output_norm output_norm dspine_codebook dspine_gate dspine_gate.bias dspine_pred_gate dspine_prev",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm ffn_norm ffn_gate ffn_up ffn_down "
+        "dspine_read dspine_write")
+
     @staticmethod
     def of(gguf: Any) -> bool:
         """Whether an ``artlite.gguf_model.GGUFFile`` is a DSpine drafter."""
@@ -1591,6 +1724,7 @@ class DSpineConfig:
     def from_gguf(cls, gguf: Any) -> DSpineConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert cls.of(gguf), f"{gguf.path}: not a DSpine drafter"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         assert m("attention.causal", True), f"{gguf.path}: a DSpine block is causal"
         code, rank = gguf.tensor("dspine_codebook.weight").cols, gguf.tensor("dspine_gate.weight").rows
@@ -1630,6 +1764,10 @@ class DSparkConfig:
     rope_base: float
     rope_dims: int
 
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "fc fc_norm enc.output_norm output_norm markov_w1 markov_w2 conf_proj conf_proj.bias",
+        "attn_norm attn_q attn_k attn_v attn_gate attn_output ffn_norm ffn_gate ffn_up ffn_down")
+
     @property
     def hidden_size(self) -> int:
         return self.hidden
@@ -1646,6 +1784,7 @@ class DSparkConfig:
     def from_gguf(cls, gguf: Any) -> DSparkConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch == "dflash" and "markov_w1.weight" in gguf, f"{gguf.path}: not a DSpark drafter"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         hd = int(m("attention.key_length"))
         w1 = gguf.tensor("markov_w1.weight")
@@ -1703,6 +1842,12 @@ class InklingDSparkConfig:
     softcap: float
     mainline: bool
 
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd_norm output_norm joint_proj joint_proj.bias markov_w1 markov_w2 markov_w2.bias markov_ctx_mix "
+        "markov_ctx_norm mask_embd dspark_fuse dspark_hidden_out dspark_hidden_out.bias dspark_norm",
+        "attn_norm attn_q attn_k attn_v attn_output attn_q_norm attn_k_norm attn_k_ctx attn_k_ctx_norm attn_v_ctx "
+        "ctx_mix ctx_norm dflare_norm ffn_norm ffn_gate ffn_up ffn_down")
+
     @property
     def hidden_size(self) -> int:
         return self.hidden
@@ -1711,6 +1856,7 @@ class InklingDSparkConfig:
     def from_gguf(cls, gguf: Any) -> InklingDSparkConfig:
         """From an ``artlite.gguf_model.GGUFFile`` (either form)."""
         assert gguf.arch == "dflash" and "joint_proj.weight" in gguf, f"{gguf.path}: not an Inkling DSpark drafter"
+        check_file(gguf, cls.TENSORS)
         m = gguf.arch_meta
         n = int(m("block_count"))
         mainline = bool(m("has_markov_context", False))
@@ -1777,6 +1923,7 @@ class ClipConfig:
     def from_gguf(cls, gguf: Any) -> ClipConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert gguf.arch == "clip", f"{gguf.path}: architecture {gguf.arch!r}, expected clip"
+        check_file(gguf)
         m = lambda k, d=None: gguf.meta.get(f"clip.vision.{k}", d)
         merge = int(m("projector.scale_factor", m("spatial_merge_size", 4)))
         wa = m("wa_layer_indexes")
@@ -1833,6 +1980,7 @@ class AudioConfig:
     def from_gguf(cls, gguf: Any) -> AudioConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert cls.has_audio(gguf), f"{gguf.path}: no speech encoder (clip.has_audio_encoder)"
+        check_file(gguf)
         m = lambda k, d=None: gguf.meta.get(f"clip.audio.{k}", d)
         return cls(
             projector=str(m("projector_type")),
@@ -1882,6 +2030,7 @@ class GenConfig:
     def from_gguf(cls, gguf: Any) -> GenConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
         assert cls.has_gen(gguf), f"{gguf.path}: no speech generator (clip.has_gen_audio_encoder)"
+        check_file(gguf)
         m = lambda k, d=None: gguf.meta.get(f"clip.gen.audio.{k}", d)
         return cls(
             projector=str(m("projector_type")),

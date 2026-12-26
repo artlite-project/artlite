@@ -9,7 +9,8 @@ has two of one quantization, the file name alone at the directory's top. Its pat
 and its file name (when no other file has it) resolve to it too.
 
 A file is served when Artlite has its architecture (``models.ARCHITECTURES``) and a tile format for the type of each
-of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why.
+of its matrices (``formats.has_tile_format``), and nothing in it that Artlite would compute wrong
+(``model_config.refusal``); a file Artlite cannot run is skipped with a log line that says why.
 
 A diffusers directory (``model_index.json``) is one image model, named by its path (and by the directory's own name when
 no other model has it), if its pipeline is one of ``models.PIPELINES`` and takes the directory's configurations (the
@@ -52,6 +53,7 @@ from artlite import cache as cache_dir
 from artlite import lora, settings
 from artlite.formats import has_tile_format
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
+from artlite.model_config import refusal
 
 from .. import ARCHITECTURES, is_diffusers, model_class, pipeline_class
 from ..benchmark import file_type_name
@@ -59,7 +61,7 @@ from .cli_options import FILES, IMAGE, IMAGE_ONLY, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
 
-VERSION = 4  # of the cache file (a header's fields)
+VERSION = 5  # of the cache file (a header's fields)
 DRAFTERS = ("mtp-", "dspark-", "dflash-", "eagle3-")
 SPLIT = re.compile(r"-(\d{5})-of-\d{5}$")
 TAG = re.compile(r"[-.]([A-Za-z0-9_]+)$")
@@ -142,19 +144,20 @@ def header(path: str) -> dict[str, Any]:
     """What the router reads of a GGUF file: its architecture; an encoder's projector types (vision's, speech's), width
     and whether it holds a speech generator; a model's
     context, sizes and file type, its decision type (``{arch}.decision.type``, or None) and the types of its matrices
-    that have no tile format (``unsupported``)."""
+    that have no tile format (``unsupported``); of both, why Artlite refuses it (``refused``:
+    ``model_config.refusal``)."""
     g = open_weights(path)
-    meta, arch = g.meta, g.arch
+    meta, arch, refused = g.meta, g.arch, refusal(g)
     if arch == "clip":
         vision = str(meta.get("clip.vision.projector_type", meta.get("clip.projector_type", "")))
         if not meta.get("clip.has_vision_encoder", bool(vision)):
             vision = ""
         audio = str(meta.get("clip.audio.projector_type", "")) if meta.get("clip.has_audio_encoder") else ""
-        return {"arch": arch, "projector": vision, "audio": audio,
+        return {"arch": arch, "refused": refused, "projector": vision, "audio": audio,
                 "speech": bool(meta.get("clip.has_gen_audio_encoder")),
                 "projection_dim": int(meta.get("clip.vision.projection_dim", meta.get("clip.audio.projection_dim", 0)))}
     tensors = g.tensor_info.values()
-    return {"arch": arch, "n_ctx_train": int(meta.get(f"{arch}.context_length", 0)),
+    return {"arch": arch, "refused": refused, "n_ctx_train": int(meta.get(f"{arch}.context_length", 0)),
             "n_embd": int(meta.get(f"{arch}.embedding_length", 0)),
             "n_vocab": g.string_count("tokenizer.ggml.tokens") if g.has_strings("tokenizer.ggml.tokens") else 0,
             "n_params": sum(math.prod(dims) for dims, _, _, _ in tensors), "size": sum(n or 0 for _, _, _, n in tensors),
@@ -173,7 +176,7 @@ def skip_reason(h: dict[str, Any]) -> str | None:
         return f"architecture {h['arch']!r} (Artlite runs {', '.join(ARCHITECTURES)})"
     if h["unsupported"]:
         return f"{', '.join(h['unsupported'])} tensors: no tile format"
-    return None
+    return h["refused"]
 
 
 def preset_keys(parser: argparse.ArgumentParser) -> dict[str, tuple[argparse.Action, bool]]:
@@ -400,6 +403,9 @@ class Catalog:
                 self._skip(rel, e)
                 continue
             if h.get("arch") == "clip":
+                if h["refused"]:
+                    self._skip(rel, h["refused"])
+                    continue
                 encoders.setdefault(os.path.dirname(path), []).append((path, h))
             elif (reason := skip_reason(h)) is not None:
                 self._skip(rel, reason)

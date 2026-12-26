@@ -39,6 +39,9 @@ artlite-cache [list | clean -n]                  # the build cache: sizes, clean
   on `pack_run.h`'s threads and read-ahead, `memory.h`'s direct stores). Preprocessing them (padding,
   permutations, scales, folded normalizations) happens at load, never into a file. Caches keep only what the code
   builds: designs, transactions, and a vision network's commands, which carry its biases and norm parameters.
+- **What a file holds**: every configuration's `from_gguf` (`artlite/model_config.py`) starts with `check_file`, which
+  refuses a file Artlite would compute wrong (`refusal`) and warns about the tensors missing from the configuration's
+  `TENSORS`, the names its model's code reads. A new model lists its own; code that reads another tensor adds it.
 - **Licenses**: Artlite is LGPL-2.1-or-later and its own files carry no license header. Code from another project
   keeps its copyright and license notices plus a "Modified for Artlite" line, and is listed with its license in a
   LICENSE next to it (`csrc/shim_xdna/LICENSE`).

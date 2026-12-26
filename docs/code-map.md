@@ -58,7 +58,8 @@ updates its row.
 
 - `artlite.model_config` reads the GGUF metadata (`LlamaConfig`: Llama and Qwen3, `GemmaConfig`, `QwenConfig`,
   `LfmConfig`, `FlintConfig`, `MiniCPM5Config`, `InklingConfig`: its visit table of the looped layers; a checkpoint
-  directory's through `hf_model`'s virtual GGUF); where the model files are: AGENTS.md's Rules.
+  directory's through `hf_model`'s virtual GGUF) and refuses a file it would compute wrong (`check_file`); where the
+  model files are: AGENTS.md's Rules.
 - Decode: each language model runs one overlay design whose cores interpret metadata in their inputs, driven by
   host-built transactions (`artlite/decode/`: the models' shared host side `model.py`, the KV record format `kv.py`,
   the attention core of Gemma, Llama, Qwen3 and LFM3 `attn.py`).

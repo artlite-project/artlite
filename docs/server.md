@@ -680,8 +680,9 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
 - **Models.** Each GGUF file of the directory that Artlite runs, named `<account>/<repository>:<quantization>`
   (`lmstudio-community/Llama-3.2-1B-Instruct-GGUF:Q4_0`); its path in the directory, as `-m` takes it, names it too.
   A Hugging Face checkpoint directory ([Models](models/README.md)) is named by its path, `<account>/<repository>`.
-  Files Artlite does not run (another architecture, tensor types without kernels) are skipped with a log line that
-  says why. Drafters (`mtp-`, `<name>-mtp-`, `dflash-`, the `-DFlash2-GGUF` repositories) and vision encoders are not
+  Files Artlite does not run (another architecture, tensor types without kernels, [files it would compute
+  wrong](models/README.md#tested-files)) are skipped with a log line that says why. Drafters (`mtp-`, `<name>-mtp-`,
+  `dflash-`, the `-DFlash2-GGUF` repositories) and vision encoders are not
   listed as separate models. An image pipeline's diffusers directory is one model ([below](#image-models)). Gemma 4, the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) and a dense Qwen file without an MTP
   layer (Qwen3.6 27B) find their `mtp-` drafters automatically (Qwen3.8 27B uses the DFlash2 repository's drafter, else
   its own MTP layer, as a file of unsloth's `-MTP-GGUF` repositories does; Qwen4 its repository's
