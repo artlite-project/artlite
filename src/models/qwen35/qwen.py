@@ -90,7 +90,7 @@ from ..tokenizer import BpeTokenizer, chat_prompt
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
 from .drafting import MtpDrafting
 from .image import QwenImage
-from .overlay import QwenOverlay, runs_eight, slots_of
+from .overlay import QwenOverlay, beyond_sixteen, runs_eight, slots_of
 from .prefill import MOE_SIZES, SIZES, QwenPrefill
 from .prefill_hc import HcPrefill
 
@@ -163,11 +163,17 @@ def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
 def app_image(gguf: GGUFFile, cfg: QwenConfig, *, mtp: bool, dflash: str | None, eight: bool, pool: int = 0,
               generates: bool = True) -> QwenImage:
     """The weight image the app lays out for the model with the block drafter of file ``dflash`` (None: none): under a
-    DSpine drafter (``spine16``) that of the design of 16 slots, which takes none of the other options; else
+    DSpine drafter (``spine16``) that of the design of 16 slots, which takes none of the other options (ValueError: a
+    file that this design does not run, ``overlay.beyond_sixteen``); else
     ``QwenImage``'s with ``mtp``, ``eight`` and ``pool``, a readout model's (``generates`` False) without an LM head."""
     taps = dflash_taps(dflash)
     if spine16(gguf, cfg, dflash):
-        return QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True)
+        image = QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True)
+        if beyond := beyond_sixteen(image):
+            raise ValueError(f"{gguf.path}: a DSpine drafter's design of 16 slots does not take this file's "
+                             f"{' and '.join(beyond)}: use a DFlash2 drafter "
+                             f"(-md {qwen_dflash_of(gguf.path) or 'FILE'})")
+        return image
     return QwenImage(gguf, cfg, mtp=mtp, vocab=None if generates else READOUT_VOCAB, pairs=generates, dflash=taps,
                      eight=eight, pool=pool)
 

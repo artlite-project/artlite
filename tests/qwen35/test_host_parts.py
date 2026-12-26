@@ -1,5 +1,6 @@
 """The qwen35 host side's parts that need no model or NPU: the lazy-commit cursor, the step records' tables, the drafters'
-injection bookkeeping, the drafter prefill's protocol and the checks of its sizes."""
+injection bookkeeping, the drafter prefill's protocol and the checks of its sizes, the files a DSpine drafter's design
+takes."""
 
 import dataclasses
 from types import SimpleNamespace
@@ -9,12 +10,17 @@ import pytest
 
 from artlite import txn
 from artlite.decode.dflash.core import MAX_CHUNK, MAX_PADDING, POS_PER_GROUP
+from artlite.gguf_model import GGUFFile
+from artlite.model_config import QwenConfig, qwen_dspine_of, qwen_gguf, swift_gguf, unsloth_qwen_gguf
 from artlite.prefill.dflash import DFlashPrefill
 from artlite.prefill.drafter import DrafterPrefill
 from models.dflash import DFlashDrafting, Injection
 from models.qwen35 import conv_state
 from models.qwen35.cursor import GdnCursor
+from models.qwen35.qwen import app_image
 from models.qwen35.steps import PanelTable, StatePanel, Step
+
+from .. import skeletons
 
 
 def test_cursor() -> None:
@@ -124,3 +130,22 @@ def test_dflash_prefill_sizes() -> None:
         _dflash_prefill((*SIZES, 4096))._check_sizes()
     with pytest.raises(txn.HardwareLimitError, match="padding rows"):
         _dflash_prefill((256, 256 + MAX_PADDING + 32))._check_sizes()
+
+
+def slots(path: str, drafter: str) -> int:
+    """The slots of the image that the app lays out for a model file with a DSpine drafter."""
+    gguf = GGUFFile(path)
+    return app_image(gguf, QwenConfig.from_gguf(gguf), mtp=False, dflash=drafter, eight=False).slots_k
+
+
+def test_dspine_files() -> None:
+    """A DSpine drafter's design of 16 slots runs a plain file (Q4_K_M) and refuses one with gather tables, a layer of two
+    gate and up formats or F32 matrices, naming them and the DFlash2 drafter that runs there."""
+    plain = skeletons.path(qwen_gguf(size="3.8-27B"))
+    drafter = qwen_dspine_of(plain)
+    assert drafter is not None and slots(plain, drafter) == 16
+    with pytest.raises(ValueError, match="gate and up tensors of two formats in a layer and .*IQ4_XS tensors: use a "
+                                         r"DFlash2 drafter \(-md .*DFlash2.*\.gguf\)"):
+        slots(skeletons.path(unsloth_qwen_gguf()), drafter)
+    with pytest.raises(ValueError, match="F32 matrices and IQ3_S, .*: use a DFlash2 drafter"):
+        slots(skeletons.path(swift_gguf()), drafter)

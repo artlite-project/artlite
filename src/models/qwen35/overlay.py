@@ -96,6 +96,7 @@ from artlite.decode.protocol import (
 from artlite.decode.qsa import RING, QsaTransfers
 from artlite.decode.screen import Screen, Screened, ScreenedRow
 from artlite.decode.step import Part
+from artlite.formats import slot
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.moe import mailbox
@@ -139,6 +140,15 @@ def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:
     design has no broadcast input, a KV head per 4 columns makes the one-pass attention slower at S 1."""
     return 8 if (runs_eight(cfg) and COLS // cfg.num_key_value_heads == 2
                  and (fmts <= {"Q4_K", "Q6_K"} or drafts or len(fmts) > PG_ONE_CHANNEL)) else 4
+
+
+def beyond_sixteen(img: QwenImage) -> list[str]:
+    """What an image holds that the design of 16 slots does not take (``decode.design``'s "Designs of 16 slots": plain
+    features, no gather tables), in words; empty: it runs there."""
+    tables = sorted(f for f in img.formats() if slot(f).mmv_table(f) is not None)
+    return [*(["gate and up tensors of two formats in a layer"] if img.split else []),
+            *(["F32 matrices"] if any(b.pairs for r in img.regions for b in r.blocks) else []),
+            *([f"{', '.join(tables)} tensors"] if tables else [])]
 
 
 def runs_eight(cfg: QwenConfig) -> bool:

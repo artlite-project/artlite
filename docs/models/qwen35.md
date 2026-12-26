@@ -308,11 +308,12 @@ mmproj file) drafts without it: its positions in an image are not the drafter's.
 Qwen3.8-27B also drafts with Tencent's DSpine block drafter (`-md` its GGUF, Ajay9o9's conversion above;
 `artlite/decode/dflash/`'s `DSpineOverlay`). Its blocks are 16 positions long, so the model runs its design of 16 slots
 (a round verifies up to 15 drafts; a step of 9 to 16 tokens takes ~1.2x one of 8) and the drafter that design too: one
-dispatch of ~31 ms a round. It goes with a model of one sequence (not `-np` N) and not with a PARO checkpoint (its design
-of 4 slots). Its cache takes the model's hidden states at layers 2, 17, 32, 47 and 62 of the last 8192
-positions; its head is the screened head's plane, as DFlash2's. A round verifies as many of the 15 drafts as pay at the
-measured step times. On 256 greedy tokens after short prompts it is ahead of DFlash2 on code (25.2 against 23.0
-tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4, general text 9.0 against
+dispatch of ~31 ms a round. It goes with a model of one sequence (not `-np` N), not with a PARO checkpoint (its design
+of 4 slots), and not with a file that has IQ2 to IQ4 tensors (Unsloth's UD-IQ4_XS, Swift 1.5's APEX file): there
+artlite-cli says so and names the DFlash2 drafter. Its cache takes the model's hidden states at layers 2, 17, 32, 47 and
+62 of the last 8192 positions; its head is the screened head's plane, as DFlash2's. A round verifies as many of the 15
+drafts as pay at the measured step times. On 256 greedy tokens after short prompts it is ahead of DFlash2 on code (25.2
+against 23.0 tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4, general text 9.0 against
 9.6): at an equal count of drafts this file's DFlash2 is the more accurate, and DSpine gains where its chains run past 8
 tokens.
 
