@@ -66,6 +66,7 @@ build-dir = "build"
 wheel.packages = ["src/artlite", "src/models"]
 
 [tool.uv]
+python-downloads = "automatic"  # uv's default, for `uv venv --managed-python` where a distribution's uv turns it off
 find-links = [
     "https://github.com/Xilinx/mlir-aie/releases/expanded_assets/latest-wheels-5",
     "https://github.com/Xilinx/llvm-aie/releases/expanded_assets/nightly",

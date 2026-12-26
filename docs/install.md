@@ -17,9 +17,9 @@ from the file a window at a time, and the tools' load line ends with both figure
 | Linux with the `amdxdna` driver | AMD's [xdna-driver](https://github.com/amd/xdna-driver) builds the driver module and installs the NPU firmware; Artlite is developed with it. Linux has its own `amdxdna` since 6.14, with the same ioctls (tested with Linux 7.2, and with Linux 7.0's driver: before 7.2 it gives a process one 64 MB device heap, where Artlite runs a prompt's control code in smaller pieces and streams an image model's dispatches through one buffer) |
 | access to `/dev/accel/accel0` | the device node belongs to the `render` group: `sudo usermod -aG render $USER`, then log in again |
 | the locked-memory limit unlimited | the driver pins the NPU's buffers (a model's weights: GBs) within `ulimit -l`, which is 8 MB on many distributions: below |
-| libdrm | the runtime's build links it (`pkg-config libdrm`) |
+| libdrm | the runtime's build links it (`pkg-config libdrm`; the package `libdrm-dev`, on Fedora `libdrm-devel`) |
 | CMake 3.20 or newer, a C++23 compiler that knows Zen 5 (`-march=znver5`: GCC 14+, Clang 19+) | the runtime and its Python bindings |
-| Python 3.12 to 3.14 (the toolchain wheels' versions), [uv](https://docs.astral.sh/uv/) | uv installs everything else into a venv |
+| Python 3.12 to 3.14 (the toolchain wheels' versions), [uv](https://docs.astral.sh/uv/) | uv downloads this Python and installs everything else into a venv |
 | FFmpeg (optional) | videos in prompts ([LFM3-VL, LFM3-Omni](models/lfm3.md#videos)): `ffmpeg` and `ffprobe` on PATH read their frames and soundtrack, with llama.cpp's commands (llama.cpp's video input needs them too); without them a video is an error that names them |
 
 `uv sync` installs the AIE toolchains (mlir-aie, Peano) into the venv; XRT and Vitis are not needed. llguidance
@@ -44,9 +44,12 @@ decode 0.5% faster and its prefill 0.25% faster (each dispatch ~5 us shorter, ~1
 
 ```bash
 git clone https://github.com/artlite-project/artlite && cd artlite
-uv venv && source .venv/bin/activate        # activate it in every shell
+uv venv --managed-python && source .venv/bin/activate   # activate it in every shell
 uv sync --no-dev                            # Artlite (scikit-build-core builds csrc/ in build/) and what it runs on
 ```
+
+`--managed-python` takes a Python that uv downloads. The distribution's works too where it is 3.12 to 3.14 and its
+headers are installed (`python3-dev`, on Fedora `python3-devel`).
 
 After a `git pull`, run `uv sync --no-dev` again: a commit may pin other toolchain wheels, and uv rebuilds the native
 module when `csrc/` changed. `artlite-cli`, `artlite-server`, `artlite-bench`, `artlite-probe` and the tests warn when
@@ -74,8 +77,9 @@ uv pip install --no-build-isolation --no-deps -ve .   # the rebuild
 The checkout's `flake.nix` is a shell with CMake, pkg-config, libdrm and uv; in it the build is the one above:
 
 ```bash
+git clone https://github.com/artlite-project/artlite && cd artlite
 nix develop                                 # in the checkout, in every shell
-uv venv && source .venv/bin/activate
+uv venv --managed-python && source .venv/bin/activate
 uv sync --no-dev
 ```
 
@@ -92,7 +96,7 @@ differs from Linux:
 | | |
 |---|---|
 | NPU driver | the Ryzen AI driver 32.0.203.304 or newer (Task Manager > Performance > NPU shows it) |
-| XRT | its headers, `xrt_coreutil.lib` and `aiebu-asm.exe` in one directory (usually `C:\Xilinx\XRT`): an XRT 2.21 build or SDK, version 2.21 or newer |
+| XRT | its headers, `xrt_coreutil.lib` and `aiebu-asm.exe` in one directory (usually `C:\Xilinx\XRT`): an XRT 2.21 build or SDK, version 2.21 or newer (`xrt_windows_sdk.zip` of [XRT's release 2.21.75](https://github.com/Xilinx/XRT/releases/tag/2.21.75) holds them in `xrt_sdk\xrt`) |
 | C++ compiler | MSVC 2022 (Build Tools, "Desktop development with C++"), C++23 (`/std:c++latest`) |
 | CMake, Python, uv | as above |
 
@@ -101,12 +105,17 @@ packs fused ELFs with it; mlir-aie's Windows wheels lack it). Set `XILINX_XRT` f
 XRT looks for its driver library there, and every run fails with `No such library '...\xrt_core.dll'`.
 
 ```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # once: PowerShell then runs the venv's activate script
 git clone https://github.com/artlite-project/artlite; cd artlite
-uv venv; .venv\Scripts\activate
+uv venv --managed-python; .venv\Scripts\activate
 $env:XILINX_XRT = "C:\Xilinx\XRT"   # XRT's directory, usually this one
 uv sync --no-dev
 Remove-Item Env:XILINX_XRT
 ```
+
+The documentation's other commands are written for bash. In PowerShell, put a command that continues after a `\` on one
+line, write `$HOME` for `~`, and call `curl.exe`, from PowerShell 7.3 or newer: Windows PowerShell 5.1 drops the quotes
+inside a request's JSON.
 
 - Power mode: `artlite-cli` and `artlite-server` raise the NPU's power mode from `default` to `performance` at their
   start (`xrt-smi configure --pmode performance`, as FastFlowLM does), and keep any other mode set by hand;
@@ -217,6 +226,7 @@ build is running. `artlite-cache` opens no NPU context; only `--all`, `--unused-
 | `artlite.DispatchError` with state `TIMEOUT` | the driver's hang detection stopped a command; its notes say where the firmware and the array's cores and DMA channels stopped (attach them to an issue; [Development: hangs](development.md#hangs-and-wrong-output)) |
 | Strix Halo: the machine resets during NPU work while the iGPU is busy too (a browser, a video call, llama.cpp); the next boot's kernel log says `Previous system reset reason [0x08000800]: an uncorrected error caused a data fabric sync flood event` | an AMD bug in Strix Halo's data fabric under GPU and NPU load at once, not Artlite's ([ROCm/TheRock#8709](https://github.com/ROCm/TheRock/issues/8709)); holding FCLK avoided it in Artlite's tests, though not on every board ([below](#strix-halo-resets-under-npu-and-igpu-load)) |
 | opening `/dev/accel/accel0` fails; `dmesg` says `SVA bind device failed` | the IOMMU is off (`amd_iommu=off` on the kernel command line, a common iGPU tuning tip): the NPU needs it. Remove the parameter; `iommu=pt` keeps the NPU working |
+| `uv sync` stops with `Could NOT find Python (missing: Development.Module)` | the venv has a distribution's Python without its headers: `uv venv --clear --managed-python`, then `uv sync` again |
 | `artlite-probe` says `host buffers: 4 KB pages` on Linux | transparent huge pages are off (`/sys/kernel/mm/transparent_hugepage/enabled` reads `[never]`): the NPU then translates a page per short DMA row, and its write rows run at a fifth of their rate. `madvise` (most distributions' default) or `always` gives Artlite's buffers 2 MB pages |
 
 ### Strix Halo: resets under NPU and iGPU load

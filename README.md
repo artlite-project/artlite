@@ -35,7 +35,7 @@ You need a Ryzen AI processor with an XDNA 2 NPU, Linux with the `amdxdna` drive
 
 ```bash
 git clone https://github.com/artlite-project/artlite && cd artlite
-uv venv && source .venv/bin/activate
+uv venv --managed-python && source .venv/bin/activate
 uv sync --no-dev
 ```
 

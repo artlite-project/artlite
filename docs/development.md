@@ -10,7 +10,7 @@ agreement in [CONTRIBUTING.md](../CONTRIBUTING.md). Building: [Installation](ins
 The details behind [AGENTS.md](../AGENTS.md)'s rules, and the commands it leaves out:
 
 ```bash
-uv venv && uv sync && uv pip install --no-build-isolation --no-deps -ve .  # first setup (uv sync: with the dev group)
+uv venv --managed-python && uv sync && uv pip install --no-build-isolation --no-deps -ve .  # first setup (uv sync: with the dev group)
 artlite-server                                   # router mode: the models dir's models, one process each
 artlite-probe                                    # NPU clock, dispatch, DRAM rates: [Probe](probe.md)
 artlite-cache [list | clean -n]                  # the build cache: sizes, cleaning (no NPU)
