@@ -27,6 +27,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/jso
 |---|---|
 | `/v1/chat/completions` | chat, streamed or not, with `reasoning_content`, tool calls, `timings`, `prompt_progress`, `usage` |
 | `/v1/chat/completions/control` | ends a running completion's thought (`{"id": ..., "action": "reasoning_end"}`, the completion asked with `reasoning_control: true`), as llama-server's |
+| `/v1/chat/completions/input_tokens` | the prompt tokens of a chat request (`input_tokens`), which is not answered, as llama-server's |
 | `/v1/messages`, `/v1/messages/count_tokens` | Anthropic's Messages API ([agents](#agents)) |
 | `/v1/responses`, `/v1/responses/input_tokens` | OpenAI's Responses API ([agents](#agents)) |
 | `/v1/completions`, `/completion` | raw prompts (OpenAI's and llama-server's shapes) |
@@ -240,16 +241,17 @@ codex -m qwen3.6-35b-a3b -c model_context_window=131072 -c model_provider=artlit
     -c 'model_providers.artlite={name="artlite", base_url="http://127.0.0.1:8080/v1", wire_api="responses"}'
 ```
 
-Give both clients the model's name and the server's context (`-c`): they summarize a conversation that nears the end
-of its context, and assume one of 1M tokens (Claude Code) or 272K (Codex) for a model that they do not know. Claude
-Code reads the variable only for a name that is not Claude's, and summarizes 33K tokens before the end, so that a
-server for it needs `-c 65536` at least; Codex does at 90%. Codex needs a name that it does not recognize (a server
-started with `-m` answers to any): for OpenAI's models it sends a built-in JavaScript tool instead of functions, which
-the server refuses; and a `model_provider`, as above: with `openai_base_url` alone it asks for a summary on a route of
-OpenAI's own. opencode takes the server as a provider in `~/.config/opencode/opencode.json`, without a timeout (its
-default ends a request after 5 minutes, and a turn that thinks can take longer), and with a title model that does not
-think: opencode asks its `small_model` for each session's title before the first turn, and a thinking model spends
-0.5-2K tokens on a title of 50 characters (Qwen3.5-9B: 235 s of a 249 s question):
+Give both clients the model's name and the server's context (`-c`): they summarize a conversation that nears the end of
+its context, and assume one of 1M tokens (Claude Code) or 272K (Codex) for a model that they do not know. Claude Code
+reads the variable only for a name that is not Claude's, and summarizes 33K tokens before the end, so that a server for
+it needs `-c 65536` at least; Codex does at 90%. In router mode add `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`; without it a
+subagent that asks for Sonnet names Anthropic's model, which the server does not have. Codex needs a name that it does
+not recognize (a server started with `-m` answers to any): for OpenAI's models it sends a built-in JavaScript tool
+instead of functions, which the server refuses; and a `model_provider`, as above: with `openai_base_url` alone it asks
+for a summary on a route of OpenAI's own. opencode takes the server as a provider in `~/.config/opencode/opencode.json`,
+without a timeout (its default ends a request after 5 minutes, and a turn that thinks can take longer), and with a title
+model that does not think: opencode asks its `small_model` for each session's title before the first turn, and a
+thinking model spends 0.5-2K tokens on a title of 50 characters (Qwen3.5-9B: 235 s of a 249 s question):
 
 ```json
 {
@@ -910,6 +912,8 @@ Generation:
 | `--prefill-assistant`, `--no-prefill-assistant` | a conversation that ends with an assistant's message continues it (default on) |
 | `--chat-template-kwargs JSON` | chat template variables, under each request's own: `enable_thinking`, `preserve_reasoning`, and any other the template reads (`reasoning_effort`, Llama 3.1's `tools_in_user_message`, ...) |
 | `--chat-template JINJA_TEMPLATE`, `--chat-template-file FILE` | a Jinja chat template, or a file holding one, in place of the model file's (`tokenizer.chat_template`), [below](#chat-template) |
+| `--prompt-hints on\|off` | with a `tool_choice` that takes tools away (`none`, `allowed_tools`) tell the model so, at the end of the last message ([API](#api); default on); a request's `prompt_hints` overrides it |
+| `--chat-input-special`, `--no-chat-input-special` | the text of a control token (`<\|im_end\|>`) in a message, a tool's result or a tool is the token (default on, llama-server's), or stays text ([below](#chat-template)); no protection against prompt injection |
 | `--jinja` | accepted and ignored: chat templates always render with Jinja (llama-server's switch to them) |
 | `--grammar GRAMMAR`, `--grammar-file FILE` | a GBNF grammar (Lark after `%llguidance`) that the answers follow when a request sets no constraint itself and has no tools ([Structured output](#structured-output)) |
 | `-j SCHEMA`, `--json-schema`; `-jf FILE`, `--json-schema-file` | a JSON schema the same (`{}`: any JSON object); beside a request's tools, the answer that is no call |
@@ -936,6 +940,7 @@ Images:
 | option | |
 |---|---|
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`; Qwen4: `mmproj-BF16.gguf`; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`; d3: `mmproj-vllm-d3-lite-Q8_0.gguf`; d1-2B: `mmproj-d1-2B-Q8_0.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`): images in chat messages ([models](models/qwen35.md#images-qwen35--36--38-qwen4)), pictures in decision requests ([Decisions](#decisions)), audio ([Speech](#speech)) |
+| `--media-allow-private-urls` | an `image_url` may lead to this machine or its network (default: public addresses only) |
 | `--image-min-tokens N`, `--image-max-tokens N` | an image's tokens of 32 x 32 pixels at least / at most (Qwen3-VL's and LFM3-VL's mmproj; default the mmproj's limits where it has them, d3's 64 / 1600, else 8 / 4096 for Qwen3-VL, 64 / 4096 for LFM3-VL, llama.cpp's; d1-2B 64 / 1600: its runner's); Inkling 2's mmproj: tokens of 40 x 40 pixels at most, default 4096 (a larger image resized) |
 | `--max-slices N` | an image's slices at most (MiniCPM-V; default: the mmproj's, 9; the model card uses 36) |
 
