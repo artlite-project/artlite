@@ -275,7 +275,7 @@ class Generation:
             self._send(self._parse(self.stop.flush()))
         calls = self.calls
         tail = self.split.flush() if self.split is not None else []
-        self._send(calls.parts(tail) + calls.flush() if calls is not None else tail)
+        self._send(calls.parts(tail) + calls.flush(cut=self.finish == "length") if calls is not None else tail)
         if calls is not None and calls.calls and not calls.calling:
             self.finish = "tool_calls"
 

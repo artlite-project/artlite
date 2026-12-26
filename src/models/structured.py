@@ -19,7 +19,8 @@ The rules (docs/server.md, "Structured output"):
   write (a Markdown fence) cannot pad forever; no fences (the content loads with ``json.loads``); a run of digits outside
   strings has ``DIGITS`` at most (llama.cpp's bound on an integral part, a fraction and an exponent: ``GrammarMask``);
 - a strict schema compiles exactly: a keyword llguidance does not implement is an error that names it; a lenient one
-  (tool schemas, llama-server's ``json_schema``) keeps it as guidance, logged once per schema;
+  (tool schemas, llama-server's ``json_schema``) keeps it as guidance and goes without a value it cannot hold, a
+  pattern with a look-ahead (``loosened``), logged once per schema;
 - ``MAX_SCHEMA`` bytes of schema, ``MAX_PROPERTIES`` properties, ``MAX_ENUM`` enum values at most (Gufo's), and
   llguidance's parser limits;
 - the answer is constrained, never the thought: the mask starts where the thought ends (``Thought``);
@@ -36,12 +37,14 @@ import collections
 import concurrent.futures
 import copy
 import dataclasses
+import functools
 import json
 import logging
 import threading
 import time
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Protocol
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import unquote
 
 import llguidance
 import numpy as np
@@ -178,6 +181,8 @@ class Constraint:
             {"whitespace_pattern": self.whitespace or WHITESPACE}
         if not self.strict:
             options["lenient"] = True
+            schema, notes = loosened(schema)
+            log_loosened(f"structured output{f' {self.name!r}' if self.name else ''}", notes)
         out = closed_objects(schema, every=self.closed)
         return {**out, "x-guidance": {**options, **(schema.get("x-guidance") or {})}}
 
@@ -212,7 +217,7 @@ def closed_objects(schema: dict[str, Any], *, every: bool = False) -> dict[str, 
     (``every``: also those without ``properties`` that are objects). An object whose keys another subschema of the
     same instance adds to stays open: one next to ``allOf`` / ``anyOf`` / ``oneOf`` / ``if`` / ``$ref``, an ``allOf``'s
     members, the members of an ``anyOf`` / ``oneOf`` of an object with properties, and the definitions an ``allOf``'s
-    member refers to (pydantic's inheritance)."""
+    member refers to (pydantic's inheritance); so does one that requires a key that it does not declare."""
     extended = {r for m in _all_of_members(schema) for r in _refs(m)}
     return _close(schema, every, False, extended, "#")
 
@@ -236,9 +241,16 @@ def _refs(member: object) -> list[str]:
         return []
     out = [member["$ref"]] if isinstance(member.get("$ref"), str) else []
     for key in ("allOf", "anyOf", "oneOf"):
-        for m in member.get(key) or []:
+        for m in v if isinstance(v := member.get(key), list) else []:
             out += _refs(m)
     return out
+
+
+def _undeclared(schema: dict[str, Any]) -> list[str]:
+    """The names an object's schema requires but does not declare."""
+    required, props = schema.get("required"), schema.get("properties")
+    return [k for k in required if isinstance(k, str) and k not in (props if isinstance(props, dict) else {})] \
+        if isinstance(required, list) else []
 
 
 def _close(schema: dict[str, Any], every: bool, member: bool, extended: set[str], path: str) -> dict[str, Any]:
@@ -246,7 +258,7 @@ def _close(schema: dict[str, Any], every: bool, member: bool, extended: set[str]
     is_object = "properties" in out or (every and (out.get("type") == "object" or (isinstance(out.get("type"), list)
                                                                                   and "object" in out["type"])))
     if is_object and "additionalProperties" not in out and not member and path not in extended and \
-            not any(k in out for k in _EXTENDERS):
+            not any(k in out for k in _EXTENDERS) and not _undeclared(out):
         out["additionalProperties"] = False
 
     def sub(v: object, key: str, *, of: bool = False) -> object:
@@ -275,6 +287,167 @@ def _close(schema: dict[str, Any], every: bool, member: bool, extended: set[str]
         elif key == "items" and isinstance(v, list):
             out[key] = [sub(x, f"items/{i}") for i, x in enumerate(v)]
     return out
+
+
+def _mapped(schema: dict[str, Any], f: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """A copy of a schema with ``f`` of each of its direct subschemas."""
+    out = dict(schema)
+    for key, v in schema.items():
+        if key in (*_SCHEMA_MAPS, "dependentSchemas") and isinstance(v, dict):
+            out[key] = {k: f(x) if isinstance(x, dict) else x for k, x in v.items()}
+        elif key in ("allOf", "anyOf", "oneOf", "prefixItems", "items") and isinstance(v, list):
+            out[key] = [f(x) if isinstance(x, dict) else x for x in v]
+        elif key in (*_SCHEMA_ONE, "if", "then", "else") and isinstance(v, dict):
+            out[key] = f(v)
+    return out
+
+
+def pointed(root: object, ref: str) -> object:
+    """What a local reference (``#`` or a JSON pointer, ``#/...``) leads to in ``root``, or None."""
+    node = root
+    for part in ref.split("/")[1:]:
+        part = unquote(part).replace("~1", "/").replace("~0", "~")
+        if isinstance(node, list):
+            node = node[int(part)] if part.isdecimal() and int(part) < len(node) else None
+        else:
+            node = node.get(part) if isinstance(node, dict) else None
+    return node
+
+
+_PLACES = ("$id", "$anchor", "$dynamicAnchor", "$schema", "$defs", "definitions")  # (what references lead by)
+
+
+def self_contained(root: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
+    """A subschema of ``root``, or a schema that holds it, that stands alone: what its references lead to is among its
+    own definitions, and nothing else: a pointer into any part of ``root`` (the MCP SDK for TypeScript writes a schema
+    that two parameters share as one into the first), an ``$id`` (TypeBox's recursive types) or an ``$anchor``. A
+    reference to nothing stays."""
+    defs: dict[str, Any] = {}
+    names: dict[str, str] = {}  # (each reference's definition)
+    named: dict[str, dict[str, Any]] = {}  # (the schemas with an ``$id`` or an ``$anchor``)
+    stack: list[object] = [root]
+    while stack:
+        s = stack.pop()
+        if isinstance(s, dict):
+            for key, mark in (("$id", ""), ("$anchor", "#")):
+                if isinstance(s.get(key), str):
+                    named.setdefault(mark + s[key], s)
+        stack.extend(s.values() if isinstance(s, dict) else s if isinstance(s, list) else ())
+
+    def moved(s: dict[str, Any]) -> dict[str, Any]:
+        out, ref = _mapped({k: v for k, v in s.items() if k not in _PLACES}, moved), s.get("$ref")
+        if isinstance(ref, str):
+            to = pointed(root, ref) if ref == "#" or ref.startswith("#/") else named.get(ref)
+            if isinstance(to, dict | bool):
+                if ref not in names:
+                    names[ref] = f"r{len(names)}"
+                    defs[names[ref]] = moved(to) if isinstance(to, dict) else to
+                out["$ref"] = f"#/$defs/{names[ref]}"
+        return out
+
+    out = moved(schema)
+    return {**out, "$defs": defs} if defs else schema
+
+
+def rebased(root: dict[str, Any]) -> dict[str, Any]:
+    """A schema whose references into a subschema's own definitions (``#/$defs/...`` where a parameter's schema, and not
+    ``root``, has that: pydantic's schemas of the parameters put together) lead there from ``root``."""
+    def walk(node: object, path: str, holders: tuple[str, ...]) -> object:
+        if isinstance(node, list):
+            return [walk(x, f"{path}/{i}", holders) for i, x in enumerate(node)]
+        if not isinstance(node, dict):
+            return node
+        if "$defs" in node or "definitions" in node:
+            holders = (path, *holders)
+        out = {k: walk(v, f"{path}/{k.replace('~', '~0').replace('/', '~1')}", holders) for k, v in node.items()}
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/") and pointed(root, ref) is None:
+            out["$ref"] = next((h + ref[1:] for h in holders if pointed(root, h + ref[1:]) is not None), ref)
+        return out
+
+    return cast("dict[str, Any]", walk(root, "#", ()))
+
+
+@functools.lru_cache(maxsize=4096)
+def grammar_error(grammar: str) -> str | None:
+    """llguidance's error of a grammar alone (its own message), or None."""
+    error, messages = llguidance.LLMatcher.validate_grammar_with_warnings(grammar)
+    return _message(messages[0]) if error else None
+
+
+def schema_error(schema: dict[str, Any]) -> str | None:
+    """llguidance's error of a JSON schema alone (its own message), or None."""
+    try:
+        return grammar_error(llguidance.LLMatcher.grammar_from_json_schema(schema))
+    except ValueError as e:
+        return str(e)
+
+
+# a value's own keywords, in the order in which ``loosened`` drops them
+_VALUES = ("pattern", "format", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+           "minLength", "maxLength", "minItems", "maxItems", "const", "enum", "type")
+
+
+def loosened(schema: dict[str, Any], *, every: bool = False) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """A schema that llguidance compiles, for one that need not hold exactly, and what it goes without: the keywords
+    that are valid JSON Schema but that llguidance cannot hold (a ``pattern`` with a look-ahead, ``\\b`` or a
+    back-reference; an integer's bounds at the ends of 64 bits). ``every`` (a tool's parameters, which the user of an
+    agent did not write: one such schema would fail every request of the session): also what no value satisfies or what
+    is no JSON Schema, a parameter then any value, and its references ``rebased``. The schema itself where it
+    compiles."""
+    given = json.dumps(schema, ensure_ascii=False)
+    text, notes = _loosened(given, every)
+    return (schema if text == given else json.loads(text)), notes
+
+
+@functools.lru_cache(maxsize=4096)
+def _loosened(text: str, every: bool) -> tuple[str, tuple[str, ...]]:
+    def error(s: dict[str, Any]) -> str | None:
+        return schema_error({**closed_objects(s), "x-guidance": {"lenient": True}})
+
+    def held(s: dict[str, Any]) -> dict[str, Any]:
+        out, keys = _mapped(s, held), [k for k in _VALUES if k in s]
+        extra = _undeclared(s)
+        if every and extra and s.get("additionalProperties") is False and "patternProperties" not in s:
+            out["required"] = [k for k in s["required"] if k not in extra]
+            notes.append(f"required {json.dumps(extra)} (not among the properties)")
+        why = error({k: s[k] for k in keys})
+        if why is None or not (every or ("regex" in why and not why.startswith("Unsatisfiable"))):
+            return out
+        drop = next((d for d in ([k] for k in keys) if error({k: s[k] for k in keys if k not in d}) is None), None) or \
+            next(keys[:n] for n in range(1, len(keys) + 1) if error({k: s[k] for k in keys[n:]}) is None)
+        notes.append(f"{', '.join(f'{k} {json.dumps(s[k], ensure_ascii=False)}' for k in drop)} "
+                     f"({why.splitlines()[-1].removeprefix('error: ')})")
+        return {k: v for k, v in out.items() if k not in drop}
+
+    schema, notes = json.loads(text), []
+    if error(schema) is None:
+        return text, ()
+    if every:
+        schema = rebased(schema)
+        if error(schema) is None:
+            return json.dumps(schema, ensure_ascii=False), ()
+    out = held(schema)
+    if every and (why := error(out)) is not None:  # (a reference to nothing, for one)
+        props: dict[str, Any] = out["properties"] if isinstance(out.get("properties"), dict) else {}
+        for k, p in props.items():
+            if isinstance(p, dict) and (bad := error(self_contained(out, p))) is not None:
+                props[k] = {}
+                notes.append(f"the schema of {k} ({bad.splitlines()[-1]})")
+        if error(out) is not None and error(alone := self_contained(out, out)) is None:
+            out = alone  # (a definition's name that no URI has: a generic type's)
+        elif error(out) is not None:
+            out = {"type": "object"}
+            notes.append(f"the schema ({why.splitlines()[-1]})")
+    return json.dumps(out, ensure_ascii=False), tuple(notes)
+
+
+def log_loosened(what: str, notes: Sequence[str]) -> None:
+    """Log once what a schema goes without (``loosened``)."""
+    for m in notes:
+        if (what, m) not in _warned:
+            _warned.add((what, m))
+            log.info("%s: not enforced: %s", what, m)
 
 
 # ----------------------------------------------------------------------

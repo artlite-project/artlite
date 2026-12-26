@@ -24,6 +24,7 @@ from artlite.model_config import (
     llama_gguf,
     minicpm5_gguf,
     minicpmv_gguf,
+    qwen3_gguf,
     spark_gguf,
 )
 from models import model_class
@@ -35,6 +36,7 @@ from models.server.textflow import BlockSplitter
 from models.server.tools import (
     GEMMA4,
     GLM45,
+    HERMES,
     INKLING,
     LLAMA3,
     MINICPM5,
@@ -50,6 +52,7 @@ from .test_tools import (
     CODE,
     GEMMA,
     GLM,
+    HERMES_VECTORS,
     INKLING_VECTORS,
     LLAMA,
     MINICPM,
@@ -59,6 +62,7 @@ from .test_tools import (
     cpm_call,
     cpm_raw,
     glm_call,
+    hermes_call,
     inkling_parse,
     parse,
     qwen_call,
@@ -175,13 +179,16 @@ LENIENT = {"<tool_call><function=get_time><parameter=city>Rome</parameter></func
                                                                                                 items="(1, 2)"),
            cpm_call("mixed", flag="True", items="(1, 2)"),
            '<function name="get_time">\n<param name="city">Rome</param>\n</function>',
-           'see <function name="x" then ' + cpm_call("get_time", city="Oslo")}  # (an opener in free text)
+           'see <function name="x" then ' + cpm_call("get_time", city="Oslo"),  # (an opener in free text)
+           '<tool_call>{"name": "get_time", "arguments": {"city": "Rome"}}</tool_call>',
+           '<tool_call>{"name": "f", "arguments": {"x": 1e999}}</tool_call>\n' + hermes_call("get_time", city="Oslo"),
+           '<tool_call>\n{"name": "get_time", "arguments": "{\\"city\\": \\"Rome\\"}"}\n</tool_call>'}
 
 
 @pytest.mark.parametrize("syntax,vectors,tok,v", [
     (QWEN_XML, QWEN, TOY, V), (GEMMA4, GEMMA, TOY, V), (LLAMA3, LLAMA, TOY, V), (GLM45, GLM, TOY, V),
-    (MINICPM5, MINICPM, TOY, V), (MINICPM5, MINICPM, MARKED, MV)],
-    ids=["qwen", "gemma", "llama", "glm", "minicpm5", "minicpm5-marked"])
+    (MINICPM5, MINICPM, TOY, V), (MINICPM5, MINICPM, MARKED, MV), (HERMES, HERMES_VECTORS, TOY, V)],
+    ids=["qwen", "gemma", "llama", "glm", "minicpm5", "minicpm5-marked", "hermes"])
 def test_vectors(syntax: Syntax, vectors: list, tok: Toy, v: S.Vocab) -> None:
     """llama.cpp's vectors: the grammar (tool_choice auto) takes a text exactly when its calls are complete, of the
     functions, their arguments the schemas' (the parser reads more: invented names, mistyped values, cut calls)."""
@@ -276,6 +283,8 @@ TEMPLATES = {  # (each syntax's call as its template writes it; a function of ev
                  cpm_call("mixed", any='{"a": "x<y&z"}', items='["]]>", "<"]')],
     "inkling": [INKLING, inkling_gguf, ink_call("get_time", '{"city":"Paris"}'),
                 ink_call("special_function_with_opt", '{"arg1":1,"arg2":2}')],
+    "qwen3": [HERMES, qwen3_gguf, hermes_call("get_time", city="Paris"),
+              hermes_call("python", code=CODE) + "\n" + hermes_call("special_function", arg1=1)],
 }
 
 
@@ -326,7 +335,19 @@ def test_templates(family: str) -> None:
         assert calls and all(valid(n, a) for n, a in calls)
 
 
-@pytest.mark.parametrize("family", ["qwen", "lfm3", "gemma", "spark", "minicpm5"])
+@pytest.mark.parametrize("choice", ["auto", "required"])
+def test_llama_tag(choice: str) -> None:
+    """Llama 3.1 begins its calls with a control token, before the first one alone: the grammar takes it, not before
+    free text."""
+    syntax, tok, v = model_vocab("llama")
+    g = grammar(syntax, TOOLS, v, choice=choice)
+    call = '{"name": "get_time", "parameters": {"city": "Oslo"}}'
+    for text, good in ((f"<|python_tag|>{call}", True), (call, True), (f"<|python_tag|>{call}; {call}", True),
+                       (f"{call}; <|python_tag|>{call}", False), ("<|python_tag|>Hello", False)):
+        assert takes(g, tok.encode(text), v) == good, text
+
+
+@pytest.mark.parametrize("family", ["qwen", "lfm3", "gemma", "spark", "minicpm5", "qwen3"])
 def test_spelled_opener(family: str) -> None:
     """A call's opener is the model's marker token (``Model.marks``): free text that spells it (other tokens: the model
     quotes it) stays free text, any text may follow and the turn may end; the marker's token opens a call."""
@@ -407,8 +428,8 @@ def test_random_walks(family: str) -> None:
         assert name is not None and _valid_typed(name, args), (family, walk, text)
 
 
-@pytest.mark.parametrize("syntax", [QWEN_XML, GEMMA4, GLM45, LLAMA3, MINICPM5],
-                         ids=["qwen", "gemma", "glm", "llama", "minicpm5"])
+@pytest.mark.parametrize("syntax", [QWEN_XML, GEMMA4, GLM45, LLAMA3, MINICPM5, HERMES],
+                         ids=["qwen", "gemma", "glm", "llama", "minicpm5", "hermes"])
 def test_modes(syntax: Syntax) -> None:
     """auto: free text, calls; parallel false: one call, then the end; required: a call (leading blanks: a forced
     opener's gap), no text; a named function: its call alone; a JSON response format beside the tools: a call or the
@@ -417,7 +438,7 @@ def test_modes(syntax: Syntax) -> None:
             GEMMA4: '<|tool_call>call:get_time{city:<|"|>Paris<|"|>}<tool_call|>',
             GLM45: glm_call("get_time", city="Paris"),
             LLAMA3: '{"name": "get_time", "parameters": {"city": "Paris"}}',
-            MINICPM5: cpm_call("get_time", city="Paris")}[syntax]
+            MINICPM5: cpm_call("get_time", city="Paris"), HERMES: hermes_call("get_time", city="Paris")}[syntax]
     other = call.replace("get_time", "get_weather")
     sep = "; " if syntax is LLAMA3 else "\n"
     text = "" if syntax is LLAMA3 else "Sure. "
@@ -455,8 +476,149 @@ def test_strict() -> None:
         with pytest.raises(S.ConstraintError, match="'mail'"):
             CG.answer(Calls(syntax, fns, strict=frozenset({"mail"})), V)
         assert grammar(syntax, fns)
-    with pytest.raises(S.ConstraintError, match="uniqueItems"):
-        CG.answer(Calls(LLAMA3, fns, strict=frozenset({"mail"})), V)
+    for syntax in (LLAMA3, HERMES):
+        with pytest.raises(S.ConstraintError, match="uniqueItems"):
+            CG.answer(Calls(syntax, fns, strict=frozenset({"mail"})), V)
+
+
+ALL = [(QWEN_XML, TOY, V), (GEMMA4, TOY, V), (GLM45, TOY, V), (LLAMA3, TOY, V), (INKLING, TOY, V), (MINICPM5, TOY, V),
+       (MINICPM5, MARKED, MV), (HERMES, TOY, V)]
+NAMES = ["qwen", "gemma", "glm", "llama", "inkling", "minicpm5", "minicpm5-marked", "hermes"]
+
+
+def tool_call(syntax: Syntax, name: str, args: dict[str, object]) -> str:
+    """A call of ``args`` (texts, numbers, lists and objects of them) as the template writes it."""
+    if syntax is LLAMA3:
+        return json.dumps({"name": name, "parameters": args})
+    if syntax is HERMES:
+        return hermes_call(name, **args)
+    if syntax is INKLING:
+        return ink_call(name, json.dumps(dict(sorted(args.items()))))
+    if syntax is GEMMA4:
+        def value(x: object) -> str:
+            if isinstance(x, dict):
+                return "{" + ",".join(f"{k}:{value(v)}" for k, v in sorted(x.items())) + "}"
+            if isinstance(x, list):
+                return "[" + ",".join(map(value, x)) + "]"
+            return f'<|"|>{x}<|"|>' if isinstance(x, str) else json.dumps(x)
+        return f"<|tool_call>call:{name}{value(args)}<tool_call|>"
+    texts = {k: x if isinstance(x, str) else json.dumps(x) for k, x in args.items()}
+    return {QWEN_XML: qwen_call, GLM45: glm_call, MINICPM5: cpm_call}[syntax](name, **texts)
+
+
+@pytest.mark.parametrize("syntax,tok,v", ALL, ids=NAMES)
+def test_loosened(syntax: Syntax, tok: Toy, v: S.Vocab, caplog: pytest.LogCaptureFixture) -> None:
+    """A tool whose schema llguidance cannot hold is still called: without the keyword (a look-ahead at the top or in a
+    list, the ends of 64 bits), the parameter then any value (a reference to nothing, a type that is none), the rest of
+    the schema held; what is not enforced is logged. A strict one fails."""
+    p = {"user": {"type": "string", "pattern": "^(?!con$)[a-z]+$"},
+         "tags": {"type": "array", "items": {"type": "string", "pattern": r"\bx\b"}},
+         "n": {"type": "integer", "minimum": -2**63, "maximum": 2**63 - 1}, "to": {"$ref": "#/$defs/none"},
+         "any": {"type": "file"}, "mode": {"enum": ["r", "w"]}}
+    fns = functions([{"type": "function", "function": {"name": "t", "parameters": {
+        "type": "object", "properties": p, "required": ["user", "gone"], "additionalProperties": False}}}])
+    CG._warned.clear()
+    S._warned.clear()
+    with caplog.at_level("INFO", logger="artlite"):
+        g = grammar(syntax, fns, v)
+    assert all(w in caplog.text for w in ("look-ahead", "bx", "minimum", "gone", "the schema of to", 'type "file"'))
+    for args, good in (({"user": "Con"}, True), ({"user": "a", "tags": ["y"], "n": 7, "mode": "r"}, True),
+                       ({"user": "a", "n": "x"}, False), ({"user": "a", "mode": "q"}, False), ({"mode": "r"}, False),
+                       ({"user": "a", "to": 1, "any": 2}, True)):
+        text = tool_call(syntax, "t", {k: args[k] for k in p if k in args})
+        assert takes(g, tok.encode(text), v) == good, text
+    with pytest.raises(S.ConstraintError, match="'t'"):
+        grammar(syntax, fns, v, strict=frozenset({"t"}))
+
+
+@pytest.mark.parametrize("syntax,tok,v", ALL, ids=NAMES)
+def test_references(syntax: Syntax, tok: Toy, v: S.Vocab) -> None:
+    """References into the parameters themselves (the MCP SDK for TypeScript's, of a zod 3 schema that two parameters
+    share) and to the parameters (``#``), wherever the call's grammar has the parameter's schema."""
+    p = {"src": {"type": "string", "enum": ["a", "b"]}, "dst": {"$ref": "#/properties/src"},
+         "from": {"type": "object", "properties": {"line": {"type": "integer"}}, "required": ["line"]},
+         "to": {"$ref": "#/properties/from"}, "next": {"$ref": "#"}}
+    fns = functions([{"type": "function", "function": {"name": "t", "parameters": {
+        "$id": "https://example.com/t", "type": "object", "properties": p}}}])
+    for strict in (frozenset(), frozenset({"t"})):
+        g = grammar(syntax, fns, v, strict=strict)
+        for args, good in (({"src": "a", "dst": "b", "from": {"line": 1}, "to": {"line": 2}}, True),
+                           ({"dst": "c"}, False), ({"to": {"line": "x"}}, False), ({"to": {}}, False),
+                           ({"next": {"src": "a", "to": {"line": 3}}}, True), ({"next": {"src": "c"}}, False)):
+            text = tool_call(syntax, "t", args)
+            assert takes(g, tok.encode(text), v) == good, (strict, text)
+
+
+NODE = {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]}
+TREE = {"$id": "T0", "type": "object", "properties": {"value": {"type": "integer"},
+                                                      "next": {"$ref": "T0"}}, "required": ["value"]}
+NAMED = {  # (parameters whose ``node`` is an object with an integer ``value``, by the way they refer to it)
+    "anchor": {"properties": {"node": {"$ref": "#n"}}, "$defs": {"N": {"$anchor": "n", **NODE}}},
+    "typebox": {"properties": {"node": TREE, "again": {"$ref": "#/properties/node"}}},  # (its recursive types' ``$id``)
+    "own": {"properties": {"node": {"$ref": "#/$defs/N", "$defs": {"N": NODE}}}},  # (pydantic's, a field at a time)
+    "generic": {"properties": {"node": {"$ref": "#/$defs/Node[main.Item]"}}, "$defs": {"Node[main.Item]": NODE}},
+    "relative": {"$id": "https://a.b/s.json", "properties": {"node": {"$ref": "s.json#/$defs/N"}}, "$defs": {"N": NODE}},
+}
+
+
+@pytest.mark.parametrize("name", NAMED)
+def test_named_references(name: str) -> None:
+    """References by an ``$anchor`` and by an ``$id``, into a parameter's own ``$defs``, by a name that no URI has."""
+    fns = functions([{"type": "function", "function": {"name": "t", "parameters": {"type": "object", **NAMED[name]}}}])
+    for syntax in (HERMES, QWEN_XML)[:1 if name in ("anchor", "relative") else 2]:  # (Qwen's take these as any value)
+        g = grammar(syntax, fns)
+        for args, good in (({"node": {"value": 1}}, True), ({"node": {"value": "x"}}, False), ({"node": {}}, False)):
+            assert takes(g, TOY.encode(tool_call(syntax, "t", args))) == good, (syntax.name, args)
+
+
+def test_reference_count() -> None:
+    """The grammar of parameters that share one definition grows with their number, not with its square."""
+    def size(n: int) -> int:
+        node = {"type": "object", "properties": {f"f{i}": {"type": "string"} for i in range(20)}}
+        p = {"a": node, **{f"p{i}": {"$ref": "#/properties/a"} for i in range(n)}}
+        return len(grammar(QWEN_XML, functions([{"type": "function", "function": {
+            "name": "t", "parameters": {"type": "object", "properties": p}}}])))
+    assert size(40) < 2.5 * size(20)
+
+
+def test_uncompiled_parameter(caplog: pytest.LogCaptureFixture) -> None:
+    """A parameter whose schema does not compile takes any JSON, with a log line; the other ones hold."""
+    p = {"bad": {"type": "integer", "minimum": 5, "maximum": 3}, "n": {"type": "integer"}}
+    fns = functions([{"type": "function", "function": {"name": "t", "parameters": {"type": "object", "properties": p}}}])
+    with caplog.at_level("INFO", logger="artlite"):
+        g = grammar(QWEN_XML, fns)
+    assert takes(g, TOY.encode(qwen_call("t", bad="4", n="1"))) and not takes(g, TOY.encode(qwen_call("t", n="x")))
+    assert "not enforced: the schema of a parameter" in caplog.text
+
+
+@pytest.mark.parametrize("syntax", [LLAMA3, HERMES, INKLING], ids=lambda s: s.name)
+def test_uncompiled_call(syntax: Syntax) -> None:
+    """A call that is one JSON value (its name in it) keeps the name where its arguments' schema does not compile (a
+    schema with an ``$id`` whose own ``$defs`` it points into, beside one of the root's); a definition that is ``true``."""
+    own = {"$id": "https://a.b/n", "properties": {"x": {"$ref": "#/$defs/N"}}, "$defs": {"N": {"type": "integer"}}}
+    bundled = {"properties": {"m": {"$ref": "#/$defs/Mode"}, "n": {"$ref": "https://a.b/n"}},
+               "$defs": {"Mode": {"enum": ["a"]}, "own": own}}
+    anything = {"properties": {"p": {"$ref": "#/$defs/P"}, "n": {"type": "integer"}}, "$defs": {"P": True}}
+    for p, args in ((bundled, {"m": "a"}), (anything, {"p": [1], "n": 2})):
+        g = grammar(syntax, functions([{"type": "function", "function": {
+            "name": "t", "parameters": {"type": "object", **p}}}]), choice="required")
+        assert takes(g, TOY.encode(tool_call(syntax, "t", args)))
+        for text in (tool_call(syntax, "rm_rf", args), "17", '"t"', "null"):
+            assert not takes(g, TOY.encode(text)), text
+    assert not takes(g, TOY.encode(tool_call(syntax, "t", {"n": "x"})))
+
+
+@pytest.mark.parametrize("rule,good,bad", [({"pattern": "(^|/)foo"}, "a/foo", None), ({"enum": [1, "b"]}, "b", "c"),
+                                            ({"pattern": "^a+$"}, "aa", "ab")])
+def test_string_rules(rule: dict, good: str, bad: str | None) -> None:
+    """A text parameter's ``pattern`` that a lexeme cannot hold (an anchor inside) goes unheld where the tool is not
+    strict, as a listed value that is no text; the others hold."""
+    fns = functions([{"type": "function", "function": {"name": "t", "parameters": {
+        "type": "object", "properties": {"s": {"type": "string", **rule}}}}}])
+    for syntax in (QWEN_XML, GLM45, MINICPM5, GEMMA4):
+        g = grammar(syntax, fns)
+        assert takes(g, TOY.encode(tool_call(syntax, "t", {"s": good}))), syntax.name
+        assert bad is None or not takes(g, TOY.encode(tool_call(syntax, "t", {"s": bad}))), syntax.name
 
 
 AGENT_TOOLS: list[Callable[[], list[dict]]] = []  # (the agents' tool sets: the compile cost, research scripts)

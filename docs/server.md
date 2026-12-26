@@ -133,9 +133,9 @@ A JSON answer:
   `additionalProperties` says so (llama.cpp's rule; an object that `allOf` or another subschema extends stays open);
 - up to 8 blanks before the value, between its tokens a space or a newline and indentation (llama.cpp's), none after
   it, no Markdown fence; a run of digits outside strings is 16 digits at most;
-- a schema is held exactly when strict (OpenAI's `json_schema` unless `"strict": false`, Anthropic's always): a
-  keyword llguidance does not implement is a 400 that names it; otherwise (llama-server's `json_schema`, vLLM's) that
-  keyword is logged once and not enforced;
+- a schema is held exactly when strict (OpenAI's `json_schema` with `"strict": true`, Anthropic's always): a
+  keyword llguidance does not implement is a 400 that names it; otherwise that keyword, or a `pattern` that it cannot
+  read, is logged once and not enforced;
 - a schema has 2 MiB, 5000 properties, 1000 `enum` and `const` values and 256 levels at most.
 
 Once the answer is complete, only the end of the turn can come (`finish_reason: stop`); `max_tokens` can still cut it

@@ -18,6 +18,7 @@ from artlite.model_config import (
     llama_gguf,
     minicpm5_gguf,
     minicpmv_gguf,
+    qwen3_gguf,
     qwen4_gguf,
     qwen_gguf,
     spark_gguf,
@@ -28,6 +29,7 @@ from models.server.textflow import BlockSplitter
 from models.server.tools import (
     GEMMA4,
     GLM45,
+    HERMES,
     INKLING,
     INPUT,
     LLAMA3,
@@ -88,6 +90,19 @@ def parse(syntax: Syntax, text: str, step: int, *, parallel: bool = True) -> tup
     assert sorted(calls) == list(range(len(calls)))
     assert p.calls == len(calls)
     return content, [(c["name"], json.loads(c["arguments"])) for c in calls.values()]
+
+
+def split(syntax: Syntax, text: str) -> tuple[str, list[tuple[str, str]], int]:
+    """An answer that its limit cut, a character at a time: its content, the calls' names and arguments' text, how many
+    are complete."""
+    p = syntax.parser(TOOLS)
+    parts = [x for c in text for x in p.parts([("content", c)])] + p.flush(cut=True)
+    calls: list[tuple[str, str]] = []
+    for c in (v for k, v in parts if k == "tool_call"):
+        if c.index == len(calls):
+            calls.append((c.name, ""))
+        calls[c.index] = (calls[c.index][0], calls[c.index][1] + c.arguments)
+    return "".join(v for k, v in parts if k == "content"), calls, p.calls
 
 
 def check(syntax: Syntax, text: str, content: str, calls: list[tuple[str, object]], **kw: object) -> None:
@@ -431,6 +446,69 @@ def test_minicpm5_not_parallel() -> None:
     assert p.done
 
 
+def hermes_call(name: str, /, **args: object) -> str:
+    """A Hermes call in Qwen3's template's form."""
+    return f'<tool_call>\n{{"name": "{name}", "arguments": {json.dumps(args)}}}\n</tool_call>'
+
+
+HERMES_VECTORS = [
+    (hermes_call("special_function", arg1=1), "", [("special_function", {"arg1": 1})]),
+    ("Let me check.\n" + hermes_call("get_time", city="Paris"), "Let me check.", [("get_time", {"city": "Paris"})]),
+    (hermes_call("get_time", city="A") + "\n" + hermes_call("empty_args"), "",
+     [("get_time", {"city": "A"}), ("empty_args", {})]),
+    # (the markers in an argument are its text)
+    (hermes_call("python", code="a = '</tool_call>'\nb = '<tool_call>'"), "",
+     [("python", {"code": "a = '</tool_call>'\nb = '<tool_call>'"})]),
+    (hermes_call("mixed", n=7, flag=True, any={"a": [None]}, items=[1.5]), "",
+     [("mixed", {"n": 7, "flag": True, "any": {"a": [None]}, "items": [1.5]})]),
+    ('<tool_call>{"name": "get_time", "arguments": {"city": "Rome"}}</tool_call>', "", [("get_time", {"city": "Rome"})]),
+    ('<tool_call>\n{"name": "get_time", "arguments": "{\\"city\\": \\"Rome\\"}"}\n</tool_call>', "",
+     [("get_time", {"city": "Rome"})]),  # (the arguments as the text that encodes them)
+    ('a <tool_call>{"name": "f"}</tool_call> b', 'a <tool_call>{"name": "f"}</tool_call> b', []),
+    ("a <tool_call> b", "a <tool_call> b", []),
+    # (a value that JSON cannot send on: text; the call after it is one)
+    ('<tool_call>{"name": "f", "arguments": {"x": 1e999}}</tool_call>\n' + hermes_call("get_time", city="Oslo"),
+     '<tool_call>{"name": "f", "arguments": {"x": 1e999}}</tool_call>', [("get_time", {"city": "Oslo"})]),
+    ("Hello, world!", "Hello, world!", []),
+]
+
+
+@pytest.mark.parametrize("text,content,calls", HERMES_VECTORS)
+def test_hermes(text: str, content: str, calls: list) -> None:
+    check(HERMES, text, content, calls)
+
+
+WHOLE = [  # (each syntax's text of two calls after a sentence, Llama's calls alone)
+    (QWEN_XML, "Let me look.\n\n", qwen_call("edit", filename="a.c", oldString="x\n", newString="</para"), "\n",
+     qwen_call("special_function", arg1="1")),
+    (GEMMA4, "Let me look.", '<|tool_call>call:edit{filename:<|"|>a.c<|"|>}<tool_call|>', "",
+     "<|tool_call>call:special_function{arg1:1}<tool_call|>"),
+    (GLM45, "Let me look.\n", glm_call("edit", filename="a.c", oldString="x\n"), "\n", glm_call("special_function", arg1="1")),
+    (LLAMA3, "", '{"name": "edit", "parameters": {"filename": "a.c"}}', "; ",
+     '{"name": "special_function", "parameters": {"arg1": 1}}'),
+    (MINICPM5, "Let me look.\n", cpm_call("edit", filename="a.c", oldString="x\n"), "\n", cpm_call("special_function", arg1="1")),
+    (HERMES, "Let me look.\n", hermes_call("edit", filename="a.c", oldString="</tool_call>"), "\n",
+     hermes_call("special_function", arg1=1)),
+]
+
+
+@pytest.mark.parametrize("syntax,lead,first,gap,second", WHOLE, ids=[w[0].name for w in WHOLE])
+def test_cut(syntax: Syntax, lead: str, first: str, gap: str, second: str) -> None:
+    """An answer that its limit cut anywhere: none of a call's text is content, a call that has not ended is not among
+    the complete ones, one that has is; what goes out of a cut call is a prefix of its arguments."""
+    text = lead + first + gap + second
+    whole = [json.loads(a) for _, a in split(syntax, text)[1]]
+    assert len(whole) == 2
+    for n in range(1, len(text) + 1):
+        content, calls, complete = split(syntax, text[:n])
+        rest = content.removeprefix(lead.rstrip()).lstrip()  # (no more of a call than its opener's first characters)
+        assert lead.startswith(content) or len(rest) < len("<|tool_call>") and first.startswith(rest), (n, content)
+        assert (n >= len(lead + first)) + (n == len(text)) <= complete <= 1 + (n > len(lead + first + gap)), n
+        for i, (name, args) in enumerate(calls):
+            assert name == ("edit", "special_function")[i]
+            assert json.loads(args) == whole[i] if i < complete else json.dumps(whole[i]).startswith(args), (n, args)
+
+
 CUT = [  # (the text's end inside a call: the content, the arguments so far, whether the call is complete)
     ('ok <function name="python"><param name="code"><![CDATA[x = 1]]', "ok", '{"code": "x = 1', False),
     ('ok <function name="python"><param name="code">x = 1</par', "ok", '{"code": "x = 1', False),
@@ -466,6 +544,18 @@ def test_typed() -> None:
     assert typed("1", {"type": ["integer", "string"]}) == "1" and typed("1", None) == "1" and typed(3, i) == 3
 
 
+@pytest.mark.parametrize("parameters", [{"properties": ["city"]}, {"properties": {"city": [1]}}, {"$ref": "#/nowhere"},
+                                        {"properties": {"city": {"anyOf": 5, "enum": 3, "type": {"a": 1}}}}, {}])
+def test_malformed_parameters(parameters: dict) -> None:
+    """Parameters that are no schema leave a call's values as they come."""
+    fns = [{"type": "function", "function": {"name": "f", "parameters": parameters}}]
+    for syntax, text in ((QWEN_XML, qwen_call("f", city="Oslo")), (MINICPM5, cpm_call("f", city="Oslo")),
+                         (GLM45, glm_call("f", city="Oslo")), (HERMES, hermes_call("f", city="Oslo"))):
+        p = syntax.parser(fns)
+        parts = p.parts([("content", text)]) + p.flush()
+        assert json.loads("".join(c.arguments for k, c in parts if k == "tool_call")) == {"city": "Oslo"}, syntax.name
+
+
 def test_openers() -> None:
     """A forced opener, then the model's text: the parser reads them as one call."""
     for syntax, rest, name in [(QWEN_XML, "get_time>\n<parameter=city>\nOslo\n</parameter>\n</function>\n</tool_call>",
@@ -479,12 +569,14 @@ def test_openers() -> None:
                                (GLM45, "get_time<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>", None),
                                (GLM45, "<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>", "get_time"),
                                (MINICPM5, 'get_time"><param name="city">Oslo</param></function>', None),
-                               (MINICPM5, '<param name="city">Oslo</param></function>', "get_time")]:
+                               (MINICPM5, '<param name="city">Oslo</param></function>', "get_time"),
+                               (HERMES, 'get_time", "arguments": {"city": "Oslo"}}\n</tool_call>', None),
+                               (HERMES, '{"city": "Oslo"}}\n</tool_call>', "get_time")]:
         check(syntax, syntax.opener(name) + rest, "", [("get_time", {"city": "Oslo"})])
 
 
 def test_detection() -> None:
-    """The six syntaxes from templates like the model files' (their marker lines), none from a template without
+    """The seven syntaxes from templates like the model files' (their marker lines), none from a template without
     tools."""
     qwen = "{{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}{{- '<parameter=' + args_name + '>\\n' }}"
     gemma = "{{- '<|tool_call>call:' + function['name'] + '{' -}}"
@@ -494,6 +586,8 @@ def test_detection() -> None:
     inkling = '{{- "<|message_model|>" ~ fn.name ~ "<|content_invoke_tool_json|>" -}}'
     assert syntax_of(qwen) is QWEN_XML and syntax_of(gemma) is GEMMA4 and syntax_of(llama) is LLAMA3
     assert syntax_of(glm) is GLM45 and syntax_of(inkling) is INKLING
+    hermes = "{{- '<tool_call>\\n{\"name\": \"' + tool_call.name + '\", \"arguments\": ' }}"
+    assert syntax_of(hermes) is HERMES
     cpm = ("{{- '\\nTool usage guidelines:\\n' }}{{- '<function name=\"' ~ name ~ '\">' }}"
            "{{- '<param name=\"' ~ k ~ '\">' }}")
     assert syntax_of(cpm) is MINICPM5
@@ -523,7 +617,8 @@ def test_functions_and_arguments() -> None:
 FILES = {"qwen": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), QWEN_XML), "minicpmv": (minicpmv_gguf, QWEN_XML),
          "gemma": (gemma_gguf, GEMMA4), "llama": (lambda: llama_gguf("Q4_K_M", "8B"), LLAMA3),
          "lfm3": (lambda: lfm3_gguf("QAD-Q4_0"), QWEN_XML), "spark": (lambda: spark_gguf("1.7B"), GLM45),
-         "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML), "minicpm5": (minicpm5_gguf, MINICPM5)}
+         "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML), "minicpm5": (minicpm5_gguf, MINICPM5),
+         "qwen3": (qwen3_gguf, HERMES)}
 
 
 @pytest.mark.parametrize("family", FILES)
@@ -596,6 +691,11 @@ def test_model_templates(family: str) -> None:
         text = chat_prompt(g, msgs, tools=fns)
         assert "Checking.<tool_call>get_time<arg_key>city</arg_key><arg_value>Oslo</arg_value></tool_call>" in text
         assert '"name":"get_time"' in text
+    elif family == "qwen3":
+        from models.tokenizer import chat_prompt
+        text = chat_prompt(g, msgs, tools=fns)
+        assert 'Checking.\n<tool_call>\n{"name": "get_time", "arguments": {"city": "Oslo"}}\n</tool_call><|im_end|>' in text
+        assert '"name": "get_time"' in text
     else:
         from models.tokenizer import chat_prompt
         text = chat_prompt(g, msgs, tools=fns)
@@ -609,7 +709,7 @@ def test_model_templates(family: str) -> None:
         later = [msgs[0], {**msgs[1], "reasoning_content": "Oslo's clock."}, msgs[2], {"role": "assistant",
                  "content": "09:30."}, {"role": "user", "content": "And Rome?"}]
         kept = [("Oslo's clock." in chat_prompt(g, later, tools=fns, preserve_thinking=p)) for p in (False, True)]
-        assert kept == [False, family != "minicpmv"]
+        assert kept == [False, family not in ("minicpmv", "qwen3")]
 
 
 def test_custom_tools() -> None:

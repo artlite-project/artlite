@@ -12,20 +12,21 @@ model writes a call, parsed as the text streams (``Parser``: text in, content an
 | ``Glm45`` | Spark-X2.5 / X2.6 (GLM-4.5's syntax) | ``<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value></tool_call>`` |
 | ``Inkling`` | Inkling 2 | a block of the turn ``<|message_model|>NAME<|content_invoke_tool_json|>{"name":NAME,"args":{...}}<|end_message|>`` |
 | ``MiniCPM5`` | MiniCPM5 | ``<function name="NAME"><param name="K">V</param>...</function>``, no wrapper; V as it is or in ``<![CDATA[...]]>`` |
+| ``Hermes`` | Qwen3 | ``<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>`` |
 
 A Qwen parameter's value is the text up to ``</parameter>`` (one newline after the tag and one before the closing tag
 are the syntax's): a string where the function's schema allows only strings, streamed as it comes; otherwise JSON when
 it parses to a type the schema allows, else the text (llama.cpp's rule), a Python literal where the schema allows no
 string (Qwen writes True and False). A GLM-4.5 value (``<arg_value>``) the same, white space between the tags
 (GLM-4.5's newlines) dropped, and a MiniCPM5 value (``<param>``) the same, nothing dropped but the CDATA markers
-around it (llama.cpp's; a ``]]>`` that ``</param>`` does not follow is the value's). A Gemma or Llama call goes out
+around it (llama.cpp's; a ``]]>`` that ``</param>`` does not follow is the value's). A Gemma, Llama or Hermes call goes out
 whole at its end, its arguments typed the same way (``typed``). An Inkling call's name is its JSON's (llama.cpp's: a
 model may write none before the marker), its arguments the JSON as written, streamed. A call that does not parse is
 content.
 
 An argument that no JSON text carries to a client is not a value (``_json_value``: ``NaN``, ``Infinity``, half a
 surrogate pair, lists and objects nested more than ``MAX_DEPTH`` deep): a Qwen, GLM-4.5 or MiniCPM5 value is then its
-text, a Gemma or Llama call content. An Inkling call's arguments go out as written.
+text, a Gemma, Llama or Hermes call content. An Inkling call's arguments go out as written.
 
 A call is held to the request's functions by a grammar built from these parsers' texts (``call_grammar``): its name
 is one of theirs, its arguments follow the function's schema in this syntax. Without it a model invents names
@@ -45,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..detokenizer import visible
+from ..structured import pointed
 from .ids import alnum_id
 from .textflow import held
 
@@ -59,6 +61,21 @@ INPUT = {"type": "object", "properties": {"input": {"type": "string"}}, "require
 # writes no more than 255)
 MAX_DEPTH = 128
 _SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def whole[T](value: T) -> T:
+    """A body's value with U+FFFD for each half of a surrogate pair in its texts, which no tokenizer takes (a JavaScript
+    client that cuts a tool's output inside an emoji sends one, and again with every later request)."""
+    if isinstance(value, dict):
+        return {whole(k): whole(v) for k, v in value.items()}  # ty: ignore[invalid-explicit-return]
+    if isinstance(value, list):
+        return [whole(v) for v in value]  # ty: ignore[invalid-explicit-return]
+    if isinstance(value, str) and not value.isascii():
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return _SURROGATE.sub("\ufffd", value)  # ty: ignore[invalid-explicit-return]
+    return value
 
 
 @dataclass(frozen=True)
@@ -91,8 +108,8 @@ def _custom(t: dict[str, Any]) -> tuple[str, str, Custom]:
 def functions(tools: object) -> list[dict[str, Any]]:
     """A request's ``tools`` as the templates take them (llama.cpp's form): ``{"type": "function", "function": {"name",
     "description", "parameters"}}`` each; a custom tool (OpenAI's ``{"type": "custom", ...}``) a function of one
-    string parameter ``input`` (its format held by the call grammar: ``customs``). ValueError: not a list of
-    functions and custom tools."""
+    string parameter ``input`` (its format held by the call grammar: ``customs``). ``defer_loading``, on the tool or its
+    function, goes on the tool (``deferred``). ValueError: not a list of functions and custom tools."""
     if tools is None:
         return []
     out = []
@@ -107,8 +124,15 @@ def functions(tools: object) -> list[dict[str, Any]]:
                 not isinstance(f.get("name"), str) or not f["name"]:
             raise ValueError(f"a tool must be {{\"type\": \"function\", \"function\": {{\"name\": ...}}}}: {t!r}")
         out.append({"type": "function", "function": {"name": f["name"], "description": f.get("description") or "",
-                                                     "parameters": f.get("parameters") or {}}})
+                                                     "parameters": f.get("parameters") or {}},
+                    **({"defer_loading": True} if f.get("defer_loading", t.get("defer_loading")) is True else {})})
     return out
+
+
+def deferred(t: dict[str, Any]) -> bool:
+    """Whether a tool is one that the model sees only once a tool's result has loaded it (``defer_loading``; the result:
+    a ``tool_reference`` part of its name; llama-server's form of Anthropic's tool search)."""
+    return t.get("defer_loading") is True
 
 
 def customs(tools: list[Any] | None) -> dict[str, Custom]:
@@ -178,7 +202,7 @@ def call_arguments(message: dict[str, Any]) -> dict[str, Any]:
         f = c.get("function") if isinstance(c, dict) else None
         if isinstance(f, dict) and isinstance(f.get("arguments"), str):
             try:
-                args = json.loads(f["arguments"]) if f["arguments"].strip() else {}
+                args = whole(json.loads(f["arguments"])) if f["arguments"].strip() else {}
             except (ValueError, RecursionError):
                 raise ValueError(f"tool call arguments are not JSON: {f['arguments']!r}") from None
             c = {**c, "function": {**f, "arguments": args}}
@@ -211,18 +235,16 @@ def visible_parts(parts: list[Part]) -> list[Part]:
 
 
 def resolve(root: dict[str, Any], schema: object) -> object:
-    """A function's parameter schema with its local ``$ref`` followed (``#/$defs/...``, cycles stopped): what the
-    parser types a value by and the call grammar holds it to."""
+    """A function's parameter schema with its local ``$ref`` followed (``#/$defs/...``, ``#`` the parameters, cycles
+    stopped): what the parser types a value by and the call grammar holds it to."""
     seen: set[str] = set()
-    while isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and schema["$ref"].startswith("#/") and \
-            schema["$ref"] not in seen:
-        seen.add(schema["$ref"])
-        node: Any = root
-        for part in schema["$ref"][2:].split("/"):
-            node = node.get(part.replace("~1", "/").replace("~0", "~")) if isinstance(node, dict) else None
-        if not isinstance(node, dict):
+    while isinstance(schema, dict) and isinstance(ref := schema.get("$ref"), str) and \
+            (ref == "#" or ref.startswith("#/")) and ref not in seen:
+        seen.add(ref)
+        to = pointed(root, ref)
+        if not isinstance(to, dict):
             break
-        schema = node
+        schema = to
     return schema
 
 
@@ -237,7 +259,7 @@ def schema_types(schema: object) -> set[str]:
         return {x for x in t if isinstance(x, str)}
     out: set[str] = set()
     for key in ("anyOf", "oneOf"):
-        for sub in schema.get(key) or []:
+        for sub in v if isinstance(v := schema.get(key), list) else []:
             s = schema_types(sub)
             if not s:
                 return set()
@@ -293,7 +315,8 @@ def _typed(value: object, types: set[str]) -> object:
 class Parser:
     """A generation's text split into content and tool calls as it streams: ``parts`` passes the reasoning parts and
     parses the content parts; ``flush`` at the end. ``calls``: the calls complete so far; ``calling``: a call has
-    begun; ``done``: the generation ends (a call is complete and ``parallel`` is off: what follows is dropped).
+    begun; ``done``: the generation ends (a call is complete and ``parallel`` is off: what follows is dropped); ``cut``:
+    the end is no end of the model's (``flush``): a call it was writing stays open, and none of its text is content.
     Subclasses parse ``_feed`` / ``_flush``; a call's name comes after ``NAME_HEAD`` and before ``NAME_END`` (the call
     grammars write them: ``call_grammar``)."""
 
@@ -308,6 +331,7 @@ class Parser:
         self.buf = ""
         self.gap = ""  # (the white space before a call's opener: content again if it is not a call)
         self._after = False  # (a call just ended: the white space after it is dropped)
+        self.cut = False
 
     @property
     def calling(self) -> bool:
@@ -326,8 +350,15 @@ class Parser:
                 out.append((kind, value))
         return out
 
-    def flush(self) -> list[Part]:
+    def flush(self, *, cut: bool = False) -> list[Part]:
+        """The rest at the generation's end; ``cut``: at a limit of tokens, not where the model ended its turn."""
+        self.cut = cut
         return self._flush()
+
+    def _drop(self) -> None:
+        """A cut call whose name or arguments went out in no part: it has begun, its text is dropped."""
+        self.started += 1
+        self.buf = ""
 
     def _feed(self, text: str) -> list[Part]:
         raise NotImplementedError
@@ -369,11 +400,16 @@ class Parser:
         self.started += 1
         return ToolCall(self.started - 1, call_id(), name, arguments)
 
+    def _schema(self, name: str, key: str) -> object:
+        """The schema of a function's parameter, or None."""
+        root = (self.functions.get(name) or {}).get("parameters") or {}
+        top = resolve(root, root)
+        props = top.get("properties") if isinstance(top, dict) else None
+        return resolve(root, props.get(key)) if isinstance(props, dict) else None
+
     def _arguments(self, name: str, args: dict[str, Any]) -> str:
         """A whole call's arguments as JSON text, typed by the function's schema (``typed``)."""
-        root = (self.functions.get(name) or {}).get("parameters") or {}
-        props = root.get("properties") or {}
-        return json.dumps({k: typed(v, resolve(root, props.get(k))) for k, v in args.items()}, ensure_ascii=False)
+        return json.dumps({k: typed(v, self._schema(name, k)) for k, v in args.items()}, ensure_ascii=False)
 
 
 class ArgsParser(Parser):
@@ -389,8 +425,7 @@ class ArgsParser(Parser):
         self.value = ""  # a parameter's text so far (a non-string's, or a string's not sent)
 
     def _param_types(self, key: str) -> set[str]:
-        root = (self.functions.get(self.name) or {}).get("parameters") or {}
-        return schema_types(resolve(root, (root.get("properties") or {}).get(key)))
+        return schema_types(self._schema(self.name, key))
 
     def _arg(self, out: list[Part], text: str) -> None:
         out.append(("tool_call", ToolCall(self.started - 1, arguments=text)))
@@ -460,6 +495,9 @@ class QwenParser(ArgsParser):
             if not final and len(s) < 256 and ("<function=".startswith(s) or (s.startswith("<function=") and
                                                                               ">" not in s and "\n" not in s)):
                 return False
+            if self.cut:
+                self._drop()
+                return False
             self._content(out, self.gap + self.OPEN + b)  # (not a call)
             self.state, self.buf = "text", ""
             return True
@@ -481,6 +519,9 @@ class QwenParser(ArgsParser):
                 return True
             if not final and (any(w.startswith(s) for w in (self.PARAM_HEAD, self.FUNCTION_END)) or
                               (s.startswith(self.PARAM_HEAD) and ">" not in s and "\n" not in s)):
+                return False
+            if self.cut:
+                self.buf = ""
                 return False
             self._arg(out, "}" if self.n_args else "{}")  # (something else: the call ends here)
             self._ended()
@@ -518,8 +559,10 @@ class QwenParser(ArgsParser):
         s = b.lstrip()
         if s.startswith(self.CLOSE):
             self.buf = s[len(self.CLOSE):]
-        elif not final and self.CLOSE.startswith(s):
-            return False
+        elif self.CLOSE.startswith(s):
+            if not final:
+                return False
+            self.buf = ""  # (a tag cut off is no content)
         self._ended()
         self.state = "text"
         return True
@@ -558,6 +601,9 @@ class Glm45Parser(ArgsParser):
                 return False
             if not final and i >= 0 and name and any(t.startswith(b[i:]) for t in (self.KEY, self.CLOSE)):
                 return False
+            if self.cut:
+                self._drop()
+                return False
             self._content(out, self.gap + self.OPEN + b)  # (not a call)
             self.state, self.buf = "text", ""
             return True
@@ -574,6 +620,9 @@ class Glm45Parser(ArgsParser):
                 return True
             if not final and any(t.startswith(s) for t in (self.KEY, self.CLOSE)):
                 return False
+            if self.cut:
+                self.buf = ""
+                return False
             self._arg(out, "}" if self.n_args else "{}")  # (something else: the call ends here)
             self._ended()
             self.state = "text"
@@ -583,6 +632,8 @@ class Glm45Parser(ArgsParser):
             if i < 0:
                 if final:
                     self.buf = ""
+                    if self.cut:
+                        return False
                     self._arg(out, "}" if self.n_args else "{}")
                     self._ended()
                     self.state = "text"
@@ -600,6 +651,9 @@ class Glm45Parser(ArgsParser):
                     self._arg(out, '"')
                 return True
             if not final and self.VALUE.startswith(s):
+                return False
+            if self.cut:
+                self.buf = ""
                 return False
             self._arg(out, "null")  # (a key without its value)
             self.state = "args"
@@ -677,6 +731,9 @@ class MiniCPM5Parser(ArgsParser):
                 return True
             if not final and self._may_name(b, self.NAME_HEAD):
                 return False
+            if self.cut:
+                self._drop()
+                return False
             self._content(out, self.gap + self.OPEN)  # (not a call: what follows is read as text again)
             self.state = "text"
             return True
@@ -700,6 +757,9 @@ class MiniCPM5Parser(ArgsParser):
                 if not final:
                     return False
                 self.buf = ""  # (a tag cut off is no content)
+            if self.cut:
+                self.buf = ""
+                return False
             self._end_call(out)  # (something else: the call ends here)
             return True
         # value: the text up to </param>, a CDATA section's up to ]]></param>
@@ -845,7 +905,7 @@ class GemmaParser(Parser):
                 return -1
 
     def _call(self, out: list[Part], body: str) -> None:
-        """A call's text between its markers as a call, or as content when it does not parse."""
+        """A call's text between its markers as a call, or as content when it does not parse (a cut one: not)."""
         m = self.CALL.match(body)
         try:
             if not m:
@@ -857,7 +917,10 @@ class GemmaParser(Parser):
                 raise ValueError("text after the arguments")
             _json_value(args)
         except (ValueError, RecursionError):
-            self._content(out, self.gap + self.OPEN + body)
+            if self.cut:
+                self._drop()
+            else:
+                self._content(out, self.gap + self.OPEN + body)
             return
         out.append(("tool_call", self._begin(m.group(1), self._arguments(m.group(1), args))))
         self._ended()
@@ -887,12 +950,76 @@ class GemmaParser(Parser):
         return self._feed("", final=True)
 
 
+class HermesParser(Parser):
+    """Qwen3's calls (Hermes's syntax): ``<tool_call>`` and ``</tool_call>`` around the JSON
+    ``{"name": NAME, "arguments": {...}}``, whose strings may hold either; one that does not parse is content."""
+
+    OPEN, CLOSE = "<tool_call>", "</tool_call>"
+
+    def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
+        super().__init__(functions, parallel=parallel)
+        self.at = -1  # (in a call: where the search for its end goes on; -1: in the text)
+
+    def _call(self, out: list[Part], body: str, *, last: bool) -> bool:
+        """The call of the text before an end marker, or content: JSON that is no call. False: no whole JSON
+        (``last``: content then, a cut call not)."""
+        try:
+            obj = json.loads(body)
+        except (ValueError, RecursionError):
+            if last and self.cut:
+                self._drop()
+            elif last:
+                self._content(out, self.gap + self.OPEN + body)
+            return False
+        try:
+            args = obj["arguments"]
+            args = _json_value(json.loads(args) if isinstance(args, str) else args)
+            if not isinstance(args, dict) or not isinstance(obj["name"], str):
+                raise TypeError("no call")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            self._content(out, self.gap + self.OPEN + body + ("" if last else self.CLOSE))
+            return True
+        out.append(("tool_call", self._begin(obj["name"], self._arguments(obj["name"], args))))
+        self._ended()
+        return True
+
+    def _feed(self, text: str, *, final: bool = False) -> list[Part]:
+        self.buf += text
+        out: list[Part] = []
+        while True:
+            if self.at < 0:
+                if self.done:  # (the generation ends here)
+                    self.buf = ""
+                    break
+                if self._text(out, self.OPEN, final=final) < 0:
+                    break
+                self.at = 0
+            i = self.buf.find(self.CLOSE, self.at)
+            if i >= 0:
+                if self._call(out, self.buf[:i], last=False):
+                    self.buf, self.at = self.buf[i + len(self.CLOSE):], -1
+                else:  # (the marker is in a string of the arguments, or this is no call)
+                    self.at = i + len(self.CLOSE)
+                continue
+            if final:
+                body, self.buf, self.at = self.buf, "", -1
+                self._call(out, body, last=True)
+                break
+            self.at = max(self.at, len(self.buf) - len(self.CLOSE) + 1)
+            break
+        return out
+
+    def _flush(self) -> list[Part]:
+        return self._feed("", final=True)
+
+
 class LlamaParser(Parser):
     """Llama 3's calls: a message that is JSON objects ``{"name": ..., "parameters": {...}}`` (``arguments`` taken
     too), one or more (``;`` or white space between them); held until the end, content when it is anything else.
     The arguments typed by the schema (``typed``: Llama 3.1 writes most values as strings). A name is the string
     value of an object's ``"name"`` key after its other plain keys (``"type": "function"``)."""
 
+    HEAD = re.compile(r'\{\s*"name"\s*:\s*"([^"\\]*)("?)')
 
     def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
         super().__init__(functions, parallel=parallel)
@@ -915,9 +1042,13 @@ class LlamaParser(Parser):
             out.append(("content", text))
         return out
 
-    @staticmethod
-    def _calls(s: str) -> list[tuple[str, dict[str, Any]]] | None:
-        """The calls of a message's text, or None: it is not calls."""
+    def _begins(self, s: str) -> bool:
+        """Whether a cut text begins a call of one of the functions (a JSON answer may have a name too)."""
+        m = self.HEAD.match(s)
+        return m is not None and (m[1] in self.functions if m[2] else any(n.startswith(m[1]) for n in self.functions))
+
+    def _calls(self, s: str) -> tuple[list[tuple[str, dict[str, Any]]], bool] | None:
+        """The complete calls of a message's text and whether another one was cut, or None: it is not calls."""
         calls = []
         dec, i = json.JSONDecoder(), 0
         while i < len(s):
@@ -926,25 +1057,29 @@ class LlamaParser(Parser):
                 args = obj.get("parameters", obj.get("arguments")) if isinstance(obj, dict) else None
                 args = _json_value(json.loads(args) if isinstance(args, str) else args)
             except (ValueError, RecursionError):
-                return None
+                # (after a call another one, whatever there is of it)
+                return (calls, True) if self.cut and (calls and s[i] == "{" or self._begins(s[i:])) else None
             if not isinstance(args, dict) or not isinstance(obj.get("name"), str):  # (args: of an object alone)
                 return None
             calls.append((obj["name"], args))
             while i < len(s) and (s[i].isspace() or s[i] == ";"):
                 i += 1
-        return calls
+        return calls, False
 
     def _flush(self) -> list[Part]:
         if self.state != "json":
             return []
         self.started = 0
-        calls = self._calls(self.buf)
-        if calls is None:
+        found = self._calls(self.buf)
+        if found is None:
             return [("content", self.buf.rstrip())]
+        calls, cut = found
         out: list[Part] = []
         for name, args in calls[:None if self.parallel else 1]:
             out.append(("tool_call", self._begin(name, self._arguments(name, args))))
             self._ended()
+        if cut and not self.done:
+            self._drop()
         return out
 
 
@@ -965,6 +1100,10 @@ class InklingParser(Parser):
         self.depth, self.quoted, self.escape, self.lead = 0, False, False, False  # (the arguments' JSON so far)
 
     def _not_call(self, out: list[Part]) -> None:
+        if self.cut:
+            self._drop()
+            self.state = "text"
+            return
         self._content(out, self.gap + self.OPEN + self.block + self.buf)
         self.state, self.buf, self.block = "text", "", ""
 
@@ -1115,12 +1254,14 @@ LLAMA3 = Syntax("llama3-json", LlamaParser, '{"name": "', '{{"name": "{name}", "
 GLM45 = Syntax("glm-4.5", Glm45Parser, "<tool_call>", "<tool_call>{name}")
 INKLING = Syntax("inkling", InklingParser, InklingParser.OPEN,
                  InklingParser.OPEN + "{name}" + InklingParser.CALL + '{{"name":{qname},"args":')
+HERMES = Syntax("hermes", HermesParser, '<tool_call>\n{"name": "', '<tool_call>\n{{"name": {qname}, "arguments": ',
+                gap="\n\n", ends=("<tool_call>",))
 MINICPM5 = Syntax("minicpm5", MiniCPM5Parser, '<function name="', '<function name="{name}">', gap="\n\n")
 
 
 def syntax_of(template: str) -> Syntax | None:
     """The tool-call syntax of a chat template's source (as llama.cpp's ``common_chat_template_detect_params_init``
-    and its autoparser find these six), or None: the template takes no tools."""
+    and its autoparser find these seven), or None: the template takes no tools."""
     if InklingParser.CALL in template and "<|message_model|>" in template:
         return INKLING
     if "'<|tool_call>call:'" in template:
@@ -1132,6 +1273,8 @@ def syntax_of(template: str) -> Syntax | None:
         return GLM45
     if "<tool_call>" in template and "<function=" in template and "<parameter=" in template:
         return QWEN_XML
+    if "<tool_call>" in template and '"arguments": ' in template:
+        return HERMES
     if '"parameters": ' in template and "tools" in template and "<|start_header_id|>" in template:
         return LLAMA3
     return None

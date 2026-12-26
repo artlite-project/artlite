@@ -8,7 +8,7 @@ A field sent as null is unset.
 | ``grammar`` | llama-server | GBNF; ``%llguidance`` first: Lark (llama.cpp built with LLAMA_LLGUIDANCE) |
 | ``json_schema`` | llama-server | a JSON schema, lenient; ``{}``: any JSON object |
 | ``response_format`` ``json_object`` | OpenAI, llama-server | any JSON object, or its ``schema`` (llama.cpp's), lenient |
-| ``response_format`` ``json_schema`` | OpenAI, llama-server | ``json_schema.schema`` (or a flat ``schema``), exact unless ``strict`` is false |
+| ``response_format`` ``json_schema`` | OpenAI, llama-server | ``json_schema.schema`` (or a flat ``schema``), lenient unless ``strict`` is true |
 | ``response_format`` ``structural_tag`` | vLLM | ``structures`` [{begin, schema, end}] after ``triggers`` in free text |
 | ``structured_outputs`` | vLLM | one of ``json``, ``regex``, ``choice``, ``grammar``, ``json_object``, ``structural_tag``; ``whitespace_pattern``, ``disable_any_whitespace``, ``disable_additional_properties`` |
 | ``guided_json``, ``guided_regex``, ``guided_choice``, ``guided_grammar``, ``guided_whitespace_pattern`` | vLLM before 0.12 | as ``structured_outputs``' (``guided_decoding_backend`` ignored) |
@@ -91,7 +91,7 @@ def _response_format(rf: Mapping[str, Any]) -> Constraint:
         if not _set(schema):
             raise ConstraintError("a json_schema needs its schema (json_schema.schema)")
         name = spec.get("name") if isinstance(spec.get("name"), str) else ""
-        return Constraint.of_schema(schema, strict=spec.get("strict") is not False, name=name or "response_format")
+        return Constraint.of_schema(schema, strict=spec.get("strict") is True, name=name or "response_format")
     if kind == "structural_tag":
         return _structural_tag(rf)
     raise ConstraintError(f"response_format type must be one of {', '.join(RESPONSE_FORMATS)}, got {kind!r}")

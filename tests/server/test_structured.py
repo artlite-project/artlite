@@ -61,10 +61,12 @@ def test_spellings() -> None:
     c = constraint_of({"response_format": {"type": "json_object", "schema": SCHEMA}})[0]
     assert c.kind == "json_schema" and not c.strict
     c = constraint_of({"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": SCHEMA}}})[0]
-    assert c.kind == "json_schema" and c.strict and c.name == "x"
-    c = constraint_of({"response_format": {"type": "json_schema", "json_schema": {"schema": SCHEMA, "strict": False}}})[0]
-    assert not c.strict  # (strict false: lenient)
-    assert constraint_of({"response_format": {"type": "json_schema", "schema": SCHEMA}})[0].strict  # (the flat form)
+    assert c.kind == "json_schema" and not c.strict and c.name == "x"  # (OpenAI's default: not strict)
+    for strict in (True, False):  # (and the flat form)
+        assert constraint_of({"response_format": {"type": "json_schema", "json_schema": {
+            "schema": SCHEMA, "strict": strict}}})[0].strict is strict
+        assert constraint_of({"response_format": {"type": "json_schema", "schema": SCHEMA, "strict": strict}}
+                             )[0].strict is strict
     for empty in ({}, {"response_format": {"type": "text"}}, {"grammar": None, "json_schema": None,
                                                                 "response_format": None, "structured_outputs": None},
                   {"grammar": ""}, {"response_format": {"type": ""}}):
@@ -116,8 +118,12 @@ def test_parse_errors(body: dict, message: str) -> None:
 
 @pytest.mark.parametrize(("body", "message"), [
     ({"grammar": 'root ::= "x"', "json_schema": SCHEMA}, "Cannot use both grammar and json_schema"),
-    ({"response_format": {"type": "json_schema", "json_schema": {"name": "u", "schema": {
+    ({"response_format": {"type": "json_schema", "json_schema": {"name": "u", "strict": True, "schema": {
         "type": "array", "uniqueItems": True}}}}, 'response_format: Unimplemented keys: ["uniqueItems"]'),
+    ({"response_format": {"type": "json_schema", "json_schema": {"name": "p", "strict": True, "schema": {
+        "type": "string", "pattern": "^(?!x)"}}}}, "response_format: regex parse error"),
+    ({"response_format": {"type": "json_schema", "json_schema": {"name": "m", "schema": {
+        "type": "integer", "minimum": 5, "maximum": 3}}}}, "response_format: Unsatisfiable schema"),
     ({"grammar": "root ::= this is (not valid GBNF"}, "grammar: the GBNF grammar"),
     ({"json_schema": {"type": "hiccup"}}, "json_schema:"),
     ({"response_format": {"type": "sound"}}, "response_format type must be one of"),
@@ -132,6 +138,37 @@ def test_errors(body: dict, message: str) -> None:
         if "grammar" not in body or "json_schema" not in body:  # (/completion: grammar wins, as llama-server)
             r = client.post("/completion", json={"prompt": "x", **body})
             assert r.status_code == 400 and message in r.json()["error"]["message"]
+
+
+def test_lenient(caplog: pytest.LogCaptureFixture) -> None:
+    """A schema that is not strict goes without what llguidance cannot hold, a keyword or a regex, with a log line for
+    each; the rest holds."""
+    schema = {"type": "object", "properties": {"code": {"type": "string", "pattern": "^(?!x)", "minLength": 2},
+                                               "tags": {"type": "array", "items": {"type": "integer"},
+                                                        "uniqueItems": True}}, "required": ["code", "tags"]}
+    with client_of(chars=True) as (_model, npu, _engine, client), caplog.at_level("INFO", logger="artlite"):
+        npu.replies = [list('{"code": "x1", "tags": [1, 1]}')]
+        r = chat(client, "Q", response_format={"type": "json_schema", "json_schema": {"name": "l", "schema": schema}})
+        assert r.json()["choices"][0]["message"]["content"] == '{"code": "x1", "tags": [1, 1]}'
+        npu.replies = [list('{"code": "x", "tags": []}')]
+        r = chat(client, "Q", temperature=0, json_schema=schema)
+        assert r.json()["choices"][0]["message"]["content"] != '{"code": "x", "tags": []}'
+    assert "structured output 'l': not enforced: pattern" in caplog.text and "uniqueItems" in caplog.text
+
+
+@pytest.mark.parametrize("schema", [{"allOf": [{"anyOf": 5}]}, {"properties": ["a"]}, {"$ref": 5}, {"$ref": "#/nowhere"},
+                                    {"type": "object", "properties": {"a": {"$ref": "#/properties/a"}}}, {"items": 3}])
+def test_malformed_schemas(schema: dict[str, object]) -> None:
+    """A schema that is none: an error of the request (400) or an answer without it, never the server's failure."""
+    with client_of(chars=True) as (_model, npu, _engine, client):
+        for strict in (False, True):
+            npu.replies = [list("{}")]
+            r = chat(client, "Q", max_tokens=8, response_format={"type": "json_schema", "json_schema": {
+                "name": "l", "strict": strict, "schema": schema}})
+            assert r.status_code in (200, 400), r.text
+            r = chat(client, "Q", max_tokens=8, tools=[{"type": "function", "function": {
+                "name": "f", "strict": strict, "parameters": schema}}])
+            assert r.status_code in (200, 400), r.text
 
 
 def test_json_kept() -> None:

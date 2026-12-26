@@ -1,6 +1,6 @@
 """The grammar of an answer with tool calls (``answer``): the calls in the template's own syntax (``tools.Syntax``),
 built from the texts its parser reads them by (``tools.QwenParser``, ``Glm45Parser``, ``GemmaParser``,
-``LlamaParser``, ``MiniCPM5Parser``), so that grammar and parser agree; a Lark grammar for llguidance
+``LlamaParser``, ``MiniCPM5Parser``, ``HermesParser``), so that grammar and parser agree; a Lark grammar for llguidance
 (``structured.Constraint`` lark).
 
 | ``tool_choice`` | the answer |
@@ -13,7 +13,9 @@ built from the texts its parser reads them by (``tools.QwenParser``, ``Glm45Pars
 Free text is any token but a call's opener (a special token or the model's marker, ``Model.marks``: Qwen's
 ``<tool_call>``, Gemma's ``<|tool_call>``; other tokens that spell it are free text) and the end of the turn (which ends
 the grammar there): no lexer runs over it (masks of a few microseconds); an opener that is no token of the file is found
-in the text (llguidance's lazy lexemes); Llama 3's calls are the whole message, which a call begins with ``{``. A call's name is one of the functions', its arguments the function's ``parameters``:
+in the text (llguidance's lazy lexemes); Llama 3's calls are the whole message, which a call begins with ``{``, after
+the token ``<|python_tag|>`` or without it. A call's name is one of the functions', its arguments the function's
+``parameters``:
 
 | syntax | arguments |
 |---|---|
@@ -23,6 +25,7 @@ in the text (llguidance's lazy lexemes); Llama 3's calls are the whole message, 
 | ``Llama3`` | the JSON ``{"name": NAME, "parameters": {...}}`` |
 | ``Inkling`` | ``{"name":NAME,"args":{...}}``, the arguments' JSON its keys sorted (the template's ``dictsort``) |
 | ``MiniCPM5`` | ``<param name="K">V</param>`` as Qwen's; V as it is or a ``<![CDATA[V]]>`` section |
+| ``Hermes`` | the JSON ``{"name": NAME, "arguments": {...}}`` between ``<tool_call>`` and ``</tool_call>`` |
 
 An Inkling call is a block of the model's turn (``Model.blocks``): its grammar holds the whole turn
 (``Constraint.turn``), as llama.cpp's: thought and text blocks (their text free: any token but the blocks' end, header
@@ -60,7 +63,18 @@ from typing import TYPE_CHECKING, Any
 
 import llguidance
 
-from ..structured import Constraint, ConstraintError, GrammarMask, Vocab, closed_objects
+from ..structured import (
+    Constraint,
+    ConstraintError,
+    GrammarMask,
+    Vocab,
+    closed_objects,
+    grammar_error,
+    log_loosened,
+    loosened,
+    schema_error,
+    self_contained,
+)
 from .lexemes import Ending, ending
 from .tools import (
     Calls,
@@ -68,6 +82,7 @@ from .tools import (
     GemmaParser,
     GemmaValue,
     Glm45Parser,
+    HermesParser,
     InklingParser,
     MiniCPM5Parser,
     QwenParser,
@@ -84,6 +99,7 @@ ANY = r"(.|\n)*"  # (a regex of any text: a raw string's)
 LEAD = r"/[ \t\r\n]{1,8}/"  # (blanks before an answer's first call or value: a forced opener's gap)
 SEP = r"/[ \t\n]{1,4}/"  # (between required calls)
 LLAMA_SEP = r"/[ \t\n;]{1,6}/"  # (Llama 3's: white space or ";", ``LlamaParser``)
+LLAMA_TAG = "<|python_tag|>"  # (a control token: no text)
 STRING_KEYS = {"enum", "const", "pattern", "minLength", "maxLength"}  # (a raw string's keywords held)
 NOTES = {"description", "title", "default", "examples", "$comment", "deprecated", "readOnly", "writeOnly", "$schema",
          "$id", "type", "nullable", "contentMediaType", "contentEncoding"}  # (keywords that constrain nothing here)
@@ -142,12 +158,6 @@ def _ref(root: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
     return out if isinstance(out, dict) else schema
 
 
-def _with_defs(root: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
-    """A self-contained subschema: the subschema with the root's definitions (for its local ``$ref``)."""
-    defs = {k: root[k] for k in ("$defs", "definitions") if isinstance(root.get(k), dict) and k not in schema}
-    return {**defs, **schema}
-
-
 class Tool:
     """A function's call grammar under construction: ``g``, its name, its ``parameters`` (``root``), ``strict``; a
     custom tool's (``custom``): its input's grammar ``sub`` (a Lark grammar's reference), or its pattern in ``root``."""
@@ -159,11 +169,14 @@ class Tool:
         self.custom = custom
         params = fn.get("parameters")
         self.root = params if isinstance(params, dict) else {}
+        if not self.strict:
+            self.root, notes = loosened(self.root, every=True)
+            log_loosened(f"tool {self.name!r}", notes)
         if custom is not None:
             value: dict[str, Any] = {"type": "string"}
             rx = _unanchored(custom.definition) if custom.syntax == "regex" else ""
             if custom.syntax != "text":  # (a regex as the call holds it: text before and after it)
-                msg = _check_grammar(custom.definition if custom.syntax == "lark" else
+                msg = grammar_error(custom.definition if custom.syntax == "lark" else
                                      llguidance.LLMatcher.grammar_from_regex(f"a(?:{rx})a"))
                 if msg is not None:
                     raise ConstraintError(f"custom tool {self.name!r}: its {custom.syntax} grammar: {msg}")
@@ -195,14 +208,27 @@ class Tool:
                 raise ConstraintError(f"tool {self.name!r}: {where}: {', '.join(extra)} cannot be held in this "
                                       f"template's call syntax (strict)")
 
-    def json_value(self, schema: dict[str, Any]) -> str:
+    def json_value(self, schema: dict[str, Any], *, loose: dict[str, Any] | None = None) -> str:
         """A JSON value of a subschema (llguidance's JSON, the response format's rules: closed objects, bounded white
-        space), its errors named by the tool."""
-        s = self.json.schema(closed_objects(_with_defs(self.root, schema)))
-        msg = _check(s)
-        if msg is not None:
+        space), its errors named by the tool; of ``loose`` (any) where the subschema does not compile and the tool is
+        not strict."""
+        s = self.json.schema(closed_objects(self_contained(self.root, schema)))
+        msg = schema_error(s)
+        if msg is not None and self.strict:
             raise ConstraintError(f"tool {self.name!r}: {msg}")
+        if msg is not None:  # (alone, though the whole compiles)
+            what = "the schema of a parameter" if loose is None else "the parameters' schema"
+            log_loosened(f"tool {self.name!r}", (f"{what} ({msg.splitlines()[-1]})",))
+            s = self.json.schema(loose or {})
         return "%json " + json.dumps(s, ensure_ascii=False)
+
+    def json_call(self, key: str, root: dict[str, Any]) -> str:
+        """A whole call as JSON: its ``name`` and, under ``key``, its arguments (``root``: their schema)."""
+        def call(arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"type": "object", "properties": {"name": {"const": self.name}, key: arguments},
+                    "required": ["name", key], "additionalProperties": False}
+
+        return self.json_value(call(root), loose=call({"type": "object"}))
 
     def properties(self) -> tuple[list[tuple[str, dict[str, Any], bool]], bool]:
         """The parameters in the schema's order (name, schema, required) and whether others are allowed."""
@@ -224,11 +250,15 @@ class Tool:
         if types != {"string"}:
             return None
         self.unheld(s, STRING_KEYS, "a string parameter")
-        if "const" in s or "enum" in s:
-            values = [s["const"]] if "const" in s else [x for x in s["enum"] if isinstance(x, str)]
+        listed = [s["const"]] if "const" in s else s.get("enum")
+        if values := [x for x in listed if isinstance(x, str)] if isinstance(listed, list) else []:
             return "(" + "|".join(_escape(x) for x in values) + ")"
         if isinstance(s.get("pattern"), str):  # (JSON Schema's: unanchored, the text contains a match)
-            return llguidance.regex_to_lark(_containing(s["pattern"]), "dw")
+            rx = llguidance.regex_to_lark(_containing(s["pattern"]), "dw")
+            why = None if self.strict else grammar_error(llguidance.LLMatcher.grammar_from_lark(f"start: /{rx}/"))
+            if why is None:
+                return rx
+            log_loosened(f"tool {self.name!r}", (f"pattern {json.dumps(s['pattern'])} ({why.splitlines()[-1]})",))
         lo, hi = s.get("minLength"), s.get("maxLength")
         if isinstance(lo, int) or isinstance(hi, int):
             return rf"(.|\n){{{lo if isinstance(lo, int) else 0},{hi if isinstance(hi, int) else ''}}}"
@@ -251,14 +281,6 @@ def _escape(text: str) -> str:
         else:
             out.append(c)
     return "".join(out)
-
-
-def _check(schema: dict[str, Any]) -> str | None:
-    """llguidance's error of a JSON schema alone (its own message), or None."""
-    try:
-        return _check_grammar(llguidance.LLMatcher.grammar_from_json_schema(schema))
-    except ValueError as e:
-        return str(e)
 
 
 _REGEX_PART = re.compile(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|.", re.DOTALL)  # (an escape, a class, a character)
@@ -295,12 +317,6 @@ def _begins(lark: str, text: str, v: Vocab) -> bool:
     """Whether a Lark grammar takes a text that begins with ``text``."""
     ids = v.tokenizer.tokenize_str(text)
     return GrammarMask(v, llguidance.LLMatcher.grammar_from_lark(lark)).valid_prefix(ids) == len(ids)
-
-
-def _check_grammar(grammar: str) -> str | None:
-    """llguidance's error of a grammar alone (its own message), or None."""
-    error, messages = llguidance.LLMatcher.validate_grammar_with_warnings(grammar)
-    return messages[0].removesuffix("<non-verbose/>").strip() if error else None
 
 
 # ----------------------------------------------------------------------
@@ -415,10 +431,13 @@ def _minicpm5_call(t: Tool) -> str:
     return f"{lit(t.name + P.NAME_END)} {_seq(g, items, '')} {g.token(P.FUNCTION_END)}"
 
 
-def _llama_call(t: Tool) -> str:
-    schema = {"type": "object", "properties": {"name": {"const": t.name}, "parameters": t.root or {"type": "object"}},
-              "required": ["name", "parameters"], "additionalProperties": False}
-    return t.json_value(schema)
+def _llama_call(t: Tool, key: str = "parameters") -> str:
+    return t.json_call(key, t.root or {"type": "object"})
+
+
+def _hermes_call(t: Tool) -> str:
+    """A Hermes call after ``<tool_call>``: Llama's JSON, its arguments' key another, on a line of its own."""
+    return f'"\\n" {_llama_call(t, "arguments")} "\\n" {t.g.token(HermesParser.CLOSE)}'
 
 
 def _inkling_call(t: Tool) -> str:
@@ -428,9 +447,7 @@ def _inkling_call(t: Tool) -> str:
     root = _ref(t.root, t.root) or {"type": "object"}
     if isinstance(root.get("properties"), dict):  # (the template writes the arguments' keys sorted)
         root = {**root, "properties": dict(sorted(root["properties"].items()))}
-    schema = {"type": "object", "properties": {"name": {"const": t.name}, "args": root},
-              "required": ["name", "args"], "additionalProperties": False}
-    return f"{lit(t.name)} {g.token(P.CALL)} {t.json_value(schema)} {g.token(P.CLOSE)}"
+    return f"{lit(t.name)} {g.token(P.CALL)} {t.json_call('args', root)} {g.token(P.CLOSE)}"
 
 
 def _blocks(g: Grammar, blocks: "Blocks", *, text: bool = True) -> str:
@@ -621,7 +638,7 @@ def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks
         t = Tool(g, fn, fn["name"] in calls.strict, calls.custom.get(fn["name"]), end=end)
         body = {"QwenParser": _qwen_call, "Glm45Parser": _glm_call, "GemmaParser": _gemma_call,
                 "LlamaParser": _llama_call, "InklingParser": _inkling_call,
-                "MiniCPM5Parser": _minicpm5_call}[syntax.parser_class.__name__](t)
+                "MiniCPM5Parser": _minicpm5_call, "HermesParser": _hermes_call}[syntax.parser_class.__name__](t)
         bodies.append(g.rule(body, "fn"))
     if syntax.parser_class is InklingParser:
         return _inkling(g, calls, bodies, response, blocks)
@@ -632,12 +649,14 @@ def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks
         opener = None
     else:
         head = {"QwenParser": QwenParser.NAME_HEAD, "Glm45Parser": "", "GemmaParser": GemmaParser.NAME_HEAD,
-                "MiniCPM5Parser": MiniCPM5Parser.NAME_HEAD}[P.__name__]
+                "MiniCPM5Parser": MiniCPM5Parser.NAME_HEAD, "HermesParser": ""}[P.__name__]
         opener = g.special(P.OPEN)
         after = g.rule(f"{lit(head) if head else ''} ({names})".strip(), "after")  # (the call after its opener)
         call = g.rule(f"{g.token(P.OPEN)} {after}", "call")
     sep = LLAMA_SEP if llama else SEP
     calls_rule = g.rule(f"{call} ({sep}? {call})*" if calls.parallel else call, "calls")
+    if llama and (tag := g.special(LLAMA_TAG)) is not None:  # (which Llama 3.1 begins 98% of its calls with: without
+        calls_rule = f"<[{tag}]>? {calls_rule}"  # it, the sampler would take one of the unlikely tokens that are left)
     if response is not None and calls.choice == "auto":
         return g.constraint(f"{LEAD}? ({calls_rule} | {response_value(response)})")
     if calls.choice != "auto":
