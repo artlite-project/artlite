@@ -25,6 +25,7 @@ from ..structured import ends_inside, prompt_thinks
 from ..templating import CONTINUE, SWITCHES, TEMPLATE_RESERVED, chat_template, switches
 from .app_base import attended
 from .errors import bad_request
+from .fetch import with_images
 from .listing import Modalities
 from .schemas import ROLES, ChatRequest, Message, TemplateRequest
 from .tools import Calls, call_arguments, customs, functions, tool_name
@@ -39,12 +40,13 @@ MEDIA_TYPES = ("image", "audio", "video")  # (the kinds of a message's media par
 
 
 def image_bytes(url: object) -> bytes:
-    """An ``image_url`` part's image: a data URI's bytes (base64 or percent-encoded)."""
+    """An ``image_url`` part's image: a data URI's bytes (base64 or percent-encoded), or base64 alone (llama-server's; an
+    http URL's image is a data URI by now: ``fetch``)."""
     u = url.get("url") if isinstance(url, dict) else url
-    if not isinstance(u, str) or not u.startswith("data:") or "," not in u:
-        raise bad_request("an image_url must be a data URI (data:image/...;base64,...)")
+    if not isinstance(u, str) or not u or (":" in u and not u.startswith("data:")):
+        raise bad_request("an image_url must be a data URI (data:image/...;base64,...), an http(s) URL or base64")
     try:
-        return data_bytes(u)
+        return data_bytes(u) if u.startswith("data:") else base64.b64decode(u, validate=True)
     except ValueError:
         raise bad_request("an image_url's base64 data does not decode") from None
 
@@ -224,6 +226,12 @@ class PromptBuilder:
             raise bad_request("continue_final_message: reasoning_content, of a model that does not think")
         return cont
 
+    async def fetched(self, messages: list[Message]) -> list[Message]:
+        """The messages with the images they name by URL (``fetch.with_images``), of a model that takes images."""
+        if not Modalities.of(self.ctx.engine).vision:
+            return messages
+        return await with_images(messages, private=self.ctx.options.media_allow_private_urls)
+
     async def render(self, messages: list[Message], kwargs: dict[str, Any] | None, *, effort: str | None = None,
                      media: bool = False, tools: list[dict[str, Any]] | None = None, cont: str | None = None,
                      request: Request | None = None) -> tuple[list[int] | Sequence, bool]:
@@ -240,6 +248,8 @@ class PromptBuilder:
         ctx = self.ctx
         engine = ctx.engine
         think, preserve, variables = self.template_options(kwargs, effort)
+        if not media:
+            messages = await self.fetched(messages)
         msgs = self.messages_of(messages, media=media)
         if cont is not None:
             variables = {**variables, "continue_final_message": cont}

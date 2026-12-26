@@ -153,8 +153,9 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
     vis = p.add_argument_group("images and audio (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7, LFM3-VL, LFM3-Audio)")
     vis.add_argument("--mmproj", type=model_path, help="the vision or speech encoder's GGUF file (mmproj-*.gguf; a checkpoint "
                      "directory: its vision tower): images "
-                     "in chat messages (image_url parts of data URIs), audio (input_audio parts, "
-                     "/v1/audio/transcriptions)")
+                     "in chat messages (image_url parts), audio (input_audio parts, /v1/audio/transcriptions)")
+    vis.add_argument("--media-allow-private-urls", action="store_true",
+                     help="an image_url may lead to this machine or its network (default: public addresses only)")
     vis.add_argument("--max-slices", type=int,
                      help="an image's slices at most (MiniCPM-V; default: the mmproj's, 9; the model card uses 36)")
     vis.add_argument("--image-min-tokens", type=int,

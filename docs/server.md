@@ -51,13 +51,15 @@ settings for them have no effect. Log-probabilities come as llama-server's: chat
 generation, up to `--spec-draft-n-max` (0: steps of one token; a drafter still follows the tokens, so the next request
 drafts as before); `/props` and `/slots` report the cap in `params`.
 Images (a model with `--mmproj`: [Qwen3.5 / 3.6 / 3.8, Qwen4](models/qwen35.md#images-qwen35--36--38-qwen4),
-[MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images),
-[Inkling 2](models/inkling2.md#images); the decision
-models d3 and d1: [below](#decisions)) come as a chat message's `image_url` parts of data URIs, as llama-server takes
-them; the web UI attaches them; audio (LFM3-Audio, LFM3-Omni: [below](#speech)) as `input_audio` parts or `audio_url`
-data URIs; videos (LFM3-VL-2B, LFM3-Omni-2B: [the models](models/lfm3.md#videos); FFmpeg's `ffmpeg` and `ffprobe` on
-the server's PATH) as `input_video` or `video_url` parts (`{"data": ...}` or `{"url": ...}`: a data URL or base64), as
-llama-server takes them (`/props`' `modalities.video`); and a chat's `modalities` with `"audio"` gets a spoken reply.
+[MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling
+2](models/inkling2.md#images)) come as a chat message's `image_url` parts, as llama-server takes them: a data URI,
+base64 alone, or an http(s) URL, which the server reads (10 MB and 10 seconds at most, from public addresses; with
+`--media-allow-private-urls` from this machine and its network too); the web UI attaches them; the decision models d3
+and d1 take data URIs alone ([below](#decisions)); audio (LFM3-Audio, LFM3-Omni: [below](#speech)) as `input_audio`
+parts or `audio_url` data URIs; videos (LFM3-VL-2B, LFM3-Omni-2B: [the models](models/lfm3.md#videos); FFmpeg's
+`ffmpeg` and `ffprobe` on the server's PATH) as `input_video` or `video_url` parts (`{"data": ...}` or `{"url": ...}`:
+a data URL or base64), as llama-server takes them (`/props`' `modalities.video`); and a chat's `modalities` with
+`"audio"` gets a spoken reply.
 
 Thought budgets work as in llama-server. A chat request's `reasoning_budget_tokens` caps the tokens of its thought; the
 web UI's `thinking_budget_tokens`, an Anthropic request's `thinking.budget_tokens` or the request's effort (below) can

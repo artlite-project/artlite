@@ -335,6 +335,7 @@ class ApiContext:
             raise not_supported("audio output is not supported by artlite-server")
         fns, calls = prompts.calls_of(req)
         got = self.constraint(req, tools=calls is not None)
+        req.messages = await prompts.fetched(req.messages)  # (once: the prompt may be rendered again)
         grammar = await self.compile(got, calls=calls, chat=True)
         ban: tuple[int, ...] = ()
         if fns and calls is None and grammar is None and self.syntax is not None:  # (tool_choice none: no call text)

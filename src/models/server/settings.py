@@ -44,6 +44,7 @@ class Options:
     reasoning_budget: int = -1  # a thought's tokens at most (< 0: any; 0: its end at once)
     reasoning_budget_message: str = ""  # the text before the thought's forced end
     prefill_assistant: bool = True  # a conversation that ends with an answer continues it
+    media_allow_private_urls: bool = False  # an image's URL may lead to a private address (``fetch``)
     chat_template_kwargs: dict[str, Any] = field(default_factory=dict)  # under each request's
     cache_prompt: bool = True
     cache_answer: bool = True  # a chat answer that the next request renders otherwise runs ahead of it (``ahead``)
@@ -68,6 +69,7 @@ class Options:
                    preserve_reasoning=args.reasoning_preserve, reasoning_effort=reasoning_effort,
                    reasoning_budget=args.reasoning_budget, reasoning_budget_message=args.reasoning_budget_message,
                    prefill_assistant=args.prefill_assistant,
+                   media_allow_private_urls=args.media_allow_private_urls,
                    chat_template_kwargs=args.chat_template_kwargs, cache_prompt=args.cache_prompt,
                    cache_answer=args.cache_answer,
                    embedding=args.embedding or args.rerank, pooling=pooling, embd_normalize=args.embd_normalize,

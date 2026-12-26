@@ -124,6 +124,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
     async def chat_completions(req: ChatRequest, request: Request,
                                x_conversation_id: str | None = Header(None)) -> Any:
         if "audio" in ((req.model_extra or {}).get("modalities") or []):  # (a spoken reply)
+            req.messages = await ctx.prompts.fetched(req.messages)
             body = req.model_dump(exclude_none=True)
             msgs = await run_in_threadpool(lambda: ctx.prompts.messages_of(
                 [Message.model_validate(m) for m in ctx.replies.messages(body["messages"])]))
