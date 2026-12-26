@@ -56,8 +56,9 @@ ends early at its budget (llama-server's reasoning budget) or on ``/v1/chat/comp
 (the UI's), its end forced as a forced call's opener is.
 
 The API (llama-server's shapes): ``/v1/chat/completions`` (streamed or not, ``reasoning_content``, tool calls,
-``timings``, ``prompt_progress``, ``usage``), ``/v1/completions``, ``/completion``, ``/v1/models``, ``/props``,
-``/health``, ``/slots``, ``/tokenize``, ``/detokenize``, ``/apply-template``. Sampling is the model's (penalties,
+``timings``, ``prompt_progress``, ``usage``; ``/v1/chat/completions/input_tokens``), ``/v1/completions``,
+``/completion``, ``/v1/models``, ``/props``, ``/health``, ``/slots``, ``/tokenize``, ``/detokenize``,
+``/apply-template``. Sampling is the model's (penalties,
 temperature, top-k, top-p, min-p); the sampler fields the NPU path does not have (DRY, XTC, typical-p, mirostat, ...)
 are accepted and ignored, logged when not neutral. Tool calls: ``tools`` (the template's syntax and the parsers of
 the generated calls); the engine parses them after the thoughts, and their names are masked to the functions' as the

@@ -114,12 +114,15 @@ class Format:
 
 
 async def stream_response(j: Job, events: Events, ping: float, fmt: Format, *, request: Request) -> CancellingResponse:
-    """The job's events as server-sent events of ``fmt``; its client going away cancels the job."""
+    """The job's events as server-sent events of ``fmt``; its client going away cancels the job. Events that ``fmt``
+    sends nothing for (a prompt's progress) leave the client as long without a byte as no event does: a ping too."""
     evs = await opened(j, events, ping, request=request)
+    clock = asyncio.get_running_loop().time
 
     async def body() -> AsyncIterator[str]:
         for chunk in fmt.start():
             yield chunk
+        sent = clock()
         async for kind, data in evs:
             if kind == "ping":
                 chunks = fmt.ping()
@@ -131,7 +134,10 @@ async def stream_response(j: Job, events: Events, ping: float, fmt: Format, *, r
                 chunks = fmt.done(data)
             else:
                 chunks = fmt.error(kind, data)
+            if not chunks and ping > 0 and clock() - sent >= ping:
+                chunks = fmt.ping()
             for chunk in chunks:
                 yield chunk
+            sent = clock() if chunks else sent
 
     return CancellingResponse(body(), media_type="text/event-stream", headers=NO_CACHE, on_end=j.cancel.set)

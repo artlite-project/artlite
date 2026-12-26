@@ -150,6 +150,12 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                          include_usage=bool((req.stream_options or {}).get("include_usage")), custom=custom)
         return await stream_response(j, events, ctx.ping_of(req), fmt, request=request)
 
+    @api.post("/v1/chat/completions/input_tokens")
+    @api.post("/chat/completions/input_tokens")
+    async def input_tokens(req: ChatRequest) -> dict[str, Any]:
+        """llama-server's count of a chat request's prompt tokens (the Responses API's, for a chat body)."""
+        return {"object": "response.input_tokens", "input_tokens": len(await ctx.prompts.prompt(req))}
+
     @api.post("/v1/chat/completions/control")
     async def control(body: dict[str, Any]) -> dict[str, Any]:
         """llama-server's control of a running chat completion (its ``id``): ``reasoning_end`` ends its thought where

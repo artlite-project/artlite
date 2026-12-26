@@ -24,7 +24,7 @@ from .constraints import constraint_of
 from .engine import Engine
 from .errors import ApiError, bad_request, not_supported
 from .jobs import Job
-from .prompt import PromptBuilder, system_first, takes_parts
+from .prompt import PromptBuilder, hinted, loads_tools, system_first, takes_parts
 from .schemas import ChatRequest, GenerationRequest, Message
 from .settings import PENALTIES, ModelInfo, Options
 from .speech import Replies
@@ -70,11 +70,11 @@ def keeps_reasoning(template: str) -> bool:
 
 class ApiContext:
     """The state of one model's server that its routes share: ``engine``, ``options``, ``info``, the template's
-    properties (``syntax``: its tool calls, None: it takes no tools; ``typed``: content as text parts; ``first``: a
-    system message only first; ``efforts``: the ``reasoning_effort`` levels it renders distinctly (``none`` among them
-    where it renders a dedicated one: Inkling's effort 0); ``keeps_reasoning``: it
-    can keep the earlier answers' thoughts, ``keeps_reasoning``; ``thought_end``: what
-    it writes after a thought, ``templating.thought_end``), ``store`` (the Responses API's, for
+    properties (``syntax``: its tool calls, None: it takes no tools; ``typed``, ``typed_results``: content as text
+    parts, a tool result's; ``first``: a system message only first; ``loads``: deferred tools, ``loads_tools``;
+    ``efforts``: the ``reasoning_effort`` levels it renders distinctly (``none`` among them where it renders a dedicated
+    one: Inkling's effort 0); ``keeps_reasoning``: it can keep the earlier answers' thoughts, ``keeps_reasoning``;
+    ``thought_end``: what it writes after a thought, ``templating.thought_end``), ``store`` (the Responses API's, for
     ``previous_response_id``), ``replies`` (the spoken replies: their audio ids in later turns)."""
 
     def __init__(self, engine: Engine, options: Options, info: ModelInfo):
@@ -82,7 +82,9 @@ class ApiContext:
         self.warned: set[tuple[str, str]] = set()
         self.syntax = syntax_of(info.chat_template)
         self.typed = takes_parts(info.chat_template)
+        self.typed_results = self.typed and takes_parts(info.chat_template, result=True)
         self.first = system_first(info.chat_template)
+        self.loads = self.typed_results and loads_tools(info.chat_template)
         self.efforts = effort_levels(info.chat_template) if info.chat_template else []
         self.keeps_reasoning = keeps_reasoning(info.chat_template)
         self.store = agents.Store()
@@ -242,13 +244,13 @@ class ApiContext:
 
     def job(self, req: GenerationRequest, ids: list[int] | Sequence, *, think: bool, reasoning: bool = False,
             max_tokens: int | None = None, conv_id: str | None = None, tools: Calls | None = None,
-            answer_mark: bool = False, grammar: structured.Compiled | None = None, ban: tuple[int, ...] = (),
+            mark: int = 0, grammar: structured.Compiled | None = None, ban: tuple[int, ...] = (),
             opened: bool | None = None, budget: tuple[int, str, str, bool] = (-1, "", "", False), cid: str = "",
             continued: bool = False, chat: bool = False,
             watch: Callable[[Job, str, dict[str, Any]], None] | None = None
             ) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
-        """A job for the prompt and its queue of events (filled from the worker thread; ``answer_mark``:
-        ``Job.answer_mark``; ``grammar``: the answer's structured output, ``compile``; ``ban``: tokens it never
+        """A job for the prompt and its queue of events (filled from the worker thread; ``mark``:
+        ``Job.mark``; ``grammar``: the answer's structured output, ``compile``; ``ban``: tokens it never
         has; ``opened``: the prompt ends inside a thought, None: where it ends with the open marker; ``budget``: the
         thought's, ``thought_budget``; ``cid``: the chat completion's id; ``continued``, ``chat``: ``Job``'s;
         ``watch``: told each event of the job on the event loop, after its queue)."""
@@ -284,7 +286,7 @@ class ApiContext:
                 seed=req.seed if req.seed is not None else options.seed, stop=self.stops(req), reasoning=reasoning,
                 inside=reasoning and opened, opened=opened, think=think,
                 cache_prompt=options.cache_prompt if req.cache_prompt is None else req.cache_prompt,
-                progress=bool(req.return_progress), conv_id=conv_id, tools=tools, answer_mark=answer_mark,
+                progress=bool(req.return_progress), conv_id=conv_id, tools=tools, mark=mark,
                 grammar=grammar, ban=ban, lane=req.id_slot if req.id_slot is not None and req.id_slot >= 0 else None,
                 budget=budget[0], budget_message=budget[1], budget_end=budget[2], control=budget[3], cid=cid,
                 continued=continued, chat=chat)
@@ -333,9 +335,9 @@ class ApiContext:
         cont = prompts.continuation(req)
         if "audio" in ((req.model_extra or {}).get("modalities") or []):
             raise not_supported("audio output is not supported by artlite-server")
+        req.messages = await prompts.fetched(req.messages)  # (once: the prompt may be rendered again)
         fns, calls = prompts.calls_of(req)
         got = self.constraint(req, tools=calls is not None)
-        req.messages = await prompts.fetched(req.messages)  # (once: the prompt may be rendered again)
         grammar = await self.compile(got, calls=calls, chat=True)
         ban: tuple[int, ...] = ()
         if fns and calls is None and grammar is None and self.syntax is not None:  # (tool_choice none: no call text)
@@ -346,17 +348,19 @@ class ApiContext:
             else:  # (an opener of one token: Qwen's, Gemma's; Llama's: none)
                 opener = self.engine.model.tokenizer.encode(getattr(self.syntax.parser_class, "OPEN", ""))
                 ban = tuple(opener) if len(opener) == 1 else ()
-        ids, think = await prompts.render(req.messages, req.chat_template_kwargs, effort=req.reasoning_effort,
+        hint = prompts.hint(req, fns, calls)
+        messages = hinted(req.messages, hint)
+        ids, think = await prompts.render(messages, req.chat_template_kwargs, effort=req.reasoning_effort,
                                           tools=fns, cont=cont, request=request)
         budget = self.thought_budget(req)
         if budget[:2] == (0, "") and not budget[3] and cont is None and prompts.inside(ids):
             # a thought of no token and no message: the template's prompt without a thought where the next request
             # renders this answer's empty thought in its tokens (Qwen's "<think>\n\n</think>\n\n"; the end forced
             # after the opener's newline would be other tokens), else the end forced after the opener
-            off, _ = await prompts.render(req.messages, {**(req.chat_template_kwargs or {}), "enable_thinking": False},
+            off, _ = await prompts.render(messages, {**(req.chat_template_kwargs or {}), "enable_thinking": False},
                                           effort=req.reasoning_effort, tools=fns, request=request)
             empty = Message(role="assistant", content="", reasoning_content="")
-            echo, _ = await prompts.render([*req.messages, empty], req.chat_template_kwargs,
+            echo, _ = await prompts.render([*messages, empty], req.chat_template_kwargs,
                                            effort=req.reasoning_effort, tools=fns, cont="content",
                                            request=request)
             if token_ids(off) == token_ids(echo):
@@ -369,11 +373,15 @@ class ApiContext:
         # The next prompt may render this answer's opener differently: with a template that drops the earlier answers'
         # thoughts, and with a prompt that opens a thought when the client sends the answer back without it or the
         # thought is empty (Qwen's "<think>\n" then becomes "<think>\n\n</think>", which changes the prompt's last
-        # token). A checkpoint where the last message begins lets the next turn continue from there.
+        # token). A checkpoint where the last message begins lets the next turn continue from there; where the message
+        # before it has a hint, which the next request's does not, one where that begins (the last one of the prompt
+        # of a model of blocks, whose prompt opens no turn).
         keeps = prompts.template_options(req.chat_template_kwargs)[1] and self.keeps_reasoning
-        mark = not keeps or (cont is None and prompts.inside(ids))
+        mark = int(not keeps or (cont is None and prompts.inside(ids)))
+        if messages is not req.messages:
+            mark = 1 if self.engine.model.blocks is not None else 2
         return self.job(req, ids, think=think, reasoning=reasoning, max_tokens=req.max_completion_tokens,
-                        conv_id=conv_id, tools=calls, answer_mark=mark, grammar=grammar, ban=ban,
+                        conv_id=conv_id, tools=calls, mark=mark, grammar=grammar, ban=ban,
                         opened=True if cont == "reasoning_content" else None, budget=budget, cid=cid,
                         continued=cont is not None, chat=True,
                         watch=self.ahead.watch(req, ids, tools=fns, cont=cont))

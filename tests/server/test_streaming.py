@@ -20,8 +20,8 @@ from models.server.streaming import Format
 TIMINGS = {"cache_n": 0, "prompt_n": 2, "prompt_ms": 1.0, "prompt_per_token_ms": 0.5, "prompt_per_second": 2000.0,
            "predicted_n": 2, "predicted_ms": 2.0, "predicted_per_token_ms": 1.0, "predicted_per_second": 1000.0}
 DELTA = {"parts": [("content", "Hi"), ("content", " there")], "timings": TIMINGS}
-DONE = {"finish_reason": "stop", "stop_word": None, "timings": TIMINGS, "n_prompt": 2, "n_cached": 4, "n_calls": 0,
-        "probs": []}
+DONE = {"finish_reason": "stop", "context_full": False, "stop_word": None, "timings": TIMINGS, "n_prompt": 2,
+        "n_cached": 4, "n_calls": 0, "probs": []}
 PROGRESS = {"total": 2, "cache": 0, "processed": 2, "time_ms": 1.0}
 
 
@@ -37,7 +37,7 @@ def formats() -> dict[str, Format]:
         "llama": LlamaCompletionFormat(final, n_prompt=2, timings=False),
         "transcript": TranscriptFormat(),
         "anthropic": AnthropicFormat(agents.Anthropic("m")),
-        "responses": ResponsesFormat(agents.Responses("m", {}), store=None, inputs=[]),
+        "responses": ResponsesFormat(agents.Responses("m", {}), store=None, inputs=[], timings=False),
     }
 
 
@@ -61,10 +61,16 @@ def test_stream(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(formats()))
 def test_progress_and_ping(name: str) -> None:
+    """The bytes that keep a stream open: a comment, or an event of the API (Codex counts no comment as activity); a
+    prompt's progress."""
     fmt = formats()[name]
-    assert text(fmt.ping()) in (":\n\n", agents.event("ping", {"type": "ping"}))
+    ping = text(fmt.ping())
+    if name == "responses":
+        assert ping.startswith("event: response.in_progress\n") and json.loads(ping.split("data: ")[1])["sequence_number"] == 0
+    else:
+        assert ping == (agents.event("ping", {"type": "ping"}) if name == "anthropic" else ":\n\n")
     progress = text(fmt.progress(PROGRESS))
-    assert ("prompt_progress" in progress) == (name in ("chat", "completion", "llama"))
+    assert ("prompt_progress" in progress) == (name in ("chat", "completion", "llama", "responses"))
 
 
 @pytest.mark.parametrize("name", list(formats()))

@@ -59,7 +59,8 @@ and d1 take data URIs alone ([below](#decisions)); audio (LFM3-Audio, LFM3-Omni:
 parts or `audio_url` data URIs; videos (LFM3-VL-2B, LFM3-Omni-2B: [the models](models/lfm3.md#videos); FFmpeg's
 `ffmpeg` and `ffprobe` on the server's PATH) as `input_video` or `video_url` parts (`{"data": ...}` or `{"url": ...}`:
 a data URL or base64), as llama-server takes them (`/props`' `modalities.video`); and a chat's `modalities` with
-`"audio"` gets a spoken reply.
+`"audio"` gets a spoken reply. A model without an image encoder answers 400 to an image in the last user message; an
+image before it, or in a tool's result, becomes a line of text that tells the model so, and the conversation goes on.
 
 Thought budgets work as in llama-server. A chat request's `reasoning_budget_tokens` caps the tokens of its thought; the
 web UI's `thinking_budget_tokens`, an Anthropic request's `thinking.budget_tokens` or the request's effort (below) can
@@ -79,28 +80,34 @@ assistant's message is continued the same way (`--prefill-assistant`, on by defa
 infill, `/metrics`, LoRA, model downloads; their routes answer 501.
 
 Tool calls (OpenAI's function calling): a request's `tools` go to the model's chat template, and the calls the model
-writes come back as `message.tool_calls` (streamed: `delta.tool_calls`, a call's id and name first, then its arguments)
-with `finish_reason: tool_calls`; the results go back as `role: tool` messages. Qwen3.5 / 3.6 / 3.8, Qwen4, MiniCPM-V
-4.7, Occamy and LFM3 (Qwen's XML calls), Gemma 4, Spark-X and Flint (GLM-4.5's calls), Llama 3.1 / 3.2, MiniCPM5 (its
-`<function name="...">` calls) and Inkling 2 (a call is a block of its turn:
+writes come back as `message.tool_calls` (streamed: `delta.tool_calls`, a call's id and name first, then its
+arguments) with `finish_reason: tool_calls`; the results go back as `role: tool` messages. Qwen3.5 / 3.6 / 3.8, Qwen4,
+MiniCPM-V 4.7, Occamy and LFM3 (Qwen's XML calls), Qwen3 (Hermes's JSON calls), Gemma 4, Spark-X and Flint (GLM-4.5's
+calls), Llama 3.1 / 3.2, MiniCPM5 (its `<function name="...">` calls) and Inkling 2 (a call is a block of its turn:
 [inkling2](models/inkling2.md#thinking-and-tools)) have them; a template without tools (Llama 3.2 1B Q3_K_L's file) or
-with calls of another form (Qwen3's) ignores them. `tool_choice` takes `auto`, `none` (the tools stay in the prompt; a
-call's opener of one token, Qwen's, Gemma's, GLM-4.5's, MiniCPM5's, is never sampled, Inkling's turn holds thought and
-text blocks alone, and a call Llama 3 writes stays text), `required`, a named function (the answer begins with the call,
-after the model's thought; a named function's call is the only one) and `allowed_tools` (the calls are of its tools, the
-prompt keeps them all), and `parallel_tool_calls: false` ends the answer after its first call. A grammar in the
-template's own call syntax holds the calls to the tools: a call's name is one of the functions' (with `required` where
-no function fits, the model calls the closest one instead of inventing a name), its arguments follow the function's
-`parameters` (types, enums, required and nested properties; an object that lists its properties takes no others unless
-`additionalProperties` says so), so every call parses; the text around the calls stays free, and with a
-`response_format` beside the tools the answer is a call or that JSON. A tool with `strict: true` is held exactly: a
-keyword its call syntax cannot hold (`format`, `uniqueItems`, ...) is a 400 that names it; without, such a keyword is
-not enforced. OpenAI's custom tools take text in a grammar's form: [Custom tools](#custom-tools). The thoughts' and the
-calls' markers (`<think>`, `</think>`, `<tool_call>`, Gemma 4's `<|channel>`, `<|tool_call>`, `<|"|>`, MiniCPM5's
-`<function`, `<param` and their closing tags, Inkling's blocks) count only where the model writes them as their tokens,
-as in llama.cpp's parsers: a thought or an answer that quotes them keeps them as text, and neither ends the thought nor
-opens a call. Qwen4's messages and tools are text, as its encoder writes data: a control token's text in them reaches
-the model as text, never as the token.
+with calls of another form ignores them. `tool_choice` takes `auto`, `none` (the tools stay in the prompt; a call's
+opener of one token, Qwen's, Gemma's, GLM-4.5's, MiniCPM5's, is never sampled, Inkling's turn holds thought and text
+blocks alone, and a call Llama 3 writes stays text), `required`, a named function (the answer begins with the call,
+after the model's thought; a named function's call is the only one) and `allowed_tools` (the calls are of its tools,
+the prompt keeps them all), and `parallel_tool_calls: false` ends the answer after its first call. With `none` and
+`allowed_tools` the last message also ends with a sentence that tells the model which tools it cannot call: a model
+that is not told often invents their results (`--prompt-hints off`, or a request's `"prompt_hints": false`: no
+sentence). An answer that `max_tokens` cuts inside a call ends with `finish_reason: length` and without that call. A
+tool with `"defer_loading": true` stays out of the prompt until a tool's result has a part `{"type": "tool_reference",
+"name": ...}` of its name (llama-server's tool search): then it is in the prompt's list of tools, and the prompt is
+processed anew once. A grammar in the template's own call syntax holds the calls to the tools: a call's name is one of
+the functions' (with `required` where no function fits, the model calls the closest one instead of inventing a name),
+its arguments follow the function's `parameters` (types, enums, required and nested properties; an object that lists
+its properties takes no others unless `additionalProperties` says so), so every call parses; the text around the calls
+stays free, and with a `response_format` beside the tools the answer is a call or that JSON. A tool with `strict:
+true` is held exactly: a keyword its call syntax cannot hold (`format`, `uniqueItems`, ...) is a 400 that names it;
+without, such a keyword, a `pattern` with a look-around or a reference to nothing is not enforced. OpenAI's custom
+tools take text in a grammar's form: [Custom tools](#custom-tools). The thoughts' and the calls' markers (`<think>`,
+`</think>`, `<tool_call>`, Gemma 4's `<|channel>`, `<|tool_call>`, `<|"|>`, MiniCPM5's `<function`, `<param` and their
+closing tags, Inkling's blocks) count only where the model writes them as their tokens, as in llama.cpp's parsers: a
+thought or an answer that quotes them keeps them as text, and neither ends the thought nor opens a call. Qwen4's
+messages and tools are text, as its encoder writes data: a control token's text in them reaches the model as text,
+never as the token.
 
 ## Structured output
 
@@ -214,6 +221,10 @@ refuses (Qwen3.8's takes `xhigh`, `medium` and `low`; clients send `high` or `mi
 `--reasoning-effort`, else the template's own default, with a log line. A level given in `chat_template_kwargs` or
 by `--reasoning-effort` is the template's to take: a refused one fails the request, or the server's start.
 
+The text of a control token (`<|im_end|>`) in a message or a tool's result is the token, as in llama-server, so a file
+about chat templates that an agent reads can end its turn for the model; with `--no-chat-input-special` it stays text
+(Qwen4's always does).
+
 ## Agents
 
 Coding agents and other clients that call tools use the API they speak: chat completions (opencode, Open WebUI, the
@@ -221,23 +232,24 @@ web chat), Anthropic's Messages API at `/v1/messages` (Claude Code, the Anthropi
 `/v1/responses` (Codex CLI, the OpenAI Agents SDK). All three run as the same chat request: tool calls, thoughts and
 the prompt cache work alike.
 
-The text of a control token (`<|im_end|>`) in a message or a tool's result is the token, as in llama-server, so a file
-about chat templates that an agent reads can end its turn for the model; with `--no-chat-input-special` it stays text
-(Qwen4's always does).
-
 ```bash
 artlite-server -m lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf -rea on -c 131072
-ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none claude          # Claude Code
-codex -m qwen3.6-35b-a3b -c model_provider=artlite \
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 \
+    claude --model qwen3.6-35b-a3b          # Claude Code
+codex -m qwen3.6-35b-a3b -c model_context_window=131072 -c model_provider=artlite \
     -c 'model_providers.artlite={name="artlite", base_url="http://127.0.0.1:8080/v1", wire_api="responses"}'
 ```
 
-Codex needs a model name it does not recognize (`-m`; a server started with `-m` answers to any name): for OpenAI's
-models it sends a built-in JavaScript tool instead of functions, which the server refuses. opencode takes the server as
-a provider in `~/.config/opencode/opencode.json`, without a timeout (its default ends a request after 5 minutes, and a
-turn that thinks can take longer), and with a title model that does not think: opencode asks its `small_model` for each
-session's title before the first turn, and a thinking model spends 0.5-2K tokens on a title of 50 characters
-(Qwen3.5-9B: 235 s of a 249 s question):
+Give both clients the model's name and the server's context (`-c`): they summarize a conversation that nears the end
+of its context, and assume one of 1M tokens (Claude Code) or 272K (Codex) for a model that they do not know. Claude
+Code reads the variable only for a name that is not Claude's, and summarizes 33K tokens before the end, so that a
+server for it needs `-c 65536` at least; Codex does at 90%. Codex needs a name that it does not recognize (a server
+started with `-m` answers to any): for OpenAI's models it sends a built-in JavaScript tool instead of functions, which
+the server refuses; and a `model_provider`, as above: with `openai_base_url` alone it asks for a summary on a route of
+OpenAI's own. opencode takes the server as a provider in `~/.config/opencode/opencode.json`, without a timeout (its
+default ends a request after 5 minutes, and a turn that thinks can take longer), and with a title model that does not
+think: opencode asks its `small_model` for each session's title before the first turn, and a thinking model spends
+0.5-2K tokens on a title of 50 characters (Qwen3.5-9B: 235 s of a 249 s question):
 
 ```json
 {
@@ -263,25 +275,34 @@ session's title before the first turn, and a thinking model spends 0.5-2K tokens
 A model's `options` go into its requests as they are: `"reasoningEffort": "low"` sends `reasoning_effort`, and
 `"reasoning_budget_tokens": 4096` a thought's budget.
 
-- Messages API: `system`, the blocks `text`, `image` (base64), `thinking`, `tool_use` and `tool_result`, `tools`,
-  `tool_choice`, tools' `strict`, `output_config.format` ([Structured output](#structured-output)), `stop_sequences`,
-  and Anthropic's event stream. `thinking` turns the model's thought on (`enabled`,
-  `adaptive`) or off (`disabled`; without it, `-rea` decides), `enabled`'s `budget_tokens` (10000 where it names none,
-  as llama-server's) is the thought's [budget](#api), `output_config.effort` the template's `reasoning_effort` or the
-  budget of its level ([API](#api)), and a conversation that ends with an assistant's message continues it (its
-  prefill). Claude Code sends `thinking: {type: adaptive}` and its effort (`--effort low|medium|high|xhigh|max`,
-  `CLAUDE_CODE_EFFORT_LEVEL` or the setting `effortLevel`; `high` by default), and no `budget_tokens` for a model name
-  that is not Claude's (`MAX_THINKING_TOKENS` does not reach the server); `CLAUDE_CODE_DISABLE_THINKING=1` turns the
-  thought off. A prompt longer than the context
-  answers "prompt is too long: N tokens > M maximum", which Claude Code acts on.
+- Messages API: `system`, the blocks `text`, `image` (base64), `document` and `search_result` (their text; a PDF is a
+  line that says it cannot be read), `thinking`, `tool_use` and `tool_result` (one with `is_error` tells the model
+  that the tool failed), other blocks left out, `tools`, `tool_choice`, tools' `strict` and `defer_loading` (Claude
+  Code's tool search: the tools of its MCP servers come into the prompt as the model finds them),
+  `output_config.format` ([Structured output](#structured-output)), `stop_sequences`, and Anthropic's event stream.
+  `thinking` turns the model's thought on (`enabled`, `adaptive`) or off (`disabled`); without it `-rea` decides, and
+  a structured answer has none. `enabled`'s `budget_tokens` (10000 where it names none, as llama-server's) is the
+  thought's [budget](#api), `output_config.effort` the template's `reasoning_effort` or the budget of its level
+  ([API](#api)), and a conversation that ends with an assistant's message continues it (its prefill). Claude Code
+  sends `thinking: {type: adaptive}` and its effort (`--effort low|medium|high|xhigh|max`, `CLAUDE_CODE_EFFORT_LEVEL`
+  or the setting `effortLevel`; `high` by default), and no `budget_tokens` for a model name that is not Claude's
+  (`MAX_THINKING_TOKENS` does not reach the server); `CLAUDE_CODE_DISABLE_THINKING=1` turns the thought off. A prompt
+  longer than the context answers "prompt is too long: N tokens > M maximum", which Claude Code acts on. Its web
+  search is Anthropic's own: a request for it is an error that says so.
 - Responses API: `instructions`, the items `message`, `reasoning`, `function_call`, `function_call_output`,
-  `custom_tool_call` and `custom_tool_call_output`, function and [custom](#custom-tools) tools (others, such as
-  `web_search`, are left out), `tool_choice`, `text.format`, `reasoning.effort` (`none`: no
-  thought; another: a thought, and the template's `reasoning_effort`, [above](#chat-template), or its level's budget,
-  [API](#api); Codex sends `-c model_reasoning_effort=LEVEL`'s, none by default), `max_output_tokens`,
-  and OpenAI's event stream. `previous_response_id` continues one of the last 1024
-  responses the server keeps (not those with `store: false`); `GET` and `DELETE /v1/responses/{id}` read and drop
-  one. A prompt longer than the context fails with the code `context_length_exceeded`.
+  `custom_tool_call`, `custom_tool_call_output`, `item_reference` (an item of a response the server keeps) and
+  `agent_message` (between Codex's agents), function and [custom](#custom-tools) tools, also in a `namespace` (Codex's
+  MCP servers and subagents: the model sees `NAMESPACE__NAME`; other tools, such as `web_search`, are left out),
+  `tool_choice`, `text.format`, `reasoning.effort` (`none`: no thought; another: a thought, and the template's
+  `reasoning_effort`, [above](#chat-template), or its level's budget, [API](#api); Codex sends `-c
+  model_reasoning_effort=LEVEL`'s, none by default), `max_output_tokens`, and OpenAI's event stream.
+  `previous_response_id` continues one of the last 1024 responses the server keeps (not those with `store: false`);
+  `GET` and `DELETE /v1/responses/{id}` read and drop one. A prompt longer than the context fails with the code
+  `context_length_exceeded`; an answer that a limit cuts is `incomplete`, its reason `max_output_tokens` or
+  `context_limit`.
+- Both APIs take llama-server's fields too (`min_p`, `seed`, `grammar`, `chat_template_kwargs`, ...), under their own
+  names or in `extra_params`, and return its `timings`; on the Responses API's stream `return_progress` and
+  `timings_per_token` work as in a chat's.
 - On every route a `developer` message is a system message, and where a template takes a system message only first
   (Qwen's), the later ones become user messages: Claude Code and Codex send them during a conversation.
 - Agents copy their context (an edit's old text, a file they rewrite, a command again): generation takes draft tokens

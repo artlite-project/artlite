@@ -16,6 +16,22 @@ from .context import ApiContext
 from .errors import ApiError, bad_request, cancelled, server_error
 from .schemas import ChatRequest, chat_request
 from .streaming import Format, collect, stream_response
+from .tools import whole
+
+# The chat fields that a request of either API may have under their own names: the ones the APIs share and llama-server's
+# own (the others have another form there: ``agents``).
+SHARED = ({f.alias or k for k, f in ChatRequest.model_fields.items()} | {"repetition_penalty"}) - {
+    "model", "messages", "tools", "tool_choice", "logprobs", "top_logprobs"}
+
+
+def chat_of(body: dict[str, Any], chat: dict[str, Any]) -> ChatRequest:
+    """A request of either API as the chat route's: ``chat`` (``agents``' conversion) over the request's fields that are
+    chat fields (``SHARED``), and over both its ``extra_params`` (llama-server's: chat fields). ValueError: these are
+    not an object."""
+    extra = body.get("extra_params") or {}
+    if not isinstance(extra, dict):
+        raise ValueError("extra_params: not an object")  # noqa: TRY004 (the server answers 400)
+    return chat_request({k: v for k, v in body.items() if k in SHARED and v is not None} | chat | extra)
 
 
 class AnthropicFormat(Format):
@@ -44,17 +60,24 @@ class AnthropicFormat(Format):
 
 
 class ResponsesFormat(Format):
-    """The Responses API's stream of ``out`` (``agents.Responses``); ``keep``: the finished response is stored
-    (``store``, with ``inputs``: its own input items)."""
+    """The Responses API's stream of ``out`` (``agents.Responses``; ``timings``: ``timings_per_token``); the finished
+    response is stored in ``store`` (with ``inputs``: its own input items)."""
 
-    def __init__(self, out: agents.Responses, *, store: agents.Store | None, inputs: list[dict[str, Any]]):
-        self.out, self.store, self.inputs = out, store, inputs
+    def __init__(self, out: agents.Responses, *, store: agents.Store | None, inputs: list[dict[str, Any]],
+                 timings: bool):
+        self.out, self.store, self.inputs, self.timings = out, store, inputs, timings
 
     def start(self) -> list[str]:
         return ["".join(self.out.start())]
 
+    def ping(self) -> list[str]:
+        return [self.out.in_progress()]
+
+    def progress(self, data: dict[str, Any]) -> list[str]:
+        return [self.out.in_progress(prompt_progress=data)]
+
     def delta(self, data: dict[str, Any]) -> list[str]:
-        return ["".join(self.out.parts(data["parts"]))]
+        return ["".join(self.out.parts(data["parts"], timings=data["timings"] if self.timings else None))]
 
     def done(self, data: dict[str, Any]) -> list[str]:
         end, r = self.out.end(data)
@@ -72,8 +95,16 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
     options, store = ctx.options, ctx.store
 
     def anthropic_request(body: dict[str, Any]) -> ChatRequest:
+        """An Anthropic request as a chat request. One without ``thinking`` does not turn the thought on by its effort (a
+        chat request's does): the server's ``-rea`` decides, and a structured answer has none, as Claude Code expects it
+        for a session's title."""
         try:
-            return chat_request(agents.anthropic_chat(body, ctx.ignored(ANTHROPIC)))
+            chat = agents.anthropic_chat(body, ctx.ignored(ANTHROPIC))
+            kwargs = chat.get("chat_template_kwargs") or {}
+            if kwargs.get("enable_thinking") is None and ("reasoning_effort" in chat or "response_format" in chat):
+                think = "response_format" not in chat and ctx.prompts.template_options(None)[0]
+                chat["chat_template_kwargs"] = {**kwargs, "enable_thinking": think}
+            return chat_of(body, chat)
         except ValueError as e:
             raise bad_request(str(e)) from None
 
@@ -91,7 +122,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
 
     @api.post("/v1/messages/count_tokens")
     async def count_tokens(body: dict[str, Any]) -> dict[str, int]:
-        return {"input_tokens": await ctx.prompts.counted(anthropic_request(body))}
+        return {"input_tokens": len(await ctx.prompts.prompt(anthropic_request(body)))}
 
     def responses_request(body: dict[str, Any]) -> tuple[ChatRequest, list[dict[str, Any]]]:
         """A Responses request as a chat request, after the response it continues (``previous_response_id``), and its
@@ -103,8 +134,8 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             raise ApiError(400, "invalid_request_error", f"Previous response with id '{prev}' not found.",
                            code="previous_response_not_found", param="previous_response_id") from None
         try:
-            return chat_request(agents.responses_chat(body, history, ctx.ignored("/v1/responses"))), \
-                agents.input_items(body.get("input"))
+            inputs = store.resolved(agents.input_items(body.get("input")))
+            return chat_of(body, agents.responses_chat(body, history + inputs, ctx.ignored("/v1/responses"))), inputs
         except ValueError as e:
             raise bad_request(str(e)) from None
 
@@ -112,6 +143,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
     @api.post("/responses")
     async def responses(body: dict[str, Any], request: Request) -> Any:
         """OpenAI's Responses (``agents.Responses``); a response is stored unless ``store`` is false."""
+        body = whole(body)  # (the response repeats its fields)
         req, inputs = responses_request(body)
         out = agents.Responses(options.alias, body)
         keep = body.get("store") is not False
@@ -132,14 +164,14 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             if keep:
                 store.put(r, inputs)
             return r
-        return await stream_response(j, events, ctx.ping_of(req),
-                                     ResponsesFormat(out, store=store if keep else None, inputs=inputs), request=request)
+        fmt = ResponsesFormat(out, store=store if keep else None, inputs=inputs, timings=bool(req.timings_per_token))
+        return await stream_response(j, events, ctx.ping_of(req), fmt, request=request)
 
     @api.post("/v1/responses/input_tokens")
     @api.post("/responses/input_tokens")
     async def input_tokens(body: dict[str, Any]) -> dict[str, Any]:
         return {"object": "response.input_tokens",
-                "input_tokens": await ctx.prompts.counted(responses_request(body)[0])}
+                "input_tokens": len(await ctx.prompts.prompt(responses_request(body)[0]))}
 
     @api.get("/v1/responses/{rid}")
     @api.get("/responses/{rid}")

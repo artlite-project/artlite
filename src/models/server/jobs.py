@@ -43,6 +43,7 @@ class Done(TypedDict):
     """The payload of a ``done`` event."""
 
     finish_reason: str
+    context_full: bool
     stop_word: str | None
     timings: dict[str, Any]
     n_prompt: int
@@ -74,7 +75,8 @@ class Job:
       arguments' fragments), the ``timings`` so far, and with ``n_probs``: ``probs``, llama-server's entries of the
       sampled tokens since the last delta (``prob_entry``);
     - ``done`` (``Done``): ``finish_reason`` (``stop``: an end-of-sequence token or a stop string, ``length``:
-      ``max_tokens`` or a full cache, ``tool_calls``: the answer has complete calls), ``stop_word``, ``timings``,
+      ``max_tokens`` or a full cache, which ``context_full`` tells, ``tool_calls``: the answer has complete calls),
+      ``stop_word``, ``timings``,
       ``n_prompt`` (the prompt's tokens), ``n_cached`` (positions cached after it), ``n_calls`` (the complete tool
       calls), and ``probs``: the entries no delta carried;
     - ``error`` (``Failed``): ``message``, a failure in the model (the job ends);
@@ -98,7 +100,9 @@ class Job:
     ban: tuple[int, ...] = ()  # tokens never sampled (tool_choice none: a call's opener)
     cache_prompt: bool = True  # continue from the cached prefix
     ahead: bool = False  # no request's: an answer run ahead of the next one (``Engine.submit_ahead``)
-    answer_mark: bool = False  # the next prompt may render this answer's opener differently (``ApiContext.start``)
+    # the next prompt may render the last message (1: this answer's opener), or the last two (2), differently: a
+    # checkpoint before them (``PromptCache.marks``, ``ApiContext.start``)
+    mark: int = 0
     progress: bool = False  # send prompt_progress events
     n_probs: int = 0  # per sampled token its probability and the n_probs most likely ones' (0: none; ``prob_entry``)
     post_sampling: bool = False  # the probabilities the sampler drew from (its candidates), not the model's

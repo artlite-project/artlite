@@ -2,6 +2,7 @@
 fake model: the responses and their streams, the conversions on requests shaped as Claude Code's and Codex's, the
 stored responses, the errors, and the SDKs' own stream parsers (anthropic, openai)."""
 
+import functools
 import json
 import re
 from collections.abc import Iterator
@@ -11,7 +12,8 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from models.server.agents import Block, Blocks, Store, anthropic_chat, arguments, billing
+from models.server.agents import Block, Blocks, Store, anthropic_chat, arguments, billing, tool_result
+from models.server.prompt import CALL, loads_tools, takes_parts
 from models.server.tools import ToolCall
 
 from .fakes import (
@@ -173,6 +175,7 @@ def test_messages_conversion(agent: tuple) -> None:
             {"type": "tool_result", "tool_use_id": "t2", "is_error": True,
              "content": [{"type": "text", "text": "B"}, {"type": "text", "text": "2"}]},
             {"type": "text", "text": "<system-reminder>x</system-reminder>"}]},
+        {"role": "system", "content": "", "output_config": {"effort": "high"}},
         {"role": "system", "content": [{"type": "text", "text": "<total_tokens>9</total_tokens>"}]}]
     npu.replies = [["Done", "."]]
     r = messages(client, turns, system=system, tools=[TOOL, {"type": "web_search_20250305", "name": "web_search"}],
@@ -182,7 +185,8 @@ def test_messages_conversion(agent: tuple) -> None:
     assert [t["function"]["name"] for t in tools] == ["get_weather"]
     assert [(m["role"], m["content"]) for m in rendered] == [
         ("system", "x-anthropic-billing-header: cc_version=2.1.286; cc_entrypoint=sdk-cli;You are an agent."),
-        ("user", "Fix it."), ("user", "# Environment"), ("assistant", "Reading."), ("tool", "A"), ("tool", "B2"),
+        ("user", "Fix it."), ("user", "# Environment"), ("assistant", "Reading."), ("tool", "A"),
+        ("tool", "Error: B2"),
         ("user", "<system-reminder>x</system-reminder>"), ("user", "<total_tokens>9</total_tokens>")]
     assistant = rendered[3]
     assert assistant["reasoning_content"] == "Look first."
@@ -194,6 +198,184 @@ def test_messages_conversion(agent: tuple) -> None:
         "x-anthropic-billing-header: cc_version=2.1.101; cc_entrypoint=cli; cch=fffff;You"
     assert billing("x-anthropic-billing-header: cc_version=2.1.311.2db; cc_entrypoint=sdk-cli; cc_workload=cron;") == \
         "x-anthropic-billing-header: cc_version=2.1.311; cc_entrypoint=sdk-cli;"  # (a scheduled wakeup's request)
+
+
+def test_tool_results() -> None:
+    """A result's content: a failed tool's says so where its first line does not (Claude Code's own texts mostly do); a
+    PDF is a line that says it cannot be read, a text document its text."""
+    text = [{"type": "text", "text": "unknown station"}]
+    assert tool_result(text, error=False) == "unknown station" and tool_result(None, error=False) == ""
+    assert tool_result(text, error=True) == "Error: unknown station" and tool_result(None, error=True) == "Error: "
+    for said in ("<tool_use_error>InputValidationError: x</tool_use_error>", "ERROR 3", "\nTypeError: x\n at y"):
+        assert tool_result(said, error=True) == said
+    assert tool_result("Exit code 1\nerror: x", error=True) == "Error: Exit code 1\nerror: x"
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA"}}
+    parts = tool_result([image], error=True)
+    assert [p["type"] for p in parts] == ["text", "image_url"]
+    pdf = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBE"}}
+    out = tool_result([{"type": "text", "text": "PDF file read: t.pdf. "}, pdf], error=False)
+    assert out.startswith("PDF file read: t.pdf. [application/pdf: you cannot see its content") and "JVBE" not in out
+    assert tool_result([{"type": "document", "source": {"type": "text", "data": "x = 1"}}], error=False) == "x = 1"
+
+
+def deferred_tool(name: str) -> dict:
+    return {"name": name, "description": f"The {name}", "defer_loading": True,
+            "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}
+
+
+SEARCH = {"name": "ToolSearch", "description": "Fetches tools", "input_schema": {
+    "type": "object", "properties": {"query": {"type": "string"}}}}
+RAIN, TIDES = "mcp__toy__get_rainfall", "mcp__toy__get_tides"
+SEARCHED = [  # (Claude Code's: a search, its result, the text after it)
+    {"role": "user", "content": "Rain?"},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "ToolSearch",
+                                       "input": {"query": f"select:{RAIN},{TIDES}"}}]},
+    {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "tool_reference", "tool_name": RAIN},
+                                                                 {"type": "tool_reference", "tool_name": TIDES}]},
+        {"type": "text", "text": "Tool loaded."}]}]
+
+
+def test_messages_deferred(agent: tuple) -> None:
+    """Claude Code's tool search: a deferred tool is not in the prompt's tools until a search's result names it, and may
+    be called; so may one whose result a compaction dropped. A tool that is gone, and Anthropic's own search tool
+    (nothing is deferred)."""
+    model, npu, client = agent
+    npu.replies = [["a"], call_pieces(RAIN, city="Paris"), call_pieces(RAIN, city="Paris"), ["b"], ["c"]]
+    off = {"thinking": {"type": "disabled"}}
+    tools = [SEARCH, deferred_tool("DeferredToolPlaceholder")]
+    assert messages(client, "Rain?", tools=tools, **off).status_code == 200
+    assert [t["function"]["name"] for t in model.rendered[1]] == ["ToolSearch"]
+    tools += [deferred_tool(RAIN), deferred_tool(TIDES)]
+    r = messages(client, SEARCHED, tools=tools, **off).json()
+    rendered, head = model.rendered
+    assert [t["function"]["name"] for t in head] == ["ToolSearch", RAIN, TIDES]
+    assert head[1] == {"type": "function", "function": {
+        "name": RAIN, "description": f"The {RAIN}", "parameters": deferred_tool(RAIN)["input_schema"]}}
+    assert [m["role"] for m in rendered] == ["user", "assistant", "tool", "user"]
+    assert [m["content"] for m in rendered[2:]] == [f"Loaded: {RAIN}, {TIDES}. {CALL}", "Tool loaded."]
+    (call,) = r["content"]
+    assert call["type"] == "tool_use" and call["name"] == RAIN and call["input"] == {"city": "Paris"}
+    (call,) = messages(client, "Go on.", tools=tools, **off).json()["content"]
+    assert call["name"] == RAIN and [t["function"]["name"] for t in model.rendered[1]] == ["ToolSearch"]
+    assert messages(client, SEARCHED, tools=tools[:3], **off).status_code == 200
+    assert model.rendered[0][2]["content"] == f"Loaded: {RAIN}. {CALL}\nThe tool {TIDES} is no longer available."
+    own = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+    assert messages(client, "Rain?", tools=[own, SEARCH, deferred_tool(RAIN)], **off).status_code == 200
+    assert [t["function"]["name"] for t in model.rendered[1]] == ["ToolSearch", RAIN]
+
+
+def test_deferred_template() -> None:
+    """A template that takes deferred tools itself (LFM3's form) gets them and the result's references as they are;
+    chat completions take the same form (llama-server's), ``defer_loading`` on the tool or its function."""
+    template = (
+        "{% macro text(c) %}{% if c is string %}{{ c }}{% else %}{% for p in c %}{% if p.type == 'tool_reference' %}"
+        "{% for t in tools if t.function.name == p.name %}{{ t.function | tojson }}{% endfor %}"
+        "{% else %}{{ p.text }}{% endif %}{% endfor %}{% endif %}{% endmacro %}"
+        "{% for t in tools or [] if not t.defer_loading %}{{ t.function | tojson }}{% endfor %}"
+        "{% for m in messages %}{{ text(m.content) }}{% endfor %}") + "{# <tool_call> <function= <parameter= #}"
+    assert loads_tools(template) and not loads_tools(FIRST) and not loads_tools(TOOLS_TEMPLATE)
+    model, _npu, engine = make()
+    with TestClient(app_of(engine, template=template)) as client:
+        assert wait_ready(engine, 5)
+        tools = [SEARCH, deferred_tool(RAIN), deferred_tool(TIDES)]
+        assert messages(client, SEARCHED, tools=tools).status_code == 200
+        rendered, given = model.rendered
+        assert rendered[2]["content"] == [{"type": "tool_reference", "name": RAIN}, {"type": "tool_reference", "name": TIDES}]
+        assert [t.get("defer_loading", False) for t in given] == [False, True, True]
+        turns = [{"role": "user", "content": "Q"},
+                 {"role": "tool", "tool_call_id": "c", "content": [{"type": "tool_reference", "name": "get_weather"}]}]
+        for tool in ({**WEATHER, "defer_loading": True},
+                     {"type": "function", "function": {**WEATHER["function"], "defer_loading": True}}):
+            assert chat(client, turns, tools=[tool]).status_code == 200
+            rendered, given = model.rendered
+            assert rendered[1]["content"] == turns[1]["content"] and given[0]["defer_loading"] is True
+
+
+def test_result_parts() -> None:
+    """A template that joins a user's text parts but prints a tool result's list as it is (Spark-X's), or as JSON: the
+    result as text. A reference without a name fails."""
+    turn = "{% for m in messages %}{% if m.role == 'tool' %}{{ m.content RESULT }}{% elif m.content is string %}" \
+        "{{ m.content }}{% else %}{% for p in m.content %}{{ p.text }}{% endfor %}{% endif %}{% endfor %}" + TOOLS_TEMPLATE
+    for result in ("", "| tojson"):
+        template = turn.replace("RESULT", result)
+        assert takes_parts(template) and not takes_parts(template, result=True) and not loads_tools(template)
+        model, _npu, engine = make()
+        with TestClient(app_of(engine, template=template)) as client:
+            assert wait_ready(engine, 5)
+            assert messages(client, SEARCHED, tools=[SEARCH, deferred_tool(RAIN), deferred_tool(TIDES)]).status_code == 200
+            rendered = model.rendered[0]
+            assert rendered[2]["content"] == f"Loaded: {RAIN}, {TIDES}. {CALL}"
+            turns = [{"role": "user", "content": "Q"}, {"role": "tool", "tool_call_id": "c", "content": [
+                {"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]
+            assert chat(client, turns).status_code == 200 and model.rendered[0][1]["content"] == "a\nb"
+            for bad in ({"type": "tool_reference"}, {"type": "tool_reference", "name": ["f"]}):
+                turns[1]["content"] = [bad]
+                r = chat(client, turns, tools=[WEATHER])
+                assert r.status_code == 400 and "tool_reference" in r.json()["error"]["message"]
+
+
+def test_converted_fields(agent: tuple) -> None:
+    """The fields of either API that have another form in a chat request are not taken over as they are."""
+    model, _npu, client = agent
+    assert messages(client, "Q", tools=[{"type": "bash_20250124", "name": "bash"}], thinking={"type": "disabled"}
+                    ).status_code == 200
+    assert model.rendered[1] is None and [m["content"] for m in model.rendered[0]] == ["Q"]
+
+
+def test_own_fields(agent: tuple) -> None:
+    """llama-server's fields on both APIs: under their own names, and in ``extra_params`` over them; its ``timings``."""
+    _model, npu, client = agent
+    off = {"thinking": {"type": "disabled"}}
+    for ask in (functools.partial(messages, client, "Q", **off), functools.partial(responses, client, "Q")):
+        npu.replies = [["a", " b", " stop", " c"]] * 3
+        for body in ({"stop": [" stop"]}, {"stop": ["zz"], "extra_params": {"stop": [" stop"]}}):
+            r = ask(**body)
+            assert r.status_code == 200, r.text
+            r = r.json()
+            text = r["content"][0]["text"] if "content" in r else r["output"][-1]["content"][0]["text"]
+            assert text == "a b" and r["timings"]["predicted_n"] > 0
+        assert named(ask(stream=True))[-1][1]["timings"]["predicted_n"] > 0
+        r = ask(extra_params=[1])
+        assert r.status_code == 400 and r.json()["error"]["message"] == "extra_params: not an object"
+        assert ask(extra_params={"id_slot": 7}).status_code == 400 and ask(id_slot=7).status_code == 400
+
+
+def test_messages_blocks(agent: tuple) -> None:
+    """Documents and search results are text; the calls of Anthropic's server tools in a history, and block types of
+    later versions, are left out; so is a system message without a text."""
+    model, _npu, client = agent
+    pdf = {"type": "document", "title": "Paper", "source": {"type": "base64", "media_type": "application/pdf", "data": "AA"}}
+    note = {"type": "document", "title": "Notes", "context": "Mine", "source": {"type": "text", "data": "x = 1"}}
+    found = {"type": "search_result", "source": "http://a", "title": "A", "content": [{"type": "text", "text": "Found."}]}
+    history = [{"role": "user", "content": [note, found, pdf, {"type": "text", "text": "Read."}]},
+               {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}},
+                                                 {"type": "web_search_tool_result", "tool_use_id": "s", "content": []},
+                                                 {"type": "text", "text": "Read it."}]},
+               {"role": "system", "content": []}, {"role": "user", "content": "Go on."}]
+    assert messages(client, history, thinking={"type": "disabled"}).status_code == 200
+    first, second, third = model.rendered[0]
+    assert (second["content"], third["content"]) == ("Read it.", "Go on.")
+    for text in ("Notes", "Mine", "x = 1", "A", "http://a", "Found.", "you cannot see its content", "Read."):
+        assert text in first["content"], text
+
+
+def test_messages_default_thinking() -> None:
+    """A request without ``thinking``: the server's default decides, whatever its effort; none for a structured answer."""
+    schema = {"format": {"type": "json_schema", "schema": {"type": "object", "properties": {}}}}
+    for rea in ("on", "off", "auto"):
+        model, _npu, engine = make(reasoning=QWEN)
+        with TestClient(app_of(engine, template=FIRST, reasoning=rea)) as client:
+            assert wait_ready(engine, 5)
+            messages(client, "Q")
+            default = model.thought
+            for config in ({"effort": "high"}, {"effort": "low"}):
+                assert messages(client, "Q", output_config=config).status_code == 200
+                assert model.thought is default, (rea, config)
+            assert messages(client, "Q", output_config=schema).status_code == 200 and model.thought is False
+            for thinking, want in (("enabled", True), ("disabled", False)):
+                messages(client, "Q", thinking={"type": thinking}, output_config={"effort": "high"})
+                assert model.thought is want
 
 
 def test_messages_thinking() -> None:
@@ -244,9 +426,12 @@ def test_count_tokens(agent: tuple) -> None:
 def test_messages_errors(agent: tuple) -> None:
     """Errors in Anthropic's shape; an overflow in the words Claude Code reads."""
     _model, _npu, client = agent
-    r = messages(client, [{"role": "user", "content": [{"type": "document", "source": {}}]}])
+    r = messages(client, "Search.", tools=[{"type": "web_search_20250305", "name": "web_search"}])
     assert r.status_code == 400 and r.json()["type"] == "error"
-    assert r.json()["error"]["type"] == "invalid_request_error" and "document" in r.json()["error"]["message"]
+    assert r.json()["error"] == {"type": "invalid_request_error", "message": "web search is not available on this server"}
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+    r = messages(client, [{"role": "user", "content": [image]}])
+    assert r.status_code == 400 and r.json()["error"]["message"] == "fake does not support image input."
     r = client.post("/v1/messages", json={"model": "m", "messages": "nope"})
     assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
     r = messages(client, "Q", chat_template_kwargs=[1])
@@ -365,6 +550,93 @@ def test_responses_stream(agent: tuple) -> None:
     assert final["output"] == [d["item"] for d in done] and final["usage"]["output_tokens"] == len(REPLY) + 1
 
 
+CUT = [*THOUGHT, "Let", " me", " look.", "\n\n", *call_pieces("get_weather", city="Paris")[:46]]
+
+
+def test_responses_cut(agent: tuple) -> None:
+    """A response that a limit cut: a text or a thought incomplete, a call left out, with no ``.done`` event (a client
+    runs a call at that); the reason tells the request's limit from a full context."""
+    _model, npu, client = agent
+    npu.replies = [CUT, CUT, CUT, ["a", " b", " c", " d"], [" w"] * 600, [" w"] * 600]
+    body = {"tools": [FUNCTION], "reasoning": {"effort": "high"}}
+    r = responses(client, "Q", max_output_tokens=len(CUT), **body).json()
+    assert (r["status"], r["incomplete_details"], r["completed_at"]) == ("incomplete", {"reason": "max_output_tokens"}, None)
+    assert [(i["type"], i["status"]) for i in r["output"]] == [("reasoning", "completed"), ("message", "completed")]
+    evs = named(responses(client, "Q", max_output_tokens=len(CUT), stream=True, **body))
+    names = [n for n, _ in evs]
+    assert names[-1] == "response.incomplete"
+    assert [i["type"] for i in evs[-1][1]["response"]["output"]] == ["reasoning", "message"]
+    assert "response.function_call_arguments.delta" in names and "response.function_call_arguments.done" not in names
+    assert [d["item"]["type"] for n, d in evs if n == "response.output_item.done"] == ["reasoning", "message"]
+    r = responses(client, "Q", max_output_tokens=3, **body).json()
+    assert [(i["type"], i["status"]) for i in r["output"]] == [("reasoning", "incomplete")]
+    r = responses(client, "Q", max_output_tokens=3).json()
+    assert [(i["type"], i["status"]) for i in r["output"]] == [("message", "incomplete")]
+    for limit in ({}, {"max_output_tokens": 2000}):
+        r = responses(client, "Q", **limit).json()
+        assert (r["status"], r["incomplete_details"]) == ("incomplete", {"reason": "context_limit"}), limit
+    r = responses(client, "Q").json()
+    assert r["status"] == "completed" and r["completed_at"] >= r["created_at"]
+    # (a limit in the next call's opener: the call before it is a whole one)
+    npu.replies = [REPLY + ["\n"] + call_pieces("get_weather", city="Oslo")] * 2
+    r = responses(client, "Q", max_output_tokens=len(REPLY) + 3, **body).json()
+    assert r["status"] == "incomplete" and [(i["type"], i["status"]) for i in r["output"]] == [
+        ("reasoning", "completed"), ("message", "completed"), ("function_call", "completed")]
+    evs = named(responses(client, "Q", max_output_tokens=len(REPLY) + 3, stream=True, **body))
+    assert [n for n, _ in evs].count("response.function_call_arguments.done") == 1
+    assert evs[-1][1]["response"]["output"][-1]["status"] == "completed"
+    # a stop string inside a call: the same (the openai package's stream helper raises for a completed one without it)
+    npu.replies = [REPLY] * 2
+    body["stop"] = ["is\n</para"]
+    assert responses(client, "Q", **body).json()["status"] == "incomplete"
+    evs = named(responses(client, "Q", stream=True, **body))
+    names = [n for n, _ in evs]
+    assert names[-1] == "response.incomplete" and "response.function_call_arguments.done" not in names
+    assert [i["type"] for i in evs[-1][1]["response"]["output"]] == ["reasoning", "message"]
+
+
+def test_responses_surrogates(agent: tuple) -> None:
+    """Half a surrogate pair anywhere in a request (a client cut a text inside an emoji), which a response gives back:
+    U+FFFD."""
+    model, npu, client = agent
+    npu.replies = [["a"]]
+    cut = "cut \ud83d here"
+    r = client.post("/v1/responses", content=json.dumps({
+        "input": [{"type": "message", "role": "user", "content": cut},
+                  {"type": "function_call", "name": "get_weather", "call_id": "c", "arguments": '{"city": "\\ud83d"}'},
+                  {"type": "function_call_output", "call_id": "c", "output": cut}],
+        "instructions": cut, "metadata": {"a": cut}, "tools": [{**FUNCTION, "description": cut}]}))
+    assert r.status_code == 200, r.text
+    whole = "cut \ufffd here"
+    assert (r.json()["instructions"], r.json()["tools"][0]["description"]) == (whole, whole)
+    rendered, tools = model.rendered
+    assert [rendered[i]["content"] for i in (0, 1, 3)] == [whole] * 3
+    assert rendered[2]["tool_calls"][0]["function"]["arguments"] == {"city": "\ufffd"}
+    assert tools[0]["function"]["description"] == whole
+
+
+def test_long_prompt_streams() -> None:
+    """A stream whose prompt takes longer than ``--sse-ping-interval``: an event of the API at that interval, also where
+    the job reports a progress that the stream does not send; ``return_progress`` and ``timings_per_token`` on the
+    Responses API."""
+    _model, npu, engine = make(reasoning=QWEN, delay=0.03)
+    with TestClient(app_of(engine, template=FIRST)) as client:  # (a ping at 0.05 s)
+        assert wait_ready(engine, 5)
+        long = " ".join(["word"] * 100)  # (each request's another first word: no cached prefix)
+        evs = named(messages(client, f"A {long}", stream=True))
+        assert sum(n == "ping" for n, _ in evs) >= 2
+        evs = named(responses(client, f"B {long}", stream=True))
+        names = [n for n, _ in evs]
+        first = names.index("response.output_item.added")
+        assert names[0] == "response.created" and set(names[1:first]) == {"response.in_progress"} and first >= 4
+        assert [d["sequence_number"] for _, d in evs] == list(range(len(evs)))
+        npu.replies = [["a", " b"]]
+        evs = named(responses(client, f"C {long}", stream=True, return_progress=True, timings_per_token=True))
+        progress = [d["prompt_progress"] for n, d in evs if n == "response.in_progress" and "prompt_progress" in d]
+        assert progress and progress[-1]["processed"] == progress[-1]["total"]
+        assert all("timings" in d for n, d in evs if n == "response.output_text.delta")
+
+
 def test_responses_conversion(agent: tuple) -> None:
     """A Codex request: instructions and a developer message one system message; reasoning, message and calls of a
     turn one assistant message; the outputs as tool messages; tools other than functions left out; a named
@@ -399,6 +671,43 @@ def test_responses_conversion(agent: tuple) -> None:
         [{"cmd": "pytest"}, {"cmd": "cat a"}]
 
 
+def test_responses_namespaces(agent: tuple) -> None:
+    """Codex's MCP servers and subagents: a namespace's tools under joined names in the prompt, their calls with the
+    namespace and the name apart (whole and streamed), in the history too; a message between agents is the user's."""
+    model, npu, client = agent
+    rain = {"type": "function", "name": "get_rainfall", "description": "Rain", "strict": False,
+            "parameters": deferred_tool(RAIN)["input_schema"]}
+    note = {"type": "custom", "name": "note", "description": "A note"}
+    space = {"type": "namespace", "name": "mcp__toy", "description": "Weather archive tools.", "tools": [rain, note]}
+    body = {"tools": [FUNCTION, space, {"type": "web_search"}], "reasoning": {"effort": "none"}}
+    npu.replies = [call_pieces(RAIN, city="Paris"), call_pieces(RAIN, city="Paris"), call_pieces("mcp__toy__note", input="x"),
+                   ["612."], call_pieces(RAIN, city="Oslo")]
+    r = responses(client, "Rain?", **body).json()
+    (call,) = r["output"]
+    assert (call["type"], call["namespace"], call["name"]) == ("function_call", "mcp__toy", "get_rainfall")
+    assert json.loads(call["arguments"]) == {"city": "Paris"} and r["tools"] == body["tools"]
+    assert [t["function"]["name"] for t in model.rendered[1]] == ["get_weather", RAIN, "mcp__toy__note"]
+    evs = named(responses(client, "Rain?", stream=True, **body))
+    for kind in ("response.output_item.added", "response.output_item.done"):
+        (item,) = [d["item"] for n, d in evs if n == kind]
+        assert (item["namespace"], item["name"]) == ("mcp__toy", "get_rainfall")
+    (custom,) = responses(client, "Note it.", **body).json()["output"]
+    assert (custom["type"], custom["namespace"], custom["name"], custom["input"]) == (
+        "custom_tool_call", "mcp__toy", "note", "x")
+    items = [{"role": "user", "content": "Rain?"}, call,
+             {"type": "function_call_output", "call_id": call["call_id"],
+              "output": [{"type": "input_text", "text": "612 mm"}]}, custom,
+             {"type": "custom_tool_call_output", "call_id": custom["call_id"], "output": "ok"},
+             {"type": "agent_message", "author": "/root", "recipient": "/root/a", "content": [
+                 {"type": "input_text", "text": "Payload:\n"}, {"type": "encrypted_content", "encrypted_content": "Say hi"}]}]
+    assert responses(client, items, **body).status_code == 200
+    rendered = model.rendered[0]
+    assert [c["function"]["name"] for m in rendered for c in m.get("tool_calls") or []] == [RAIN, "mcp__toy__note"]
+    assert rendered[-1]["role"] == "user" and rendered[-1]["content"].replace("\n", "") == "Payload:Say hi"
+    r = responses(client, "Q", tool_choice={"type": "function", "namespace": "mcp__toy", "name": "get_rainfall"}, **body)
+    assert r.status_code == 200, r.text
+
+
 def test_previous_response(agent: tuple) -> None:
     """previous_response_id continues a stored response's items (instructions only the request's own); store false
     keeps none; GET and DELETE of a stored response."""
@@ -411,6 +720,12 @@ def test_previous_response(agent: tuple) -> None:
         ("system", "New."), ("user", "Hello"), ("assistant", "Hi!"), ("user", "How are you?")]
     assert r2["previous_response_id"] == r1["id"]
     assert client.get(f"/v1/responses/{r2['id']}").json()["output"] == r2["output"]
+    said = [{"type": "item_reference", "id": i["id"]} for i in r1["output"]]  # (the Vercel AI SDK's history)
+    npu.replies.insert(0, ["Ok"])
+    assert responses(client, [{"role": "user", "content": "Hello"}, *said, {"role": "user", "content": "Again"}]
+                     ).status_code == 200
+    assert [(m["role"], m["content"]) for m in model.rendered[0]] == [
+        ("user", "Hello"), ("assistant", "Hi!"), ("user", "Again")]
     r3 = responses(client, "Bye", store=False).json()
     r = responses(client, "Again", previous_response_id=r3["id"])
     assert r.status_code == 400 and r.json()["error"]["code"] == "previous_response_not_found"
@@ -420,10 +735,13 @@ def test_previous_response(agent: tuple) -> None:
     assert responses(client, "x", previous_response_id=r2["id"]).status_code == 400  # (the chain lost its start)
     store = Store(size=2)
     for i in range(3):
-        store.put({"id": f"r{i}", "previous_response_id": f"r{i - 1}" if i else None, "output": [{"o": i}]},
+        store.put({"id": f"r{i}", "previous_response_id": f"r{i - 1}" if i else None, "output": [{"id": f"o{i}"}]},
                   [{"i": i}])
     with pytest.raises(KeyError):
         store.items("r2")  # (r0 dropped)
+    assert store.resolved([{"type": "item_reference", "id": "o2"}, {"i": 0}]) == [{"id": "o2"}, {"i": 0}]
+    with pytest.raises(ValueError, match="'o0' not found"):
+        store.resolved([{"type": "item_reference", "id": "o0"}])
 
 
 def test_responses_errors(agent: tuple) -> None:
@@ -435,7 +753,7 @@ def test_responses_errors(agent: tuple) -> None:
     assert [n for n, _ in evs] == ["response.created", "response.in_progress", "response.failed"]
     assert evs[-1][1]["response"]["error"]["code"] == "context_length_exceeded"
     r = responses(client, [{"type": "item_reference", "id": "x"}])
-    assert r.status_code == 400 and "item_reference" in r.json()["error"]["message"]
+    assert r.status_code == 400 and r.json()["error"]["message"] == "Item with id 'x' not found."
     r = client.post("/v1/responses/input_tokens", json={"model": "m", "input": "a b c"}).json()
     assert r == {"object": "response.input_tokens",
                  "input_tokens": len(model.chat([{"role": "user", "content": "a b c"}]))}

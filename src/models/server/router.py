@@ -96,10 +96,11 @@ from .process import Server, end_now, listen
 log = logging.getLogger("artlite.server")
 
 # the routes of a model: POST by the body's "model" (JSON or a form's), GET and the websocket by the "model" parameter
-POSTED = ["/v1/chat/completions", "/chat/completions", "/v1/chat/completions/control", "/v1/completions", "/completion", "/completions", "/tokenize",
-          "/detokenize", "/apply-template", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
-          "/responses", "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings", "/embeddings",
-          "/embedding", "/v1/rerank", "/rerank", "/reranking", "/v1/reranking", "/classify", "/v1/systemone",
+POSTED = ["/v1/chat/completions", "/chat/completions", "/v1/chat/completions/control",
+          "/v1/chat/completions/input_tokens", "/chat/completions/input_tokens", "/v1/completions", "/completion",
+          "/completions", "/tokenize", "/detokenize", "/apply-template", "/v1/messages", "/v1/messages/count_tokens",
+          "/v1/responses", "/responses", "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings",
+          "/embeddings", "/embedding", "/v1/rerank", "/rerank", "/reranking", "/v1/reranking", "/classify", "/v1/systemone",
           "/v1/audio/transcriptions", "/audio/transcriptions", "/v1/audio/speech", "/audio/speech", "/tts"]
 FORMS = ("multipart/form-data", "application/x-www-form-urlencoded")
 CONVERSATIONS = 1024  # conversations whose model the router remembers (the UI's Stop)
@@ -246,6 +247,8 @@ class Router:
         hidden = cli_options.ROUTER | cli_options.MODEL  # (the children's env: none of the router's own, nor a model's)
         self.env = {k: v for k, v in os.environ.items()
                     if not (settings.ARG.owns(k) and settings.arg_option(k) in hidden)}
+        # (the models' servers answer a page's request that the router passes on: the origins are theirs too)
+        self.env[settings.arg_name("CORS_ORIGINS")] = defaults.cors_origins
         if models_max > 1:  # (each model's default prompt cache: its part of the RAM)
             self.env[settings.ROUTER_MODELS.name] = str(models_max)
         self.instances: dict[str, Instance] = {}

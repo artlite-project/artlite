@@ -44,6 +44,7 @@ class Options:
     reasoning_budget: int = -1  # a thought's tokens at most (< 0: any; 0: its end at once)
     reasoning_budget_message: str = ""  # the text before the thought's forced end
     prefill_assistant: bool = True  # a conversation that ends with an answer continues it
+    prompt_hints: bool = True  # a tool_choice that takes tools away is also said to the model
     chat_input_special: bool = True  # a control token's text in a chat message or tool is the token (False: text)
     media_allow_private_urls: bool = False  # an image's URL may lead to a private address (``fetch``)
     chat_template_kwargs: dict[str, Any] = field(default_factory=dict)  # under each request's
@@ -69,7 +70,7 @@ class Options:
                    reasoning=args.reasoning, reasoning_format="none" if args.reasoning_format == "none" else "auto",
                    preserve_reasoning=args.reasoning_preserve, reasoning_effort=reasoning_effort,
                    reasoning_budget=args.reasoning_budget, reasoning_budget_message=args.reasoning_budget_message,
-                   prefill_assistant=args.prefill_assistant,
+                   prefill_assistant=args.prefill_assistant, prompt_hints=args.prompt_hints == "on",
                    chat_input_special=args.chat_input_special,
                    media_allow_private_urls=args.media_allow_private_urls,
                    chat_template_kwargs=args.chat_template_kwargs, cache_prompt=args.cache_prompt,

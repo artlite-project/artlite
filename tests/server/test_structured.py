@@ -301,18 +301,18 @@ def test_agents_spellings() -> None:
     chat body's response_format; function tools keep strict; Responses' allowed_tools as the chat API's."""
     note = lambda name: None
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
-    out = agents.responses_chat({"input": "Q", "text": {"format": {"type": "json_schema", "name": "n",
+    out = agents.responses_chat({"text": {"format": {"type": "json_schema", "name": "n",
                                                                    "schema": schema, "strict": True}}}, [], note)
     assert out["response_format"] == {"type": "json_schema", "json_schema": {"name": "n", "schema": schema,
                                                                              "strict": True}}
     assert constraint_of(out)[0].strict
-    out = agents.responses_chat({"input": "Q", "text": {"format": {"type": "json_object"}}}, [], note)
+    out = agents.responses_chat({"text": {"format": {"type": "json_object"}}}, [], note)
     assert out["response_format"] == {"type": "json_object"}
-    assert "response_format" not in agents.responses_chat({"input": "Q", "text": {"format": {"type": "text"}}}, [], note)
+    assert "response_format" not in agents.responses_chat({"text": {"format": {"type": "text"}}}, [], note)
     with pytest.raises(ValueError, match="text.format"):
-        agents.responses_chat({"input": "Q", "text": {"format": {"type": "grammar"}}}, [], note)
+        agents.responses_chat({"text": {"format": {"type": "grammar"}}}, [], note)
     tool = {"type": "function", "name": "f", "parameters": schema, "strict": True}
-    out = agents.responses_chat({"input": "Q", "tools": [tool], "tool_choice": {
+    out = agents.responses_chat({"tools": [tool], "tool_choice": {
         "type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "f"}]}}, [], note)
     assert out["tools"][0]["function"]["strict"] is True
     assert out["tool_choice"] == {"type": "allowed_tools", "allowed_tools": {

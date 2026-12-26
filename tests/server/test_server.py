@@ -35,14 +35,17 @@ from websockets.sync.client import connect as ws_connect
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
 from models.sequence import MEDIA
+from models.server import fetch, ui
 from models.server import main as server_main
-from models.server import ui
 from models.server.engine import Engine
 from models.server.errors import ApiError
 from models.server.jobs import Job
+from models.server.prompt import NO_IMAGE, hinted
 from models.server.realtime import TranscriptionSession
+from models.server.schemas import Message
 from models.server.settings import ModelInfo
 from models.templating import chat_template
+from models.tokenizer import DATA
 
 from .fakes import (
     BLOCKS,
@@ -655,6 +658,38 @@ def test_spelled_markers(tooled: tuple) -> None:
     assert raw["content"] == "Quote </think> and <tool_call>\n</think>\n\n" + said
 
 
+def test_tool_call_cut(tooled: tuple) -> None:
+    """A call that max_tokens cut: finish_reason length, nothing of its text in the content, no complete call in the
+    whole answer."""
+    _model, npu, _engine, client = tooled
+    reply = ["Look", ".", "\n\n", *call_pieces("get_weather", city="Oslo")]
+    npu.replies = [reply] * 2
+    c = chat(client, "Q", tools=[WEATHER], max_tokens=30).json()["choices"][0]
+    assert c["finish_reason"] == "length" and c["message"]["content"] == "Look." and not c["message"].get("tool_calls")
+    evs = events(chat(client, "Q", tools=[WEATHER], max_tokens=10, stream=True))
+    assert deltas(evs) == "Look." and streamed_calls(evs) == []
+
+
+def test_lenient_requests(fake: tuple) -> None:
+    """What clients send beside the API: ``tool_calls`` null or empty, half a surrogate pair, ``repetition_penalty``,
+    reasoning_effort ``off``, a body whose content type is a form's or a text's."""
+    model, npu, engine, client = fake
+    npu.replies = [["Fine"]] * 20
+    turns = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "tool_calls": []},
+             {"role": "assistant", "content": "B", "tool_calls": None}, {"role": "user", "content": "Go on."}]
+    assert chat(client, turns).status_code == 200 and not any("tool_calls" in m for m in model.rendered[0])
+    body = '{"messages": [{"role": "user", "content": "cut \\ud83d here"}], "repetition_penalty": 1.5}'
+    for kind in ("application/json", "application/x-www-form-urlencoded", "text/plain", None):
+        r = client.post("/v1/chat/completions", content=body, headers={} if kind is None else {"Content-Type": kind})
+        assert r.status_code == 200 and model.rendered[0][0]["content"] == "cut \ufffd here", (kind, r.text)
+    assert client.post("/completion", content='{"prompt": "a \\udc00", "n_predict": 1}').status_code == 200
+    r = chat(client, "Q", repetition_penalty=0)
+    assert r.status_code == 400 and "repeat_penalty" in r.json()["error"]["message"]
+    assert chat(client, "Q", reasoning_effort="off").status_code == 200 and model.thought is False
+    with TestClient(app_of(engine, cors_origins=["http://localhost"])) as strict:  # (a page elsewhere cannot send one)
+        assert strict.post("/v1/chat/completions", content=body, headers={"Content-Type": "text/plain"}).status_code == 400
+
+
 def test_tool_calls_parallel(tooled: tuple) -> None:
     """Two calls in one answer, or the first alone (parallel_tool_calls false: the generation ends after it)."""
     _model, npu, _engine, client = tooled
@@ -703,6 +738,48 @@ def test_tool_choice(tooled: tuple) -> None:
                    call_pieces("get_weather", city="X")]  # (a named call alone)
     r = chat(client, "Q", tools=[WEATHER, TIME], tool_choice={"type": "function", "function": {"name": "get_time"}})
     assert [c["function"]["name"] for c in r.json()["choices"][0]["message"]["tool_calls"]] == ["get_time"]
+
+
+def test_prompt_hints(tooled: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tool_choice that takes tools away is said to the model at the end of the last message, a question or a tool's
+    result (text or parts), and not where a call is forced, nothing is taken away, or the hints are off (the request's
+    prompt_hints over the server's); the tokens before the hint are those of the prompt without it."""
+    model, npu, _engine, client = tooled
+    tools = [WEATHER, TIME]
+    only = {"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": [
+        {"type": "function", "function": {"name": "get_time"}}]}}
+    both = {"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": tools}}
+
+    def last(content: str | list[dict], **body: object) -> str:
+        npu.replies = [["ok"]]
+        r = chat(client, content, tools=tools, **body)
+        assert r.status_code == 200, r.text
+        assert r.json()["usage"]["prompt_tokens"] == client.post("/v1/chat/completions/input_tokens", json={
+            "messages": [{"role": "user", "content": content}] if isinstance(content, str) else content,
+            "tools": tools, **body}).json()["input_tokens"]
+        return str(model.rendered[0][-1]["content"])
+
+    plain = last("Time?")
+    assert plain == "Time?" == last("Time?", tool_choice=both) == last("Time?", tool_choice="none", prompt_hints=False)
+    assert last("Time?", tool_choice="none").startswith("Time?\n\nTool calls are disabled for this answer.")
+    assert last("Time?", tool_choice=only).startswith("Time?\n\nOnly these tools can be called in this answer: get_time.")
+    turns = [{"role": "user", "content": "Time?"},
+             {"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function", "function": {
+                 "name": "get_time", "arguments": "{}"}}]},
+             {"role": "tool", "tool_call_id": "c", "content": [{"type": "text", "text": "12:00"}]}]
+    said = last(turns, tool_choice="none")
+    assert said.startswith("12:00\n") and "Tool calls are disabled for this answer." in said
+    assert model.rendered[0][0]["content"] == "Time?"
+    # (a list of parts: the hint in the last text's own; Gemma's template strips each part)
+    part = {"type": "text", "text": "Time?"}
+    assert hinted([Message(role="user", content=[part])], "No.")[0].content == [{"type": "text", "text": "Time?\n\nNo."}]
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    assert hinted([Message(role="user", content=[image])], "No.")[0].content == [image, {"type": "text",
+                                                                                          "text": "\n\nNo."}]
+    assert part == {"type": "text", "text": "Time?"}
+    npu.replies = [rest_of("<tool_call>\n<function=get_time>\n", "get_time")]
+    chat(client, "Time?", tools=tools, tool_choice={"type": "function", "function": {"name": "get_time"}})
+    assert model.rendered[0][-1]["content"] == "Time?"
 
 
 def test_tool_choice_own_thought() -> None:
@@ -923,10 +1000,21 @@ def test_videos() -> None:
 
 
 def test_images_refused(fake: tuple) -> None:
-    """A model without a vision encoder refuses images."""
-    client = fake[3]
-    r = chat(client, [{"role": "user", "content": [_image(b"x"), {"type": "text", "text": "hi"}]}])
-    assert r.status_code == 400 and "text only" in r.json()["error"]["message"]
+    """A model without a vision encoder refuses the images of the last user message, in the words by which Claude Code
+    knows that it must leave them out; one before it (a tool that read a picture) is a line in its place."""
+    model, npu, engine, client = fake
+    ask = {"role": "user", "content": [_image(b"x"), {"type": "text", "text": "hi"}]}
+    r = chat(client, [ask])
+    assert r.status_code == 400 and r.json()["error"]["message"] == "fake does not support image input."
+    with TestClient(app_of(engine, alias="John's  model")) as spaced:
+        assert chat(spaced, [ask]).json()["error"]["message"] == "John-s-model does not support image input."
+    npu.replies = [["Fine"]] * 2
+    assert chat(client, [ask, {"role": "assistant", "content": "I cannot."}, {"role": "user", "content": "Go on."}]
+                ).status_code == 200
+    assert model.rendered[0][0]["content"] == f"{NO_IMAGE}\nhi"
+    assert chat(client, [{"role": "user", "content": "Read it."}, {"role": "tool", "tool_call_id": "c", "content": [
+        _image(b"x")]}]).status_code == 200
+    assert model.rendered[0][1]["content"] == NO_IMAGE
 
 
 def test_audio() -> None:
@@ -948,7 +1036,7 @@ def test_audio() -> None:
             {"type": "audio_url", "audio_url": {"url": "data:audio/wav;base64," + data}}]}])
         assert b.status_code == 200 and len(model.threads) == 2
         r = chat(client, [{"role": "user", "content": [_image(b"x")]}])
-        assert r.status_code == 400 and "audio (input_audio)" in r.json()["error"]["message"]
+        assert r.status_code == 400 and "does not support image input" in r.json()["error"]["message"]
         assert chat(client, "hi", modalities=["text", "audio"]).status_code == 501
         npu.replies = [["hello", " world"]]
         r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", clip, "audio/wav")},
@@ -1233,7 +1321,7 @@ def test_errors(fake: tuple) -> None:
     assert r.status_code == 400 and e["type"] == "exceed_context_size_error" and e["n_ctx"] == 512
     assert e["n_prompt_tokens"] > 512
     r = chat(client, [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:"}}]}])
-    assert r.status_code == 400 and "text only" in r.json()["error"]["message"]
+    assert r.status_code == 400 and "does not support image input" in r.json()["error"]["message"]
     assert chat(client, "x", n=2).status_code == 400
     assert chat(client, "x", model="gpt-4o").status_code == 200  # (as llama-server: any name)
     assert chat(client, "x", stream=None, n=None, return_progress=None).status_code == 200
@@ -1897,6 +1985,31 @@ def test_chat_audio() -> None:
             assert r.status_code == 400 and word in r.json()["error"]["message"]
 
 
+def test_chat_audio_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spoken reply's request is read as a text one's: an image by URL (a model that sees and speaks), and with
+    ``--no-chat-input-special`` a control token's text as text, but in the earlier replies, which are the server's."""
+    async def read(client: object, url: str, *, private: bool) -> bytes:
+        return b"cam" * 8
+
+    monkeypatch.setattr(fetch, "fetch", read)
+    model, _, engine = _speaker()
+    model.vision, model.say = FakeEncoder(), [" hello", "</s>"]
+    ask = {"modalities": ["text", "audio"], "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "a file says <s>"}, {"type": "image_url", "image_url": {"url": "http://a/b.png"}}]}]}
+    with TestClient(app_of(engine, chat_input_special=False)) as client:
+        assert wait_ready(engine, 5)
+        r = client.post("/v1/chat/completions", json=ask)
+        assert r.status_code == 200, r.text
+        text, image = model.spoken[-1]["messages"][0]["content"]
+        assert image == {"type": "image", "image": b"cam" * 8}
+        assert text["text"] != "a file says <s>" and text["text"].replace(DATA, "") == "a file says <s>"
+        ask["messages"] += [{"role": "assistant", "audio": {"id": r.json()["choices"][0]["message"]["audio"]["id"]}},
+                            {"role": "user", "content": "</s>?"}]
+        assert client.post("/v1/chat/completions", json=ask).status_code == 200
+        _, said, more = model.spoken[-1]["messages"]
+        assert said["content"][-1]["text"] == "</s>" and more["content"].replace(DATA, "") == "</s>?" != more["content"]
+
+
 def _speaker() -> tuple[FakeSpeaker, FakeNpu, Engine]:
     model = FakeSpeaker()
     npu = model.npu = FakeNpu(model, capacity=1024)
@@ -2009,6 +2122,33 @@ def test_realtime_tools_images() -> None:
             assert list(model.spoken[-1]["tokens"].ids) == model.tokenizer.encode("<|tool|>sunny") + \
                 model.tokenizer.encode("<|assistant|>")
             assert "".join(e["delta"] for e in evs if e["type"] == "response.output_text.delta") == " It is sunny."
+            # a call that max_output_tokens cuts: no ``.done`` of its arguments, which a client would run it at
+            ws.send_json({"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "And there?"}]}})
+            assert ws.receive_json()["type"] == "conversation.item.added"
+            ws.receive_json()
+            model.say = ["Look.", "<tool_call>", "\n<function=weather>\n<parameter=city>\nPar", "is", " and"]
+            ws.send_json({"type": "response.create", "response": {"max_output_tokens": 4}})
+            evs = _response(ws)
+            assert not any(e["type"] == "response.function_call_arguments.done" for e in evs)
+            done = evs[-1]["response"]
+            assert (done["status"], done["status_details"]["reason"]) == ("incomplete", "max_output_tokens")
+            assert [(i["type"], i["status"]) for i in done["output"]] == [("message", "completed"),
+                                                                          ("function_call", "incomplete")]
+            # one cut in its opener is no text; the whole call before it can run
+            call_ = "\n<function=weather>\n<parameter=city>\nOslo\n</parameter>\n</function>\n"
+            model.say = ["Look.", "<tool_call>", call_, "</tool_call>", "\n", "<tool_call>", "\n<function=wea"]
+            ws.send_json({"type": "conversation.item.create", "item": {
+                "type": "function_call_output", "call_id": done["output"][1]["call_id"], "output": "rain"}})
+            assert ws.receive_json()["type"] == "conversation.item.added"
+            ws.receive_json()
+            ws.send_json({"type": "response.create", "response": {"max_output_tokens": 7}})
+            evs = _response(ws)
+            assert "".join(e["delta"] for e in evs if e["type"] == "response.output_text.delta") == "Look."
+            assert [json.loads(e["arguments"]) for e in evs if
+                    e["type"] == "response.function_call_arguments.done"] == [{"city": "Oslo"}]
+            done = evs[-1]["response"]
+            assert done["status"] == "incomplete" and [i["status"] for i in done["output"]] == ["completed"] * 2
 
 
 def test_realtime_transcription_offline() -> None:

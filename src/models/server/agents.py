@@ -23,15 +23,24 @@ Where the conversions differ from llama-server's:
 - Claude Code's billing header has a stamp per request (``cch=``, which llama.cpp fixes), its version's build hash,
   which differs between sessions, and on the requests its scheduled wakeups send a ``cc_workload``: the stamp and the
   hash are fixed, the workload dropped, so the system prompt's tokens stay a cached prefix;
+- a failed tool's result (``is_error``) says so where its first line does not;
+- deferred tools (Claude Code's tool search) are left out of the prompt until a result loads them, whatever the
+  template (``prompt.loaded``): then they are in its list of tools; with Anthropic's own search tool, which this
+  server does not run, none is deferred;
 - a Responses request may continue a stored response (``previous_response_id``, ``Store``; llama-server refuses
   it); a reasoning item without content gives its summary, an assistant message needs no ``type``;
-- tools other than functions and custom tools (Anthropic's server tools, Codex's ``namespace`` and ``web_search``)
-  are left out.
+- a Responses ``namespace`` (Codex's MCP servers and subagents) gives its tools under joined names (``joined``), their
+  calls the namespace and the name apart; an ``agent_message`` item (between Codex's agents) is a user message;
+- llama-server's own fields (``min_p``, ``seed``, ``grammar``, ...) apply to both APIs under their names too, not only
+  in ``extra_params`` (``routes_agents.chat_of``);
+- tools other than functions and custom tools (Anthropic's server tools, Codex's ``web_search``) are left out.
 
 The streams follow the APIs' own: Anthropic's closes each block before the next opens (``signature_delta`` before a
 thought's stop) and stops for a stop string with ``stop_sequence``; the Responses stream numbers its events and
-sends each item's ``.done`` events when the item ends, ``response.incomplete`` at ``max_output_tokens``. Both clients
-act on a context overflow by its wording: Claude Code reads "prompt is too long: N tokens > M maximum", Codex the code
+sends each item's ``.done`` events when the item ends, ``response.incomplete`` at ``max_output_tokens`` or a full
+context (a call cut there gets no ``.done``, as Codex would run it). While nothing comes, both have an event of their
+own (``ping``, ``response.in_progress``): Codex's idle timeout does not count an SSE comment. Both clients act on a
+context overflow by its wording: Claude Code reads "prompt is too long: N tokens > M maximum", Codex the code
 ``context_length_exceeded`` (``overflow``)."""
 
 from __future__ import annotations
@@ -178,22 +187,62 @@ def image_part(block: dict[str, Any]) -> dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def tool_result(content: object) -> str | list[dict[str, Any]]:
-    """A tool result's content: its text, or text and image parts."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts = [{"type": "text", "text": str(b.get("text", ""))} if b.get("type") == "text" else image_part(b)
-             for b in content if isinstance(b, dict) and b.get("type") in ("text", "image")]
+def document(block: dict[str, Any]) -> str:
+    """An Anthropic document block as text: its title, its context and its text; another document's than a text (a
+    PDF's): a line that says so."""
+    source = block.get("source") or {}
+    if source.get("type") == "text":
+        text = str(source.get("data", ""))
+    elif source.get("type") == "content" and isinstance(source.get("content"), str | list):
+        text = block_texts(source["content"])
+    else:
+        text = (f"[{source.get('media_type') or 'A document'}: you cannot see its content here; extract its text with "
+                "another tool]")
+    return "\n".join([*(str(block[k]) for k in ("title", "context") if block.get(k)), text])
+
+
+def block_texts(content: str | list[Any]) -> str:
+    """The text of a content that is one, or of its text blocks."""
+    return content if isinstance(content, str) else "\n".join(str(b.get("text", "")) for b in content
+                                                              if isinstance(b, dict) and b.get("type") == "text")
+
+
+def search_result(block: dict[str, Any]) -> str:
+    """An Anthropic search result block as text: its title, its source and its text."""
+    content = block.get("content")
+    head = [str(block[k]) for k in ("title", "source") if block.get(k)]
+    return "\n".join([*head, block_texts(content if isinstance(content, str | list) else "")])
+
+
+def tool_result(content: object, *, error: bool) -> str | list[dict[str, Any]]:
+    """A tool result's content: its text, or its text, image and ``tool_reference`` parts (a tool search's: the tools it
+    found, ``prompt.loaded``); a document other than a text is one line that says so. ``error``: the tool failed, which
+    the result's first line tells the model."""
+    parts: list[dict[str, Any]] = [{"type": "text", "text": content}] if isinstance(content, str) else []
+    for b in content if isinstance(content, list) else []:
+        kind = b.get("type") if isinstance(b, dict) else None
+        if kind == "text":
+            parts.append({"type": "text", "text": str(b.get("text", ""))})
+        elif kind == "image":
+            parts.append(image_part(b))
+        elif kind == "tool_reference":
+            parts.append({"type": kind, "name": str(b.get("tool_name", ""))})
+        elif kind in TEXTS:  # (a document: Claude Code's Read of a PDF)
+            parts.append({"type": "text", "text": TEXTS[kind](b)})
+    if error and not (parts and "error" in parts[0].get("text", "").lstrip().partition("\n")[0].lower()):
+        parts.insert(0, {"type": "text", "text": "Error: "})
     if all(p["type"] == "text" for p in parts):
         return "".join(p["text"] for p in parts)
     return parts
 
 
-def anthropic_messages(messages: object) -> list[dict[str, Any]]:
+TEXTS = {"document": document, "search_result": search_result}  # (the blocks that go in as text)
+
+
+def anthropic_messages(messages: object, note: Note) -> list[dict[str, Any]]:
     """Anthropic's messages as chat messages: a message's blocks in order, its text, images, thoughts and calls one
-    message, each tool result a ``tool`` message where it stands. ValueError: a block the server does not take."""
+    message, each tool result a ``tool`` message where it stands; blocks of other types (the calls of Anthropic's server
+    tools in a history that began there) are left out. ValueError: not messages."""
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages: a list of messages")
     out: list[dict[str, Any]] = []
@@ -202,7 +251,8 @@ def anthropic_messages(messages: object) -> list[dict[str, Any]]:
             raise ValueError(f"a message is an object with a role: {m!r}")
         role, content = m.get("role"), m.get("content")
         if not isinstance(content, list):
-            if content is not None or role != "assistant":
+            # (Claude Code's system messages of an effort alone are empty)
+            if content or role == "user" or (role == "assistant" and content is not None):
                 out.append({"role": role, "content": content or ""})
             continue
         msg: dict[str, Any] | None = None  # (the message the next blocks go to)
@@ -210,16 +260,19 @@ def anthropic_messages(messages: object) -> list[dict[str, Any]]:
             kind = b.get("type") if isinstance(b, dict) else None
             if kind == "tool_result":
                 out.append({"role": "tool", "tool_call_id": str(b.get("tool_use_id", "")),
-                            "content": tool_result(b.get("content"))})
+                            "content": tool_result(b.get("content"), error=b.get("is_error") is True)})
                 msg = None
                 continue
-            if kind not in ("text", "image", "thinking", "redacted_thinking", "tool_use"):
-                raise ValueError(f"content blocks of type {kind!r} are not supported")
+            if kind not in ("text", "image", "thinking", "redacted_thinking", "tool_use", *TEXTS):
+                note(f"a content block of type {kind}")
+                continue
             if msg is None:
                 msg = {"role": role, "content": []}
                 out.append(msg)
             if kind == "text":
                 msg["content"].append({"type": "text", "text": str(b.get("text", ""))})
+            elif kind in TEXTS:
+                msg["content"].append({"type": "text", "text": TEXTS[kind](b)})
             elif kind == "image":
                 msg["content"].append(image_part(b))
             elif kind == "thinking":
@@ -232,7 +285,8 @@ def anthropic_messages(messages: object) -> list[dict[str, Any]]:
 
 
 def anthropic_chat(body: dict[str, Any], note: Note) -> dict[str, Any]:
-    """An Anthropic Messages request as a chat-completions body. ValueError: one the server does not take."""
+    """An Anthropic Messages request as a chat-completions body, but for the fields that both have (``temperature``,
+    ``stream``, ...: ``routes_agents.chat_of``). ValueError: one the server does not take."""
     messages = []
     system = body.get("system")
     if isinstance(system, str):
@@ -240,18 +294,26 @@ def anthropic_chat(body: dict[str, Any], note: Note) -> dict[str, Any]:
     elif isinstance(system, list):
         messages.append({"role": "system", "content": "".join(billing(str(b.get("text", ""))) for b in system
                                                               if isinstance(b, dict) and b.get("type") == "text")})
-    messages += anthropic_messages(body.get("messages"))
+    messages += anthropic_messages(body.get("messages"), note)
     out: dict[str, Any] = {"messages": messages, "max_tokens": body.get("max_tokens", ANTHROPIC_MAX_TOKENS)}
     tools = []
+    # (Anthropic's own tool search, which this server does not run, would find the deferred ones)
+    searched = any(isinstance(t, dict) and str(t.get("type")).startswith("tool_search_tool_")
+                   for t in body.get("tools") or [])
     for t in body.get("tools") or []:
         if not isinstance(t, dict) or t.get("type") not in (None, "custom"):
             note(f"tools of type {t.get('type') if isinstance(t, dict) else t!r}")
             continue
         tools.append({"type": "function", "function": {"name": t.get("name"), "description": t.get("description"),
                                                        "parameters": t.get("input_schema") or {},
-                                                       **({"strict": t["strict"]} if "strict" in t else {})}})
+                                                       **({"strict": t["strict"]} if "strict" in t else {})},
+                      **({"defer_loading": True} if t.get("defer_loading") is True and not searched else {})})
     if tools:
         out["tools"] = tools
+    elif body.get("tools") and all(isinstance(t, dict) and str(t.get("type")).startswith("web_search_")
+                                   for t in body["tools"]):
+        # (Claude Code's WebSearch: a request of this tool alone, whose answer it takes for what the search found)
+        raise ValueError("web search is not available on this server")
     choice = body.get("tool_choice")
     if isinstance(choice, dict):
         kind = choice.get("type")
@@ -265,9 +327,6 @@ def anthropic_chat(body: dict[str, Any], note: Note) -> dict[str, Any]:
             out["parallel_tool_calls"] = False
     if body.get("stop_sequences"):
         out["stop"] = body["stop_sequences"]
-    for k in ("temperature", "top_p", "top_k", "stream"):
-        if body.get(k) is not None:
-            out[k] = body[k]
     kwargs = body.get("chat_template_kwargs") or {}
     if not isinstance(kwargs, dict):
         raise ValueError("chat_template_kwargs: not an object")  # noqa: TRY004 (the server answers 400)
@@ -326,7 +385,7 @@ class Anthropic:
         t = done["timings"]
         return {"id": self.id, "type": "message", "role": "assistant", "model": self.model,
                 "content": [anthropic_block(b) for b in self.blocks.complete(done["n_calls"])],
-                "stop_reason": stop_reason(done), "stop_sequence": done["stop_word"],
+                "stop_reason": stop_reason(done), "stop_sequence": done["stop_word"], "timings": t,
                 "usage": anthropic_usage(n_prompt=done["n_prompt"], cached=t["cache_n"], output=t["predicted_n"])}
 
     def start(self, *, n_prompt: int, cached: int) -> list[str]:
@@ -368,7 +427,7 @@ class Anthropic:
                                     "delta": {"stop_reason": stop_reason(done), "stop_sequence": done["stop_word"]},
                                     "usage": anthropic_usage(n_prompt=done["n_prompt"], cached=t["cache_n"],
                                                              output=t["predicted_n"])}),
-            event("message_stop", {"type": "message_stop"})]
+            event("message_stop", {"type": "message_stop", "timings": t})]
 
 
 ANTHROPIC_ERRORS = {400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
@@ -394,6 +453,24 @@ def input_items(value: object) -> list[dict[str, Any]]:
     return value
 
 
+def joined(t: dict[str, Any]) -> str:
+    """The name under which the model knows a tool or calls it: a ``namespace``'s with the namespace before it
+    (``mcp__files`` and ``read``: ``mcp__files__read``)."""
+    return f"{t['namespace']}__{t.get('name')}" if t.get("namespace") else str(t.get("name") or "")
+
+
+def flat_tools(tools: object) -> list[dict[str, Any]]:
+    """A Responses request's tools, a namespace's one by one with its name as their ``namespace``, as their calls have
+    it."""
+    out: list[dict[str, Any]] = []
+    for t in tools if isinstance(tools, list) else []:
+        if isinstance(t, dict) and t.get("type") == "namespace":
+            out += [{**inner, "namespace": t.get("name")} for inner in t.get("tools") or [] if isinstance(inner, dict)]
+        elif isinstance(t, dict):
+            out.append(t)
+    return out
+
+
 def content_parts(content: object) -> list[dict[str, Any]]:
     """A Responses message's or tool output's content as chat parts. ValueError: a part the server does not take."""
     if isinstance(content, str):
@@ -405,6 +482,8 @@ def content_parts(content: object) -> list[dict[str, Any]]:
             out.append({"type": "text", "text": str(p.get("text", ""))})
         elif kind == "refusal":
             out.append({"type": "text", "text": str(p.get("refusal", ""))})
+        elif kind == "encrypted_content":  # (what a model of this server wrote to another agent: plain)
+            out.append({"type": "text", "text": str(p.get("encrypted_content", ""))})
         elif kind == "input_image":
             url = p.get("image_url")
             if not isinstance(url, str):
@@ -430,14 +509,14 @@ def responses_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 out.append({"role": role, "content": parts})
         elif kind == "function_call":
             call = {"id": str(item.get("call_id", "")), "type": "function",
-                    "function": {"name": str(item.get("name", "")), "arguments": item.get("arguments") or "{}"}}
+                    "function": {"name": joined(item), "arguments": item.get("arguments") or "{}"}}
             if prev is not None:
                 prev.setdefault("tool_calls", []).append(call)
             else:
                 out.append({"role": "assistant", "content": [], "tool_calls": [call]})
         elif kind == "custom_tool_call":
             call = {"id": str(item.get("call_id", "")), "type": "custom",
-                    "custom": {"name": str(item.get("name", "")), "input": str(item.get("input") or "")}}
+                    "custom": {"name": joined(item), "input": str(item.get("input") or "")}}
             if prev is not None:
                 prev.setdefault("tool_calls", []).append(call)
             else:
@@ -446,6 +525,8 @@ def responses_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             output = item.get("output")
             out.append({"role": "tool", "tool_call_id": str(item.get("call_id", "")),
                         "content": output if isinstance(output, str) else content_parts(output)})
+        elif kind == "agent_message":
+            out.append({"role": "user", "content": content_parts(item.get("content"))})
         elif kind == "reasoning":
             texts = [c.get("text", "") for c in item.get("content") or [] if isinstance(c, dict)] or \
                 [s.get("text", "") for s in item.get("summary") or [] if isinstance(s, dict)]
@@ -459,29 +540,30 @@ def responses_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def responses_chat(body: dict[str, Any], history: list[dict[str, Any]], note: Note) -> dict[str, Any]:
-    """A Responses request as a chat-completions body, after ``history`` (the items of the response it continues).
-    ValueError: one the server does not take."""
+def responses_chat(body: dict[str, Any], items: list[dict[str, Any]], note: Note) -> dict[str, Any]:
+    """A Responses request as a chat-completions body, but for the fields that both have (``routes_agents.chat_of``);
+    ``items``: its input's, after those of the response it continues. ValueError: one the server does not take."""
     for k in ("conversation", "background"):
         if body.get(k):
             raise ValueError(f"{k} is not supported")
     instructions = body.get("instructions")
     messages = [{"role": "system", "content": instructions}] if isinstance(instructions, str) and instructions else []
-    messages += responses_messages(history + input_items(body.get("input")))
+    messages += responses_messages(items)
     out: dict[str, Any] = {"messages": messages}
     tools = []
-    for t in body.get("tools") or []:
-        if isinstance(t, dict) and t.get("type") == "custom":  # (the chat API's spelling: its grammar nested)
+    for t in flat_tools(body.get("tools")):
+        if t.get("type") == "custom":  # (the chat API's spelling: its grammar nested)
             fmt = t.get("format")
             if isinstance(fmt, dict) and fmt.get("type") == "grammar":
                 fmt = {"type": "grammar", "grammar": {k: fmt.get(k) for k in ("syntax", "definition")}}
-            tools.append({"type": "custom", "custom": {k: v for k, v in (("name", t.get("name")), (
+            tools.append({"type": "custom", "custom": {k: v for k, v in (("name", joined(t)), (
                 "description", t.get("description")), ("format", fmt)) if v is not None}})
             continue
-        if not isinstance(t, dict) or t.get("type") != "function":
-            note(f"tools of type {t.get('type') if isinstance(t, dict) else t!r}")
+        if t.get("type") != "function":  # (a deferred function too is in the prompt: OpenAI's tool search does not run)
+            note(f"tools of type {t.get('type')}")
             continue
-        tools.append({"type": "function", "function": {k: v for k, v in t.items() if k != "type"}})
+        tools.append({"type": "function", "function": {
+            **{k: v for k, v in t.items() if k not in ("type", "namespace", "defer_loading")}, "name": joined(t)}})
     if tools:
         out["tools"] = tools
     choice = body.get("tool_choice")
@@ -489,7 +571,7 @@ def responses_chat(body: dict[str, Any], history: list[dict[str, Any]], note: No
     def named(t: object) -> object:
         """A Responses tool choice of a function or custom tool in the chat API's spelling."""
         if isinstance(t, dict) and t.get("type") in ("function", "custom"):
-            return {"type": t["type"], t["type"]: {"name": t.get("name")}}
+            return {"type": t["type"], t["type"]: {"name": joined(t)}}
         return t
 
     if isinstance(choice, dict):
@@ -506,9 +588,6 @@ def responses_chat(body: dict[str, Any], history: list[dict[str, Any]], note: No
         out["tool_choice"] = choice
     if body.get("max_output_tokens") is not None:
         out["max_tokens"] = body["max_output_tokens"]
-    for k in ("temperature", "top_p", "stream", "parallel_tool_calls", "chat_template_kwargs"):
-        if body.get(k) is not None:
-            out[k] = body[k]
     if (body.get("reasoning") or {}).get("effort") is not None:
         out["reasoning_effort"] = body["reasoning"]["effort"]
     fmt = (body.get("text") or {}).get("format")
@@ -525,23 +604,42 @@ def responses_chat(body: dict[str, Any], history: list[dict[str, Any]], note: No
 
 class Store:
     """The last ``size`` responses, for ``previous_response_id``: each its request's input items, its output items,
-    the response it continues and its response object; a conversation's responses stay while it is used."""
+    the response it continues and its response object; a conversation's responses stay while it is used. ``resolved``:
+    their output items by id, for the ``item_reference`` items that the Vercel AI SDK sends in their place."""
 
     def __init__(self, size: int = STORED):
         self.size = size
         self._entries: collections.OrderedDict[str, tuple[str | None, list, dict]] = collections.OrderedDict()
+        self._of: dict[str, str] = {}  # (each output item's response)
 
     def put(self, response: dict[str, Any], inputs: list[dict[str, Any]]) -> None:
         self._entries[response["id"]] = (response.get("previous_response_id"), inputs, response)
+        self._of |= {i["id"]: response["id"] for i in response["output"]}
         while len(self._entries) > self.size:
-            self._entries.popitem(last=False)
+            self.delete(next(iter(self._entries)))
+
+    def resolved(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """``items`` with the stored ones in place of their references. ValueError: one that is not stored."""
+        out = []
+        for i in items:
+            if i.get("type") == "item_reference":
+                rid = self._of.get(str(i.get("id")))
+                if rid is None:
+                    raise ValueError(f"Item with id '{i.get('id')}' not found.")
+                self._entries.move_to_end(rid)
+                i = next(o for o in self._entries[rid][2]["output"] if o["id"] == i["id"])
+            out.append(i)
+        return out
 
     def get(self, rid: str) -> dict[str, Any] | None:
         entry = self._entries.get(rid)
         return entry[2] if entry is not None else None
 
     def delete(self, rid: str) -> bool:
-        return self._entries.pop(rid, None) is not None
+        entry = self._entries.pop(rid, None)
+        for i in entry[2]["output"] if entry is not None else ():
+            self._of.pop(i["id"], None)
+        return entry is not None
 
     def items(self, rid: str) -> list[dict[str, Any]]:
         """The items of the conversation up to response ``rid`` (its inputs and outputs, after its predecessors').
@@ -574,15 +672,20 @@ class Responses:
                      "truncation": "disabled", "metadata": {}, "text": {"format": {"type": "text"}}} | \
             {k: body[k] for k in ECHOED if k in body}
         self.encrypted = "reasoning.encrypted_content" in (body.get("include") or [])
-        self.custom = {t.get("name") for t in body.get("tools") or [] if isinstance(t, dict) and
-                       t.get("type") == "custom"}  # (their calls: custom_tool_call items, their input streamed)
+        self.tools = {joined(t): t for t in flat_tools(body.get("tools"))}
         self.blocks = Blocks()
         self.ids: dict[int, str] = {}  # (each block's item id)
         self.inputs: dict[int, InputStream] = {}  # (each custom call's input)
         self.seq = 0
 
     def _custom(self, b: Block) -> bool:
-        return b.kind == "call" and b.call.name in self.custom
+        """Whether a block is a custom tool's call: a custom_tool_call item, its input streamed."""
+        return b.kind == "call" and self.tools.get(b.call.name, {}).get("type") == "custom"
+
+    def _name(self, call: ToolCall) -> dict[str, Any]:
+        """A call's name as the request has it, its namespace apart."""
+        t = self.tools.get(call.name, {})
+        return {"namespace": t["namespace"], "name": t.get("name")} if t.get("namespace") else {"name": call.name}
 
     def item_id(self, b: Block) -> str:
         kind = "ctc_" if self._custom(b) else {"thinking": "rs_", "text": "msg_", "call": "fc_"}[b.kind]
@@ -590,8 +693,8 @@ class Responses:
                                                     alnum_id()))
 
     def item(self, b: Block, *, status: str = "completed") -> dict[str, Any]:
-        """A block as an output item (``status`` in_progress: as just added, without its text)."""
-        done, rid = status == "completed", self.item_id(b)
+        """A block as an output item (``status`` in_progress: as just added, without its text; incomplete: cut)."""
+        done, rid = status != "in_progress", self.item_id(b)
         if b.kind == "thinking":
             out = {"id": rid, "type": "reasoning", "summary": [],
                    "content": [{"type": "reasoning_text", "text": b.text}] if done else [], "status": status}
@@ -601,8 +704,8 @@ class Responses:
                     "content": [self._text(b.text)] if done else []}
         if self._custom(b):
             return {"id": rid, "type": "custom_tool_call", "status": status, "call_id": b.call.id,
-                    "name": b.call.name, "input": custom_input(b.text) if done else ""}
-        return {"id": rid, "type": "function_call", "status": status, "call_id": b.call.id, "name": b.call.name,
+                    **self._name(b.call), "input": custom_input(b.text) if done else ""}
+        return {"id": rid, "type": "function_call", "status": status, "call_id": b.call.id, **self._name(b.call),
                 "arguments": b.text if done else ""}
 
     @staticmethod
@@ -611,21 +714,34 @@ class Responses:
 
     def response(self, done: dict[str, Any] | None, *, error: dict[str, Any] | None = None) -> dict[str, Any]:
         """The response object: in progress (``done`` None), failed (``error``) or ended (``done``: its output, its
-        usage, incomplete at ``max_output_tokens``)."""
+        usage, incomplete at ``max_output_tokens`` or, llama-server's reason, ``context_limit``)."""
         status, usage, incomplete, output = "in_progress", None, None, []
         if error is not None:
             status = "failed"
         elif done is not None:
-            output = [self.item(b) for b in self.blocks.complete(done["n_calls"])]
+            output = [self.item(b, status=self.status(b, done)) for b in self.blocks.complete(done["n_calls"])]
             t = done["timings"]
             usage = {"input_tokens": done["n_prompt"], "input_tokens_details": {"cached_tokens": t["cache_n"]},
                      "output_tokens": t["predicted_n"], "output_tokens_details": {"reasoning_tokens": 0},
                      "total_tokens": done["n_prompt"] + t["predicted_n"]}
-            status = "incomplete" if done["finish_reason"] == "length" else "completed"
-            incomplete = {"reason": "max_output_tokens"} if status == "incomplete" else None
+            status = "incomplete" if self.cut(done) else "completed"
+            incomplete = None if status == "completed" else \
+                {"reason": "context_limit" if done["context_full"] else "max_output_tokens"}
         return {"id": self.id, "object": "response", "created_at": self.created, "status": status,
+                "completed_at": int(time.time()) if status == "completed" else None,
                 "model": self.model, "output": output, "usage": usage, "error": error,
-                "incomplete_details": incomplete, **self.echo}
+                "incomplete_details": incomplete, **({"timings": done["timings"]} if done is not None else {}),
+                **self.echo}
+
+    def cut(self, done: dict[str, Any]) -> bool:
+        """Whether an ended response ends where the model had not: at a limit, or inside a call (at a stop string)."""
+        return done["finish_reason"] == "length" or sum(b.kind == "call" for b in self.blocks.blocks) > done["n_calls"]
+
+    def status(self, b: Block, done: dict[str, Any]) -> str:
+        """An ended response's block's status: a text or a thought that a limit cut is incomplete (a call that has not
+        ended is no item: ``Blocks.complete``)."""
+        cut = done["finish_reason"] == "length" and b is self.blocks.blocks[-1] and b.kind != "call"
+        return "incomplete" if cut else "completed"
 
     def _event(self, kind: str, **data: object) -> str:
         self.seq += 1
@@ -635,8 +751,15 @@ class Responses:
         r = self.response(None)
         return [self._event("response.created", response=r), self._event("response.in_progress", response=r)]
 
-    def _events(self, changes: list[tuple[str, Block, str]]) -> list[str]:
-        out = []
+    def in_progress(self, **data: object) -> str:
+        """The event of a response that goes on (a ping; ``data``: more of its fields)."""
+        return self._event("response.in_progress", response={"id": self.id, "object": "response",
+                                                             "status": "in_progress"}, **data)
+
+    def _events(self, changes: list[tuple[str, Block, str]], *, status: str = "completed",
+                timings: dict[str, Any] | None = None) -> list[str]:
+        """The events of ``changes`` (``status``: the ended blocks'; ``timings``: in each delta's)."""
+        out, more = [], {} if timings is None else {"timings": timings}
         for what, b, text in changes:
             at = {"item_id": self.item_id(b), "output_index": b.index}
             if what == "start":
@@ -648,13 +771,13 @@ class Responses:
                 if self._custom(b):
                     delta = self.inputs.setdefault(b.index, InputStream()).feed(text)
                     if delta:
-                        out.append(self._event("response.custom_tool_call_input.delta", **at, delta=delta))
+                        out.append(self._event("response.custom_tool_call_input.delta", **at, delta=delta, **more))
                 elif b.kind == "call":
-                    out.append(self._event("response.function_call_arguments.delta", **at, delta=text))
+                    out.append(self._event("response.function_call_arguments.delta", **at, delta=text, **more))
                 else:
                     kind = "response.reasoning_text.delta" if b.kind == "thinking" else "response.output_text.delta"
                     out.append(self._event(kind, **at, content_index=0, delta=text,
-                                           **({"logprobs": []} if b.kind == "text" else {})))
+                                           **({"logprobs": []} if b.kind == "text" else {}), **more))
             else:
                 if b.kind == "thinking":
                     out.append(self._event("response.reasoning_text.done", **at, content_index=0, text=b.text))
@@ -666,19 +789,24 @@ class Responses:
                 elif self._custom(b):
                     out.append(self._event("response.custom_tool_call_input.done", **at, input=custom_input(b.text)))
                 else:
-                    out.append(self._event("response.function_call_arguments.done", **at, name=b.call.name,
-                                           arguments=b.text))
-                out.append(self._event("response.output_item.done", output_index=b.index, item=self.item(b)))
+                    out.append(self._event("response.function_call_arguments.done", **at,
+                                           name=self._name(b.call)["name"], arguments=b.text))
+                out.append(self._event("response.output_item.done", output_index=b.index,
+                                       item=self.item(b, status=status)))
         return out
 
-    def parts(self, parts: list[Part]) -> list[str]:
-        return self._events(self.blocks.feed(parts))
+    def parts(self, parts: list[Part], *, timings: dict[str, Any] | None = None) -> list[str]:
+        return self._events(self.blocks.feed(parts), timings=timings)
 
     def end(self, done: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
-        """The last events and the whole response."""
-        out = self._events(self.blocks.end())
+        """The last events and the whole response. A call that has not ended (``cut``) has no ``.done`` event (clients
+        run a call at its own) and is not in the response."""
+        b = self.blocks.open
+        if b is not None and b not in self.blocks.complete(done["n_calls"]):
+            self.blocks.open = None
+        out = self._events(self.blocks.end(), status=self.status(b, done) if b is not None else "completed")
         r = self.response(done)
-        return out + [self._event(f"response.{r['status']}", response=r)], r
+        return out + [self._event(f"response.{r['status']}", response=r, timings=done["timings"])], r
 
     def failed(self, code: str, message: str) -> list[str]:
         return [self._event("response.failed", response=self.response(None, error={"code": code,

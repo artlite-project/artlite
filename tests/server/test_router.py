@@ -39,7 +39,7 @@ from models.audio import wav_bytes
 from models.server import catalog as catalog_module
 from models.server import ui
 from models.server.catalog import Catalog, read_preset, render
-from models.server.cli_options import arg_parser
+from models.server.cli_options import arg_parser, parse_cors
 from models.server.process import listen
 from models.server.realtime import TRANSCRIPTION_EVENT as TRANSCRIPTION
 from models.server.router import Router, RouterOptions, create_router_app
@@ -493,7 +493,9 @@ def live_router(models_dir: str, tmp_path: object, *, api_keys: frozenset[str] =
     """The router of ``models_dir`` under uvicorn on a free port (fake model servers; ``ui``: a web UI without files;
     ``preset``: a preset file): its URL and the router; at the end every model server has ended."""
     router = router_of(catalog_of(models_dir, tmp_path, preset=preset), command=CHILD, **kw)
-    app = create_router_app(router, RouterOptions(api_keys=api_keys, ui=(lambda app: None) if ui else None))
+    cors = parse_cors(router.defaults.cors_origins)
+    app = create_router_app(router, RouterOptions(api_keys=api_keys, cors_origins=cors,
+                                                  ui=(lambda app: None) if ui else None))
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
     sock = listen(config)
     server = uvicorn.Server(config)
@@ -774,6 +776,18 @@ def test_router_several(models_dir: str, tmp_path: object) -> None:
         assert httpx.get(f"http://127.0.0.1:{port}/props", headers=auth).status_code == 401  # (its own key)
         assert ask_(A) == "a-Q4_0"  # (B is now the least recently used)
         assert ask_(VL).startswith("vl-1B") and sorted(router.instances) == [A, VL]
+
+
+def test_router_cors(models_dir: str, tmp_path: object) -> None:
+    """The model servers have the router's ``--cors-origins``: they refuse what it refuses."""
+    args = arg_parser(env=False).parse_args(["--cors-origins", "http://localhost"])
+    router = router_of(catalog_of(models_dir, tmp_path), defaults=args)
+    assert router.env[settings.arg_name("CORS_ORIGINS")] == "http://localhost"
+    with live_router(models_dir, tmp_path, defaults=args) as (url, _router):
+        body = json.dumps({"model": "org/a-GGUF:Q4_0", "messages": [{"role": "user", "content": "hi"}]})
+        for kind, status in (("application/json", 200), ("text/plain", 400)):
+            r = httpx.post(f"{url}/v1/chat/completions", content=body, headers={"Content-Type": kind}, timeout=60)
+            assert r.status_code == status, (kind, r.text)
 
 
 def test_router_readouts(models_dir: str, tmp_path: object) -> None:

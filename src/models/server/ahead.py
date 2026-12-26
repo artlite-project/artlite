@@ -29,7 +29,7 @@ from .errors import ApiError
 from .jobs import Job
 from .prompt import text_of
 from .schemas import ChatRequest, Message
-from .tools import customs
+from .tools import customs, deferred
 
 if TYPE_CHECKING:
     from .context import ApiContext
@@ -79,7 +79,7 @@ class RunAhead:
                 result = m.role == "tool"
             elif m.role == "user" and not result:
                 turn = i
-        client = tuple(t["function"]["name"] for t in tools)
+        client = tuple(t["function"]["name"] for t in tools if not deferred(t))
         known = self.habits.pop(client, (None, None))
         shown: list[bool | None] = []
         for part in (messages[turn:], messages[:turn]):

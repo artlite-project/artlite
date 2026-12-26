@@ -536,9 +536,11 @@ class ConversationSession(Session):
                 stopped, st = x
                 status, n_out = "cancelled" if stopped else "completed", st.frames
                 break
-        if parser is not None:
-            await out.parts(visible_parts(parser.flush()))
-        await out.finish(status, n_out)
+        cut, whole = False, 0
+        if parser is not None:  # (only a limit or a cancel ends a reply inside a call)
+            await out.parts(visible_parts(parser.flush(cut=True)))
+            cut, whole = parser.calling, parser.calls
+        await out.finish("incomplete" if cut and status == "completed" else status, n_out, calls=whole)
 
     async def calls_grammar(self, syntax: Syntax | None) -> structured.Compiled | None:
         """The grammar of the reply's tool calls (``call_grammar.answer``: the session's ``tool_choice``, as a chat
@@ -626,8 +628,9 @@ class ResponseEvents:
         for k, v in ps:
             await (self.content(v) if k == "content" else self.call(v) if k == "tool_call" else asyncio.sleep(0))
 
-    async def finish(self, status: str, n_out: int) -> None:
-        """The parts', calls' and items' done events, then ``response.done``."""
+    async def finish(self, status: str, n_out: int, *, calls: int = 0) -> None:
+        """The parts', calls' and items' done events, then ``response.done``. ``calls``: the calls that have ended; no
+        event says of another that it can run."""
         event, base, rid, output = self.session.event, self.base, self.rid, self.output
         transcript = "".join(self.text)
         ps = []
@@ -640,17 +643,20 @@ class ResponseEvents:
                 ps.append({"type": kind, "transcript": transcript})
             await event({"type": "response.content_part.done", **base, "content_index": i, "part": ps[-1]})
         output[0]["content"] = ps
-        for i in self.calls.values():
+        ended = [i for n, i in self.calls.items() if n < calls]
+        for i in ended:
             it = output[i]
             await event({"type": "response.function_call_arguments.done", "response_id": rid, "item_id": it["id"],
                          "output_index": i, "call_id": it["call_id"], "name": it["name"],
                          "arguments": it["arguments"]})
         for i, it in enumerate(output):
-            it["status"] = status
+            it["status"] = "completed" if status == "incomplete" and (i < len(output) - 1 or i in ended) else status
             await event({"type": "response.output_item.done", "response_id": rid, "output_index": i, "item": it})
             self.session.last = it["id"]
+        details = {"type": status, "reason": "max_output_tokens"} if status == "incomplete" else None
         await event({"type": "response.done", "response": {"id": rid, "object": "realtime.response", "status": status,
-                                                           "output": output, "usage": {"output_tokens": n_out}}})
+                                                           "status_details": details, "output": output,
+                                                           "usage": {"output_tokens": n_out}}})
 
 
 def add_route(app: FastAPI, *, engine: Engine, alias: str, authorized: Callable[[str | None, str | None], bool],

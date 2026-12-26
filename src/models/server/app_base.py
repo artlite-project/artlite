@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import agents
 from .errors import ApiError, bad_request, cancelled, not_supported
@@ -91,9 +91,37 @@ def error_response(request: Request, e: ApiError) -> JSONResponse:
     return JSONResponse(e.body(), status_code=e.status)
 
 
+class JsonBodies:
+    """(ASGI) A body that begins as a JSON object is one whatever its content type says (llama-server's rule, near
+    enough: ``curl -d`` calls its body a form)."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        kind = next((v for k, v in scope.get("headers", ()) if k == b"content-type"), b"").lower()
+        if scope["type"] != "http" or scope["method"] != "POST" or \
+                kind.startswith((b"application/json", b"multipart/form-data")):
+            await self.app(scope, receive, send)
+            return
+        messages = [await receive()]
+        if messages[0].get("body", b"").lstrip().startswith(b"{"):
+            scope = {**scope, "headers": [*((k, v) for k, v in scope["headers"] if k != b"content-type"),
+                                          (b"content-type", b"application/json")]}
+
+        async def rest() -> Message:
+            return messages.pop() if messages else await receive()
+
+        await self.app(scope, rest, send)
+
+
 def new_app(*, build_info: str, cors_origins: list[str], lifespan: Callable | None = None) -> FastAPI:
-    """A FastAPI app whose errors all answer in the API's shape (``error_response``), with CORS."""
+    """A FastAPI app whose errors all answer in the API's shape (``error_response``), with CORS; where any origin may
+    call, the body's content type does not matter (``JsonBodies``: a page of another origin sends one that is not JSON
+    without asking)."""
     app = FastAPI(title="artlite-server", version=build_info, docs_url="/docs", redoc_url=None, lifespan=lifespan)
+    if "*" in cors_origins:
+        app.add_middleware(JsonBodies)
     app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_methods=["*"], allow_headers=["*"])
 
     @app.exception_handler(ApiError)

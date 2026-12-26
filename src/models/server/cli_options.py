@@ -140,6 +140,9 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="text written before the thought's forced end (default: none)")
     gen.add_argument("--prefill-assistant", action=argparse.BooleanOptionalAction, default=True,
                      help="a conversation that ends with an assistant message continues it (default: on)")
+    gen.add_argument("--prompt-hints", choices=("on", "off"), default="on",
+                     help="a tool_choice that takes tools away (none, allowed_tools) is also said to the model, at the end "
+                          "of the last message (default: on); a request's prompt_hints overrides it")
     gen.add_argument("--chat-template-kwargs", type=template_kwargs, default={},
                      help="chat template variables as a JSON object, under each request's (enable_thinking, "
                           "reasoning_effort, ...)")
@@ -147,13 +150,13 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="a Jinja chat template in place of the model file's (tokenizer.chat_template)")
     gen.add_argument("--chat-template-file", metavar="FILE",
                      help="the same from a file (one template for several models: a preset's sections)")
-    gen.add_argument("--jinja", action="store_true",
-                     help="llama-server's switch to Jinja chat templates: always on (accepted, no effect)")
-    structured.add_arguments(gen)
     gen.add_argument("--chat-input-special", action=argparse.BooleanOptionalAction, default=True,
                      help="the text of a control token (<|im_end|>) in a chat message, a tool's result or a tool is the "
                           "token (default: on, llama-server's); --no-chat-input-special: text. No protection against "
                           "prompt injection")
+    gen.add_argument("--jinja", action="store_true",
+                     help="llama-server's switch to Jinja chat templates: always on (accepted, no effect)")
+    structured.add_arguments(gen)
     vis = p.add_argument_group("images and audio (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7, LFM3-VL, LFM3-Audio)")
     vis.add_argument("--mmproj", type=model_path, help="the vision or speech encoder's GGUF file (mmproj-*.gguf; a checkpoint "
                      "directory: its vision tower): images "

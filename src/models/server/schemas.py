@@ -6,10 +6,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .app_base import validation_message
 from .errors import bad_request
+from .tools import whole
 
 ROLES = ("system", "developer", "user", "assistant", "tool")
 
@@ -57,6 +58,17 @@ class GenerationRequest(BaseModel):
     response_format: Any = None
     structured_outputs: Any = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, body: Any) -> Any:
+        """The body as it is read: its texts ``whole``, ``repetition_penalty`` (vLLM's and llama-server's alias) by its
+        other name."""
+        if not isinstance(body, dict):
+            return body
+        body = whole(body)
+        penalty = body.pop("repetition_penalty", None)
+        return body if penalty is None or body.get("repeat_penalty") is not None else {**body, "repeat_penalty": penalty}
+
     def constraint_fields(self) -> dict[str, Any]:
         """The fields that may ask for structured output (``constraints.constraint_of``)."""
         return {**(self.model_extra or {}), "grammar": self.grammar, "json_schema": self.json_schema,
@@ -81,6 +93,7 @@ class ChatRequest(GenerationRequest):
     tools: list[Any] | None = None
     tool_choice: str | dict[str, Any] | None = None
     parallel_tool_calls: bool | None = None
+    prompt_hints: bool | None = None  # (llama-server's: over ``--prompt-hints``)
 
 
 class CompletionRequest(GenerationRequest):
@@ -96,15 +109,6 @@ class TokenizeRequest(BaseModel):
 
 class DetokenizeRequest(BaseModel):
     tokens: list[int]
-
-
-class TemplateRequest(BaseModel):
-    messages: list[Message]
-    chat_template_kwargs: dict[str, Any] | None = None
-    reasoning_effort: str | None = None
-    tools: list[Any] | None = None
-    continue_final_message: bool | str | None = None
-    add_generation_prompt: bool | None = None
 
 
 def chat_request(body: dict[str, Any]) -> ChatRequest:

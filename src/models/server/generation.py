@@ -174,7 +174,7 @@ class Generation:
         # (the checkpoints a model that ``saves`` leaves inside the prompt as it runs)
         npu.save_at, npu.on_saved = cache.save_points(ids, kept), functools.partial(cache.saved, ids)
         at = kept
-        for m in cache.marks(ids, kept, answer=self.job.answer_mark):  # (the prompt in parts: a checkpoint after each)
+        for m in cache.marks(ids, kept, last=self.job.mark):  # (the prompt in parts: a checkpoint after each)
             npu.prompt(ids[at:m], progress=lambda i, b=at - kept: self._progress(b + i))
             at = m
             cache.checkpoint(ids[:m])
@@ -349,8 +349,10 @@ class Generation:
             log.info(f"{job.name}: {len(ids) - kept} tokens run ahead in {t2 - self.t0:.2f} s ({lane}{kept} cached)")
             return
         t = self._times(t2)
-        done: Done = {"finish_reason": self.finish, "stop_word": self.stop.word, "timings": t, "n_prompt": len(ids),
-                      "n_cached": len(self.cache.tokens), "n_calls": calls.calls if calls is not None else 0,
+        full = self.finish == "length" and not 0 <= job.max_tokens <= len(gen)
+        done: Done = {"finish_reason": self.finish, "context_full": full, "stop_word": self.stop.word, "timings": t,
+                      "n_prompt": len(ids), "n_cached": len(self.cache.tokens),
+                      "n_calls": calls.calls if calls is not None else 0,
                       "probs": self.entries[self.sent:self.sampled]}
         job.emit("done", done)
         passes = max(npu.dispatches - d1, 1)

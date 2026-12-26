@@ -22,8 +22,10 @@ client's next sessions share) and at a saved sequence's end. One is also taken w
 (``Model.turn``) when the next prompt may render this answer's opener differently, before the prompt's end: with a
 template that drops the earlier answers' thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off), and with a
 prompt that opens a thought when the client sends the answer back without it (Roo Code, Cline) or the thought was
-empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. A
-prompt that a cancel stopped inside a chunk goes back to the last checkpoint (``halted``).
+empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. Where
+the message before it ends with a hint (``prompt.hinted``), which the next prompt does not have, that message's begin
+takes its place (``Job.mark``). A prompt that a cancel stopped inside a chunk goes back to the last checkpoint
+(``halted``).
 
 A model that ``saves`` (Inkling 2) leaves checkpoints inside a chunk, so its prompts do not stop for them: at the cache
 group where the first user message begins and at the last group below the prompt's end (``save_points``). A prompt
@@ -293,11 +295,12 @@ class PromptCache:
     # During and after a prompt
     # ------------------------------------------------------------------
 
-    def marks(self, ids: list[int] | Sequence, kept: int, *, answer: bool = False) -> list[int]:
+    def marks(self, ids: list[int] | Sequence, kept: int, *, last: int = 0) -> list[int]:
         """The positions inside a prompt (after ``kept``, before its end) where it stops for a checkpoint, a recurrent
         model's: where the first user message begins, at the cache group below (none in the group a prompt from a group
         starts in; in the group of a prompt from inside one, at its token: those run as decode steps anyway; a model
-        that ``saves`` does not stop at the group, ``save_points``); ``answer``: also where the last message begins."""
+        that ``saves`` does not stop at the group, ``save_points``); ``last``: also where the last message begins (1)
+        or the one before it (2)."""
         if not self.npu.recurrent or self.max_checkpoints <= 0:
             return []
         out = set()
@@ -308,9 +311,10 @@ class PromptCache:
                     out.add(g)
             elif kept % self.npu.group:
                 out.add(m)
-        if answer and (m := self.last_message(ids)) is not None:
-            out.add(m)
-        return sorted(m for m in out if kept < m < len(ids))
+        m = len(ids)
+        for _ in range(last):
+            m = self.last_message(ids[:m]) or 0
+        return sorted(m for m in out | {m} if kept < m < len(ids))
 
     def last_message(self, ids: list[int] | Sequence) -> int | None:
         """Where the last message of a prompt begins (the last ``turn`` tokens), or None: without them."""

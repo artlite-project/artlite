@@ -131,6 +131,32 @@ def test_answer_mark_open_thought() -> None:
         assert engine.cached == npu.seq[:npu.position]
 
 
+def test_hint_mark() -> None:
+    """A prompt whose last message ends with a hint (``tool_choice`` none), which the next prompt has without it: a
+    checkpoint where that message begins, not only where the answer does; the next turn continues from it."""
+    with served(exact=True, turns=TURNS, template=KEEPS + "{# <tool_call> <function= <parameter= #}"
+                ) as (model, npu, engine, client):
+        tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+        ask = [{"role": "user", "content": words(40)}, {"role": "assistant", "content": "x"},
+               {"role": "user", "content": words(30, "m")}]
+        npu.replies = [["y"], ["z"]]
+        assert chat(client, ask, tools=tools, tool_choice="none").status_code == 200
+        text = model.rendered[0][-1]["content"]
+        assert text.startswith(ask[-1]["content"] + "\n\n") and ask[-1]["content"] == words(30, "m")
+        # (the fake's turns begin with other tokens, and only the answers' are found: the one before the last message)
+        ids = model.chat(ask[:1], tools=tools)
+        at = len(ids) - 1
+        assert ("checkpoint", at) in npu.calls
+        r = chat(client, [*ask, {"role": "assistant", "content": "y"}, {"role": "user", "content": "more"}],
+                 tools=tools, tool_choice="none").json()
+        assert r["timings"]["cache_n"] == at and ("restore", at, True) in npu.calls
+        assert engine.cached == npu.seq[:npu.position]
+        engine.cache.turn, engine.cache.user_turn = [7], None  # (a model's: one token begins every message)
+        ids = [7, 20, 20, 20, 7, 20, 20, 7, 20, 20, 7, 20]
+        assert [engine.cache.marks(ids, 1, last=n) for n in range(5)] == [[], [10], [7], [4], []]
+        assert engine.cache.marks(ids, 7, last=2) == [] == engine.cache.marks([20, 20], 0, last=2)
+
+
 @pytest.mark.parametrize("exact", [True, False], ids=["recurrent", "rewinds"])
 def test_conversations(exact: bool) -> None:
     """Two conversations in turns: each one's next turn continues it from RAM (its records from where the device holds

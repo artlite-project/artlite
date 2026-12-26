@@ -9,9 +9,8 @@ from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
 from .context import ApiContext
-from .errors import ApiError, bad_request
-from .schemas import DetokenizeRequest, TemplateRequest, TokenizeRequest
-from .tools import functions
+from .errors import ApiError
+from .schemas import ChatRequest, DetokenizeRequest, TokenizeRequest
 
 
 def add_routes(api: APIRouter, ctx: ApiContext) -> None:
@@ -44,13 +43,8 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         return {"content": text}
 
     @api.post("/apply-template")
-    async def apply_template(req: TemplateRequest) -> dict[str, str]:
-        try:
-            fns = functions(req.tools) if ctx.syntax is not None else []
-        except ValueError as e:
-            raise bad_request(str(e)) from None
-        ids, _ = await ctx.prompts.render(req.messages, req.chat_template_kwargs, effort=req.reasoning_effort,
-                                          media=True, tools=fns, cont=ctx.prompts.continuation(req))
+    async def apply_template(req: ChatRequest) -> dict[str, str]:
+        ids = await ctx.prompts.prompt(req, media=True)
         return {"prompt": engine.model.tokenizer.decode_bytes(ids, special=True).decode("utf-8", errors="replace")}
 
     @api.delete("/v1/stream")

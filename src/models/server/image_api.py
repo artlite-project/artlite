@@ -51,7 +51,8 @@ log = logging.getLogger("artlite.server")
 IMAGE_PATHS = ("/v1/images/generations", "/images/generations", "/sdapi/v1/txt2img", "/sdapi/v1/progress",
                "/sdapi/v1/sd-models", "/sdapi/v1/samplers", "/sdapi/v1/schedulers", "/sdapi/v1/options")
 CHAT_PATHS = ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/completion",
-              "/v1/chat/completions/control", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+              "/v1/chat/completions/control", "/v1/chat/completions/input_tokens", "/chat/completions/input_tokens",
+              "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
               "/responses", "/v1/responses/input_tokens", "/responses/input_tokens", "/v1/embeddings", "/embeddings",
               "/embedding", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking", "/classify", "/v1/systemone",
               "/v1/audio/transcriptions", "/audio/transcriptions", "/v1/audio/speech", "/audio/speech", "/tts",

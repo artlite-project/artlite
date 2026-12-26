@@ -658,19 +658,20 @@ class FakeSpeaker(FakeAudio):
         return dataclasses.replace(super().capabilities, speech=True)
 
     def voice_reply(self, messages: list[dict[str, object]], **kw: object) -> Iterator[tuple[str, object]]:
-        """Interleaved: the words " hello" " there", 2 chunks of 480 samples between them; the messages recorded."""
+        """Interleaved: the two pieces of ``say``, 2 chunks of 480 samples between them; the messages recorded."""
+        first, last = map(self.tokenizer.id, self.say)
         self.spoken.append({"messages": messages, **kw})
         st, rp = kw.get("stats"), kw.get("reply")
         if st is not None:
             st.prompt = 7
-        yield "text", self.tokenizer.id(" hello")
+        yield "text", first
         for i in range(2):
             if st is not None:
                 st.frames += 1
             yield "audio", np.full(480, i / 10, np.float32)
-        yield "text", self.tokenizer.id(" there")
+        yield "text", last
         if rp is not None:  # (the reply as said: a frame between the words)
-            rp.ids += [self.tokenizer.id(" hello"), self.tokenizer.id("<|audio_out|>"), self.tokenizer.id(" there")]
+            rp.ids += [first, self.tokenizer.id("<|audio_out|>"), last]
             rp.rows[1] = np.full(8, 0.5, np.float32)
 
     def chat_text(self, messages: list[dict[str, object]], *, tools: list[dict[str, object]] | None = None,
