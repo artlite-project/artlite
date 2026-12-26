@@ -106,8 +106,8 @@ def write_gguf(path: str, *, arch: str = "llama", n_embd: int = 64,
 @pytest.fixture
 def models_dir(tmp_path: object) -> str:
     """org/a-GGUF: two quantizations and a drafter; org/vl-GGUF: a qwen35 model and two vision encoders;
-    org/bad-GGUF: a file of a type without a tile format, one of an unknown architecture, one with RoPE scaling; a file
-    at the top."""
+    org/bad-GGUF: a file of a type without a tile format, one of an unknown architecture, one with RoPE scaling,
+    a LoRA adapter; a file at the top."""
     d = str(tmp_path / "models")
     for name in ("a-Q4_0.gguf", "a-Q8_0.gguf", "mtp-a-Q4_0.gguf"):
         write_gguf(f"{d}/org/a-GGUF/{name}")
@@ -117,6 +117,7 @@ def models_dir(tmp_path: object) -> str:
     write_gguf(f"{d}/org/bad-GGUF/bad-TQ1_0.gguf", qtype=GGMLQuantizationType.TQ1_0)
     write_gguf(f"{d}/org/bad-GGUF/other-Q4_0.gguf", arch="phi3")
     write_gguf(f"{d}/org/bad-GGUF/yarn-Q4_0.gguf", strings={"llama.rope.scaling.type": "yarn"})
+    write_gguf(f"{d}/org/bad-GGUF/lora-Q4_0.gguf", strings={"general.type": "adapter"})
     write_gguf(f"{d}/top.gguf")
     return d
 
@@ -403,7 +404,7 @@ def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPa
     skipped = caplog.text
     assert "bad-TQ1_0.gguf (TQ1_0 tensors: no tile format)" in skipped and "architecture 'phi3'" in skipped
     assert "yarn-Q4_0.gguf (yarn RoPE scaling (rope.scaling.*) is not supported)" in skipped
-    assert "mtp-" not in skipped
+    assert "lora-Q4_0.gguf (a LoRA adapter, not a model)" in skipped and "mtp-" not in skipped
     assert c.argv(vl)[:6] == ["-m", vl.path, "-a", vl.id, "--mmproj", vl.mmproj]
     # the header cache: a second catalog reads no header, a changed file again
     read: list[str] = []

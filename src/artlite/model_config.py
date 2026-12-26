@@ -72,10 +72,12 @@ def _rope_scaling(gguf: Any) -> str | None:
 
 
 def refusal(gguf: Any) -> str | None:
-    """Why Artlite would compute a file (``artlite.gguf_model.GGUFFile``) wrong, or None: weights stored in another
-    basis (PrismML's Bonsai 2: ``prism.hadamard.*``), matrices whose scales the model's code does not apply (llama.cpp's
-    ``<matrix>.scale`` of NVFP4 files, a factor of the whole matrix or of an expert) and RoPE scaling (a drafter's:
-    ``check_file`` warns)."""
+    """Why Artlite would compute a file (``artlite.gguf_model.GGUFFile``) wrong, or None: a LoRA adapter (its architecture
+    is its base model's), weights stored in another basis (PrismML's Bonsai 2: ``prism.hadamard.*``), matrices whose
+    scales the model's code does not apply (llama.cpp's ``<matrix>.scale`` of NVFP4 files, a factor of the whole matrix
+    or of an expert) and RoPE scaling (a drafter's: ``check_file`` warns)."""
+    if gguf.meta.get("general.type") == "adapter":
+        return "a LoRA adapter, not a model"
     if any(key.startswith("prism.hadamard.") for key in gguf.meta):
         return "weights in a Hadamard basis (prism.hadamard.*, as PrismML's Bonsai 2 files) are not supported"
     scales = [name for kind, name in _tensor_kinds(gguf).items()

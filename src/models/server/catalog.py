@@ -71,7 +71,7 @@ from .cli_options import FILES, IMAGE, IMAGE_ONLY, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
 
-VERSION = 6  # of the cache file (a header's fields)
+VERSION = 7  # of the cache file (a header's fields)
 DRAFTERS = ("mtp-", "dspark-", "dflash-", "eagle3-")
 TAG = re.compile(r"[-.]([A-Za-z0-9_]+)$")
 QUANT = re.compile(r"[IPT]?Q\d|B?F(16|32|64)|MXFP\d|NVFP\d", re.IGNORECASE)  # (a quantization's name)
