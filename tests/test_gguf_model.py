@@ -6,7 +6,7 @@ from pathlib import Path
 import gguf
 import numpy as np
 import pytest
-from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, IQ4_NL, IQ4_XS, NVFP4
+from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, IQ4_NL, IQ4_XS, NVFP4, Q5_0
 
 from artlite import _native
 from artlite.formats import FORMATS
@@ -113,6 +113,14 @@ def test_iq_dequantize(qtype: str) -> None:
         assert np.array_equal(w, (s[..., None] * IQ4_VALUES[f["q"]].reshape(t.rows, -1, 32)).reshape(w.shape))
 
 
+def test_q5_0_dequantize() -> None:
+    """Q5_0 weights bit-identical to gguf-py's on random blocks (every code, the high-bit plane)."""
+    t = random_tensor("Q5_0", 64, 1024, 3)
+    ref = Q5_0.dequantize_rows(np.ascontiguousarray(t.raw)).reshape(t.rows, t.cols).astype(np.float32)
+    assert np.array_equal(t.dequantize().view(np.uint32), ref.view(np.uint32))
+    assert t.fields()["q"].max() == 31
+
+
 def test_nvfp4_dequantize() -> None:
     """NVFP4 weights bit-identical to gguf-py's on random blocks (every UE4M3 scale byte: subnormals, 0x7F as 0, the
     sign bit ignored; every code), their fields consistent: the codes' values times the scales."""
@@ -126,7 +134,7 @@ def test_nvfp4_dequantize() -> None:
     assert np.array_equal(w, (f["d"][..., None] * MXFP4_VALUES[f["q"]].reshape(t.rows, -1, 16)).reshape(w.shape))
 
 
-@pytest.mark.parametrize("qtype", ["BF16", "F16", "Q4_0", "Q4_1", "Q8_0", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_NL",
+@pytest.mark.parametrize("qtype", ["BF16", "F16", "Q4_0", "Q4_1", "Q5_0", "Q8_0", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_NL",
                                    "IQ4_XS", "NVFP4"])
 def test_dequant_rows(qtype: str) -> None:
     """The native rows (``_native.dequant_rows``: an embedding lookup) bit-identical to ``QTensor.dequantize``."""

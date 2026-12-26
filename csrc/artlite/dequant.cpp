@@ -56,6 +56,17 @@ void q4_1(const uint8_t* b, float* o) {
   }
 }
 
+// Q5_0 (22 B per 32): w = (q - 16) d; the low nibbles as Q4_0's after a u32 whose bit j is value j's high bit
+void q5_0(const uint8_t* b, float* o) {
+  const float d = f16(b);
+  uint32_t hi;
+  std::memcpy(&hi, b + 2, 4);
+  for (int j = 0; j < 32; j++) {
+    const int q = (j < 16 ? b[6 + j] & 15 : b[6 + j - 16] >> 4) | ((hi >> j) & 1) << 4;
+    o[j] = (float(q) - 16.0f) * d;
+  }
+}
+
 // Q8_0 (34 B per 32): w = d q, q int8
 void q8_0(const uint8_t* b, float* o) {
   const float d = f16(b);
@@ -174,6 +185,7 @@ struct Type {
 };
 constexpr Type TYPES[] = {{"F32", 1, 4, f32},       {"F16", 1, 2, f16_1},          {"BF16", 1, 2, bf16},
                           {"Q4_0", 32, 18, q4_0},   {"Q4_1", 32, 20, q4_1},        {"Q8_0", 32, 34, q8_0},
+                          {"Q5_0", 32, 22, q5_0},
                           {"Q3_K", 256, 110, q3_k}, {"Q4_K", 256, 144, q45_k<false>}, {"Q5_K", 256, 176, q45_k<true>},
                           {"Q6_K", 256, 210, q6_k},   {"IQ4_NL", 32, 18, iq4_nl},    {"IQ4_XS", 256, 136, iq4_xs},
                           {"NVFP4", 64, 36, nvfp4}};

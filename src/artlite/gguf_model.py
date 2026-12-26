@@ -8,7 +8,7 @@ ggml blocks along the row (the reduction dimension K of a linear layer).
 losslessly (only fp16 scales become bf16, NPU side). ``dequantize`` gives
 the fp32 weights the ggml reference would compute.
 
-Supported: F32, F16, BF16, Q4_0, Q4_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
+Supported: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
 IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, NVFP4 (their tables: gguf-py's, ``iq1_grid``, ``iq2_grid``, ``iq3xxs_grid``,
 ``iq3s_grid``, ``IQ4_VALUES``, ``MXFP4_VALUES``, ``UE4M3_HALF``). A tensor of another type is listed
 (``tensor_info``: its size unknown, None) and raises NotImplementedError when read.
@@ -57,6 +57,7 @@ class QTensor:
 
         Q4_0:  d (rows, cols/32) f32 (fp16 values), q (rows, cols) u8 in [0, 15]; w = d (q - 8)
         Q4_1:  d, m (rows, cols/32), q u8 in [0, 15];                              w = d q + m
+        Q5_0:  d (rows, cols/32), q u8 in [0, 31] (the high bits a u32 per block); w = d (q - 16)
         Q8_0:  d (rows, cols/32), q (rows, cols) i8;                               w = d q
         Q2_0:  d (rows, cols/64), q (rows, cols) u8 in [0, 3];                     w = d (q - 1)
         Q4_K:  d, dmin (rows, cols/256), sc, mn (rows, cols/256, 8) u8 in [0, 63],
@@ -119,6 +120,12 @@ class QTensor:
             q[..., :16] = b[..., 4:] & 0xF
             q[..., 16:] = b[..., 4:] >> 4
             return {"d": _f16(b[..., 0:2]), "m": _f16(b[..., 2:4]), "q": q.reshape(self.rows, self.cols)}
+        if t == "Q5_0":
+            b = self.blocks(22)
+            q = np.unpackbits(b[..., 2:6], axis=-1, bitorder="little") << 4
+            q[..., :16] |= b[..., 6:] & 0xF
+            q[..., 16:] |= b[..., 6:] >> 4
+            return {"d": _f16(b[..., 0:2]), "q": q.reshape(self.rows, self.cols)}
         if t == "Q8_0":
             b = self.blocks(34)
             return {"d": _f16(b[..., 0:2]), "q": np.ascontiguousarray(b[..., 2:]).view(np.int8).reshape(self.rows, self.cols)}
@@ -308,6 +315,8 @@ class QTensor:
             w = f["d"][..., None] * (f["q"].reshape(r, -1, 32).astype(np.float32) - 8.0)
         elif t == "Q4_1":
             w = f["d"][..., None] * f["q"].reshape(r, -1, 32) + f["m"][..., None]
+        elif t == "Q5_0":
+            w = f["d"][..., None] * (f["q"].reshape(r, -1, 32).astype(np.float32) - 16.0)
         elif t == "Q8_0":
             w = f["d"][..., None] * f["q"].reshape(r, -1, 32).astype(np.float32)
         elif t == "Q2_0":
@@ -420,7 +429,8 @@ def unpermute_rows(n_heads: int, rows: int) -> np.ndarray:
 _KV_SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 _KV_STRING, _KV_ARRAY = 8, 9
 # ggml tensor types: name, (weights per block, bytes per block)
-_GGML_TYPES = {0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20), 8: ("Q8_0", 32, 34),
+_GGML_TYPES = {0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20), 6: ("Q5_0", 32, 22),
+               8: ("Q8_0", 32, 34),
                10: ("Q2_K", 256, 84), 11: ("Q3_K", 256, 110), 12: ("Q4_K", 256, 144), 13: ("Q5_K", 256, 176),
                14: ("Q6_K", 256, 210), 16: ("IQ2_XXS", 256, 66), 17: ("IQ2_XS", 256, 74), 18: ("IQ3_XXS", 256, 98),
                19: ("IQ1_S", 256, 50), 20: ("IQ4_NL", 32, 18), 21: ("IQ3_S", 256, 110), 22: ("IQ2_S", 256, 82),
@@ -428,7 +438,7 @@ _GGML_TYPES = {0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_
                42: ("Q2_0", 64, 18)}
 _BLOCKS = {name: (per, nb) for name, per, nb in _GGML_TYPES.values()}
 # the names of ggml's other tensor types (unsupported: their tensors raise, ``tensor``; their files' errors name them)
-_GGML_NAMES = {6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",
+_GGML_NAMES = {7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",
                34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4", 41: "Q1_0"}
 # llama.cpp's fused tensors (rows concatenated) -> the separate tensors they hold, in order (``GGUFFile`` splits them)
 _FUSED = {"attn_qkv_gate": ("attn_qkv", "attn_gate"), "ssm_beta_alpha": ("ssm_beta", "ssm_alpha")}
@@ -632,8 +642,8 @@ class GGUFFile:
     def rows(self, name: str, idx: list[int] | np.ndarray, cols: int = 0, *, prefetch: bool = True) -> np.ndarray:
         """Rows ``idx`` of a tensor dequantized (len(idx), cols) fp32, of its first ``cols`` columns (default all; a
         multiple of the format's block): an embedding lookup in the mapped file. In C++ (``_native.dequant_rows``: a
-        decode step's lookup in a few us) the types of ``_native.dequant_supported`` (the plain ones, Q4_0, Q4_1, Q8_0,
-        Q3_K .. Q6_K, IQ4_NL, IQ4_XS, NVFP4), the others through ``QTensor.dequantize``. ``prefetch``: ask for the
+        decode step's lookup in a few us) the types of ``_native.dequant_supported`` (the plain ones, Q4_0, Q4_1, Q5_0,
+        Q8_0, Q3_K .. Q6_K, IQ4_NL, IQ4_XS, NVFP4), the others through ``QTensor.dequantize``. ``prefetch``: ask for the
         rows' pages at once first (``_prefetch``: a syscall per row, ~1 us each; False for a table read every round,
         whose pages stay mapped)."""
         t = self.tensor(name)
