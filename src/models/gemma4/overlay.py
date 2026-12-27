@@ -118,12 +118,9 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         self.at = at = AT.GemmaAttn(cfg, kp=self.kp)
         self.q_heads = AT.QH
         fmts = img.formats()
-        if img.split:
-            raise NotImplementedError("gate / up of two tile formats in a layer: Gemma's decode design (GELU) has no "
-                                      "split gate / up blocks")
         self.paro = img.paro
         self.op = GemmaDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, eps=cfg.rms_norm_eps,
-                                      attn=at, **({"paro": True} if self.paro else {}))
+                                      attn=at, gate_up=img.gate_up_tiles(), **({"paro": True} if self.paro else {}))
         if img.screen:  # (the LM head's input: the output norm's weights times x / rms, the soft cap after)
             norm = np.asarray(gguf.tensor("output_norm.weight").dequantize(), np.float32).reshape(-1)
             self.screen = Screen(gguf, "token_embd.weight", norm, cfg.rms_norm_eps, min(self.vocab, cfg.vocab_size))

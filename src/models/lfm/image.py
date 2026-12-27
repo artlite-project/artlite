@@ -26,7 +26,7 @@ w_post = the previous layer's ``post_ffw_norm``; the first layer's: a plain inpu
 
 import numpy as np
 
-from artlite.decode.image import NormedImage, column_rows, gate_up_rows
+from artlite.decode.image import NormedImage, column_rows
 from artlite.decode.protocol import MAX_K, NX_PER_NORM, POST_K
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LfmConfig
@@ -103,7 +103,6 @@ class LfmImage(NormedImage):
             self._add(L, "qkv", [(n, (b + f"attn_{n}.weight",), rows[n]) for n in ("q", "k", "v")]
                       + [("g", (b + "attn_gate.weight",), rows["g"])], H)
             self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], cfg.num_attention_heads * cfg.head_dim)
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
         self._norm(L, "gate_up")
-        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)

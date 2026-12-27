@@ -82,7 +82,7 @@ def needs(gguf: GGUFFile) -> dict[str, object]:
     """What the model's overlay takes for a DSpark file's drafter (``SparkOverlay``'s arguments): its tile formats,
     gate / up rows per tile and the drafter's head in the LM rows."""
     img = DSparkImage(gguf, DSparkConfig.from_gguf(gguf))
-    return {"formats": tuple(sorted(img.formats())), "gu": tuple(sorted(img.gu_rows())), "head": True}
+    return {"formats": tuple(sorted(img.formats())), "gate_up": img.gate_up_tiles(), "head": True}
 
 
 class DSparkOverlay(SparkOverlay):
@@ -111,7 +111,7 @@ class DSparkOverlay(SparkOverlay):
                               sequences=target.sequences)
         target.followers.append(self)  # (its rings of each of the model's sequences: selected with the model's)
         self.target, self.op, self.ash = target, target.op, target.ash
-        if not image.formats() <= set(self.op.rows) or (image.gu_rows() != {16} and not self.op.gu_win):
+        if not image.formats() <= set(self.op.rows) or not set(image.gate_up_tiles()) <= set(self.op.gate_up):
             raise ValueError("the model's design lacks the drafter's tiles: SparkOverlay(**dspark.needs(gguf))")
         self.B = cfg.block
         assert self.B <= self.SLOTS

@@ -15,7 +15,7 @@ pairs of row tiles (``pairs``)."""
 import numpy as np
 
 from artlite.decode.attn256 import OBJ_BYTES
-from artlite.decode.image import Region, TileImage, column_rows, gate_up_rows
+from artlite.decode.image import Region, TileImage, column_rows
 from artlite.decode.protocol import MAX_K
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DSparkConfig
@@ -59,8 +59,7 @@ class DSparkImage(TileImage):
             self._add(L, "attn_in", [(k, (b + f"attn_{k}.weight" if k != "g" else b + "attn_gate.weight",), rows[k])
                                      for k in ("q", "k", "v", "g")], H)
             self._add(L, "attn_out", [("out", (b + "attn_output.weight",), column_rows(H))], cfg.heads * cfg.head_dim)
-            R = self.R[self.fmt(b + "ffn_gate.weight")]
-            self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+            self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
             self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         self._place()
         self.ikv: dict[int, Region] = {}
@@ -82,7 +81,3 @@ class DSparkImage(TileImage):
             assert self.head is not None, "the model's head: DSparkOverlay"
             return self.head
         return super().region(layer, name)
-
-    def gu_rows(self) -> set[int]:
-        """The rows per tile of the gate / up tiles (the model's design runs them: ``SparkOverlay(gu=)``)."""
-        return {b.R for r in self.regions if r.name == "gate_up" for b in r.blocks}

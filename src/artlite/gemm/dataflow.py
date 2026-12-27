@@ -152,11 +152,11 @@ class Dataflow:
             # core's segment of the join)
             # (whole-line windows: win columns of each row, the rest from the next row's or the object's tail, ``lines``)
             # (two bfp16 parts: [part][group][panels] to the groups' rows of both parts' panels)
-            # (``ptail``: the parts are a pass pair's even and odd row tiles, their panels in turn)
+            # (``ptail``: the parts are a pass pair's even and odd row tiles: a tile's two panels of each in turn)
             # (``c_u8``: each core's object's bytes, in its first half: rows of n_c bytes)
             c_dims=(stream_walk(c_l1, [(m, geo.n_c // 2), (geo.n_c // 2, 1)], [(0, 0)] * 2)
                     if geo.c_u8 else
-                    stream_walk(c_l1, [(m // 8, no // 8 * 36), (no // 8, 36), (2, m // 8 * no // 8 * 36), (36, 1)])
+                    stream_walk(c_l1, [(m // 8, no // 8 * 36), (no // 16, 72), (2, m // 8 * no // 8 * 36), (72, 1)])
                     if geo.c_parts == 2 and geo.ptail else
                     stream_walk(c_l1, [(m // 8, no // 8 * 36), (2, m // 8 * no // 8 * 36), (no // 8 * 36, 1)])
                     if geo.c_parts == 2 else

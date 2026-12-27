@@ -1,16 +1,23 @@
-{# The gate / up epilogues' last loop: h = y up as bfp16 panels (II 4 per 64 values): up = the C tile's up halves (cacc +
-   64, [gate 64 | up 64] per 128 values), y = the activation of the gates, hout = the output, each a C++ pointer name;
+{# The gate / up epilogues' last loop: h = y up as bfp16 panels (II 4 per 64 values): up = the ups' values (runs of
+   ``run`` x 64, ``period`` apart), y = the activation of the gates, hout = the output, each a C++ pointer expression;
    trips steps of 64 values. ``gemm_q``'s epilogues and the prefill's ``gate_up``. #}
-{% macro times_up(cacc, y, hout, trips) %}
+{% macro times_up(up, y, hout, trips, run, period) %}
     {
-        const bfloat16 __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>({{ cacc }}) + 64;
+        const bfloat16 __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>({{ up }});
         const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>({{ y }});
         al::BOut<aie_dm_resource::b> o({{ hout }});
+{% if run > 1 %}
+        int cu = 0;
+{% endif %}
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ trips }}; i++) {
             aie::vector<bfloat16, 64> hv = aie::mul(aie::load_v<64>(py), aie::load_v<64>(pu)).template to_vector<bfloat16>();
             o.push(aie::accum<accfloat, 64>(hv).template to_vector<bfp16ebs8>());
-            pu += 128;
+{% if run > 1 %}
+            pu = add_2d_ptr(pu, {{ period - 64 * (run - 1) }}, {{ run - 1 }}, cu, 64);
+{% else %}
+            pu += {{ period }};
+{% endif %}
             py += 64;
         }
     }

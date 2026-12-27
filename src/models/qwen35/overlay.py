@@ -100,7 +100,7 @@ from artlite.formats import slot
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.moe import mailbox
-from artlite.moe.image import expert_formats, tall_formats
+from artlite.moe.image import expert_downs, tall_formats
 from artlite.moe.pool import ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers
 from artlite.operators import cdo
@@ -146,7 +146,7 @@ def beyond_sixteen(img: QwenImage) -> list[str]:
     """What an image holds that the design of 16 slots does not take (``decode.design``'s "Designs of 16 slots": plain
     features, no gather tables), in words; empty: it runs there."""
     tables = sorted(f for f in img.formats() if slot(f).mmv_table(f) is not None)
-    return [*(["gate and up tensors of two formats in a layer"] if img.split else []),
+    return [*(["gate and up tensors of two formats in a layer"] if any(r2 for _, r2 in img.gate_up_tiles()) else []),
             *(["F32 matrices"] if any(b.pairs for r in img.regions for b in r.blocks) else []),
             *([f"{', '.join(tables)} tensors"] if tables else [])]
 
@@ -181,10 +181,10 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     slices), ``vocab``: LM rows (default: the vocabulary; tests take fewer), ``max_positions``: the KV caches' capacity,
     ``weights``: the image's buffer allocated ahead (its image's layers and vocabulary), ``formats``: tile formats the
     design runs besides the image's (a drafter's: ``draft``; past three formats, all but the model's largest as code
-    pages), ``gu``: the rows per tile of a drafter's gate / up tiles besides the image's (``draft.draft_gate_up``: gate
-    / up tiles of other than 16 rows take ``decode.design``'s windows), ``image``: an image laid out already
-    (``ModelOverlay``'s: a drafter's view of its model's), ``sequences``: the sequences whose caches and GDN states the
-    device holds (module docstring; more than one: the design of 8 slots, a dense model's).
+    pages), ``gate_up``: the rows per tile of a drafter's gate / up blocks besides the image's
+    (``draft.draft_gate_up``), ``image``: an image laid out already (``ModelOverlay``'s: a drafter's view of its
+    model's), ``sequences``: the sequences whose caches and GDN states the device holds (module docstring; more than
+    one: the design of 8 slots, a dense model's).
     ``rope`` (max_positions, 3): the M-RoPE position (T, H, W) of each cache slot of the selected sequence, which the
     step's and the prefill's rotations take; the slot's index (text from position 0) until a model writes others (an
     image's tokens, the text after it: ``models.qwen35``), again after ``reset``."""
@@ -209,7 +209,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
-                 image: QwenImage | None = None, slots: int | None = None, gu: frozenset[int] = frozenset(),
+                 image: QwenImage | None = None, slots: int | None = None, gate_up: tuple[tuple[int, int], ...] = (),
                  drafts: bool | None = None, sequences: int = 1, taps: tuple[int, ...] = ()):
         """slots: a step's token slots at most (default ``slots_of``, ``drafts``: whether a drafter's steps of several
         tokens run, default: whether the file has its own MTP layer); taps: a DFlash2 drafter's (a PARO checkpoint's: the
@@ -227,9 +227,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         if slots == 8 and cfg.moe and not cfg.hc:
             raise ValueError("an MoE model without hyper-connections: a design of 4 slots")
         fmts = img.formats() | set(formats)
-        gu_rows = img.gu_rows() | gu  # (``decode.design``'s gate / up windows: tiles of gate / up phases of other rows; a
-        # PARO checkpoint has none, since its gate and up run as separate phases)
-        gu_win = bool(gu_rows) and gu_rows != {16} or img.split
+        # (a dense PARO checkpoint has none: gate and up run as separate phases, a drafter's too)
+        gu = () if self.paro and not cfg.moe else tuple(sorted({*img.gate_up_tiles(), *gate_up}))
         # (several sequences, an image laid out for it (``QwenImage``'s ``eight``): the design of 8 slots of a dense model)
         # (a PARO checkpoint: as a model with drafts, its design of 8 slots no slower at S 1: the 27B int5's 3.52 tok/s
         # against 3.47 on 4)
@@ -266,7 +265,6 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         # the narrow frame, ``decode.design``'s ``tall``; any other makes the design wide)
         # (``formats``: a drafter's tiles, of more than 16 rows: not of an LM head's plain rows alone)
         tall = tall_formats(img) if cfg.moe and not any(img.R[f] > 16 for f in formats) else ()
-        experts, downs = expert_formats(img)
         # (hyper-connections: every format, however few: the helper's work and the mixers' rows are in pages,
         # ``decode.design``)
         paged = tuple(sorted(fmts)) if cfg.hc else \
@@ -279,14 +277,14 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                                       moe=(cfg.n_experts, cfg.n_experts_used) if cfg.moe else None,
                                       max_k=MOE_MAX_K if cfg.moe else max_k_of(slots),
                                       paged=paged,
-                                      slots=slots, bcast=slots >= 8 and not cfg.moe, gu_win=gu_win, split=img.split,
+                                      slots=slots, bcast=slots >= 8 and not cfg.moe, gate_up=gu,
                                       **({"rows_bytes": rows_bytes(img)} if slots == 16 else {}),
                                       pairs=not cfg.moe and any(b.pairs for r in img.regions for b in r.blocks),
                                       tails=any(r.half for r in img.regions),
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"hc": cfg.hc} if cfg.hc else {}),
                                       **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}),
-                                      tall=tall, experts=experts, downs=downs,
+                                      tall=tall, downs=expert_downs(img),
                                       hcu=tuple(sorted({f for r in img.regions + img.slabs if r.name.startswith("hcu_")
                                                         for b in r.blocks for f in (b.fmt, b.fmt2) if f})))
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")

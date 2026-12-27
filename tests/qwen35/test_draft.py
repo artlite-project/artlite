@@ -82,7 +82,7 @@ def _slice(model: str, mtp: str, max_positions: int, sequences: int = 1, *, pool
     image = QwenImage(g, layers=[0, 3], vocab=4096, eight=not cfg.moe and drafts_eight(g, cfg),
                       pool=pool)  # (the app's: ``Qwen``'s)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=max_positions, formats=draft_formats(gm),
-                         gu=draft_gate_up(gm), drafts=True, image=image, sequences=sequences)  # (``NpuQwen``'s design)
+                         gate_up=draft_gate_up(gm), drafts=True, image=image, sequences=sequences)  # (``NpuQwen``'s design)
     return target, QwenDraft(target, gm)
 
 
@@ -357,7 +357,7 @@ def test_draft_paro() -> None:
     hr = np.asarray(G["result_norm"], np.float32).reshape(N, -1)
     h = np.concatenate([np.zeros_like(hr[:1]), hr[:-1]])
     target = QwenOverlay(HfModel(path), layers=[0, 3], vocab=4096, max_positions=1024, formats=draft_formats(gm),
-                         gu=draft_gate_up(gm))
+                         gate_up=draft_gate_up(gm))
     draft = QwenDraft(target, gm)
     assert draft.paro and draft.image.identity
     target.load()

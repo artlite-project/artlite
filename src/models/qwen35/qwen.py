@@ -234,7 +234,7 @@ class NpuQwen(OverlayModel):
         mtp = (gguf if path == gguf.path else GGUFFile(path)) if path else None  # (the model's own file: its mapping)
         self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights,
                                    formats=draft_formats(mtp) if mtp is not None else (),
-                                   gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
+                                   gate_up=draft_gate_up(mtp) if mtp is not None else (),
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
                                    sequences=sequences, taps=taps or (),
                                    slots=16 if sixteen else 8 if dflash and cfg.moe else None)

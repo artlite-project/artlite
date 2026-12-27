@@ -29,7 +29,7 @@ from ml_dtypes import bfloat16
 
 from artlite.decode.attn256 import OBJ_BYTES
 from artlite.decode.head import HEAD_ROWS, TABLE_ROWS, draft_cols, head_rows, head_tokens, lm_order
-from artlite.decode.image import TileImage, column_rows, gate_up_rows
+from artlite.decode.image import TileImage, column_rows
 from artlite.decode.phases import group_chunks
 from artlite.decode.protocol import MAX_K, NX_PER_NORM, OBJ_K, norm_objects
 from artlite.gguf_model import GGUFFile, QTensor
@@ -120,6 +120,5 @@ class SparkImage(TileImage):
         self._add(L, "attn_in", [*qkv, ("g", (gate,), rows["g"])], H)
         self._add(L, "attn_out", [("out", (b + "attn_output.weight",), column_rows(H))],
                   cfg.num_attention_heads * cfg.head_dim)
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
-        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)

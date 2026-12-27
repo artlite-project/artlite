@@ -8,7 +8,8 @@ Its parts, in the order they render (each file says what it holds):
   design.lib         the shared helpers of the anonymous namespace (copies, a row tile's block, the row tables, x loads)
   design.strip8 / 4  the helper's input strips (x panels and 16-k sums) of a design of 8 or 16 slots / of 4
   design.hinput      the helper's sum panels and 1 / rms of an input
-  (here)             the activation (its table or function), ``gwin``, ``plfin`` (pli)
+  (here)             the activation (its table or function), ``plfin`` (pli)
+  design.gate_up     the main core's gate / up tiles (``gate_up``)
   design.rows        the main core's row epilogue (``rows``: activations, residual adds, staging)
   extern "C", the entry points:
   design.main        main core: ``begin`` (an X object), ``psums``, ``nbegin``, the input strips' commands (``post``,
@@ -74,10 +75,12 @@ Small differences of a feature or of the slot count stay inline (``{% if moe %}`
 {% set ksitu_b = km.situ(32, beta=situ[0], linear_beta=situ[1], prec="bf16") %}
 {{ ksitu_b.src }}
 {% else %}
-{% set lut = km.act(km.TABLES[act], table_arg=LS == 8) %}
-{{ lut.src }}
+{% set kav = km.act_vec(km.TABLES[act], table_arg=LS == 8) %}
+{{ kav.src }}
+{% if gate_up %}
+{% include "artlite/decode/design.gate_up.cc.jinja" %}
 {% endif %}
-{% set gwin = wide and (LS == 8 or act in ("silu", "situ")) %}{# (the gate / up windows' rows of every act at 8 slots, SiLU's and situ's at 4) #}
+{% endif %}
 
 {% include "artlite/decode/design.rows.cc.jinja" %}
 

@@ -137,7 +137,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     if seg:
         assert gather and split is True and not ctl
         ash.seg = seg
-    op = MD.QwenDecodeOperator(hidden=cfg.hidden_size, rows={"Q4_K": 16}, eps=cfg.rms_norm_eps, attn=ash, slots=slots)
+    op = MD.QwenDecodeOperator(hidden=cfg.hidden_size, rows={"Q4_K": 16}, eps=cfg.rms_norm_eps, gate_up=((16, 0),), attn=ash,
+                               slots=slots)
     dev = OverlayDevice(op)
     rng = np.random.default_rng(3)
     qc, HD, T, nph = ash.qc, A1.HD, op.tile_bytes, ash.nph
@@ -467,7 +468,7 @@ def _spark(size: str, kind: str, p: int, S: int, *, ring: int = 0, seed: int = 5
     P = 32 * G
     ash = A1.AttnShape(cfg, P, slots=8, spec=SPARK)
     op = _SparkDesign(attn=ash, hidden=cfg.hidden_size, rows={"Q4_K": 16}, tile_bytes=A1.OBJ_BYTES, eps=cfg.rms_norm_eps,
-                      nsb=4, slots=8, packed=True, bcast=True)
+                      nsb=4, slots=8, packed=True, bcast=True, gate_up=((16, 0),))
     dev = OverlayDevice(op)
     rng = np.random.default_rng(seed)
     qc, HD, T, nph, kvh = ash.qc, A1.HD, op.tile_bytes, ash.nph, cfg.num_key_value_heads

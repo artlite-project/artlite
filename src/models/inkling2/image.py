@@ -286,10 +286,6 @@ class InklingImage(NormedImage):
             return self.ink_objects(layer, name)
         return super().data_objects(layer, name)
 
-    def gu_rows(self) -> set[int]:
-        """(the experts' gate / up: their units' rows per tile)"""
-        return {b.R for r in self.slabs for b in r.blocks if r.name.startswith("exp_gu")}
-
     def unit_offsets(self, L: int) -> list[int]:
         """Byte offsets of an expert's units in its run of layer L (and the run's bytes last)."""
         rs = [r for r in self.slabs if r.layer == L]

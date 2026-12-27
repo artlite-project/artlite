@@ -261,7 +261,8 @@ class InklingOverlay(AttentionOverlay):
                                         situ=(cfg.situ_beta, cfg.situ_linear_beta))
         # (the experts' gate / up: tail groups of 16-row tiles, of 8-row ones in pairs or of 13-row ones (3 windows), whole
         # [8 gate | 8 up] windows: ``image.unit_gu_rows``)
-        assert all(r.qt and r.qg % 2 == 0 for r in img.slabs if r.name.startswith("exp_gu")) and img.gu_rows() <= {8, 13, 16}
+        assert all(r.qt and r.qg % 2 == 0 for r in img.slabs if r.name.startswith("exp_gu")) and \
+            set(img.gate_up_tiles()) <= {(8, 0), (13, 0), (16, 0)}
         self.pg = at.pg[self.hd]
         self.guard = -(-(cfg.sliding_window - 1) // self.pg)
         full = -(-max_positions // self.pg)

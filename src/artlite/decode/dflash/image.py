@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from artlite.decode.image import Region, TileImage, column_rows, gate_up_rows
+from artlite.decode.image import Region, TileImage, column_rows
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DFlashConfig, DSpineConfig
 from artlite.operators.design import COLS
@@ -41,8 +41,7 @@ class DFlashImage(TileImage):
             self._add(L, "aqkv", [("q", (b + "attn_q.weight",), q), ("k", (b + "attn_k.weight",), kv), ("v", (b + "attn_v.weight",), kv)], H)
             self._add(L, "aout", [("out", (b + "attn_output.weight",), column_rows(H))], cfg.heads * d)
             self._add(L, "fin", [("dyn", (b + "ffn_conv_proj.weight",), conv)], H)
-            R = self.R[self.fmt(b + "ffn_gate.weight")]
-            self._add(L, "gu", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+            self._add(L, "gu", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
             self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         self._add(-1, "gate", [("gate", ("selector_hidden.weight",), column_rows(cfg.rank))], H)
         self._place()
@@ -78,8 +77,7 @@ class DSpineImage(TileImage):
             b = f"blk.{L}."
             self._add(L, "aqkv", [("q", (b + "attn_q.weight",), q), ("k", (b + "attn_k.weight",), kv), ("v", (b + "attn_v.weight",), kv)], H)
             self._add(L, "aout", [("out", (b + "attn_output.weight",), column_rows(H))], cfg.heads * d)
-            R = self.R[self.fmt(b + "ffn_gate.weight")]
-            self._add(L, "gu", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+            self._add(L, "gu", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
             self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
             self._add(L, "read", [("read", (b + "dspine_read.weight",), column_rows(cfg.code))], H)
             self._add(L, "write", [("write", (b + "dspine_write.weight",), column_rows(H))], cfg.rank)

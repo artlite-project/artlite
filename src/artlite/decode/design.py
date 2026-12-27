@@ -47,8 +47,8 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   last "tile", on which the helper rotates h in place, ``hrot``), down on two strips of the hold buffer in the side
   chunk (G 4 row groups: a tile's 4 blocks of R rows are separate rows; F_WS: the item's weights; F_ACCUM: into acc,
   fp32 [slot][hidden] in a model core's scratch, ``_acc``; F_ACC0 stores; F_EMITA: acc out, per 128 rows and slot);
-  the page of an expert format of 16-row tiles collects their tiles where it has room (an entry of it, ``pgx``:
-  ``experts``);
+  the page of a down's format of 16-row tiles collects its tiles where it has room (an entry of it, ``pgx``:
+  ``downs``);
 - the combine (F_COMB): its input objects are, per slot and half of the column's residual slice, the 8 columns'
   partials of it, which the helper sums and adds into the residual (K_ACC); the residual then goes out (rotated
   inputs: as the next layer's copies, F_ROTE). A rotated design's routing is a page of the helper (``route_page``).
@@ -69,7 +69,7 @@ the sum of squares and the B operands of the 16-k sums (``ONEHOT``) lie in the c
 model's core there leaves it room), the main core's activation table in the helper's memory (``ACT8_AT``): the main core
 holds a second X object, so that the next object comes in while the helper converts this one's strips (at 8 rows per k
 block the objects double). With gather tables (paged formats, tiles
-of more than 16 rows, gate / up windows) every byte counts: the cores' buffers pinned (``l1_8``), one X object, one activation
+of more than 16 rows) every byte counts: the cores' buffers pinned (``l1_8``), one X object, one activation
 copy, smaller stacks (``STACK8``: the pages' frames counted, ``operators.checks``), the residual's pitch 16 past a row.
 Their memtiles' channels leave a side 14 BDs: each core half's pages have a dedicated channel (``pg_split``). No post
 or packed designs. An MoE design of 8 slots routes on two route objects (slots 0 .. 3, then 4 .. 7, the second's helper
@@ -195,7 +195,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import txn
-from ..formats import FORMATS, TAB, TAB_BYTES, slot
+from ..formats import FORMATS, TAB, TAB_BYTES, gu_window, slot
 from ..formats.common import table_copies
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
@@ -207,7 +207,7 @@ from ..operators.words import Kind
 from . import counts, gemv, protocol
 from . import route as moe_k
 from .cores import OverlayCores
-from .image import SPLIT_ROWS, TileImage
+from .image import TileImage
 from .pages import HELPER_BDS, OverlayPages
 from .protocol import (
     A_MT,
@@ -377,21 +377,21 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, nsb: int,
                  act: str = "silu", post: bool = False, pli: bool = False, packed: bool = False, tok: bool = False,
-                 gu_win: bool = False, paged: tuple[str, ...] = (), moe: tuple[int, int] | None = None,
+                 gate_up: tuple[tuple[int, int], ...] = (), paged: tuple[str, ...] = (), moe: tuple[int, int] | None = None,
                  max_k: int = MAX_K, slots: int = SLOTS, bcast: bool = False, rows_bytes: int = 0,
-                 a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False, split: bool = False,
+                 a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False,
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
                  situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
-                 tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (), downs: tuple[str, ...] = (),
+                 tall: tuple[str, ...] = (), downs: tuple[tuple[str, bool], ...] = (),
                  hcu: tuple[str, ...] = (), bias: bool = False, scale: float = 1.0):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
         (``packed_slots``), not 4; tok: token objects (F_TOK: the main cores skip an attention's cache objects by the
-        count of its token, M_NASKIP < 0; ``post`` designs have them); gu_win: the gate/up phases' tiles hold other
-        than 16 rows (their [8 gate | 8 up] groups cross tiles: a window per slot); paged: formats whose kernels are
-        code pages (module docstring); moe: (experts, experts used per token) of the MoE layers' phases (module
+        count of its token, M_NASKIP < 0; ``post`` designs have them); gate_up: the rows per tile of the gate / up blocks,
+        their gate rows' and up rows' (0: one format; ``decode.image.TileImage.gate_up_tiles``); paged: formats whose
+        kernels are code pages (module docstring); moe: (experts, experts used per token) of the MoE layers' phases (module
         docstring "MoE": the X stream packet-switched, the router's blocks, row-group tiles, the expert's sub-phases, the
         combine; gating: the routing's weights, "softmax" or "sigmoid", ``decode.route``, bias, scale: its experts chosen
         with a bias, their weights times a scale; shared_gate: the shared expert's sigmoid gate, S_SG); max_k: the K of a
@@ -400,8 +400,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         (c, d): a fill of column c's A stream with the packet id AB_ID + i (i: the pair's index) reaches both columns'
         memtiles, the same objects in both columns (module docstring "Shared A objects"); pairs: a dense design's blocks
         of plane pairs (B_PAIR: an F32 matrix's [hi, lo] rows, their sums out as fp32; an MoE design has them anyway);
-        split: gate / up blocks of two formats (B_SPLIT, ``decode.image.Block.fmt2``: a group's 64 gate rows into the slot's
-        window of 64, its up rows times their act(gate) as they come, ``gusplit``; with gu_win, not moe); tails: phases
+        tails: phases
         of ``decode.image.Region.half`` regions (an input half a chunk short of whole chunks: its last chunk's first half
         of x and sum panels the helper's half too, ``hinput``; the super-block split, not moe); tail_pairs: (with tails)
         their B_PT blocks (row tiles in pairs sharing their tail tile: one chunk less for a pair's second, whose sums
@@ -420,18 +419,20 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's); tall: (moe) formats of tiles of
         more than 16 rows that only plain row tiles take (a screened head's plane: no gate / up, no expert down, no row
         groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
-        rows makes the design wide (its gate / up windows of 32 rows and the downs' row groups of 32, ``acc32``);
-        experts: (moe) the formats of the experts whose sub-phases' templates hold one block (a down's of 16 k rows) and
-        their roles (1: gate / up, 2: down, 3: both): where all of them are paged, the pages of those of 16-row tiles
-        collect their tiles (the main core's entry ``pgx``: code that the resident core has no room for), if
-        there is room for it (``paging.link``'s ``optional``); downs: (moe) every format of the experts' downs: where the pages collect them
-        all, a design of 8 slots adds a down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
+        rows makes the design wide (the downs' row groups of 32, ``acc32``);
+        downs: (moe) the formats of the experts' downs and whether their sub-phases' templates hold one block of 16 k rows
+        (``moe.image.expert_downs``): where all of them are paged, the pages of such formats of 16-row tiles collect a
+        down's tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if there is
+        room for it (``paging.link``'s ``optional``); where the pages collect every format's, a design of 8 slots adds a
+        down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
         hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
         given: every format)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert not (moe and slots == 8) or hc, "MoE designs of 8 slots: hyper-connections (Qwen4's)"
-        assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
+        self.split = any(up for _, up in gate_up)  # (gate / up blocks of two formats)
+        assert slots != 16 or not (rot or states or self.split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
+        assert gate_up or qtails or rot, "the rows per tile of the gate / up blocks"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \
             "rotated inputs: residual slices of whole rotation groups (a post design's: R phases)"
         # (a ``post`` design has TOK_STATE's words too: S_NAS is always declared)
@@ -472,8 +473,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.nx_per_norm = NORM_K // self.obj_k  # (input objects per norm-weight object)
         self.chunk = gemv.Chunk(nsb, self.ls)  # (a lane's)
         self.moe = moe is not None
-        assert not qtails or (states and not gu_win), \
-            "qtails: states designs (the longer state: QT_STATE); a tail group's gate / up rows are whole windows"
+        assert not qtails or states, "qtails: states designs (the longer state: QT_STATE)"
         self.qtails = qtails
         self.pin = bool(qtails and moe)  # (the main core's L1 pinned: ``TAB_PIN``, ``_pins``)
         self.rg = rg or self.moe or qtails  # (row-group tiles; qtails: a group's tail tile, its yt blocks)
@@ -494,7 +494,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or (qtails and moe))
         assert not post or packed, "post: packed designs"
         self.hidden, self.rows, self.tile_bytes, self.eps = hidden, dict(sorted(rows.items())), tile_bytes, eps
-        self.act, self.post, self.pli, self.packed, self.tok, self.gu_win = act, post, pli, packed, tok or post, gu_win
+        self.act, self.post, self.pli, self.packed, self.tok, self.gate_up = act, post, pli, packed, tok or post, gate_up
         self.paged = tuple(sorted(paged))
         assert set(self.paged) <= set(rows), (paged, rows)
         # (the code pages of the paged formats in page-id order: a group of PAGE_GROUPS whose formats are all paged
@@ -515,8 +515,6 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert len([f for f in self.tables if f not in self.paged]) <= 1 and \
             (set(self.tables) <= set(self.paged) or len(self.tables) == 1), (self.tables, self.paged)
         assert not any(set(g) & set(self.tables) for g in self.pages if len(g) > 1), self.pages  # (a page's table slot)
-        assert not split or (gu_win and moe is None), "split gate / up blocks: dense designs with the gate / up windows"
-        self.split = split
         self.rowsplit = sorted(f for f in rows if gemv.row_split(f, nsb))
         # (the x panels as [core half][chunk]: the two cores' panels of a tile in different L1 regions of the helper's
         # memory, not one chunk's 128 panels in a row: their reads at once conflict; a 512-k input strip is a half)
@@ -527,16 +525,16 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert not tall or (moe and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
-        # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each;
-        # none beside a resident expert format, at whose tiles the slot still holds another format's page)
-        self.xpages = tuple(sorted((f, role) for f, role in experts
-                                   if moe and slots in (4, 8) and not (self.wide or qtails or rot)
+        # (the downs' formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each;
+        # none beside a resident down format, at whose tiles the slot still holds another format's page)
+        self.xpages = tuple(sorted(f for f, whole in downs if whole
+                                   and moe and slots in (4, 8) and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages
-                                   and all(x in self.paged for x, _ in experts)))
+                                   and all(x in self.paged for x, _ in downs)))
         # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the entries ``pga`` and, the
         # helper's, ``pha``; every down format's page collects its tiles, so the resident cores hold no acc code)
-        xdowns = {f for f, role in self.xpages if role & 2}
-        self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and set(downs) <= xdowns else ()
+        xdowns = set(self.xpages)
+        self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and {f for f, _ in downs} <= xdowns else ()
         assert set(hcu) <= set(paged), (hcu, paged)
         self.hcu = tuple(sorted(hcu))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
@@ -546,14 +544,13 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.yn = self.lanes * ((8 * self.ls * (4 if slots == 4 else -(-wide_r // 8))) if wide_r else gemv.y_floats(self.ls))
         self.yb = self.yt  # (floats of a tile's row block: 16 rows [g 2][slot][r], 32 rows [g 4][slot][r])
         if self.rg:  # (row groups: a tile's 4 blocks, the helper's two; an MoE design's tiles of more than 16 rows: blocks of
-            # 32 rows, their gate / up rows through the windows, ``gu_win``; 8 slots: blocks of 16 rows [g 2][slot 8][r 8])
-            assert self.moe or not self.wide, "row groups: tiles of 16 rows at most (an MoE design's: windows)"
+            # 32 rows; 8 slots: blocks of 16 rows [g 2][slot 8][r 8])
+            assert self.moe or not self.wide, "row groups: tiles of 16 rows at most (but an MoE design's)"
             assert slots == 4 or not (self.wide or qtails), "row groups of 8 slots: narrow designs"
             self.yb = (128 if self.wide else 64) * slots // 4
             self.yt, self.yn = 4 * self.yb, 2 * self.yb
             if qtails:  # (B_G8 tiles: 8 row groups, the helper's 4)
                 self.yt, self.yn = 8 * self.yb, 4 * self.yb
-            self.gu_win = self.gu_win or self.wide
         if self.moe:
             self.PACKET, self.BD_COUNT = {"X": XID}, {"A": 3}  # (shim BD 3: the experts' tasks, ``moe``)
         self.a_bcast = a_bcast
@@ -713,21 +710,31 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             return S_WORDS_MOE8
         return S_WORDS_HC if self.hc else S_WORDS_ROT if self.rot or self.moe or self.states or self.slots == 16 else S_WORDS
 
+    @property
+    def gu_window(self) -> int:
+        """The outputs of a window of the gate / up tiles of one format (``decode.image.gate_up_rows``: gate rows, then
+        their up rows), 0: windows of both sizes."""
+        w = {gu_window(r) for r, r2 in self.gate_up if not r2}
+        return w.pop() if len(w) == 1 else 0
+
+    @property
+    def gu_shift(self) -> bool:
+        """Gate / up tiles whose rows are no whole blocks of 8 outputs (``gate_up``: a block may end in the next tile)."""
+        return any(r % 8 for rs in self.gate_up for r in rs)
+
     def workspace(self) -> dict[str, int]:
         """Byte offsets of the main core's workspace regions (and "size")."""
         S = self.slots
         sizes = [("st", 4 * self.st_words), ("res", 4 * self.res_slots * self.res_pitch), ("inv", 4 * 8 * S),
                  ("yt", 4 * self.yt), ("stg", 2 * (2 * S + (2 if self.rot and S == 8 else 0)) * C_LEN),  # (rot, 8 slots:
                  # a rotated copy's group after its two partial sums objects, ``rote``)
-                 ("gs", 2 * 16 * (max(S, 8) if self.split else S)),
-                 ("scr", gemv.scr_bytes(self.ls))]  # (gs: a split design's gate tiles go through 64 floats of it, ``gusplit``)
+                 ("gs", 4 * 8 * S),  # (the gate / up rows of an output block that ends in the next tile, ``gate_up``)
+                 ("scr", gemv.scr_bytes(self.ls))]
         if self.post:
             sizes += [("pend", 4 * S * self.res_pitch), ("ivv", 4 * 32)]
         if self.pli:  # ([g 4][slot][r 8] bf16: p, then pli; e; [slot][8] fp32 sums, then the slots' 1 / rms(p) [slot][r 8]
             # bf16 hi | lo; a rotated design's: the column's weights, bf16 hi [32] | lo [32], ``wpupd``)
             sizes += [("pli", 2 * 2 * 4 * S * 8 + 4 * 32 + (128 if self.rot else 0))]
-        if self.gu_win:  # (a window of 64 rows per slot for tiles of more than 16 rows or split blocks, else 32)
-            sizes += [("gw", 4 * S * (64 if self.wide or self.split else 32))]
         if self.moe:  # (the slots' scales of F_WS ([slot][8] fp32), the hold buffer ([h | h] of a half: [k block][slot][8]
             # bf16; 8 slots: [h]), the routing's C objects (control packets, the expert object's metadata and items), the
             # expert object's plan, unless the helper keeps it: ``plan_h``)
@@ -805,7 +812,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  helper_y=[(f, gemv.helper_y(f, self.chunk.nsb)) for f in self.rowsplit
                                            if gemv.helper_y(f, self.chunk.nsb)],
                                  YT=self.yt, YB=self.yb, YN=self.yn, act=self.act, post=self.post, pli=self.pli, tok=self.tok,
-                                 gu_win=self.gu_win, split=self.split, split_rows=SPLIT_ROWS, POST_K=POST_K, xh=self.xh,
+                                 gate_up=self.gate_up, gu_shift=self.gu_shift, GU_W=self.gu_window,
+                                 split=self.split,
+                                 POST_K=POST_K, xh=self.xh,
                                  tails=self.tails, tail_pairs=self.tail_pairs, qtails=self.qtails,
                                  keep_sg=self.shared_gate or not self.qtails,  # (B_KEEP: a shared expert's gate)
                                  COLS=COLS, paged=bool(self.paged),

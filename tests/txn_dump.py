@@ -622,7 +622,7 @@ def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None, spi
             ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16 if spine else None)
         elif draft is not None:
             ov = QwenOverlay(gguf, max_positions=4096, drafts=True, formats=draft_formats(mtp) if mtp else (),
-                             gu=draft_gate_up(mtp) if mtp else frozenset())
+                             gate_up=draft_gate_up(mtp) if mtp else ())
         else:
             ov = QwenOverlay(gguf, max_positions=4096)
         log = attach(ov.op)

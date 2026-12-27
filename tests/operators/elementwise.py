@@ -182,6 +182,12 @@ class VtanhOperator(StreamOperator):
         return _VTANH.render(name=self.kernel_name, ts=self.tile)
 
 
+def vtanh_table() -> np.ndarray:
+    """vtanh of every bf16 (by its bits), from the NPU."""
+    bits = np.arange(65536, dtype=np.int32).astype(np.uint16).view(bfloat16)
+    return VtanhOperator(size=65536).compile().run(bits).astype(np.float32)
+
+
 _INV = JINJA_ENV.from_string(r"""
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)

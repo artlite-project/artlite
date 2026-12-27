@@ -45,7 +45,7 @@ always: its drains carry the tokens the sequence waits for). The control stream'
 
 The pairs of columns start one after the other (``stagger``), so that they do not all load their strips at once.
 
-"gu": the halves' gate / up rows of the slab ("exp_gu": per half its SiLU groups of 8 x [8 gate | 8 up] rows in
+"gu": the halves' gate / up rows of the slab ("exp_gu": per half its groups of 64 gate and 64 up rows in
 ``formats.gu_tiles`` tiles x 2 K chunks, ``decode.image.gate_up_rows``), passes of ``GU_ROWS`` rows (64 outputs; a
 planar format's: one SiLU group, in two halves; half a group, 64 rows, where its passes cannot hold one:
 ``gemm.geometry.gu_groups``) in the halves' order: H = silu(gate) up as bfp16 panels of the expert's
@@ -559,7 +559,8 @@ class ExpertGemmOperator(GemmQdOperator):
         p = self.p
         k_zero = Kernel(f"{p}_zero", "kernel.o", [acc_ty])
         nbr = np.int32  # (a strip's valid bands: ``chk``'s)
-        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, sx_ty, np.int32, nbr]) if self.silu else None
+        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [*[acc_ty] * self.halves, C_l1_ty, sx_ty, np.int32,
+                                                         *[np.int32] * (self.halves - 1), nbr]) if self.silu else None
         dk = slot(self.fmt).qd_kernels(self, lambda name, args: Kernel(f"{p}_{name}", "kernel.o", args),
                                        B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
         k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty, nbr]) if self.pingpong else
@@ -728,9 +729,9 @@ class ExpertGemmOperator(GemmQdOperator):
                                     dfi.release(1)
                                 af.release(1)
                         with if_(arith.cmpi(arith.CmpIPredicate.ne, fl[0], arith.constant(T.i32(), 0))):
-                            for acc in accs:
+                            for h in range(halves):
                                 c = cf.acquire(1)
-                                extra[0](acc, c, extra[2], 0, fl[0])
+                                extra[0](*accs, c, extra[2], 0, h, fl[0])
                                 cf.release(1)
                 return
             for _ in range32(nk):

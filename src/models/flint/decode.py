@@ -25,7 +25,7 @@ MAX_K = 2048  # (the MoE design's K groups: the hidden size's, ``flint.image``)
 class FlintDecodeOperator(AttentionDecodeOperator):
     """The Flint decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of 1024
     columns (``tile_bytes``); ``attn``: the attention cores' shapes; ``experts``, ``used``: the MoE layers' experts and
-    experts per token."""
+    experts per token; ``gate_up``: the rows per tile of the gate / up blocks."""
 
     PREFIX = "fld"
     CHAIN = 2
@@ -33,7 +33,8 @@ class FlintDecodeOperator(AttentionDecodeOperator):
     PAGES = True  # (the attention cores' ~18.6 KB of kernels: two kinds, 32 rows, the sinks, the chain's merge)
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, experts: int,
-                 used: int):
+                 used: int, gate_up: tuple[tuple[int, int], ...]):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         packed=True, tok=True, moe=(experts, used), max_k=MAX_K, gating="sigmoid", shared_gate=False)
+                         packed=True, tok=True, moe=(experts, used), max_k=MAX_K, gating="sigmoid", shared_gate=False,
+                         gate_up=gate_up)

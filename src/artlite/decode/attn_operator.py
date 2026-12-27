@@ -31,6 +31,7 @@ from .pages import PG_ROOM
 from .protocol import PG_BD, PG_CH, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE, SLOTS
 
 OP_PAGE_ID, OP_REQ_ID = 5, 6  # the attention cores' pages' and requests' stream ids (``PAGES``)
+PG_BDS_MAX = 24 - 8  # the formats' pages' BDs beside them: the even half's, less the A and X FIFOs' at its bottom
 
 
 class AttentionDecodeOperator(DecodeOverlayOperator):
@@ -54,7 +55,11 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
                 attn.pages = paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(hdr,), bd0=(PG_BD,), ctl=(ctl,))
         super().__init__(tile_bytes=tile_bytes, **design)
         assert not self.moe or (attn is not None and attn.moe), "an MoE design: its attention cores pass the MoE layers"
-        assert not (self.paged and self.attn_pages) or not self.pg_split, "paged formats beside the attention's: one channel"
+        if self.paged and self.attn_pages:
+            assert not self.pg_split, "paged formats beside the attention's: one channel"
+            if self.pg_bds > PG_BDS_MAX:
+                raise NotImplementedError(f"{len(self.pages)} code pages of tile formats ({', '.join(self.paged)}): with its "
+                                          f"attention paged too, a design holds {(PG_BDS_MAX - self.helper_pages) // 2}")
 
     @property
     def attn_pages(self) -> bool:
@@ -82,7 +87,6 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         page = -(-(3 * PG_ROOM // 2 + 64) // 64) * 64  # (a page's stream: ``DecodeOverlayOperator.pg_store``)
         streams = n + 2 * (len(self.paged) - len(self.pages))
         size = max(PG_STORE_BYTES, page * streams) + 0x3000 * len([f for f in self.tables if f in self.paged])
-        assert n <= 24 - 8, self.paged  # (the even half's top; its bottom the A and X FIFOs')
         return 24 - n, PG_STORE - size, size
 
     @property

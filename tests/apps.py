@@ -134,7 +134,7 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
             pytest.skip(f"no MTP drafter of {path}")
         drafter = GGUFFile(file)
     ov = QwenOverlay(open_weights(path), max_positions=4096, formats=draft_formats(drafter) if drafter else (),
-                     gu=draft_gate_up(drafter) if drafter else frozenset())
+                     gate_up=draft_gate_up(drafter) if drafter else ())
     pf = QwenPrefill(ov, draft=QwenDraft(ov, drafter) if drafter else None)
     return _built([ov.op, pf.lib], pf, ov)
 
@@ -170,7 +170,7 @@ def _qwen4(path: str, mtp: bool = True) -> AppBuild:
         ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False), drafts=False)
         pf = HcPrefill(ov)
         return _built([ov.op, pf.lib], pf, ov)
-    ov = QwenOverlay(g, max_positions=4096, formats=draft_formats(g), gu=draft_gate_up(g), drafts=True)
+    ov = QwenOverlay(g, max_positions=4096, formats=draft_formats(g), gate_up=draft_gate_up(g), drafts=True)
     pf = HcPrefill(ov, draft=QwenDraft(ov, g))
     return _built([ov.op, pf.lib], pf, ov)
 
@@ -212,7 +212,7 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
         own = drafter_file(path, cfg, image)
         mtp = gguf if own == path else GGUFFile(own) if own else None
         ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True,
-                         formats=draft_formats(mtp) if mtp else (), gu=draft_gate_up(mtp) if mtp else frozenset())
+                         formats=draft_formats(mtp) if mtp else (), gate_up=draft_gate_up(mtp) if mtp else ())
         pf = QwenPrefill(ov, draft=QwenDraft(ov, mtp) if mtp else QwenDraft(ov))
         return _built([ov.op, pf.lib], pf, ov)
     if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:

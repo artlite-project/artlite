@@ -23,7 +23,7 @@ class InklingDecodeOperator(AttentionDecodeOperator):
     pages (the cores' memory holds the residual stream's work only beside pages); ``moe``: (experts, used) of the FFN's MoE
     (``decode.design``'s "MoE": the routing's units, sigmoid + bias, the situ activation of ``situ``'s betas). The inputs
     of the hidden are ``Region.qt`` regions (``qtails``): an expert's gate / up rows come in whole [8 gate | 8 up] windows
-    of a tail group's row tiles (a file's Q8_0 experts' 8-row tiles in pairs), no gate / up windows."""
+    of a tail group's row tiles (a file's Q8_0 experts' 8-row tiles in pairs)."""
 
     PREFIX = "ink"
     CHAIN = 1

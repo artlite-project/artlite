@@ -233,8 +233,8 @@ as a code page, each IQ format's page bringing its lookup table. With its MTP dr
 unsloth's dynamic quantizations of Qwen3.8-27B (UD-IQ4_XS, UD-IQ3_XXS and UD-IQ1_M tested) choose a format per tensor:
 most of a layer in IQ4_XS, Q4_K, Q5_K or Q6_K, some FFN tensors in IQ3_S, IQ3_XXS, Q3_K, IQ2_S, IQ2_XS or IQ2_XXS, and
 in a third of the layers the FFN gate and up in two different formats. Such a layer's gate / up tiles hold, per group of
-64 outputs, its gate rows in tiles of one format, then its up rows in tiles of the other (`decode.image.split_rows`): a
-decode step keeps the gate rows' outputs until the up rows' come (`decode.design`'s `gusplit`), a prompt runs a GEMM per
+64 outputs, its gate rows in tiles of one format, then its up rows in tiles of the other (`decode.image.gate_up_rows`): a
+decode step keeps the gate rows' outputs until the up rows' come (`decode.design`'s `gate_up`), a prompt runs a GEMM per
 format and then the SiLU(gate) up step (`prefill/gate_up.py`). The IQ2 formats index grids of 8 values each, from {8,
 25, 43} (256, 512 and 1024 entries): the cores look an entry up as two 8-bit masks (IQ2_XXS's as its 8 values,
 `formats/iq2.py`), 24 rows per tile. The files from UD-IQ3_S down hold IQ1_S and IQ1_M tensors too (UD-IQ3_XXS a few FFN

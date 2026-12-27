@@ -119,9 +119,9 @@ def draft_formats(gguf: GGUFFile) -> tuple[str, ...]:
     return tuple(sorted(draft_image(gguf).formats()))
 
 
-def draft_gate_up(gguf: GGUFFile) -> frozenset[int]:
-    """The rows per tile of a drafter file's gate / up tiles: its model's design takes them (``QwenOverlay(gu=)``)."""
-    return frozenset(draft_image(gguf).gu_rows())
+def draft_gate_up(gguf: GGUFFile) -> tuple[tuple[int, int], ...]:
+    """The rows per tile of a drafter file's gate / up blocks: its model's design takes them (``QwenOverlay(gate_up=)``)."""
+    return draft_image(gguf).gate_up_tiles()
 
 
 class _DraftConfig:
@@ -174,9 +174,9 @@ class QwenDraft(QwenOverlay):
         if not fmts <= set(target.op.rows):
             raise ValueError(f"the design's formats {sorted(target.op.rows)} lack the drafter's {sorted(fmts)}: "
                              f"QwenOverlay(formats=draft_formats(gguf))")
-        if self.image.gu_rows() != {16} and not target.op.gu_win:
-            raise ValueError(f"the drafter's gate / up tiles of {sorted(self.image.gu_rows())} rows need the design's "
-                             f"windows: QwenOverlay(gu=draft_gate_up(gguf))")
+        if not set(self.image.gate_up_tiles()) <= set(target.op.gate_up):
+            raise ValueError(f"the design's gate / up tiles of {target.op.gate_up} rows, the drafter's of "
+                             f"{self.image.gate_up_tiles()}: QwenOverlay(gate_up=draft_gate_up(gguf))")
         self.target, self.op = target, target.op  # (the model's design and hardware context: ``load``)
         self.table = HeadTable(self.image, cfg.vocab_size, lambda: self.dev)
 

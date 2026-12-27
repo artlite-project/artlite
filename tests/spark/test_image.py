@@ -75,7 +75,7 @@ def test_layout(name: str, padded: None) -> None:
 def test_pack_image(name: str, padded: None) -> None:
     """SparkImage.pack of a sliding-window and a full layer and a slice of the LM head: sampled tiles of every block at
     their places as pack_rows packs their rows (the padded K: zero past 2560 columns; bartowski's F32 gate: as its BF16
-    copy; its gate / up of two formats: a split block's parts), the norm-weight objects in every column; bartowski's
+    copy; its gate / up of two formats), the norm-weight objects in every column; bartowski's
     whole image packs."""
     g = ref.gguf(*FILES[name])
     img = SparkImage(g, layers=[2, 3], vocab=COLS * 64)
@@ -92,7 +92,7 @@ def test_pack_image(name: str, padded: None) -> None:
                 v = col.view(np.uint16)
                 assert np.array_equal(v[:img.cfg.hidden_size], w.reshape(-1).astype(bfloat16).view(np.uint16))
             continue
-        for b in r.blocks:  # (a split gate / up block: a tile of each of its parts, ``Block.parts``)
+        for b in r.blocks:  # (a gate / up block of two formats: a tile of each part, ``Block.parts``)
             for fmt, R, rt0, names, rows in b.parts(img.tensor(b.tensors[0]).rows)[:2]:
                 c, t = int(rng.integers(COLS)), int(rng.integers(rows.shape[1] // R))
                 ref_tiles = pack_rows([img.tensor(n) for n in names], rows[c, t * R:(t + 1) * R], fmt, R, T, r.n_kc)
@@ -114,7 +114,7 @@ def test_pack_tails(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """SparkImage: the hidden's regions (attn_in, gate_up, lm) are half regions, the LM head's block and
     gate / up's of the formats the prefill reads in pairs (``prefill.gemm.pair_tails``) in pairs of row tiles (5 tiles
     each: 2 p's chunks 0, 1, the tail tile, 2 p + 1's chunks 0, 1), the other blocks (attn_in's; bartowski's gate / up
-    of two formats: a split block's parts) as in the padded image (``image_checks.check_tails``)."""
+    of two formats) as in the padded image (``image_checks.check_tails``)."""
     g = ref.gguf(*FILES[name])
     img = SparkImage(g, layers=[1, 3], vocab=COLS * 64 * 3)
     monkeypatch.setattr(SI, "TAILS", frozenset())

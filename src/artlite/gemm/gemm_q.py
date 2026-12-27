@@ -97,7 +97,7 @@ class GemmQOperator(ArtcOperator):
     matrix (preceded by ``hdr_skip`` bytes: 1 KB for Q4_K tiles of 1024 columns): column c's
     tiles start at ``c * col_bytes``. ``out_cols[c][p]`` is the first output
     column of pass p of column c (4 row tiles = 4 R output columns, or 2 R
-    with ``silu``: tiles of 8 gate + 8 up rows, output silu(gate) * up).
+    with ``silu``: windows of gate rows, then their up rows, ``decode.image.gate_up_rows``; output silu(gate) * up).
     ``kc``: the K columns of a tile (the images' 1024, Gemma's 512).
     A row tile's K chunks are consecutive tiles in groups of ``kc_group`` (default: all of them), group G of row
     tile j at ``(G n_rt + j) kc_group`` (n_rt: row tiles of the column, ``region_rt``; ``rt_stride`` instead of
@@ -480,7 +480,7 @@ class GemmQOperator(ArtcOperator):
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False, planar=False,
                                   sxp=1, csplit=0, tq=self.tq, pair=self.pair,
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
-                                  c_u8=False, bands=False, **self._pace_vars())
+                                  c_u8=False, bands=False, ptail=self.ptail, **self._pace_vars())
 
     def _chunks(self) -> Iterable[int]:
         """The token chunks of a runtime-sequence loop over them (a pass's, with ``w_res``); with ``periodic``, their

@@ -383,9 +383,10 @@ def _check_outputs(op: GemmQOperator, df: object) -> None:
                                 dst = ((t0 // 8 + g) * (N // 8) + cols[8 * j] // 8) * op.c_panels
                                 expect[dst:dst + 64] = v[g, j]
                     elif op.c_bfp16:  # panels [group][col block][36 units] (two parts: [part][group][...], a
-                        # group's row of both parts' panels in C; ``ptail``: a pass pair's even and odd tiles in turn)
+                        # group's row of both parts' panels in C; ``ptail``: a pass pair's even and odd tiles' two in turn)
                         v = ids.reshape(op.c_parts, m // 8, no // 8, 36)
-                        v = (v.transpose(1, 2, 0, 3) if op.ptail else v.transpose(1, 0, 2, 3)).reshape(m // 8, -1, 36)
+                        v = v.reshape(op.c_parts, m // 8, -1, 72).transpose(1, 2, 0, 3) if op.ptail else v.transpose(1, 0, 2, 3)
+                        v = v.reshape(m // 8, -1, 36)
                         cols = col0 + np.arange(no * op.c_parts)
                         for g in range(m // 8):
                             for j in range(no * op.c_parts // 8):

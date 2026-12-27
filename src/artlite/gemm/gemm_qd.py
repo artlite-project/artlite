@@ -372,7 +372,7 @@ class GemmQdOperator(GemmQOperator):
                                   mac_src=mac, c_pack=self.c_pack, carry=self.carry, win=self.win, c_parts=self.c_parts,
                                   n_out=self.n_out, n_c=self.n_c, R=self.R, tiles=self.tiles,
                                   TR=self.TR, pingpong=self.pingpong, planar=self.planar, hu=self.hdr_units,
-                                  hp0=self.hdr_plane0, hs=self.hdr_slot_words, sxp=self.sxp, tq=self.tq, pair=False,
+                                  hp0=self.hdr_plane0, hs=self.hdr_slot_words, sxp=self.sxp, tq=self.tq, pair=False, ptail=False,
                                   us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False, c_u8=self.c_u8,
                                   pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
                                   if self.c_pack and self.slots > 1 else None, bands=self.bands, steps0=8,
@@ -404,8 +404,9 @@ class GemmQdOperator(GemmQOperator):
         k_zero = Kernel(f"{p}_zero", "kernel.o", [acc_ty])
         gelu = self.silu and self.act not in ("silu", "situ")  # (a GELU form: its table, ``kmath.TABLES``)
         lut_ty = np.ndarray[(kmath.TABLES[self.act].table_words().size if gelu else 1,), np.dtype[np.uint32]]
-        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, sx_ty, *([lut_ty] * 2 if gelu else [np.int32]),
-                                                         *[np.int32] * (self.c_parts - 1)]) if self.silu else None
+        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [*[acc_ty] * halves, C_l1_ty, sx_ty,
+                                                         *([lut_ty] * 2 if gelu else [np.int32]),
+                                                         *[np.int32] * (max(self.c_parts, halves) - 1)]) if self.silu else None
         # the table's two copies (gelu): in two regions where the layout is pinned (``_place_plan``); else where aiecc
         # puts them (a mem_bank for them reshuffled aiecc's placement of the MAC loop's streams: memory stall +42%)
         lay = self._l1_layout()
@@ -547,13 +548,13 @@ class GemmQdOperator(GemmQOperator):
                         af.release(1)
                     if self.c_parts == 2:  # (both halves in one C object: 576-byte rows)
                         c = cf.acquire(1)
-                        for h, acc in enumerate(accs):
-                            extra[0](acc, c, extra[2], *act_args, h)
+                        for h in range(halves):
+                            extra[0](*accs, c, extra[2], *act_args, h)
                         cf.release(1)
                         continue
-                    for acc in accs:
+                    for h in range(halves):
                         c = cf.acquire(1)
-                        extra[0](acc, c, extra[2], *act_args)
+                        extra[0](*accs, c, extra[2], *act_args, h)
                         cf.release(1)
                 return
 

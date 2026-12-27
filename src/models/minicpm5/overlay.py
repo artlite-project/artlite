@@ -25,7 +25,7 @@ from artlite.decode.model import paged_formats
 from artlite.decode.screen import Screen
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import MiniCPM5Config
-from artlite.moe.image import expert_formats, tall_formats
+from artlite.moe.image import expert_downs, tall_formats
 from artlite.moe.overlay import AttentionMoeOverlay
 from artlite.operators.design import COLS
 from artlite.overlay import WeightBuffer
@@ -58,12 +58,11 @@ class MiniCPM5Overlay(AttentionMoeOverlay):
         self.hd, self.q_heads = cfg.head_dim, cfg.q_per_kv
         self.at = at = Attn(hds=(self.hd,), rot=(self.hd // 2,), chain=CHAIN, heads=self.q_heads, kp=self.kp,
                             eps=cfg.rms_norm_eps, a_bytes=self.T, moe=True, ogate=True, pairs=True, wide=True)
-        experts, downs = expert_formats(img)
         self.op = MiniCPM5DecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=self.T,
                                          eps=cfg.rms_norm_eps, attn=at, moe=(cfg.n_experts, cfg.n_experts_used),
-                                         scale=cfg.expert_scale, gu_win=not img.gu_rows() <= {16}, split=img.split,
+                                         scale=cfg.expert_scale, gate_up=img.gate_up_tiles(),
                                          paged=paged_formats(gguf, fmts, wide=max(img.R[f] for f in fmts) > 16),
-                                         tall=tall_formats(img), experts=experts, downs=downs)
+                                         tall=tall_formats(img), downs=expert_downs(img))
         if img.screen:
             self.screen = Screen(gguf, img.lm, self.f32("output_norm.weight"), cfg.rms_norm_eps,
                                  min(self.vocab, cfg.vocab_size))

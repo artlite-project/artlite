@@ -221,15 +221,15 @@ class DFlashOperator(DecodeOverlayOperator):
     CONV_ROW, ATTN_ROW = 2, 5
     CONV_AT = REGION  # (the conv workspace: regions 1 .. 3, below the helper's scratch)
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], shape: DFlashShape, tile_bytes: int = OBJ_BYTES, eps: float = 1e-6,
-                 paged: tuple[str, ...] = (), rows_bytes: int = 0):
+    def __init__(self, *, hidden: int, rows: dict[str, int], gate_up: tuple[tuple[int, int], ...], shape: DFlashShape,
+                 tile_bytes: int = OBJ_BYTES, eps: float = 1e-6, paged: tuple[str, ...] = (), rows_bytes: int = 0):
         """A DSpine drafter's (``shape.slots`` 16): the design of 16 slots, its row windows' memtile rows buffer of
         ``rows_bytes``, ``paged`` formats."""
         self.shape = shape
         self.relay = True
         kw = {"max_k": max_k_of(16), "rows_bytes": rows_bytes} if shape.slots == 16 else {}
         super().__init__(hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, slots=shape.slots, packed=True,
-                         bcast=True, paged=paged, **kw)
+                         bcast=True, gate_up=gate_up, paged=paged, **kw)
 
     def _extra_src(self, p: str) -> str:
         W = self.workspace()

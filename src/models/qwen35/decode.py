@@ -72,20 +72,20 @@ class QwenDecodeOperator(Attn256DecodeOperator):
     def __init__(self, *, hidden: int, rows: dict[str, int], eps: float,
                  gdn: GD.GdnShape | None = None, attn: AT.AttnShape | None = None, moe: tuple[int, int] | None = None,
                  max_k: int = MAX_K, paged: tuple[str, ...] = (), slots: int = SLOTS,
-                 bcast: bool = False, gu_win: bool = False, pairs: bool = False, split: bool = False,
+                 bcast: bool = False, gate_up: tuple[tuple[int, int], ...] = (), pairs: bool = False,
                  tails: bool = False, tail_pairs: bool = False, rot: bool = False, rows_bytes: int = 0, hc: int = 0,
-                 qsa: int = 0, tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (),
-                 downs: tuple[str, ...] = (), hcu: tuple[str, ...] = ()):
+                 qsa: int = 0, tall: tuple[str, ...] = (), downs: tuple[tuple[str, bool], ...] = (),
+                 hcu: tuple[str, ...] = ()):
         """moe: (experts, experts per token) of an MoE model (``decode.design``'s "MoE"; its router's BFP16 tiles),
         max_k: the K of a phase's group at most; paged: formats whose kernels are code pages (``decode.model.paged_formats``:
         a drafter's Q4_0 beside the model's three); slots: a step's token slots at most (4, 8); bcast: phase inputs on
-        one broadcast stream (``decode.design``); gu_win: gate / up tiles of other than 16 rows (``decode.design``);
-        pairs: a dense model's F32 alpha planes; split: gate / up blocks of two formats; tails, tail_pairs: half
+        one broadcast stream (``decode.design``); gate_up: the rows per tile of the gate / up blocks (``decode.design``);
+        pairs: a dense model's F32 alpha planes; tails, tail_pairs: half
         regions' inputs and their pairs of row tiles (``decode.design``); rot: rotated inputs (a PARO checkpoint's:
         ``paro_steps``); rows_bytes: (16 slots) the memtile's rows buffer (``decode.design``); hc: the streams of a
         hyper-connections residual (Qwen4's, ``decode.hc``); qsa: the dims of QSA's pooled index keys (``decode.qsa``);
-        tall: (moe) the screened head plane's format of more than 16 rows; experts: (moe) the experts' formats and roles,
-        downs: (moe) every format of their downs; hcu: (hc) the formats of the hcu phases' tiles (``decode.design``)."""
+        tall: (moe) the screened head plane's format of more than 16 rows; downs: (moe) the formats of
+        the experts' downs; hcu: (hc) the formats of the hcu phases' tiles (``decode.design``)."""
         assert all(gemv.supported(f, 4) for f in rows), rows
         # (a design of 16 slots: the GDN core of 8, a chain per part of a step: ``overlay``)
         assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == min(slots, 8))
@@ -97,9 +97,9 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         self.msg = gdn is not None and slots == 4
         # (rot: ``paro_steps``, the LM head's copy too; hc: no norms)
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=AT.OBJ_BYTES, eps=eps, nsb=4, moe=moe,
-                         max_k=max_k, paged=paged, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win,
-                         pairs=pairs, split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc,
-                         qsa=qsa, tall=tall, experts=experts, downs=downs, hcu=hcu, norm_objs=not (rot or hc),
+                         max_k=max_k, paged=paged, slots=slots, packed=slots >= 8, bcast=bcast, gate_up=gate_up,
+                         pairs=pairs, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc,
+                         qsa=qsa, tall=tall, downs=downs, hcu=hcu, norm_objs=not (rot or hc),
                          **({"rot": True} if rot else {}))
 
     @property

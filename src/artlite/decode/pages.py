@@ -112,7 +112,7 @@ class OverlayPages:
     @functools.cached_property
     def tile_entries(self) -> tuple[dict[str, dict[tuple[str, ...], str]], ...]:
         """Per core half the format pages' entries past the GEMV's: kind -> page (its formats) -> its kernel. The main
-        core's: "pgx" an expert tile's collect (``xpages``; optional), "pga" a down tile's acc of slots 0 .. 3
+        core's: "pgx" an expert down tile's collect (``xpages``; optional), "pga" a down tile's acc of slots 0 .. 3
         (``xacc``), "pgh" an hcu tile's placement (``pgh_pages``), "pgp" the B_PAIR blocks (``pg_pairs``); the helper's:
         "pgm" an hcu's mix (``pgm_pages``), "pha" a down tile's acc of slots 4 .. 7, "pgq" a gate / up group's epilogue
         (every format's: ``hqgu``)."""
@@ -120,7 +120,7 @@ class OverlayPages:
             return {g: f"{self.pfx}_{kind}_{'_'.join(g).lower()}" for g in pages}
 
         xacc = [(f,) for f in self.xacc]
-        return ({"pgx": of("pgx", [(f,) for f, _ in self.xpages]), "pga": of("pga", xacc), "pgh": of("pgh", self.pgh_pages),
+        return ({"pgx": of("pgx", [(f,) for f in self.xpages]), "pga": of("pga", xacc), "pgh": of("pgh", self.pgh_pages),
                  "pgp": {g: f"{self.pfx}_pgp_bfp16" for g in self.pages if self.pg_pairs and "BFP16" in g}},
                 {"pgm": of("pgm", self.pgm_pages), "pha": of("pha", xacc),
                  "pgq": of("pgq", self.pages if self.qtails and self.moe else ())})

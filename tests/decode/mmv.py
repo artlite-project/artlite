@@ -490,38 +490,50 @@ def ref_rows(image: TileImage, region: Region, c: int, x: np.ndarray, slots: int
         parts = [ref_rows(image, region, c, v, 8) for v in lanes]
         return [np.concatenate([a, b], 0)[:S] for a, b in zip(*parts)]
     S, KC = x.shape[0], region.kc
-    g = image.gguf
     out = []
     for b in region.blocks:
-        tensors = [g.tensor(t) for t in b.tensors]
-        fields = [t.fields() for t in tensors]
-        rows = b.rows[c]
-        rows = rows[rows >= 0]
-        y = np.zeros((S, len(rows)))
-        for t0 in range(0, len(rows), b.R):
-            grp = rows[t0:t0 + b.R]
-            acc = np.zeros((slots, len(grp)))
-            for k in range(region.n_kc):
-                parts = []
-                lo = 0
-                for t, f in zip(tensors, fields):
-                    sel = (grp >= lo) & (grp < lo + t.rows)
-                    parts.append((sel, slice_fields(f, grp[sel] - lo, k0=k * KC, cols=t.cols, kc=KC)))
-                    lo += t.rows
-                fc = {key: np.zeros((len(grp), *v.shape[1:]), v.dtype) for key, v in parts[0][1].items()}
-                for sel, f in parts:
-                    for key, v in fc.items():
-                        v[sel] = f[key]
-                acc += ref_tile(b.fmt, fc, x[:, k * KC:(k + 1) * KC], slots)
-            y[:, t0:t0 + len(grp)] = acc[:S]
-        out.append(y)
+        tensors = [image.gguf.tensor(t) for t in b.tensors]
+        fields = {t.name: t.fields() for t in tensors}
+        ys = []
+        for fmt, R, _, names, part in b.parts(tensors[0].rows if b.fmt2 else 0):
+            rows = part[c][part[c] >= 0]
+            y = np.zeros((S, len(rows)))
+            for t0 in range(0, len(rows), R):
+                grp = rows[t0:t0 + R]
+                acc = np.zeros((slots, len(grp)))
+                for k in range(region.n_kc):
+                    parts, lo = [], 0
+                    for t in tensors:
+                        if t.name not in names:
+                            continue
+                        sel = (grp >= lo) & (grp < lo + t.rows)
+                        parts.append((sel, slice_fields(fields[t.name], grp[sel] - lo, k0=k * KC, cols=t.cols, kc=KC)))
+                        lo += t.rows
+                    fc = {key: np.zeros((len(grp), *v.shape[1:]), v.dtype) for key, v in parts[0][1].items()}
+                    for sel, f in parts:
+                        for key, v in fc.items():
+                            v[sel] = f[key]
+                    acc += ref_tile(fmt, fc, x[:, k * KC:(k + 1) * KC], slots)
+                y[:, t0:t0 + len(grp)] = acc[:S]
+            ys.append(y)
+        out.append(np.concatenate(ys, 1))
     return out
+
+
+def ref_gate_up(image: TileImage, region: Region, c: int, x: np.ndarray, slots: int = SLOTS) -> tuple[np.ndarray, np.ndarray]:
+    """(gate, up) rows of column c of a gate / up region against x (``ref_rows``), each (S, ffn / 8) in output order:
+    whatever order the image stores them in."""
+    b, = region.blocks
+    rows = b.rows[c][b.rows[c] >= 0]
+    y = ref_rows(image, region, c, x, slots)[0][:, np.argsort(rows)]  # (rows of the stack [gate; up])
+    n = y.shape[1] // 2
+    return y[:, :n], y[:, n:]
 
 
 def _out_elements(region: Region, flags: int, *, f32_ab: bool = False) -> int:
     """Output values (bf16 slots) of a phase per column and slot (C objects of C_LEN each; the last zero-padded)."""
     if flags & F_GU:
-        return sum(valid_rows(region)) // 2
+        return sum(int((b.rows[0] >= 0).sum()) for b in region.blocks) // 2
     f32 = flags & F_MSG or f32_ab
     return sum(n * (2 if f32 and b.name == "ab" else 1) for b, n in zip(region.blocks, valid_rows(region)))
 

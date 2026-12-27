@@ -34,7 +34,7 @@ from artlite import _native
 from artlite.decode import gemv
 from artlite.decode.design import ROT_GROUP as ROT
 from artlite.decode.design import RPL_AT, RWP_AT, RWS_AT
-from artlite.decode.image import NormedImage, column_rows, gate_up_rows, group_rows
+from artlite.decode.image import NormedImage, column_rows, group_rows
 from artlite.decode.protocol import MAX_K, NX_PER_NORM, POST_K
 from artlite.decode.rotated import RotatedImage, column_groups
 from artlite.decode.screen import plane, screened
@@ -228,9 +228,8 @@ class GemmaImage(RotatedImage, NormedImage):
         self._norm(L, "qkv")
         self._add(L, "qkv", parts, H)
         self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], COLS * hd)
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
         self._norm(L, "gate_up")
-        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         self._norm(L, "gate")
         self._add(L, "gate", [("gate", (b + "inp_gate.weight",), column_rows(cfg.per_layer_dim))], H)

@@ -222,7 +222,6 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
     float *__restrict u = ws->scr.rot->u;
     bfloat16 *__restrict b0 = ws->scr.rot->b0;
     const bfloat16 *__restrict w = ro->w;
-    bfloat16 *__restrict gs = ws->gs.h;
 {% if LS == 8 %}
     // (8 slots: per half h of the slots, half 1 first (``rrun``), its 4 slots of each k block's [slot SP][8]; the
     // activation table's copies in the helper's own memory: the gathers' operands need pointers)
@@ -234,9 +233,8 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         const bfloat16 *__restrict pk = src + (8 * k << ls) + 32 * h;
         aie::vector<bfloat16, 32> vh, vl;
         if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
-            aie::store_v(gs, {{ p }}_kbr(pk));
-            {{ lut }}<32>(gs, gs + 32, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
-            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+            const aie::vector<bfloat16, 32> a = {{ kav }}({{ p }}_kbr(pk), al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
+            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), a), vh, vl);
         } else {
             vh = {{ p }}_kbr(pk);
             vl = aie::zeros<bfloat16, 32>();
@@ -255,9 +253,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
 {% endif %}
         aie::vector<bfloat16, 32> vh, vl;
         if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
-            aie::store_v(gs, {{ p }}_kbr(pk));
-            {{ lut }}<32>(gs, gs + 32);
-            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+            al::split2(aie::mul({{ p }}_kbr(pk + 8 * sp), {{ kav }}({{ p }}_kbr(pk))), vh, vl);
 {% if post %}
         } else if (rp) {  // n = (r + v w_post ivv) scale (v w_post exact in fp32: a product of two bf16)
             const aie::vector<bfloat16, 32> wv = aie::load_v<8>(wpg + 8 * k).template grow_replicate<32>();

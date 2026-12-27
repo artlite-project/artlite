@@ -29,7 +29,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from ..decode import phases as mp
-from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
+from ..decode.image import GU_WINDOW, NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
 from ..decode.route import column_experts, quads
 from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
@@ -64,16 +64,14 @@ class MoeImage:
             raise NotImplementedError(f"{self.gguf.path}: {E} experts without a selection bias: this code takes 256 of them")
         planes = (b + "ffn_gate_inp.weight", *((b + "ffn_gate_inp_shexp.weight",) if gated else ()))  # (rows 0 .. E)
         self._planes.update(planes)
-        R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]
-        self._add(layer, "moe_in", [("sgu", (b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight"),
-                                     gate_up_rows(Fs, R)),
+        self._add(layer, "moe_in", [self._gate_up(b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight", name="sgu"),
                                     ("router", planes, f32_planes(column_experts(E))),
                                     *([("sgate", planes, f32_planes(np.full((COLS, 1), E)))] if gated else [])], H)
         R = self.R[self.fmt(b + "ffn_down_shexp.weight")]
         self._add(layer, "sdown", [("sdown", (b + "ffn_down_shexp.weight",), group_rows(column_rows(H), R, KC // Fs))],
                   Fs, G=KC // Fs)
         gu, down = (b + "ffn_gate_exps.weight", b + "ffn_up_exps.weight"), b + "ffn_down_exps.weight"
-        self._add_slab(layer, "exp_gu", [("gu", gu, self._slab_rows("gu", self.R[self.fmt(gu[0])]))], H)
+        self._add_slab(layer, "exp_gu", [("gu", gu, self._slab_rows("gu", *(self.R[f] for f in dict.fromkeys(map(self.fmt, gu)))))], H)
         if self.__dict__.get("paro"):  # (PARO experts: a half's groups of the downs' rotation before its down tiles; a
             # rotated image's plain experts: the identity, ``qwen35.image``'s ``rotated``)
             self.rot_slab(layer, "" if self.__dict__.get("identity") else down, 2 * E)
@@ -81,19 +79,20 @@ class MoeImage:
         self._add_slab(layer, "exp_down", [("down", (down,), self._slab_rows("down", self.R[self.fmt(down)]))], F // 2,
                        G=2 * KC // F)
 
-    def _slab_rows(self, name: str, R: int) -> np.ndarray:
-        """(2 E, n) the rows of the expert halves' "gu" or "down" block of R-row tiles (module docstring)."""
+    def _slab_rows(self, name: str, R: int, R2: int = 0) -> np.ndarray:
+        """(2 E, n) the rows of the expert halves' "gu" or "down" block of R-row tiles (module docstring; R2: the up's, of
+        another format: a half's outputs one group)."""
         cache = self.__dict__.setdefault("_expert_rows", {})  # (every layer's slab blocks share them)
-        if (name, R) not in cache:
+        if (name, R, R2) not in cache:
             cfg = self.cfg
             H, E, F = cfg.hidden_size, cfg.n_experts, cfg.expert_ffn
             if name == "gu":
-                rows = gate_up_rows(E * F, R, 2 * E)
+                rows = gate_up_rows(E * F, R, R2, cols=2 * E, run=F // 2 // GU_WINDOW)
             else:  # (rows of the view: half h of the file's row e H + o at 2 (e H + o) + h)
                 k = np.arange(2 * E)[:, None]
                 rows = group_rows(2 * (H * (k // 2) + np.arange(H)[None]) + k % 2, R, 2 * self.kc // F)
-            cache[(name, R)] = rows
-        return cache[(name, R)]
+            cache[(name, R, R2)] = rows
+        return cache[(name, R, R2)]
 
     def router_planes(self, layer: int) -> tuple[str, ...]:
         """An MoE layer's router tensors (``scaled_planes``)."""
@@ -147,9 +146,8 @@ class AttentionMoeImage(MoeImage, NormedImage):
             self._norm(L, "moe_in")
             self._moe(L, gated=False)
             return
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
         self._norm(L, "gate_up")
-        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
 
     def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
@@ -173,17 +171,13 @@ def tall_formats(img: TileImage) -> tuple[str, ...]:
     return () if big & rest else tuple(sorted(big))
 
 
-def expert_formats(img: TileImage) -> tuple[tuple[tuple[str, int], ...], tuple[str, ...]]:
-    """(``decode.design``'s ``experts``, its ``downs``) of an image's experts: the formats whose sub-phases' templates hold
-    one block (a gate / up's of one row group, a down's of rows in multiples of 16) with their roles (1 gate / up, 2 down);
-    every format of the downs."""
-    experts: dict[str, int] = {}
-    xr = [r for r in img.regions + img.slabs if r.name in ("exp_gu", "exp_down")]
-    odd = {b.fmt for r in xr for b, nv in zip(r.blocks, mp.valid_rows(r))
-           if len(r.blocks) > 1 or b.fmt2 or b.pairs or (b.G > 1 if r.name == "exp_gu" else nv % 16)}
-    for r in xr:
-        for b in r.blocks:
-            if b.fmt not in odd:
-                experts[b.fmt] = experts.get(b.fmt, 0) | (1 if r.name == "exp_gu" else 2)
-    downs = {f for r in xr if r.name == "exp_down" for b in r.blocks for f in b.formats}
-    return tuple(sorted(experts.items())), tuple(sorted(downs))
+def expert_downs(img: TileImage) -> tuple[tuple[str, bool], ...]:
+    """``decode.design``'s ``downs`` of an image's experts: the formats of their downs, and whether all of a format's
+    sub-phases hold one block of rows in multiples of 16."""
+    downs: dict[str, bool] = {}
+    for r in img.regions + img.slabs:
+        if r.name == "exp_down":
+            for b, nv in zip(r.blocks, mp.valid_rows(r)):
+                for f in b.formats:
+                    downs[f] = downs.get(f, True) and len(r.blocks) == 1 and not b.fmt2 and not b.pairs and nv % 16 == 0
+    return tuple(sorted(downs.items()))

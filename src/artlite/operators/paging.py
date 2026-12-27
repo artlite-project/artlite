@@ -441,8 +441,8 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     ``roots``: the core's kernels (their stack, ``stack`` bytes); ``optional``: entries past a page's first that it
     drops where it would not fit in program memory with them (their state words 0, the other entries' in place: the
     caller's own code instead; each drop is reported on stderr whenever the pages are linked or read from the cache and
-    kept in ``Pager.dropped``, which the schedule ledger's core rows hold); ``check``, ``words``: ``Pager``'s. Names are kernel
-    names (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
+    kept in ``Pager.dropped``, which the schedule ledger's core rows hold); ``check``, ``words``: ``Pager``'s. Names are
+    kernel names (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
     (``page_<col>_<row>_<name>.elf``, named by the first core: two kinds of cores may have pages of one name), the result
     too (``pages_<key>.npz``: a design's directory is named by its content, the key is the arguments and this module's
     source)."""

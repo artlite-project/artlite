@@ -30,7 +30,7 @@ import numpy as np
 
 from artlite.decode.attn import Attn
 from artlite.decode.attn_operator import AttentionDecodeOperator
-from artlite.decode.image import NormedImage, column_rows, gate_up_rows
+from artlite.decode.image import NormedImage, column_rows
 from artlite.decode.protocol import MAX_K
 from artlite.gguf_model import GGUFFile, QTensor, tensor_f32
 from artlite.model_config import InklingDSparkConfig
@@ -106,8 +106,7 @@ class DSparkImage(NormedImage):
             self._zero(L, "inko")
             self._zero(L, "inkoq")
             self._norm(L, "gate_up")
-            R = self.R[self.fmt(b + "ffn_gate.weight")]
-            self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+            self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
             for g in range(I // DOWN_K):
                 self._add(L, f"down{g}", [("down", (b + "ffn_down.weight",), column_rows(H))], DOWN_K)
                 r = self.regions[-1]

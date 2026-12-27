@@ -31,7 +31,7 @@ class GemmaDecodeOperator(AttentionDecodeOperator):
     CHAIN = AT.QH
 
     def __init__(self, *, hidden: int, rows: dict[str, int], eps: float, attn: AT.GemmaAttn,
-                 paro: bool = False):
+                 gate_up: tuple[tuple[int, int], ...], paro: bool = False):
         if paro:
             assert set(rows) <= set(PARO_FORMATS), rows
             super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=TILE_BYTES, eps=eps, nsb=KC_PARO // 256,
@@ -40,4 +40,4 @@ class GemmaDecodeOperator(AttentionDecodeOperator):
             return
         assert set(rows) <= {"Q4_0", "Q8_0"}, rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=TILE_BYTES, eps=eps, nsb=KC // 256,
-                         act="gelu", post=True, pli=True, packed=True)
+                         act="gelu", post=True, pli=True, packed=True, gate_up=gate_up)

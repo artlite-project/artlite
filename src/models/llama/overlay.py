@@ -133,15 +133,13 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
         self.at = at = Attn(hds=(self.hd,), rot=(self.hd // 2,), chain=chain, heads=self.nh, kp=self.kp,
                             qk_norm=cfg.qk_norm, qk_weights=cfg.qk_norm, eps=cfg.rms_norm_eps, a_bytes=self.T,
                             pairs=chain > 1, wide=chain > 1)
-        gu = {R for L in self.layers for b in img.region(L, "gate_up").blocks for R in (b.R, b.R2) if R} \
-            if not img.paro else {16}
         self.paro = img.paro
         if self.paro:  # (gate and up run as separate phases)
             assert self.H % 1024 == 0 and self.H // COLS % ROT_GROUP == 0, \
                 f"a PARO checkpoint of hidden size {self.H}: whole K chunks and rotation groups per column"
         self.op = LlamaDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=self.T,
-                                      eps=cfg.rms_norm_eps, attn=at, gu_win=gu != {16} or img.split,
-                                      paged=paged_formats(gguf, fmts), split=img.split,
+                                      eps=cfg.rms_norm_eps, attn=at, gate_up=img.gate_up_tiles(),
+                                      paged=paged_formats(gguf, fmts),
                                       tails=any(r.half for r in img.regions),
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"rot": True} if self.paro else {}))  # (the GGUF designs' keys as they were)

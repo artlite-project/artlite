@@ -25,7 +25,8 @@ The main core's program, per X object (``_begin``):
   pairs of row tiles share the tile of their last chunk, the second one a chunk less: ``S_PT``; blocks of row tiles
   ``M_B``: end row tile, format (| ``B_F32``), valid rows). Per tile the main core posts the helper's command, runs its
   half, adds the helper's partial rows; a complete row tile's rows per slot: ``F_RESID`` into the residual (fp32),
-  ``F_GU`` (rows 0 .. 7 gate, 8 .. 15 up) -> bf16(act(bf16(gate))) up (``kmath.act``'s SiLU table), else the rows
+  ``F_GU`` (windows of gate rows, then their up rows: ``decode.image.gate_up_rows``) -> bf16(act(bf16(gate))) up
+  (``kmath.act``'s SiLU table), else the rows
   (bf16; ``B_F32``: fp32 as two bf16); ``F_EMITR``: after the tiles the residual goes out (bf16; ``F_ROTE``: as rotated
   copies, ``decode.design``'s "Rotated inputs").
 
@@ -127,7 +128,7 @@ F_NORM = PHASE.flag("F_NORM", 0)  # RMSNorm of the input (norm-weight objects); 
 F_LOADR = PHASE.flag("F_LOADR", 1)  # the payload is a slot's residual slice (fp32)
 F_RESID = PHASE.flag("F_RESID", 2)  # the rows add into the residual
 F_EMITR = PHASE.flag("F_EMITR", 3)  # after the tiles, the residual goes out (bf16)
-F_GU = PHASE.flag("F_GU", 4)  # tiles of [8 gate | 8 up] rows -> act(gate) up
+F_GU = PHASE.flag("F_GU", 4)  # gate / up tiles -> act(gate) up
 F_MAIN = PHASE.flag("F_MAIN", 5)  # an object of the main core
 F_MSG = PHASE.flag("F_MSG", 6)  # the outputs go to the model's core on M instead of C
 # (``post`` designs: post-norm residual updates, Gemma)
@@ -166,19 +167,19 @@ F_RPOST, F_RUPD, F_RPS, F_RSLOT = (RPOST.flag(n, b) for n, b in (("F_RPOST", 8),
                                                                  ("F_RSLOT", 11)))
 # a block's format word: the format at the low 8 bits (``formats``' fid), then
 B_F32 = PHASE.flag("B_F32", 8, of="format")  # its rows go out as fp32 (two bf16 slots each)
-B_GU = PHASE.flag("B_GU", 9, of="format")  # (moe) its rows are [8 gate | 8 up] groups (F_GU for this block)
+B_GU = PHASE.flag("B_GU", 9, of="format")  # (moe) its tiles are gate / up tiles (F_GU for this block)
 B_PAIR = PHASE.flag("B_PAIR", 10, of="format")  # its rows are pairs [hi, lo] of one value (an F32 router's planes): the pairs' sums go out
 B_KEEP = PHASE.flag("B_KEEP", 11, of="format")  # (B_PAIR) the block's first value stays in the main core's state (S_SG + slot): the shared expert's gate
 B_G2 = PHASE.flag("B_G2", 12, of="format")  # its tiles hold row groups of 2 / 4 rows (``decode.image.Block.G``)
 B_G4 = PHASE.flag("B_G4", 13, of="format")
-# a split gate / up block (``decode.image.Block.fmt2``: a SiLU group's gate rows in tiles of the format at bits 0 .. 7, then its
-# up rows in tiles of the format at bits 16 .. 23, B_NA and B_NB tiles: a separate F_GU, ``gusplit``)
+# a gate / up block of two formats (``decode.image.Block.fmt2``): a group's gate rows in tiles of the format at bits 0 .. 7,
+# then its up rows in tiles of the format at bits 16 .. 23 (``gate_up``)
 B_SPLIT = PHASE.flag("B_SPLIT", 14, of="format")
 # its row tiles in pairs sharing the tile of their last chunk (``decode.image.Block.pt``): a pair's tiles are the first
 # row tile's full chunks, the tail tile (its first half: that row tile's, the second: the next one's), the next one's full
 # chunks; an odd block's last row tile as a plain one
 B_PT = PHASE.flag("B_PT", 15, of="format")
-B_FMT2, B_NA, B_NB = 16, 24, 28  # (a split block's second format, its gate and up tiles per group: their bits' shifts)
+B_FMT2 = 16  # (a B_SPLIT block's second format: its bits' shift)
 # (``qtails`` designs) its row tiles in tail-last groups (``decode.image.Region.qt``): a group of up to 4 row tiles (one of
 # the phase's M_NRT: its rows 4 R) is their full chunks (M_G - 1 each), then their tail tile (row groups: B_G4, super-block j
 # row tile j's tail); the block's last group's row tiles less one at B_QM (2 bits)
@@ -314,9 +315,7 @@ E_STG, E_RES, E_PEND, E_HDR, E_ACC, E_ROUTE, E_ROT, E_RUPD, E_HIST, E_INK = _S.v
     "E_STG E_RES E_PEND E_HDR E_ACC E_ROUTE E_ROT E_RUPD E_HIST E_INK", of="esrc")
 # (``packed`` designs) the slots of an input k block, the strips (helper input commands) of an input object, less one
 S_SP, S_NXS, S_NXS1 = _S.words("S_SP S_NXS S_NXS1")
-# (``gu_win`` designs) the rows in the gate / up windows (a split block's: its next tile's place in its group, ``gusplit``),
-# the windows of 16 so far in a SiLU group
-S_GN, S_GK = _S.words("S_GN S_GK")
+S_GN = _S.word("S_GN")  # the next gate / up tile's first row in its group (``gate_up``)
 # (``tails`` designs) the row tile's place in a B_PT block's pairs: 1 its first (its tail tile's second half: the next
 # row tile's), 2 its second (its tail came with the first's: one chunk less), else 0
 PT_STATE = STATE.kind("tail pairs")
@@ -489,7 +488,7 @@ def consts(rpost: bool = False, ink: bool = False, hc: bool = False) -> dict[str
     return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if ink else []), *([HC] if hc else [])) | \
         STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, MOE8_STATE, ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE,
                      PT_STATE, WIN_STATE) | CMD.consts() | \
-        {"B_FMT2": B_FMT2, "B_NA": B_NA, "B_NB": B_NB, "B_QM": B_QM}
+        {"B_FMT2": B_FMT2, "B_QM": B_QM}
 
 
 # ----------------------------------------------------------------------

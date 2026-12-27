@@ -82,10 +82,11 @@ def ring_groups(window: int) -> int:
 class SparkOverlay(Attn256Overlay):
     """A Spark-X GGUF model on the decode overlay of 8 slots. ``layers``: the layers to run (default: all; tests run
     slices), ``vocab``: LM rows (default: the vocabulary), ``max_positions``: the full layers' caches' capacity,
-    ``weights``: the image's buffer allocated ahead (its image's layers and vocabulary), ``formats``, ``gu``: tile
-    formats and gate / up rows per tile the design runs besides the image's (a drafter's: ``dspark.DSparkOverlay.needs``),
-    ``head``: the LM rows with a drafter's head (``SparkImage``), ``image``: an image laid out already
-    (``ModelOverlay``'s), ``sequences``: the sequences whose caches the device holds (``ModelOverlay.select``)."""
+    ``weights``: the image's buffer allocated ahead (its image's layers and vocabulary), ``formats``, ``gate_up``: tile
+    formats and gate / up blocks' rows per tile the design runs besides the image's (a drafter's:
+    ``dspark.DSparkOverlay.needs``), ``head``: the LM rows with a drafter's head (``SparkImage``), ``image``: an image
+    laid out already (``ModelOverlay``'s), ``sequences``: the sequences whose caches the device holds
+    (``ModelOverlay.select``)."""
 
     CONFIG, IMAGE = SparkConfig, SparkImage
     NORMS, NORMED = NORMS, frozenset(NORMS)
@@ -94,7 +95,8 @@ class SparkOverlay(Attn256Overlay):
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
-                 gu: Collection[int] = (), head: bool = False, image: SparkImage | None = None, sequences: int = 1):
+                 gate_up: Collection[tuple[int, int]] = (), head: bool = False,
+                 image: SparkImage | None = None, sequences: int = 1):
         if image is None and weights is None:
             image = SparkImage(gguf, layers=layers, vocab=vocab, head=head)
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
@@ -102,18 +104,17 @@ class SparkOverlay(Attn256Overlay):
         if sequences > 8:
             raise ValueError(f"{sequences} sequences: a step has 8 slots, a sequence each at most")
         fmts = img.formats() | set(formats)
-        gu = {R for r in img.regions if r.name == "gate_up" for b in r.blocks for R in (b.R, b.R2) if R} | set(gu)
+        gate_up = tuple(sorted({*img.gate_up_tiles(), *gate_up}))
         self.ash = attn.AttnShape(cfg, max_positions, a_bytes=img.tile_bytes, slots=8, spec=attn_spec(cfg),
                                   passes=sequences)
         self.max_positions = self.ash.max_positions
         self.nr = ring_groups(cfg.sliding_window)
         self.period = 1  # (one pass: a step's transaction is the same at every position)
-        gu_win = gu != {16} or img.split
-        # (four formats with the gate / up windows' frame: every one a page, ``paged_formats``' wide; bartowski's 4B
+        # (gate / up tiles of other than 16 rows: every one of four formats a page, ``paged_formats``' wide; bartowski's 4B
         # Q4_K_M, whose Q5_K page overflows the slot beside a resident Q4_K by 1.2 KB)
         self.op = SparkDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, attn=self.ash,
-                                      eps=cfg.rms_norm_eps, paged=paged_formats(gguf, fmts, wide=gu_win),
-                                      gu_win=gu_win, split=img.split, tails=any(r.half for r in img.regions),
+                                      eps=cfg.rms_norm_eps, paged=paged_formats(gguf, fmts, wide=gate_up != ((16, 0),)),
+                                      gate_up=gate_up, tails=any(r.half for r in img.regions),
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks))
         self.attn_steps = AttentionSteps(self)
         self._plan()

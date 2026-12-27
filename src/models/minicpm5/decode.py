@@ -27,8 +27,8 @@ MAX_K = 2048  # (the MoE design's K groups: the hidden size's, ``minicpm5.image`
 class MiniCPM5DecodeOperator(AttentionDecodeOperator):
     """The MiniCPM5 decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of
     1024 columns (``tile_bytes``); ``attn``: the attention cores' shapes; ``experts``, ``used``: the MoE layers' experts
-    and experts per token; ``scale``: their weights' scale; ``options``: the formats' (``paged``, ``tall``, ``experts``,
-    ``downs``, ``gu_win``: ``DecodeOverlayOperator``)."""
+    and experts per token; ``scale``: their weights' scale; ``options``: the formats' (``paged``, ``tall``, ``downs``,
+    ``gate_up``: ``DecodeOverlayOperator``)."""
 
     PREFIX = "mcd"
     CHAIN = CHAIN

@@ -3,8 +3,9 @@
 namespace {
 
 {{ mac_src }}
+{% set gu_run = 2 if ptail else 4 %}{# (the runs of ``gate_up``) #}
 {% if silu and act not in ("silu", "situ") %}
-{% set gact = km.act(km.TABLES[act], table_arg=True, walk=(2, 128)) %}
+{% set gact = km.act(km.TABLES[act], table_arg=True, walk=(2 * gu_run, 128 * gu_run)) %}
 {{ gact.src }}
 {% endif %}
 {% if silu and act == "situ" %}
@@ -257,6 +258,11 @@ void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, con
 }
 
 {% endif %}
+{# a gate / up pass's epilogue. Its acc in 8x8 sub-blocks, per 8 tokens: 4 of gate rows, then their 4 of up rows (runs of
+   256 values: the row tiles' windows of 32 outputs, ``decode.image.gate_up_rows``; ptail: every other row tile of 16
+   rows, runs of 2). halves: two C tiles, a call per 32
+   outputs: tiles of such windows (R divides 64), or one of the pass's 64 gate rows and one of its 64 up rows (the windows
+   of 64: the call's outputs are sub-blocks 4 half .. of both, the same runs). #}
 {% macro gate_up(name, params, act, args) %}
 {% set parts = 2 if csplit else sxp %}
 {% set mp = m // parts %}
@@ -266,8 +272,8 @@ using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
 {% if bands %}
 // (all of its bands: the epilogue of 128 rows is a tenth of the k-tiles' time, the D stream's)
 {% endif %}
-void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
-                  {{ params }}{{ ", int32_t c_part" if c_parts == 2 else "" }}{{ ", int32_t nbr" if bands }})
+void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__restrict c1, " if halves > 1 }}{{ p }}_h *__restrict hout_,
+                  bfloat16 *__restrict scratch, {{ params }}{{ ", int32_t half" if halves > 1 or c_parts == 2 }}{{ ", int32_t nbr" if bands }})
 {
 {% if "act" in ablate %}
     return;
@@ -276,21 +282,28 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict 
     event0();
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
+{% if halves > 1 and 64 % R %}
+    const bfloat16 *__restrict gate = c0 + 256 * half;
+    const bfloat16 *__restrict up = c1 + 256 * half;
+{% else %}
+    const bfloat16 *__restrict gate = {{ "half ? c1 : c0" if halves > 1 else "c0" }};
+    const bfloat16 *__restrict up = gate + {{ 64 * gu_run }};
+{% endif %}
 {% if c_parts == 2 %}
-    hout_ += c_part;  // (the C object's part: a pass of two, or a pass's half)
+    hout_ += half;  // (the C object's half: a pass of two, or a pass's half)
 {% endif %}
 {% if parts > 1 %}
     // ({{ parts }} parts of {{ mp }} rows: the scratch holds one part's{{ "; the C tile's halves" if csplit else "" }})
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
-    const bfloat16 *__restrict cacc = cacc_ + part * {{ csplit // 2 if csplit else mp * n }};
+{% set at = " + part * %d" % (csplit // 2 if csplit else mp * n) %}
     al::panel *__restrict hout = (*hout_)[part];
 {% else %}
-    const bfloat16 *__restrict cacc = cacc_;
+{% set at = "" %}
     al::panel *__restrict hout = (*hout_)[0];
 {% endif %}
-    {{ act }}<{{ mp * n // 2 }}>(cacc, scratch, {{ args }});
-{{ times_up("cacc", "scratch", "hout", mp * n // 128) }}
+    {{ act }}<{{ mp * n // 2 }}>(gate{{ at }}, scratch, {{ args }});
+{{ times_up("up" ~ at, "scratch", "hout", mp * n // 128, run=gu_run, period=128 * gu_run) }}
 {% if parts > 1 %}
     }
 {% endif %}
@@ -304,12 +317,11 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict 
 {%- endmacro %}
 
 {% if silu and act == "silu" %}
-// gate/up epilogue: C 8x8 sub-block pairs (2 t, 2 t + 1) of a tile are 8 gate and 8 up rows (acc: [gate
-// 64 | up 64] per 128 values); h = silu(gate) * up -> hout (m x {{ n // 2 }}, 8x8 sub-blocks; as bfp16ebs8 panels (8 tokens x 8 outputs)).
+// gate/up epilogue: h = silu(gate) * up -> hout (m x {{ n // 2 }}, 8x8 sub-blocks; as bfp16ebs8 panels (8 tokens x 8 outputs)).
 // Three pipelined loops through the scratch (GemmQ: the second C tile, idle here), 1627 instead of 3008
 // cycles per pass at m = n = 64, no spills: kmath.silu_tanh's two (the gate halves into the scratch), then times up
 // (II 4 per 64 values: ``times_up``).
-{% set silu_t = km.silu_tanh(walk=(2, 128)) %}
+{% set silu_t = km.silu_tanh(walk=(2 * gu_run, 128 * gu_run)) %}
 {{ silu_t.src }}
 
 {{ gate_up("silu", "int32_t zero", silu_t, "zero") }}
@@ -321,28 +333,28 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict 
 // (the h panels of a C {{ "part" if c_parts == 2 else "tile" }}: {{ parts }} part{{ "s" if parts > 1 }} of {{ mp }} rows, {{ mp * n // 128 }} panels each)
 using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
 
-// gate/up epilogue (Inkling's experts): the C sub-block pairs as for SiLU ([gate 64 | up 64] per 128 values); h =
+// gate/up epilogue (Inkling's experts: ``Region.qt``'s row order): C sub-block pairs [gate 64 | up 64] per 128 values; h =
 // situ(gate, up) -> hout (bfp16ebs8 panels), kmath.situ's 64-lane bf16 form in two pipelined passes: N over the gates
 // and D over the ups in the C tile itself (the next pass zeroes it), then N / D into the panels. The constants in the
 // scratch, held across the first loop (1.3 KB of the MAC core's stack)
 {% if bands %}
 // (the first nbr 16-row bands' alone, of at least {{ steps0 }} steps: the passes' stages)
 {% endif %}
-void {{ p }}_situ(bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
-                  int32_t zero{{ ", int32_t c_part" if c_parts == 2 else "" }}{{ ", int32_t nbr" if bands }})
+void {{ p }}_situ(bfloat16 *__restrict c0, {{ "bfloat16 *__restrict c1, " if halves > 1 }}{{ p }}_h *__restrict hout_,
+                  bfloat16 *__restrict scratch, int32_t zero{{ ", int32_t half" if halves > 1 or c_parts == 2 }}{{ ", int32_t nbr" if bands }})
 {
 {% if "act" in ablate %}
     return;
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if c_parts == 2 %}
-    hout_ += c_part;
+    hout_ += half;
 {% endif %}
     {{ situ_f }}_table(scratch);
     const aie::accum<accfloat, 64> one(aie::broadcast<float, 64>(1.0f));
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
-        bfloat16 *__restrict c = cacc_ + part * {{ csplit // 2 if csplit else mp * n }};
+        bfloat16 *__restrict c = {{ "(half ? c1 : c0)" if halves > 1 else "c0" }} + part * {{ csplit // 2 if csplit else mp * n }};
 {% if bands %}
         const int steps = nbr * {{ n // 8 }} < {{ steps0 }} ? {{ steps0 }} : nbr * {{ n // 8 }};
 {% else %}
@@ -367,9 +379,9 @@ void {{ p }}_situ(bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloa
 
 {% endif %}
 {% if silu and act not in ("silu", "situ") %}
-// gate/up epilogue (GELU: Gemma's tanh form, Spark-X's erf): the C sub-block pairs as for SiLU; h = gelu(bf16(gate)) * up -> hout (bfp16ebs8
-// panels). Three pipelined loops through the scratch: kmath.act's two (``tab_ab``, ``tab_cd``: the core's copies of the
-// table, in two 16 KB regions), then times up.
+// gate/up epilogue (GELU: Gemma's tanh form, Spark-X's erf): h = gelu(bf16(gate)) * up -> hout (bfp16ebs8 panels). Three
+// pipelined loops through the scratch: kmath.act's two (``tab_ab``, ``tab_cd``: the core's copies of the table, in two
+// 16 KB regions), then times up.
 {{ gate_up(act, "const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd", gact, "tab_ab, tab_cd") }}
 
 {% endif %}

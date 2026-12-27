@@ -37,6 +37,7 @@ prefill's, ``moe.pool``; ``STAGING`` False: none, an image whose prefill runs no
 and ``place`` turns a layer's ``expert_blocks`` into the blocks of chosen experts in chosen runs.
 """
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -44,7 +45,18 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from .. import _native
-from ..formats import FORMATS, choose_tile_bytes, gu_tiles, has_tile_format, iq1, packs_from, slot, tile_format
+from ..formats import (
+    FORMATS,
+    GU_WINDOW,
+    choose_tile_bytes,
+    gu_tiles,
+    gu_window,
+    has_tile_format,
+    iq1,
+    packs_from,
+    slot,
+    tile_format,
+)
 from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
 from ..paro import ParoTensor
@@ -88,9 +100,9 @@ class Block:
     bfp16(w - hi); ``formats.bf16``): ``pairs``, the sum of a pair's outputs is the row's; a block of F32 tensors whose
     indices are planes 0 only (``f32_planes``: one plane, tensors of bf16 values) is a BF16 tensor's tiles, not pairs.
 
-    A split gate / up block (``fmt2``: gate and up in two tile formats, ``split_rows``): per SiLU group of 64 outputs its
-    gate rows in ``na`` tiles of ``fmt`` (R rows), then its up rows in ``nb`` tiles of ``fmt2`` (R2 rows), each part's
-    last tile ending in padding rows."""
+    A gate / up block of two tile formats (``fmt2``; ``gate_up_rows``): per group of ``run`` windows of 64 outputs its gate
+    rows in ``na`` tiles of ``fmt`` (R rows), then its up rows in ``nb`` tiles of ``fmt2`` (R2 rows), each window's last
+    tile ending in padding rows."""
 
     name: str
     tensors: tuple[str, ...]
@@ -101,6 +113,7 @@ class Block:
     pairs: bool = False
     fmt2: str = ""
     R2: int = 0
+    run: int = 1
     pt: bool = False  # (a ``Region.half`` region's) its row tiles in pairs that share their last chunk's tile (``Region``)
     kslice: tuple[int, int] = (0, 0)  # (k0, k > 0) its tensors' columns k0 .. k0 + k only (whole GGUF blocks; an MoE
     # down's part of its K: ``models.inkling2.image``), zeros past them
@@ -109,18 +122,18 @@ class Block:
 
     @property
     def formats(self) -> tuple[str, ...]:
-        """Its tile formats (a split block's two)."""
+        """Its tile formats (gate and up of two formats: both)."""
         return (self.fmt, self.fmt2) if self.fmt2 else (self.fmt,)
 
     @property
     def na(self) -> int:
-        """(split) Tiles of a group's gate rows."""
-        return -(-SPLIT_ROWS // self.R)
+        """(``fmt2``) Tiles of a group's gate rows."""
+        return self.run * -(-GU_WINDOW // self.R)
 
     @property
     def nb(self) -> int:
-        """(split) Tiles of a group's up rows."""
-        return -(-SPLIT_ROWS // self.R2)
+        """(``fmt2``) Tiles of a group's up rows."""
+        return self.run * -(-GU_WINDOW // self.R2)
 
     @property
     def tiles(self) -> int:
@@ -362,12 +375,10 @@ class TileImage:
         qtype = self.qtype(name)
         return "BFP16" if qtype == "F32" else tile_format(qtype)
 
-    def gu_rows(self) -> set[int]:
-        """The rows per tile of the gate / up phases' tiles: the dense layers' gate_up (a split block's both), an MoE
-        layer's shared expert (moe_in's "sgu") and experts (exp_gu); other than {16}: the decode design's gate / up
-        windows (``decode.design``'s ``gu_win``: an 8-row tile holds only gate or only up rows)."""
-        return {R for r in self.regions + self.slabs for b in r.blocks
-                if r.name in ("gate_up", "exp_gu") or (r.name, b.name) == ("moe_in", "sgu") for R in (b.R, b.R2) if R}
+    def gate_up_tiles(self) -> tuple[tuple[int, int], ...]:
+        """The rows per tile of the gate / up blocks (the dense layers', an MoE layer's shared expert's and experts'): the
+        gate rows' and the up rows' tiles (0: one format); the decode design's ``gate_up``."""
+        return tuple(sorted({(b.R, b.R2) for r in self.regions + self.slabs for b in r.blocks if b.name in GU_BLOCKS}))
 
     def _choose_tile_bytes(self) -> int:
         """The object size of the formats in the file (``formats.choose_tile_bytes``: rows streamed per format and K
@@ -384,6 +395,13 @@ class TileImage:
                 elif not name.endswith("ffn_up.weight"):
                     rows[f] = rows.get(f, 0) + dims[1] * n_kc
         return choose_tile_bytes(rows, self.nsb, gu)
+
+    def _gate_up(self, gate: str, up: str, *, name: str = "gu") -> tuple:
+        """The gate / up block ``name`` of two tensors, for ``_add`` (``gate_up_rows``)."""
+        fa, fb = self.fmt(gate), self.fmt(up)
+        ffn = math.prod(self.gguf.tensor_info[gate][0][1:])
+        return name, (gate, up), gate_up_rows(ffn, self.R[fa], self.R[fb] if fb != fa else 0,
+                                              window=8 if self.qtails else 0)
 
     def _add(self, layer: int, name: str, parts: list[tuple], K: int, *, G: int = 1, cat: bool = False) -> None:
         """A region of the blocks ``parts`` = (name, tensors, rows (COLS, n)[, tile format]) over an input of K elements
@@ -412,13 +430,14 @@ class TileImage:
                     and G == 1, (bname, own, fmts)
                 fmts = list(own)
             if len(set(fmts)) > 1:
-                if name not in GU_REGIONS or len(tensors) != 2 or G > 1:
+                if bname not in GU_BLOCKS or self.qtails:
+                    why = "a gate / up only, in an image without tail groups" if bname in GU_BLOCKS else "a gate / up only"
                     raise NotImplementedError(f"{self.gguf.path}: {', '.join(tensors)}: one tile format per block, not "
-                                              f"{sorted(set(fmts))} (gate and up of two formats: a dense layer's gate / "
-                                              f"up only)")
-                ffn, (fa, fb) = self.tensor(tensors[0]).rows, fmts
-                blocks.append(Block(bname, tensors, split_rows(ffn, self.R[fa], self.R[fb], rows.shape[0]), fa,
-                                    self.R[fa], fmt2=fb, R2=self.R[fb]))
+                                              f"{sorted(set(fmts))} (two: {why})")
+                (fa, fb), ffn = fmts, self.tensor(tensors[0]).rows
+                ra, rb = self.R[fa], self.R[fb]
+                run = int(np.argmax(rows[0] >= ffn)) // (-(-GU_WINDOW // ra) * ra)  # (the windows before the first up row)
+                blocks.append(Block(bname, tensors, rows, fa, ra, fmt2=fb, R2=rb, run=run))
                 continue
             fmt = fmts[0]
             R = self.R[fmt]
@@ -531,13 +550,8 @@ class TileImage:
         return (layer, name) in self._index
 
     def formats(self) -> set[str]:
-        """The tile formats of the image's blocks (a split block's both)."""
+        """The tile formats of the image's blocks."""
         return {f for r in self.regions + self.slabs for b in r.blocks for f in b.formats}
-
-    @property
-    def split(self) -> bool:
-        """Whether a gate / up block is split (``Block.fmt2``: the decode design's B_SPLIT tiles)."""
-        return any(b.fmt2 for r in self.regions + self.slabs for b in r.blocks)
 
     def streamed_bytes(self) -> int:
         """Bytes of the regions' tiles, each once: what a token streams beside its experts (more where it visits layers
@@ -654,7 +668,7 @@ class TileImage:
         """Pack row tile rt of block b in column ``col`` again (its ``rows`` changed) into out (``pack``'s buffer), with
         the other row tile of its pair in a ``pt`` block (their shared tail tile), straight into DRAM as ``pack`` (a
         half-precision head's Q4_0 plane: those rows quantized again)."""
-        assert not b.fmt2, "a split block's row tiles are of two formats"
+        assert not b.fmt2, "a gate / up block of two formats: no one tile"
         assert not r.qt, "a qt region's row tiles share tail tiles in groups"
         n = b.R * b.G
         lo = rt - rt % 2 if b.pt else rt
@@ -761,33 +775,32 @@ def column_rows(n: int) -> np.ndarray:
     return per * np.arange(COLS)[:, None] + np.arange(per)[None]
 
 
-def gate_up_rows(ffn: int, R: int, cols: int = COLS) -> np.ndarray:
-    """(cols, n) rows of the stack [gate; up] (ffn rows each) for the gate/up phase: column c's outputs ffn / cols c ..
-    in groups of 64, each as 8 x [8 gate | 8 up] rows (128) in ``gu_tiles(R)`` tiles (-1: padding rows). (An MoE's
-    experts: cols = the expert halves, ``Region.cols``.)"""
+GU_BLOCKS = ("gu", "sgu")  # the blocks of a gate and an up tensor
+
+
+def gate_up_rows(ffn: int, R: int, R2: int = 0, *, cols: int = COLS, run: int = 1, window: int = 0) -> np.ndarray:
+    """(cols, n) rows of the stack [gate; up] (ffn rows each) of a gate / up block (-1: padding rows): column c's outputs
+    ffn / cols c .., per 64 of them their gate and up rows, in windows of W outputs' gate rows, then their up rows, one
+    after the other in ``gu_tiles(R)`` tiles: W = 32 where R divides 64 (a tile holds gate or up rows), else 64
+    (``window``: given). (An MoE's experts: cols = the expert halves, ``Region.cols``.)
+
+    R2: the up rows' tiles are of R2 rows (another format): groups of ``run`` windows of 64 outputs, a group's gate rows,
+    then its up rows, each window of both in whole tiles. (A decode step loads code when the tiles' format changes: twice
+    a group.)"""
     fr = ffn // cols  # gate (and up) rows per column
-    gu = np.full((cols, fr // 64, gu_tiles(R) * R), -1, np.int64)
-    g0 = fr * np.arange(cols)[:, None] + 64 * np.arange(fr // 64)  # (cols, groups): a group's first gate row
-    gu[:, :, :128] = (g0[..., None, None, None] + 8 * np.arange(8)[:, None, None] + ffn * np.arange(2)[:, None]
-                      + np.arange(8)).reshape(cols, fr // 64, 128)  # 8 x [8 gate | 8 up]
-    return gu.reshape(cols, -1)
-
-
-SPLIT_ROWS = 64  # (a split gate / up block) rows of each part of a SiLU group: its 64 outputs' gate rows, then their up rows
-GU_REGIONS = ("gate_up",)  # the regions whose gate / up block may be split (``Block.fmt2``: dense layers')
-
-
-def split_rows(ffn: int, ra: int, rb: int, cols: int = COLS) -> np.ndarray:
-    """(cols, n) rows of the stack [gate; up] (ffn rows each) of a split gate / up block (``Block.fmt2``): column c's
-    outputs ffn / cols c .. in groups of 64, each as the 64 gate rows in ceil(64 / ra) tiles of ra rows, then the 64 up
-    rows in ceil(64 / rb) tiles of rb rows (-1: padding rows)."""
-    fr = ffn // cols
-    na, nb = -(-SPLIT_ROWS // ra) * ra, -(-SPLIT_ROWS // rb) * rb
-    out = np.full((cols, fr // 64, na + nb), -1, np.int64)
-    g0 = fr * np.arange(cols)[:, None] + 64 * np.arange(fr // 64)  # (cols, groups): a group's first gate row
-    out[:, :, :64] = g0[..., None] + np.arange(64)
-    out[:, :, na:na + 64] = g0[..., None] + ffn + np.arange(64)
-    return out.reshape(cols, -1)
+    if R2:
+        assert fr % (GU_WINDOW * run) == 0, (ffn, cols, run)
+        o = np.arange(GU_WINDOW * run).reshape(run, -1)
+        parts = [np.pad(o + r0, ((0, 0), (0, -GU_WINDOW % r)), constant_values=-1).reshape(-1)
+                 for r, r0 in ((R, 0), (R2, ffn))]
+        group = np.concatenate(parts)
+    else:
+        run, w = 1, window or gu_window(R)
+        o = np.arange(GU_WINDOW).reshape(-1, 1, w)
+        group = np.pad(np.concatenate([o, o + ffn], 1).reshape(-1), (0, gu_tiles(R) * R - 2 * GU_WINDOW), constant_values=-1)
+    n = GU_WINDOW * run
+    g0 = fr * np.arange(cols)[:, None, None] + n * np.arange(fr // n)[:, None]  # (cols, groups, 1): a group's first output
+    return np.where(group >= 0, g0 + group, -1).reshape(cols, -1)
 
 
 def group_rows(rows: np.ndarray, R: int, G: int) -> np.ndarray:

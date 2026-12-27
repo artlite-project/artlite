@@ -82,7 +82,7 @@ from artlite.decode.head import (
     head_tokens,
     lm_order,
 )
-from artlite.decode.image import Block, Region, TileImage, column_rows, f32_planes, gate_up_rows
+from artlite.decode.image import Block, Region, TileImage, column_rows, f32_planes
 from artlite.decode.phases import group_chunks
 from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, SLOTS, norm_objects
 from artlite.decode.rotated import RotatedImage, column_groups, copy_inverse, folded
@@ -462,8 +462,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
             if hc:
                 self.hc_combine(layer, "f")
             return
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
-        self._add(layer, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(layer, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(layer, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
 
 
@@ -496,9 +495,8 @@ class MtpView:
         return self._index[(layer, name)]
 
     has_region = TileImage.has_region
-    gu_rows = TileImage.gu_rows
+    gate_up_tiles = TileImage.gate_up_tiles
     formats = TileImage.formats
-    split = TileImage.split
 
     def head_rows(self) -> np.ndarray:
         """The head's tokens (COLS, draft_cols): per column its fixed tokens, then its table's (the model's LM rows)."""

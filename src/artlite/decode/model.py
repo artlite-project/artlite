@@ -84,7 +84,7 @@ def paged_formats(gguf: GGUFFile, fmts: set[str], *, wide: bool = False, rot: bo
     BFP16 with its drafter's Q4_0) the one of the most bytes in the file stays and the others share a page slot (two would leave the slot less than a page: the pager and the paged
     dispatch take ~0.5 KB); of five or more (Occamy's Q3_K, IQ3_XXS, Q4_K, Q5_K, Q6_K, Q8_0, BFP16), or of four in an
     MoE design with tiles of more than 16 rows (``wide``: Occamy's attention layers alone), all are pages: their dispatch
-    and an MoE's wide frame (gate / up windows) leave no room for a resident one next to the slot. A page loads
+    and an MoE's wide frame (the downs' row groups of 32) leave no room for a resident one next to the slot. A page loads
     when a tile of another paged format comes (Q3_K_M: Q5_K and Q4_K in the first layers, Q4_K for the rest, the LM
     head's Q6_K, a few per step). By the whole file: the same choice for any layers and vocabulary the overlay runs.
     A screened head's Q6_KH (``decode.screen``: tiles of 27 rows, read once a step) is always a page, and with it

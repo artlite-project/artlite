@@ -88,7 +88,7 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
     assert not region.half, "an MoE layer's input of whole K chunks"
     per = width // COLS  # (outputs per column)
     pl = planar(b.fmt, b.R, region.kc)
-    # (tiles and outputs per pass: a whole SiLU group, 64; else 4 x [8 gate | 8 up] rows, 32: half a group of Q8_0's)
+    # (tiles and outputs per pass: a whole SiLU group, 64; else a window of 32: half a group of Q8_0's)
     tp, w = (gu_tiles(b.R), PASS) if gu_groups(b.fmt, b.R, region.kc) else (PASS // b.R, PASS // 2)
     passes = b.tiles // tp
     assert passes * w == per, (passes, per)

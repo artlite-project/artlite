@@ -237,10 +237,13 @@ def test_layout_moe() -> None:
         assert egu.offset == end and edn.offset == egu.offset + egu.col_bytes
         assert egu.col_stride == edn.col_stride == egu.col_bytes + edn.col_bytes
         end += 2 * E * egu.col_stride
-        gu = egu.block("gu").rows.reshape(2 * E, -1, 2, 8)  # (8 x [8 gate | 8 up] per group of 64 outputs)
+        gu = egu.block("gu").rows
         k = np.arange(2 * E)[:, None]
-        assert np.array_equal(np.sort(gu[:, :, 0].reshape(2 * E, -1), 1), F // 2 * k + np.arange(F // 2))
-        assert np.array_equal(gu[:, :, 1], gu[:, :, 0] + E * F)  # (half k = 2 e + h: expert e's outputs h F / 2 ..)
+        lo = np.arange(32)
+        assert np.array_equal(gu.reshape(2 * E, -1, 128)[:, 0] % 64, np.concatenate([lo, lo, 32 + lo, 32 + lo])
+                              + 0 * k)  # (per 64 outputs, 32 gate rows, their up rows, the other 32)
+        gu = np.sort(gu, 1)  # (half k = 2 e + h: expert e's outputs h F / 2 .., then the same rows of the up)
+        assert np.array_equal(gu, np.concatenate([F // 2 * k + np.arange(F // 2), F // 2 * k + E * F + np.arange(F // 2)], 1))
         dn = edn.block("down")
         assert (edn.n_kc, dn.G, dn.fmt) == (1, 4, img.fmt(b + "ffn_down_exps.weight"))
         o = _group_out(dn.rows.shape[1], dn.R, 4)
@@ -320,29 +323,26 @@ def test_pack_moe() -> None:
             assert np.array_equal(got, want), (L, e, h)
 
 
-def test_gate_up_windows() -> None:
-    """Gate / up tiles of other than 16 rows (``QwenImage.gu_rows``: d3-lite's Q8_0, 8) take the decode design's windows
-    (``decode.design``'s ``gu_win``) and so 4 slots, an MoE design's too (Qwen3.6-35B-A3B with ggml-org's Q8_0 drafter:
-    ``draft_gate_up``); MiniCPM-V's Q4_K (16 rows) none."""
+def test_gate_up_rows() -> None:
+    """The decode design takes the rows per tile of its gate / up blocks: the image's (``gate_up_tiles``: d3-lite's Q8_0 8,
+    MiniCPM-V's Q4_K 16) and a drafter's (Qwen3.6-35B-A3B with ggml-org's Q8_0 drafter: ``draft_gate_up``)."""
     from models.qwen35.draft import draft_formats, draft_gate_up
     from models.qwen35.overlay import QwenOverlay
 
     mtp8 = qwen_mtp_gguf("Q8_0")
     ran = 0
-    cases = ((decision_gguf("d3-lite"), None, {8}, True), (qwen_gguf("Q4_K_M", "1B"), None, {16}, False),
-             (MOE, mtp8, {16}, True))
-    for path, mtp, rows, win in cases:
+    cases = ((decision_gguf("d3-lite"), None, (8,)), (qwen_gguf("Q4_K_M", "1B"), None, (16,)),
+             (MOE, mtp8, (8, 16)))
+    for path, mtp, rows in cases:
         if not os.path.exists(path) or (mtp is not None and not os.path.exists(mtp)):
             continue
         gm = GGUFFile(mtp) if mtp is not None else None
         ov = QwenOverlay(GGUFFile(path), layers=[0, 3], vocab=4096, max_positions=64,
                          formats=draft_formats(gm) if gm is not None else (),
-                         gu=draft_gate_up(gm) if gm is not None else frozenset())
-        assert ov.image.gu_rows() == rows and ov.op.gu_win == win, (path, ov.image.gu_rows(), ov.op.gu_win)
-        if gm is not None:
-            assert draft_gate_up(gm) == {8}
-        elif win:
-            assert ov.op.slots == 4
+                         gate_up=draft_gate_up(gm) if gm is not None else ())
+        tiles = ov.image.gate_up_tiles()
+        assert ov.op.gate_up == tuple((r, 0) for r in rows) and tiles == ((rows[-1], 0),), (path, tiles, ov.op.gate_up)
+        assert gm is None or draft_gate_up(gm) == ((8, 0),)
         ran += 1
     if not ran:
         pytest.skip("no files")

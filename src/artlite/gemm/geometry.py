@@ -110,7 +110,7 @@ def planar(fmt: str, rows: int, kc: int) -> bool:
 def gu_groups(fmt: str, rows: int, kc: int) -> bool:
     """A gate / up GEMM's passes hold whole SiLU groups (``formats.gu_tiles`` tiles, 64 outputs in two halves): planar
     tiles whose format's passes may hold that many (``Slot.pass_tiles``). Else a planar pass holds half a group: 64
-    rows, 4 x [8 gate | 8 up], 32 outputs (Q8_0's 8 tiles of 8 rows), as a tile-major pass of a dense or shared gate /
+    rows, a window of 32 outputs (Q8_0's 8 tiles of 8 rows), as a tile-major pass of a dense or shared gate /
     up does (the routed experts': 128 rows, ``moe.expert_gemm``)."""
     return planar(fmt, rows, kc) and slot(fmt).pass_tiles(fmt, rows, gu_tiles(rows))
 
@@ -200,7 +200,7 @@ class Geometry:
     col_bytes: int
     passes: int
     out_cols: tuple[tuple[int, ...], ...]
-    silu: bool  # tiles of 8 gate + 8 up rows -> C = act(gate) * up (N counts outputs)
+    silu: bool  # gate / up tiles (``decode.image.gate_up_rows``) -> C = act(gate) * up (N counts outputs)
     act: str  # the gate/up epilogue's activation: silu, or gelu (tanh form, kmath.GELU: Gemma)
     c_bfp16: bool  # bfp16ebs8 C panels: [M / 8][N / 8][72 B] (the gate/up epilogue's: the down GEMM's A)
     ablate: tuple[str, ...]
@@ -438,7 +438,7 @@ class Geometry:
         # rows the memtile reads per pass: a planar SiLU pass of a whole group (128 rows and the padding rows of the
         # group's last tile) drops the padding rows when every part of the tile, header included, maps tile row r to
         # gathered row r (``hdr_direct``); else the dequant skips them
-        # whole groups run in two halves of 64 rows (4 [8 gate | 8 up] blocks each): the dequant writes a
+        # whole groups run in two halves of 64 rows (a window of 32 outputs, or 64 gate rows and their up rows): the dequant writes a
         # k-tile's rows as two D objects, a MAC core pops one A for both into two C tiles of 64 columns
         # (L1 for 96 tokens per MAC row; a whole group's C tile does not fit) and drains them as two passes
         halves = 1

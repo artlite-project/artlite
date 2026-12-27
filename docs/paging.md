@@ -94,7 +94,8 @@ GEMMs. An operation runs the code of one role, so a core never needs two roles a
   its start, and the first page overwrites it.
 - A **page** is code linked at the slot and loaded into it when an operation needs it. A new page overwrites the
   previous one. Pages are numbered from 1, the **page id**.
-- A page's **entries** are the functions resident code calls in it, at most three per page.
+- A page's **entries** are the functions resident code calls in it, up to three unless the core's pages reserve
+  more state words.
 
 The largest role, the attention with heads of 160 channels, fills the slot but for some 300 bytes.
 
@@ -142,8 +143,8 @@ knowing where any page puts its functions, and each page may lay out its slot as
 C++ functions with external linkage that only these words reach.
 
 An entry can be **optional** (`state[2]` in the figure): where a page would not fit with it, the link leaves it out,
-its word is 0, and the caller runs resident code instead. The decode overlays' MoE formats collect their experts'
-tiles this way, on their pages where there is room. The link reports every entry it drops, and the schedule ledger
+its word is 0, and the caller runs resident code instead. The decode overlays' MoE formats collect the tiles
+of their experts' down projections this way, on their pages where there is room. The link reports every entry it drops, and the schedule ledger
 records the drops, so that a lost optimization does not pass unnoticed.
 
 A call of an entry the loaded page lacks would jump to address 0, which restarts the core and hangs the dispatch. For

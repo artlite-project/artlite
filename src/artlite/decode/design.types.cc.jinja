@@ -44,8 +44,8 @@ struct {{ p }}_pli {
 
 // The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
 {{ region_struct(p ~ "_mw", w_, st=p ~ "_st", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
-                 gs={"h": "bfloat16", "f": "float"}, scr={"g": mp ~ "_gs", "rot": p ~ "_rsc", "kt": "uintptr_t"},
-                 pend="float", ivv="float", pli=p ~ "_pli", gw="float", wsc="float",
+                 gs="float", scr={"g": mp ~ "_gs", "rot": p ~ "_rsc", "kt": "uintptr_t"},
+                 pend="float", ivv="float", pli=p ~ "_pli", wsc="float",
                  hold={"h": "bfloat16", "w": "int32_t", "f": "float", "route": p ~ "_rs"},
                  rbuf={"h": "bfloat16", "w": "int32_t", "u": "uint32_t"}, plan="int32_t") }}
 

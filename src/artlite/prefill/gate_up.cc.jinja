@@ -28,7 +28,7 @@ void {{ p }}_act(const bfloat16 *__restrict x, bfloat16 *__restrict s, bfloat16 
         }
     }
     {{ act_t }}<{{ 512 * G }}>(s, y, {{ "zero" if act == "silu" else "tab_ab, tab_cd" }});
-{{ times_up("s", "y", "out", 8 * G) }}
+{{ times_up("s + 64", "y", "out", 8 * G, run=1, period=128) }}
 }
 
 }  // extern "C"

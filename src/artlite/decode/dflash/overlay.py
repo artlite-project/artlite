@@ -214,8 +214,9 @@ class DFlashOverlay(ModelOverlay):
         super().__init__(gguf, layers=list(range(cfg.layers)), vocab=None, weights=None, image=self.image)
         fmts = self.image.formats() | {self.head.blocks[0].fmt}
         kw = self._design_kw(fmts)
-        self.op = DFlashOperator(hidden=cfg.hidden, rows={f: self.image.R[f] for f in sorted(fmts)}, shape=self.shape,
-                                 tile_bytes=target.T, eps=cfg.rms_norm_eps, **kw)
+        self.op = DFlashOperator(hidden=cfg.hidden, rows={f: self.image.R[f] for f in sorted(fmts)},
+                                 gate_up=self.image.gate_up_tiles(), shape=self.shape, tile_bytes=target.T,
+                                 eps=cfg.rms_norm_eps, **kw)
         self.flags = self.FLAGS
         self.n_norm = -(-cfg.hidden // (NX_PER_NORM * OBJ_K))
         self.selector = self._selector(gguf)
@@ -906,6 +907,9 @@ class DSpineOverlay(DFlashOverlay):
         return Lattice(gguf, self.target.gguf, self.cfg)
 
     def _design_kw(self, fmts: set[str]) -> dict[str, Any]:
+        if any(r2 for _, r2 in self.image.gate_up_tiles()):
+            raise NotImplementedError(f"{self.gguf.path}: gate and up tensors of two tile formats in a layer: not on the "
+                                      "design of 16 slots")
         return {"paged": paged_formats(self.gguf, fmts, slots=16), "rows_bytes": rows_bytes(self.image)}  # (the head: in
         # ranges, ``_lm_ranged``)
 

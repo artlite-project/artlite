@@ -33,8 +33,8 @@ from jinja2 import ChoiceLoader, FunctionLoader, Template
 from . import awq, bf16, common, iq1, iq2, iq3, iq3s, iq4, k23, nvfp4, q2k, q3k, q4, q4k, q5k, q6h, q6k, q8, q8h, q20
 from .common import KT, SB, TAB, TAB_BYTES, DqKernels, Slot, TileFormat
 
-__all__ = ["DERIVED", "FORMATS", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKernels", "Slot", "TileFormat", "choose_tile_bytes", "gu_tiles",
-           "has_tile_format", "kernel_template", "packs_from", "slot", "tile_format"]
+__all__ = ["DERIVED", "FORMATS", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKernels", "Slot", "TileFormat",
+           "choose_tile_bytes", "gu_tiles", "gu_window", "has_tile_format", "kernel_template", "packs_from", "slot", "tile_format"]
 
 # the slots
 SLOTS: tuple[Slot, ...] = (q4.SLOT, bf16.SLOT, q4k.SLOT, q5k.SLOT, q6k.SLOT, k23.SLOT, q2k.SLOT, q3k.SLOT, q8.SLOT,
@@ -103,10 +103,20 @@ def kernel_template(source: str, **globals: object) -> Template:
 # ----------------------------------------------------------------------
 
 
+GU_WINDOW = 64  # outputs of a SiLU group
+
+
 def gu_tiles(r_gu: int) -> int:
-    """Tiles of a gate/up SiLU group (128 rows: 8 x [8 gate | 8 up]) of R_gu-row tiles; a group that is not
-    a whole number of tiles ends in padding rows (Q5_K's 13: 10 tiles, 2 padding rows)."""
-    return -(-128 // r_gu)
+    """Tiles of a gate/up SiLU group (the 64 gate and 64 up rows of 64 outputs, ``decode.image.gate_up_rows``) of
+    R_gu-row tiles; a group that is not a whole number of tiles ends in padding rows (Q5_K's 13: 10 tiles, 2 padding
+    rows)."""
+    return -(-2 * GU_WINDOW // r_gu)
+
+
+def gu_window(r_gu: int) -> int:
+    """The outputs of a window of a gate/up block of R_gu-row tiles, its gate rows, then its up rows: 32 where whole tiles
+    hold them (a GEMM's pass of 64 rows is a window), else 64 (a SiLU group)."""
+    return 32 if 64 % r_gu == 0 else GU_WINDOW
 
 
 def choose_tile_bytes(formats: dict[str, int], nsb: int, gu: dict[str, int]) -> int:

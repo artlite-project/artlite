@@ -86,6 +86,7 @@ from artlite.decode.protocol import (
     region_bytes,
 )
 from artlite.decode.vring import tails
+from artlite.formats import gu_window
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import GemmaConfig, check_file, tensor_names
 from artlite.operators.design import COLS
@@ -111,13 +112,17 @@ def pair_rows(n: int, R: int, gu: bool = False) -> tuple[np.ndarray, np.ndarray,
     """The virtual rows (tile rows, R per tile) of a K-pair block with n outputs per column (a multiple of PAIR): (a, b,
     up) - the output of super-block 0 (slot 0) and of super-block 1 (slot 1), and (gu) whether the row is an up row.
     The C objects of a tile group (the tiles of C_LEN outputs per slot) are slot 0's outputs PAIR g .., then slot 1's
-    PAIR g + C_LEN ..; gu (F_GU): 16 tile rows [8 gate | 8 up] give 8 outputs per slot, n tile rows per column."""
+    PAIR g + C_LEN ..; gu: windows of W outputs' gate rows, then their up rows, per slot (``decode.image.gate_up_rows``),
+    n tile rows per column."""
     v = np.arange(n if gu else n // 2)
-    per = R // 2 if gu else R  # (outputs of a tile per slot)
-    t, r = v // R, v % R
-    g, h = t // (C_LEN // per), t % (C_LEN // per)
-    a = PAIR * g + per * h + (8 * (r // 16) + r % 8 if gu else r)
-    return a, a + C_LEN, (r % 16 >= 8) & gu
+    if not gu:
+        o, up = v, np.zeros(v.size, bool)
+    else:
+        assert C_LEN % R == 0, R
+        w = gu_window(R)
+        o, up = v // (2 * w) * w + v % w, v % (2 * w) >= w
+    a = PAIR * (o // C_LEN) + o % C_LEN
+    return a, a + C_LEN, up
 
 
 class DraftImage(TileImage):

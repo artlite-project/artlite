@@ -28,8 +28,7 @@ from .conv import CONV, CONV_TOKEN
 class LfmDecodeOperator(AttentionDecodeOperator):
     """The LFM3 decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of 1024
     columns (``tile_bytes``); ``attn``: the operator cores' attention (and its conv job: ``Attn.conv``);
-    ``gu_win``: the gate / up tiles hold other than 16 rows (``DecodeOverlayOperator``); ``split``: gate / up blocks of
-    two formats (``DecodeOverlayOperator``)."""
+    ``gate_up``: the rows per tile of the gate / up blocks (``DecodeOverlayOperator``)."""
 
     META_KINDS = (ATT, TOKEN_ATT, CONV, CONV_TOKEN)  # (the operator cores': attention and conv)
     PREFIX = "lfd"
@@ -37,8 +36,8 @@ class LfmDecodeOperator(AttentionDecodeOperator):
     ATTN_A_DEPTH = 2  # (the operator cores' cache objects in L1: one arrives while the core works on the other)
     PAGES = True
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, gu_win: bool,
-                 split: bool):
+    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn,
+                 gate_up: tuple[tuple[int, int], ...]):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         post=True, packed=True, gu_win=gu_win, split=split)
+                         post=True, packed=True, gate_up=gate_up)

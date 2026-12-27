@@ -40,7 +40,7 @@ last, whose residual goes to the LM head as it is).
 
 import numpy as np
 
-from artlite.decode.image import NormedImage, column_rows, gate_up_rows
+from artlite.decode.image import NormedImage, column_rows
 from artlite.decode.protocol import C_LEN, MAX_K
 from artlite.decode.rotated import RotatedImage, column_groups
 from artlite.decode.screen import plane, screened
@@ -157,7 +157,6 @@ class LlamaImage(RotatedImage, NormedImage):
                              ("k", (b + "attn_k.weight",), k.reshape(COLS, -1)),
                              ("v", (b + "attn_v.weight",), column_rows(kvh * hd))], H)
         self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], nh * hd)
-        R = self.R[self.fmt(b + "ffn_gate.weight")]
         self._norm(L, "gate_up")
-        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "gate_up", [self._gate_up(b + "ffn_gate.weight", b + "ffn_up.weight")], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)

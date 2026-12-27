@@ -13,7 +13,7 @@ from artlite.operators import bfp16, kmath
 from artlite.operators.kernel_source import KernelSource
 
 from . import kmath_sim
-from .elementwise import InvOperator, KmOperator, RotOperator, RowOperator, SoftmaxOperator, VtanhOperator
+from .elementwise import InvOperator, KmOperator, RotOperator, RowOperator, SoftmaxOperator, vtanh_table
 
 CASES = {  # id: the function and its arguments
     "exp2": ("exp2", {"lanes": 32}),
@@ -45,6 +45,8 @@ CASES = {  # id: the function and its arguments
     "act-sigmoid": ("act", {"table": "sigmoid"}),
     "act_vec-sigmoid": ("act_vec", {"table": "sigmoid"}),
     "act_vec-silu": ("act_vec", {"table": "silu"}),
+    "act_vec-gelu": ("act_vec", {"table": "gelu"}),
+    "act_vec-gelu_erf": ("act_vec", {"table": "gelu_erf"}),
     "act-sigmoid255": ("act", {"table": "sigmoid255"}),
     "act-gelu": ("act", {"table": "gelu"}),
     "act-gelu_erf": ("act", {"table": "gelu_erf"}),
@@ -150,17 +152,16 @@ def inv_results() -> dict[str, np.ndarray]:
 
 
 @pytest.fixture(scope="module")
-def vtanh_table() -> np.ndarray:
-    """vtanh of every bf16 (by its bits) as the NPU computes it: the model's (``kmath_sim.load_vtanh``)."""
-    bits = np.arange(65536, dtype=np.int32).astype(np.uint16).view(bfloat16)
-    return VtanhOperator(size=65536).compile().run(bits).astype(np.float32)
+def vtanh() -> np.ndarray:
+    """vtanh as the NPU computes it: the model's (``kmath_sim.load_vtanh``)."""
+    return vtanh_table()
 
 
 @pytest.mark.parametrize("case", list(CASES))
 def test_kmath(case: str, request: pytest.FixtureRequest) -> None:
     func, kwargs = CASES[case]
     if func == "silu_tanh":
-        kmath_sim.load_vtanh(request.getfixturevalue("vtanh_table"))
+        kmath_sim.load_vtanh(request.getfixturevalue("vtanh"))
     fn = getattr(kmath, func)(**{k: kmath.TABLES[v] if k == "table" else v for k, v in kwargs.items()})
     if "aie::inv" in fn.src or "al::inv_rms" in fn.src:
         for op, r in request.getfixturevalue("inv_results").items():

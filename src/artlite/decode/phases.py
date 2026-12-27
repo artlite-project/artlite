@@ -22,8 +22,6 @@ from .protocol import (
     B_G2,
     B_G4,
     B_G8,
-    B_NA,
-    B_NB,
     B_PAIR,
     B_PT,
     B_QM,
@@ -74,18 +72,15 @@ class Group:
 
 
 def valid_rows(region: Region) -> list[int]:
-    """Valid rows per column of each block (the same in every column; a split gate / up block's: its outputs; a ``cat``
-    block's: its tile rows)."""
+    """Valid rows per column of each block (the same in every column; a gate / up block's of two formats: its outputs; a
+    ``cat`` block's: its tile rows)."""
     return [int((b.rows[0] >= 0).sum()) // (2 if b.fmt2 else b.G if b.cat else 1) for b in region.blocks]
 
 
 def format_word(b: Block) -> int:
-    """A block's format word without its B_* flags but B_SPLIT: the format's id, a split block's second format and its
-    parts' tiles per group (``protocol.B_SPLIT``)."""
-    if not b.fmt2:
-        return FORMATS[b.fmt].fid
-    assert b.na < 16 and b.nb < 16, (b.na, b.nb)
-    return FORMATS[b.fmt].fid | B_SPLIT | FORMATS[b.fmt2].fid << B_FMT2 | b.na << B_NA | b.nb << B_NB
+    """A block's format word without its B_* flags but B_SPLIT: the format's id, a gate / up block's second format
+    (``protocol.B_SPLIT``)."""
+    return FORMATS[b.fmt].fid | (B_SPLIT | FORMATS[b.fmt2].fid << B_FMT2 if b.fmt2 else 0)
 
 
 def group_chunks(region: Region, slots: int = gemv.SLOTS) -> list[tuple[int, int]]:

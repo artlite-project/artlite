@@ -76,7 +76,7 @@ def setup() -> tuple:
     hm = np.asarray(G["h_nextn"], np.float32).reshape(N, -1)
     h = np.concatenate([np.zeros_like(hm[:1]), hm[:-1]])
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=1024, formats=draft_formats(g),
-                         gu=draft_gate_up(g), drafts=True)  # (``NpuQwen``'s design)
+                         gate_up=draft_gate_up(g), drafts=True)  # (``NpuQwen``'s design)
     draft = QwenDraft(target, g)
     target.load()
     draft.load()
@@ -154,7 +154,7 @@ def test_draft_pool(setup: tuple) -> None:
     hm = np.asarray(G["h_nextn"], np.float32).reshape(N_, -1)
     h = np.concatenate([np.zeros_like(hm[:1]), hm[:-1]])
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=1024, formats=draft_formats(g),
-                         gu=draft_gate_up(g), drafts=True, image=QwenImage(g, cfg, layers=[0, 3], vocab=4096, pool=32))
+                         gate_up=draft_gate_up(g), drafts=True, image=QwenImage(g, cfg, layers=[0, 3], vocab=4096, pool=32))
     draft = QwenDraft(target, g)
     target.load()
     draft.load()
@@ -197,7 +197,7 @@ def test_draft_prefill() -> None:
     T, nch = 1024, 3
     n = T * nch
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=4096, formats=draft_formats(g),
-                         gu=draft_gate_up(g), drafts=True)
+                         gate_up=draft_gate_up(g), drafts=True)
     draft = QwenDraft(target, g)
     pf = sized(HcPrefill, (T,))(target, draft=draft).compile()
     target.load()
@@ -244,7 +244,7 @@ def edge_runs(runs: tuple[tuple[int, ...], ...], *, pool: int = 0) -> list[list[
     g = GGUFFile(MODEL)
     n = sum(EDGE_STEPS)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=EDGE + 160, formats=draft_formats(g),
-                         gu=draft_gate_up(g), drafts=True,
+                         gate_up=draft_gate_up(g), drafts=True,
                          image=QwenImage(g, QwenConfig.from_gguf(g), layers=[0, 3], vocab=4096, pool=pool))
     draft = QwenDraft(target, g)
     target.load()

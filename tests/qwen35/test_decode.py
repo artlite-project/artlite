@@ -32,6 +32,7 @@ from ..model_files import require, size_gguf
 from ..moe import ref as moe_ref
 from ..numerics import bf16_round, from_bf16_bits, rel_max
 from ..operators import kmath_sim
+from ..random_model import random_gguf
 from . import ref
 
 
@@ -72,10 +73,12 @@ class _Phases:
             # the phases of several K groups in its memtile)
             self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                             eps=cfg.rms_norm_eps, nsb=4, slots=16, max_k=PR.max_k_of(16), packed=True,
-                                            paged=paged_formats(self.g, fmts, slots=16), rows_bytes=MDS.rows_bytes(img))
+                                            paged=paged_formats(self.g, fmts, slots=16), rows_bytes=MDS.rows_bytes(img),
+                                            gate_up=img.gate_up_tiles())
         else:
             self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, eps=cfg.rms_norm_eps,
-                                             slots=slots, paged=paged_formats(self.g, fmts, slots=slots))
+                                             slots=slots, paged=paged_formats(self.g, fmts, slots=slots),
+                                             gate_up=img.gate_up_tiles())
         self.dev = dev = OverlayDevice(self.op)
         if (store := self.op.page_store()) is not None:  # (paged formats: a screened head's, ``ModelOverlay.load``)
             dev.set_prologue(self.op.page_prologue(store))
@@ -285,9 +288,8 @@ def test_phase(setup: tuple, phase: str) -> None:
         ffn = cfg.intermediate_size // COLS
         sw = _t(G["ffn_swiglu", Lg][t]).reshape(S, -1)
         for c in range(COLS):
-            y = mmv.ref_rows(img, r, c, xn)[0].reshape(S, -1, 2, 8) * inv[:, None, None, None]
-            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(y[:, :, 0])).astype(np.float64)
-                          * y[:, :, 1]).reshape(S, -1)
+            gate, up = (v * inv[:, None] for v in mmv.ref_gate_up(img, r, c, xn))
+            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(gate)).astype(np.float64) * up)
             check(from_bf16_bits(out[c, :, :ffn]), kern, sw[:, ffn * c:ffn * (c + 1)])
     # (a screened head's phase: its high plane's logits, within ~0.7 of a logit of the model's: ``decode.screen``, whose
     # exact logits ``test_screened`` holds against llama.cpp's)
@@ -331,9 +333,8 @@ def test_phase16(setup16: tuple, phase: str, S: int) -> None:
         out = P.run(r, x, PR.F_NORM | PR.F_GU, norm=norm)
         ffn = P.cfg.intermediate_size // COLS
         for c in range(COLS):
-            y = mmv.ref_rows(P.img, r, c, xn, 16)[0].reshape(S, -1, 2, 8) * inv[:, None, None, None]
-            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(y[:, :, 0])).astype(np.float64)
-                              * y[:, :, 1]).reshape(S, -1)
+            gate, up = (v * inv[:, None] for v in mmv.ref_gate_up(P.img, r, c, xn, 16))
+            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(gate)).astype(np.float64) * up)
             got = from_bf16_bits(out[c, :, :ffn])
             assert rel_max(got, kern) < 1e-2, (c, rel_max(got, kern))
         return
@@ -354,6 +355,36 @@ def test_phase16(setup16: tuple, phase: str, S: int) -> None:
                 k0 += n
         got, kern = np.concatenate(got, -1), np.concatenate(kern, -1)
         assert rel_max(got, kern) < 4e-3, (c, rel_max(got, kern))
+
+
+# gate / up blocks: a layer per pair of types (the gate's, the up's), each row count of a tile once, in one format and in two
+# (16 slots: no two formats, no tiles of fewer rows, whose row windows its memtile does not hold)
+GU_TYPES = {"k": (("Q4_K", "Q4_K"), ("Q5_K", "Q5_K"), ("Q6_K", "Q6_K"), ("Q8_0", "Q8_0"), ("Q5_K", "Q6_K"), ("Q8_0", "Q4_K")),
+            "k16": (("Q4_K", "Q4_K"), ("Q5_K", "Q5_K")),
+            "iq": (("IQ4_XS", "IQ4_XS"), ("IQ3_S", "IQ3_S"), ("IQ3_XXS", "IQ3_XXS"), ("IQ2_S", "IQ2_S"), ("IQ1_M", "IQ1_M"),
+                   ("IQ4_XS", "IQ3_S"), ("IQ3_XXS", "IQ1_M"))}
+
+
+@pytest.mark.parametrize(("slots", "kind"), [(4, "k"), (4, "iq"), (8, "k"), (8, "iq"), (16, "k16")])
+def test_gate_up_tiles(slots: int, kind: str) -> None:
+    """The gate / up phase of tiles of every row count, of one format or two (``design.gate_up``), on random weights in
+    the 9B's shapes: act(gate) up of 1, 3 and all slots against the cores' numerics."""
+    pairs = GU_TYPES[kind]
+    path = random_gguf(qwen_gguf("Q4_K_M", "9B"), fill=r"ffn_(gate|up)\.|post_attention_norm", types={
+        rf"^blk\.{L}\.ffn_{n}\.": t for L, pair in enumerate(pairs) for n, t in zip(("gate", "up"), pair)})
+    P = _Phases(path, list(range(len(pairs))), slots)
+    ffn, rng = P.cfg.intermediate_size // COLS, np.random.default_rng(1)
+    for L, pair in enumerate(pairs):
+        r, norm = P.img.region(L, "gate_up"), f"blk.{L}.post_attention_norm.weight"
+        for S in (1, 3, slots):
+            x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
+            xn, inv = mmv.norm_input(x, P.norm_w(norm), P.cfg.rms_norm_eps)
+            out = P.run(r, x, PR.F_NORM | PR.F_GU, norm=norm)
+            for c in (0, COLS - 1):
+                gate, up = (v * inv[:, None] for v in mmv.ref_gate_up(P.img, r, c, xn, slots))
+                kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(gate)).astype(np.float64) * up)
+                got = from_bf16_bits(out[c, :, :ffn])
+                assert rel_max(got, kern) < 1e-2, (pair, S, c, rel_max(got, kern))
 
 
 @pytest.fixture(scope="module")
@@ -394,9 +425,8 @@ def test_phase_27b(setup27: tuple, phase: str, S: int) -> None:
         out = P.run(r, x, PR.F_NORM | PR.F_GU, norm=norm)
         ffn = P.cfg.intermediate_size // COLS
         for c in range(COLS):
-            y = mmv.ref_rows(P.img, r, c, xn, slots)[0].reshape(S, -1, 2, 8) * inv[:, None, None, None]
-            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(y[:, :, 0])).astype(np.float64)
-                          * y[:, :, 1]).reshape(S, -1)
+            gate, up = (v * inv[:, None] for v in mmv.ref_gate_up(P.img, r, c, xn, slots))
+            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(gate)).astype(np.float64) * up)
             got = from_bf16_bits(out[c, :, :ffn])
             assert rel_max(got, kern) < 1e-2, (c, rel_max(got, kern))
         return
@@ -430,7 +460,7 @@ class _Gdn:
         self.sh = sh = GD.GdnShape(cfg, chunk=chunk_of(cfg))
         self.op = op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in {b.fmt for r in img.regions
                                                                                         for b in r.blocks}},
-                                              eps=cfg.rms_norm_eps, gdn=sh)
+                                              eps=cfg.rms_norm_eps, gate_up=img.gate_up_tiles(), gdn=sh)
         self.dev = dev = OverlayDevice(op)
         img.pack(dev.alloc("W", img.nbytes))
         self.r = r = img.region(layer, "gdn_in")
@@ -1141,8 +1171,8 @@ def test_split_slice(size: str, first: int, slots: int) -> None:
     token (UD-IQ4_XS 0 .. 4: gate / up in IQ2_XS + IQ2_S, IQ3_S + Q3_K, IQ3_S + IQ4_XS, IQ4_XS + IQ3_S (attention), IQ4_XS;
     12 .. 16: IQ2_XS + IQ3_S, Q3_K + IQ3_XXS, IQ2_S, IQ3_XXS + IQ2_S (attention), IQ2_S + IQ3_XXS; UD-IQ3_XXS 12 .. 16: up
     IQ1_S with an IQ2_XS gate, down IQ1_S and gate IQ1_M with an IQ1_S up, down IQ1_M and up IQ1_S with an IQ2_XXS gate,
-    down IQ1_M and gate IQ1_S with an IQ2_XXS up (attention); the split blocks of ``decode.image``), on a design of
-    ``slots`` (the model's: 8; ``gusplit``'s 4-slot path: 4; UD-IQ3_XXS's slice holds 11 formats, more than a 4-slot design
+    down IQ1_M and gate IQ1_S with an IQ2_XXS up (attention)), on a design of
+    ``slots`` (the model's: 8, or 4; UD-IQ3_XXS's slice holds 11 formats, more than a 4-slot design
     pages): the residual after every layer within the 27B's bounds of ``test_overlay_slice``."""
     from models.qwen35.overlay import QwenOverlay
 
@@ -1153,7 +1183,7 @@ def test_split_slice(size: str, first: int, slots: int) -> None:
     G_ = golden(path, tokens, ubatch=1, layers=(("g",) if first == 0 else (first - 1,)) + tuple(layers),
                 names="l_out|model.input_embed", logits="none")
     ov = QwenOverlay(GGUFFile(path), layers=layers, vocab=COLS * 64, max_positions=64, slots=slots)
-    assert ov.image.split and ov.op.slots == slots
+    assert any(up for _, up in ov.op.gate_up) and ov.op.slots == slots
     ov.load()
     errs = np.zeros((n, len(layers)))
     for t in range(n):

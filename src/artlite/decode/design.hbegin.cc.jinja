@@ -312,17 +312,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->nga = {{ p }}_nga(n < per ? n : per);
     }
 {% endif %}
-{% if gu_win %}
-    int gub = flags & {{ F_GU }};
-{% if moe %}
-    for (int i = 0; i < m[{{ M_NB }}]; i++)  // (or a B_GU block)
-        gub |= m[{{ M_B + 1 }} + 3 * i] & {{ B_GU }};
-{% endif %}
-    if (gub) {  // (the slots' gate / up windows: ``guwin``)
-        st->gn = 0;
-        st->gk = 0;
-        {{ p }}_zv(ws->gw, {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
-    }
+{% if not qtails %}
+    st->gn = 0;  // (``gate_up``)
 {% endif %}
     {{ p }}_zv(ws->yt, {{ YT * 4 // 64 }});
 }
