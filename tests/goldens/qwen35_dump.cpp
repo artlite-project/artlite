@@ -26,7 +26,7 @@
 // --mtp: then the model's multi-token-prediction block (an MTP file, or MODEL again when it embeds the block:
 // Qwen3.8, Qwen4; llama.cpp's LLAMA_CONTEXT_TYPE_MTP context) over the same tokens, positions and ubatches, as llama.cpp's draft-mtp keeps its cache: the row at position
 // p takes token p and the model's output-normed hidden state h_nextn of row p - 1 (zeros for p = 0; Qwen4's: its
-// residual's streams before the head's mixer, n_embd_out wide); its tensors of
+// residual's streams before the head's mixer); its tensors of
 // LAYERS / REGEX (the MTP layer's index, "g") as OUTDIR/mtp.<name>-<il>.npy, its logits as OUTDIR/mtp.logits.npy.
 //
 // --dflash: then the DFlash2 drafter as llama.cpp's draft-dflash runs it (``common/speculative.cpp``'s
@@ -484,14 +484,15 @@ int main(int argc, char ** argv) {
     llama_model * mtp = nullptr;
     llama_context * cx = nullptr;
     if (!mtp_path.empty()) {
-        const int n_embd = llama_model_n_embd_out(model);  // (h: Qwen4's residual streams, hc x n_embd)
-        if (st.h.size() != (size_t) n * n_embd) {  // (no row cropped: the tensor was renamed result_norm)
+        const size_t n_min = (size_t) n * llama_model_n_embd(model);
+        if (st.h.size() < n_min) {  // (no row cropped: the tensor was renamed result_norm)
             st.h.swap(st.h_result);
         }
-        if (st.h.size() != (size_t) n * n_embd) {
-            fprintf(stderr, "h_nextn: %zu values for %d tokens of %d\n", st.h.size(), n, n_embd);
+        if (st.h.size() < n_min || st.h.size() % n_min) {
+            fprintf(stderr, "h_nextn: %zu values for %d tokens\n", st.h.size(), n);
             return 1;
         }
+        const int n_embd = (int) (st.h.size() / n);  // (h: Qwen4's residual streams, hc x the model's)
         llama_model_params mpm = mp;
         mpm.load_mtp = true;
         mtp = llama_model_load_from_file(mtp_path.c_str(), mpm);
