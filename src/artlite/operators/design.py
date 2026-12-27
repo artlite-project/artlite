@@ -35,17 +35,16 @@ def check_bd_iterations(n: int, what: str) -> None:
         raise HardwareLimitError(f"{what}: a BD repeats {n} times, at most {MAX_BD_ITER}")
 
 
-def range32(stop: object, *, unroll: bool = True) -> Iterator[object]:
-    """``scf.for`` from 0 to stop (an int or an i32 value) with i32 bounds; yields the i32 induction variable, for a
+def range32(stop: object, *, start: object = 0, unroll: bool = True) -> Iterator[object]:
+    """``scf.for`` from ``start`` to stop (ints or i32 values) with i32 bounds; yields the i32 induction variable, for a
     body that computes with it. Otherwise use IRON's ``range_``: aiecc narrows its loop to i32 when the bound is a
     constant or read from a buffer (``range_(ws[i])``; aie-core-int-range-narrowing; the same code). ``unroll=False``:
     LLVM keeps the loop rolled (a dynamic core rotates its FIFO objects' pointers on every release, and opt fully
     unrolls a constant-trip loop to drop that rotation: program memory)."""
-    c0, c1 = arith.constant(T.i32(), 0), arith.constant(T.i32(), 1)
-    stop = arith.constant(T.i32(), stop) if isinstance(stop, int) else stop
+    start, stop = (arith.constant(T.i32(), x) if isinstance(x, int) else x for x in (start, stop))
     if isinstance(stop.type, IndexType):
         stop = index.casts(T.i32(), stop)
-    for_op = scf.ForOp(c0, stop, c1)
+    for_op = scf.ForOp(start, stop, arith.constant(T.i32(), 1))
     if not unroll:
         for_op.attributes["llvm.loop_annotation"] = Attribute.parse("#llvm.loop_annotation<unroll = <disable = true>>")
     with InsertionPoint(for_op.body):

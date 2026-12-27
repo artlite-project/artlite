@@ -13,6 +13,7 @@ inputs. The shared expert also in the formats that none of these files has it in
 
 
 import dataclasses
+import functools
 
 import numpy as np
 import pytest
@@ -56,24 +57,37 @@ MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy":
                                                                         ("IQ2_S", (0, 1)))}}
 FLINT = "flint"  # (its block's norm: ffn_norm; sigmoid gating; no shared gate)
 MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times a scale: ``_routing``)
-# MiniCPM5's layer 3 with a shared expert of random weights in a format ("minicpm5:<format>"; its experts zeros)
+# MiniCPM5's layer 3 of random weights in other formats: "minicpm5:<format>" its shared expert, "minicpm5:exps-<format>" its
+# experts (``FILLED`` of them; the other expert tensors zeros), "<gate>+<up>" for a format: gate and up in two, down in
+# the gate's (the published Qwen4 builds' most frequent pairs, the largest weight objects, of which a core holds one, and
+# tiles of rows past a window)
 RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S", "IQ2_XS",
           "IQ2_XXS", "IQ1_M", "IQ1_S")
+SPLIT = ("Q4_K+Q5_K", "IQ3_S+IQ4_XS", "IQ4_XS+Q4_K", "IQ3_XXS+IQ2_S", "Q5_K+Q8_0", "Q8_0+Q6_K", "Q2_K+Q3_K", "IQ1_S+IQ4_XS")
+FILLED = 4
 INKLING = "inkling"  # (its router alone: no shared expert, sigmoid gating with a bias per expert)
 MODELS |= {INKLING: (inkling_gguf, (6,))}
-MODELS |= {f"{MINICPM}:{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_shexp\.": q},
-                                                      fill=r"^blk\.3\.(.*_shexp|ffn_norm)\."), (3,)) for q in RANDOM}
-FILLED = 4  # ... with that many experts of random weights in a format ("minicpm5:exps-<format>"; the others zeros)
-MODELS |= {f"{MINICPM}:exps-{q}": (lambda q=q: random_gguf(minicpm5_gguf(), types={r"^blk\.3\..*_exps\.": q},
-                                                           fill=r"^blk\.3\..*_exps\.", experts=(32, FILLED)), (3,))
-           for q in ("Q8_0", "Q5_K", *RANDOM)}
+
+
+def _formats(fmt: str, *, experts: bool) -> str:
+    """MiniCPM5's file with layer 3's shared expert, or its experts, of random weights in ``fmt`` ("<gate>+<up>": two)."""
+    kind = "_exps" if experts else "_shexp"
+    gate, _, up = fmt.partition("+")
+    types = {rf"^blk\.3\.ffn_up{kind}\.": up or gate, rf"^blk\.3\..*{kind}\.": gate}
+    return random_gguf(minicpm5_gguf(), types=types, fill=rf"^blk\.3\.(.*{kind}{'' if experts else '|ffn_norm'})\.",
+                       experts=(32, FILLED) if experts else None)
+
+
+MODELS |= {f"{MINICPM}:{q}": (functools.partial(_formats, q, experts=False), (3,)) for q in (*RANDOM, *SPLIT)}
+MODELS |= {f"{MINICPM}:exps-{q}": (functools.partial(_formats, q, experts=True), (3,))
+           for q in ("Q8_0", "Q5_K", *RANDOM, *SPLIT)}
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
 # (the router's design is a model's; Inkling 2 Mini's: an input width with a partial last K chunk)
 ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3), (INKLING, 6)]
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
            ("mtp8", 40), *(("gsq-IQ3_S", L) for L in (1, 2, 3, 4, 5)), ("gsq-Q3_K", 1), ("gsq-Q3_K", 37),
            ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5),  # (every expert format once)
-           *((f"{MINICPM}:exps-{q}", 3) for q in ("Q8_0", "Q5_K", *RANDOM))]
+           *((f"{MINICPM}:exps-{q}", 3) for q in ("Q8_0", "Q5_K", *RANDOM, *SPLIT))]
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
 # (downs of 16-row and of 32-row tiles: their rows also as bfp16 blocks, ``y_bfp16``)
 Y_BLOCKS = [("35B-A3B", 5), ("minicpm5", 3), (f"{MINICPM}:exps-Q2_0", 3)]
@@ -236,13 +250,13 @@ def _normed(model: str, L: int, T: int) -> tuple[object, object, np.ndarray, np.
 
 SHARED = [("35B-A3B", 3, 256), ("35B-A3B", 5, 64), ("occamy", 3, 128), ("occamy", 13, 64), ("flint", 2, 256),
           ("mtp8", 40, 128), ("mtp8", 40, 64), ("minicpm5", 3, 256), ("minicpm5", 5, 64),
-          *((f"{MINICPM}:{q}", 3, 256) for q in RANDOM)]
+          *((f"{MINICPM}:{q}", 3, 256) for q in (*RANDOM, *SPLIT))]
 
 
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_gate_up(model: str, L: int, T: int) -> None:
     """The shared expert's gate / up (``moe.gemm.shared_gate_up``: Q4_K, Occamy's Q5_K planar SiLU groups, the MTP
-    block's Q8_0 half groups; ``RANDOM``'s) on the norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on their
+    block's Q8_0 half groups; ``RANDOM``'s and ``SPLIT``'s) on the norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on their
     values (the bfp16 weights, the bf16 C tile over 32 k-tiles, the bfp16 output panels: ~2.0e-2 in Q4_K and Q5_K, 1.5e-2 in
     Q8_0), its largest error within 4.5e-2 of the largest value (Occamy's layer 3: 4.1e-2 at that value itself)."""
     g, img, W = _image(model)
@@ -268,7 +282,7 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
     assert err < 4.5e-2 and rms < 2.5e-2
 
 
-@pytest.mark.parametrize(("model", "L", "T"), SHARED)
+@pytest.mark.parametrize(("model", "L", "T"), [c for c in SHARED if "+" not in c[0]])
 def test_shared_down(model: str, L: int, T: int) -> None:
     """The shared expert's down (``prefill.row_group``: row groups of 2, GemmQd; Q6_K / Q4_K in the 35B's layers 3 / 5,
     Occamy's Q5_K of 13 rows, the MTP block's Q8_0; ``RANDOM``'s) on random bfp16 panels of the shared width: every

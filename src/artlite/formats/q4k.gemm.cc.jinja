@@ -4,45 +4,9 @@
 // 1024-column tiles: record words w 0-3 sc lo, 4-7 mn lo, 8-9 sc hi, 10-11 mn hi, 12-13 d, 14-15 -dmin (16 per row).
 // The header (16 words x 16 rows) is the upper half of a slice-sized unit read from 1 KB before the tile: the unit's
 // k-tile slots 2, 3 (of {{ 128 * tq }} words in hb) hold words 0 .. 7, 8 .. 15 of the {{ tq }} tiles.
-{% set outs = [0, 16, 32 * tq, 32 * tq + 16, 64 * tq, 64 * tq + 16, 96 * tq, 96 * tq + 16] %}
 // the 16 rows' word w of tile t (64 B) in hb, bytes
 #define {{ p }}_HW(t, w) (4 * ((({{ 4 - nsb // 2 }} + ((w) >> 3)) * {{ tq }} + (t)) * 128 + ((w) & 7) * 16))
-{% if not dqb %}
-// _hdr_q4k's parts. The bytes are transposed before the arithmetic (one 8x8 shuffle per 64 values; the bf16
-// results took 12 per 128) and each crumb word serves its two super-blocks.
-// 16 rows' words at p (8 nibbles each) -> bytes [nibble n 8][row 16]
-[[clang::always_inline]] inline aie::vector<uint8, 128> {{ p }}_t16(const uint8_t *__restrict p)
-{
-    const aie::vector<uint8, 128> v = aie::load_v<128>((const uint4 *)p).unpack();  // [row 16][n 8]
-    auto [z0, z1] = aie::interleave_zip(aie::vector<uint8, 64>(::shuffle((v64uint8)v.template extract<64>(0), T8_8x8)),
-                                        aie::vector<uint8, 64>(::shuffle((v64uint8)v.template extract<64>(1), T8_8x8)), 8);
-    return aie::concat(z0, z1);  // [n][rows 0 .. 7 | rows 8 .. 15]
-}
-// half h (super-block parity) of the 16 rows' bf16 pairs of a scale word, tiled 4 times: lanes [4][row 16]
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_dh(const uint8_t *__restrict p, const int h)
-{
-    const aie::vector<bfloat16, 32> dd = aie::load_v<32>((const bfloat16 *)p);  // [row 16][half 2]
-    const aie::vector<bfloat16, 16> l = h ? aie::filter_odd(dd, 1) : aie::filter_even(dd, 1);
-    return aie::concat(l, l, l, l);
-}
-// 64 values [group 4][row 16] (lo: low nibbles, cr: crumb nibbles of the super-block pair, masked by cm: 3 (crumb
-// << 4 = 16 (cr & 3)) or 12 (4 (cr & 12))) -> o0, o1 (groups 0 1, 2 3) = bf16(d v): v = lo + 16 c on the integer
-// MAC, OR 0x4300 = the bf16 bits of 128 + v, then (128 + v) d - 128 d exact in fp32, one rounding
-[[clang::always_inline]] inline void {{ p }}_g4(const int cm, aie::vector<uint8, 64> lo, aie::vector<uint8, 64> cr,
-                                                aie::vector<bfloat16, 64> d, bfloat16 *__restrict o0,
-                                                bfloat16 *__restrict o1)
-{
-    aie::accum<acc32, 64> v = aie::mul(lo, aie::broadcast<uint8, 64>(1));
-    v = aie::mac(v, aie::bit_and(cr, aie::broadcast<uint8, 64>(cm)), aie::broadcast<uint8, 64>(cm == 3 ? 16 : 4));
-    const aie::vector<bfloat16, 64> w =
-        aie::bit_or(v.template to_vector<uint16>(), aie::broadcast<uint16, 64>(0x4300)).template cast_to<bfloat16>();
-    const aie::vector<bfloat16, 64> r =
-        aie::mac(aie::mul(d, aie::broadcast<bfloat16, 64>(-128.0f)), w, d).template to_vector<bfloat16>();
-    aie::store_v(o0, r.template extract<32>(0));
-    aie::store_v(o1, r.template extract<32>(1));
-}
-{% endif %}
-{% include "gemm/plane8" %}
+{% include "gemm/scales6" %}
 // k-tile slot kt of the Q4_K header (one {{ tq // 2 }} KB L1 object) -> hb + {{ tq // 2 }} KB kt: the records of a
 // super-block span all four slots, so _hdr_q4k expands them once the header is complete
 void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t kt)
@@ -52,18 +16,6 @@ void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t 
     al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b);
 }
 
-{% macro hdr_body() %}
-            // groups 8 sb .. 8 sb + 7 -> ws [group / 2][tile][group % 2][row 16]
-            unsigned hsh = (sb >> 1) << 1, ssh = (sb & 1) << 4;
-            bfloat16 *__restrict o = ws + sb * {{ 128 * tq }} + t * 32;
-            const int wl = sb, wc = 8 + (sb & 1), wd = 12 + (sb >> 1), nm = 4, nc = 2, nd = 2;
-            {{ p }}_plane8(aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wl))).unpack(),
-                           aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wc))).unpack(),
-                           aie::load_v<16>((const uint32 *)(b + {{ p }}_HW(t, wd))), hsh, ssh, o);
-            {{ p }}_plane8(aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wl + nm))).unpack(),
-                           aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wc + nc))).unpack(),
-                           aie::load_v<16>((const uint32 *)(b + {{ p }}_HW(t, wd + nd))), hsh, ssh, o + {{ 128 * tq * nsb }});
-{% endmacro %}
 {% if dqb %}
 // super-block sb's records of the 4 tiles (GemmQd expands them before the super-block's k-tiles: no
 // long pause of the dequantizing core at a K chunk's start)
@@ -73,43 +25,45 @@ void {{ p }}_hdr_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, int32_
     return;
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
+    // groups 8 sb .. 8 sb + 7 -> ws [plane][sb][group / 2][tile][group % 2][row 16]
+    ws += sb * {{ 128 * tq }};
+    const uint8_t *__restrict bl = b + {{ p }}_HW(0, 0) + 64 * sb;
+    const uint8_t *__restrict bc = b + {{ p }}_HW(0, 8) + 64 * (sb & 1);
+    const uint8_t *__restrict bd = b + {{ p }}_HW(0, 12) + 64 * (sb >> 1);
+    const aie::vector<uint8, 64> cm = {{ p }}_cmask(sb >> 1), ck = {{ p }}_cmul(sb >> 1);
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tq }}; t++) {
-{{ hdr_body() }}
+{% for pl in range(2) %}
+        {{ p }}_scales6({{ p }}_t16(bl + {{ 256 * pl }}), {{ p }}_t16(bc + {{ 128 * pl }}), cm, ck, {{ p }}_dh(bd + {{ 128 * pl }}, sb & 1),
+                       ws + {{ 128 * tq * nsb * pl }}, {{ 32 * tq }});
+{% endfor %}
+        bl += 512;
+        bc += 512;
+        bd += 512;
+        ws += 32;
     }
 }
 {% else %}
 void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    // per plane (A: sc, d; B: mn, -dmin) and tile: super-blocks (0, 2) on crumb word 8 (& 3, & 12), (1, 3) on word 9;
-    // d of sb in half sb % 2 of word 12 + sb / 2 (plane B: the lo words + 4, the crumb and d words + 2).
+    // per plane pl (A: sc, d; B: mn, -dmin), tile t and parity: super-blocks parity (the crumb word's & 3) and 2 + parity
+    // (& 12), d in half parity of the words 12 and 13 (plane B: the lo words + 4, the crumb and d words + 2)
+    const uint8_t *__restrict bl = b + {{ p }}_HW(0, 0);
+    const uint8_t *__restrict bc = b + {{ p }}_HW(0, 8);
+    const uint8_t *__restrict bd = b + {{ p }}_HW(0, 12);
+    dims_3d_t wl = dims_3d_from_steps(2, 64, {{ tq }}, 512, 256), wc = dims_3d_from_steps(2, 64, {{ tq }}, 512, 128);
+    dims_3d_t wd = dims_3d_from_steps(2, 0, {{ tq }}, 512, 128), wo = dims_3d_from_steps(2, {{ 128 * tq }}, {{ tq }}, 32, {{ 128 * tq * nsb }});
     AIE_LOOP_NO_UNROLL
-    for (int pl = 0; pl < 2; pl++) {
-        const uint8_t *__restrict bl = b + 256 * pl;  // lo words 4 pl ..
-        const uint8_t *__restrict bc = b + 128 * pl;  // crumb / scale words 8 + 2 pl .., 12 + 2 pl ..
-        bfloat16 *__restrict o = ws + {{ 128 * tq * nsb }} * pl;
-        AIE_LOOP_NO_UNROLL
-        for (int t = 0; t < {{ tq }}; t++) {
-{% for par in range(2) %}
-            {
-                const aie::vector<uint8, 128> c = {{ p }}_t16(bc + {{ p }}_HW(0, {{ 8 + par }}));
-{% for sb in (par, par + 2) %}
-                {
-                    const aie::vector<bfloat16, 64> d = {{ p }}_dh(bc + {{ p }}_HW(0, {{ 12 + sb // 2 }}), {{ par }});
-                    const aie::vector<uint8, 128> l = {{ p }}_t16(bl + {{ p }}_HW(0, {{ sb }}));
-                    {{ p }}_g4({{ 3 if sb < 2 else 12 }}, l.template extract<64>(0), c.template extract<64>(0), d, o + {{ 128 * tq * sb }},
-                               o + {{ 128 * tq * sb + 32 * tq }});
-                    {{ p }}_g4({{ 3 if sb < 2 else 12 }}, l.template extract<64>(1), c.template extract<64>(1), d, o + {{ 128 * tq * sb + 64 * tq }},
-                               o + {{ 128 * tq * sb + 96 * tq }});
-                }
+    for (int it = 0; it < {{ 4 * tq }}; it++) {  // (pl, t, parity) = (it / {{ 2 * tq }}, it / 2 % {{ tq }}, it % 2)
+        const aie::vector<uint8, 128> cr = {{ p }}_t16(bc);
+{% for h in range(2) %}
+        {{ p }}_scales6({{ p }}_t16(bl + {{ 128 * h }}), cr, {{ p }}_cmask({{ h }}), {{ p }}_cmul({{ h }}), {{ p }}_dh(bd + {{ 64 * h }}, it & 1), ws + {{ 256 * tq * h }}, {{ 32 * tq }});
 {% endfor %}
-            }
-{% endfor %}
-            bl += 512;
-            bc += 512;
-            o += 32;
-        }
+        bl = add_3d_byte(bl, wl);
+        bc = add_3d_byte(bc, wc);
+        bd = add_3d_byte(bd, wd);
+        ws = add_3d_ptr(ws, wo);
     }
 }
 {% endif %}

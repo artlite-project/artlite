@@ -52,6 +52,7 @@ from ..common import to_numpy, to_torch
 from ..decode.image_checks import pack_rows
 from ..model_files import require
 from ..numerics import rel_native, to_panels
+from ..random_model import random_gguf
 
 LEVEL = 3  # (a paced level: the paced copy of each worker body)
 
@@ -68,11 +69,15 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 3, "attn_in", 256), ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 3, "attn_out", 64),
          ("qwen35", "Q4_K_M", "27B", (0, 3, 8), 0, "gdn_in", 256), ("qwen35", "Q4_K_M", "27B", (0, 3, 8), 0, "down", 256),
          ("qwen35", "Q4_K_M", "35B-A3B", (0, 3), 0, "gdn_in", 256),
+         # gate / up in two formats, "<gate>+<up>" (layer 0 of random weights): two weight streams, over a resident A
+         # strip (the 9B's K 4096) and in turns of a K chunk (the 27B's 5120: ``Dataflow.turns``)
+         ("qwen35", "Q4_K+Q6_K", "9B", (0,), 0, "gate_up", 256), ("qwen35", "Q3_K+IQ3_XXS", "9B", (0,), 0, "gate_up", 64),
+         ("qwen35", "Q4_K+Q6_K", "27B", (0,), 0, "gate_up", 256), ("qwen35", "IQ2_XS+IQ3_S", "27B", (0,), 0, "gate_up", 64),
          ("gemma4", "Q4_0", "E4B", (0, 5), 0, "qkv", 256), ("gemma4", "Q4_0", "E4B", (0, 5), 5, "o", 256),
          ("gemma4", "Q4_0", "E4B", (0, 5), 0, "gate_up", 256), ("gemma4", "Q4_0", "E4B", (0, 5), 0, "down", 288),
          ("gemma4", "Q4_0", "E4B", (0, 5), 0, "gate", 256), ("gemma4", "Q4_0", "E4B", (0, 5), 0, "proj", 256),
          ("gemma4", "Q4_0", "E4B", (0, 5), 0, "gate_up", 1024), ("gemma4", "Q4_0", "E4B", (0, 5), 5, "qkv", 1024),
-         ("gemma4", "Q4_0", "E4B", (0, 5), -1, "ple", 256),
+         ("gemma4", "Q4_0", "E4B", (0, 5), -1, "ple", 256), ("gemma4", "Q4_0+Q8_0", "E4B", (0,), 0, "gate_up", 256),
          ("occamy", "", "", (0, 3), 0, "gdn_in", 256), ("occamy", "", "", (0, 3), 0, "gdn_out", 256),
          ("occamy", "", "", (0, 3), 3, "attn_in", 256),
          ("d3-lite", "", "", (0, 3), 0, "gdn_in", 256), ("d3-lite", "", "", (0, 3), 0, "gate_up", 256),
@@ -85,8 +90,7 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("lfm", "Q4_K_M", "", (1, 2), 1, "down", 256), ("lfm", "Q8_0", "", (0, 2), 2, "qkv", 256),
          ("lfm", "BF16", "", (0, 2), 0, "in", 256),
          # Spark-X: the gate rows (BFP16, or the F32 gate's BF16 copy) after q, k, v; the 4B's hidden 2560 and the 1.7B's
-         # ffn 6656 padded to whole K chunks (3072, 7168); gate / up with GELU's erf form (GemmQ, GemmQd; a split block's
-         # activation: ``test_gate_up.py``)
+         # ffn 6656 padded to whole K chunks (3072, 7168); gate / up with GELU's erf form (GemmQ, GemmQd)
          ("spark", "Q4_K_M", "4B", (0, 3), 0, "attn_in", 256), ("spark", "Q4_K_M", "4B", (0, 3), 0, "gate_up", 256),
          ("spark", "Q4_K_M", "4B", (0, 3), 0, "down", 256), ("spark", "Q4_K_M", "1.7B", (0, 3), 3, "down", 1024),
          ("spark", "Q8_0", "4B", (0,), 0, "gate_up", 256), ("spark-bartowski", "Q4_0", "4B", (0,), 0, "gate_up", 256),
@@ -94,6 +98,8 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          # Q4_K and Q4_0 blocks in pairs of row tiles: pass pairs)
          ("spark-tails", "Q4_K_M", "4B", (0, 4), 0, "gate_up", 256), ("spark-tails", "Q8_0", "4B", (0,), 0, "gate_up", 256),
          ("spark-bartowski-tails", "Q4_0", "4B", (0,), 0, "gate_up", 256),
+         # (gate Q4_K and up Q5_K with GELU's erf form: two weight streams)
+         ("spark-bartowski-tails", "Q4_K_M", "4B", (0, 3), 3, "gate_up", 256),
          # (the Qwen3-4B family's and Kev-4B's half regions: "-halves" a readout model's image (every tail tile read for
          # its first half), "-tails" a decoding model's (gate / up in pass pairs); qkv's Q4_K and planar Q6_K, gdn_in's
          # planar Q8_0)
@@ -129,6 +135,13 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
 _images: dict[tuple, tuple] = {}
 
 
+def _mixed(model: str, formats: str) -> str:
+    """The file ``model`` with random gate and up weights in layer 0, in the formats "<gate>+<up>"."""
+    gate, up = formats.split("+")
+    return random_gguf(model, fill=r"^blk\.0\.ffn_(gate|up)\.",
+                       types={r"^blk\.0\.ffn_gate\.": gate, r"^blk\.0\.ffn_up\.": up})
+
+
 def _base(model: str) -> str:
     """A case's model without its layout suffix ("-tails": half regions and the image's pairs; "-halves": without
     pairs)."""
@@ -139,9 +152,11 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
     """The model's image of the layers (a truncated vocabulary), packed; its half regions as the suffix says (none
     without one: padded to whole chunks)."""
     base = _base(model)
-    path = {"llama": lambda: llama_gguf(quant, size), "qwen35": lambda: qwen_gguf(quant, size),
-            "gemma4": lambda: gemma_gguf(quant), "occamy": occamy_gguf, "d3-lite": decision_gguf, "swift": swift_gguf,
-            "kev": lambda: decision_gguf("kev"), "qwen3": lambda: qwen3_gguf(size), "lfm": lambda: lfm3_gguf(quant),
+    mixed = "+" in quant
+    path = {"llama": lambda: llama_gguf(quant, size),
+            "qwen35": lambda: _mixed(qwen_gguf("Q4_K_M", size), quant) if mixed else qwen_gguf(quant, size),
+            "gemma4": lambda: _mixed(gemma_gguf("Q4_0"), quant) if mixed else gemma_gguf(quant), "occamy": occamy_gguf,
+            "d3-lite": decision_gguf, "swift": swift_gguf, "kev": lambda: decision_gguf("kev"), "qwen3": lambda: qwen3_gguf(size), "lfm": lambda: lfm3_gguf(quant),
             "spark": lambda: spark_gguf(size, quant), "spark-bartowski": lambda: spark_gguf(size, quant, "bartowski"),
             "flint": lambda: flint_gguf(quant), "qwen3-paro": lambda: checkpoint("qwen3-0.6B-paro"),
             "inkling": lambda: inkling_gguf(quant), "qwen4": qwen4_gguf,
@@ -409,7 +424,7 @@ def test_unit_gemm(fmt: str, tiles: int) -> None:
     Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), A.shape[0], K))
     want = Aq[:T] @ torch.from_numpy(t.dequantize()).T
     for op in ops:
-        C = _run(lib, op, A, W, -op.hdr_skip)[:T].float()
+        C = _run(lib, op, A, W, -op.w_skip)[:T].float()
         cols = np.concatenate([c * pitch + w * p + np.arange(tiles * R) for c in range(COLS) for p in range(op.passes)])
         rows = np.concatenate([c * n_rt * R + np.arange(op.passes * tiles * R) for c in range(COLS)])
         assert rel_native(C[:, cols], want[:, rows]) < _tol(K), (op.passes, rel_native(C[:, cols], want[:, rows]))
@@ -560,5 +575,5 @@ def test_chunk_t_gemm() -> None:
         for shared in (False, True):
             op = ops[T, shared]
             lib.set_params(op.item_params())
-            C[shared] = _run(lib, op, A[:op.M], W, -op.hdr_skip)
+            C[shared] = _run(lib, op, A[:op.M], W, -op.w_skip)
         assert torch.equal(C[True].view(torch.int16), C[False].view(torch.int16)), T

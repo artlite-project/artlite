@@ -295,14 +295,16 @@ def test_y_rows(name: str) -> None:
 
 # expert GEMMs (``ExpertGemmOperator``'s arguments): MiniCPM5's Q4_K gate / up and Q6_K down (26 C objects per chunk and
 # channel: the most of any file), Inkling's: a unit's gate / up (an expert's part: one weight task, 3 BDs), passes over
-# two units (two weight tasks, the second in a block of its own), the down of three parts (one task, 6 BDs); ``PLACES``:
-# where the last two's weights are
+# two units (two weight tasks, the second in a block of its own), the down of three parts (one task, 6 BDs); a gate / up of
+# two formats (each half's task the BDs of both weight streams, in a block of its own); ``PLACES``: where the units' and
+# the third part's weights are
 GEMMS = {"gu": {"kind": "gu", "fmt": "Q4_K", "R": 16, "row_tiles": 32, "G": 1, "K": 2048, "tile_bytes": 9216, "kc": 1024,
                 "kc_group": 2, "out": 512},
          "down": {"kind": "down", "fmt": "Q6_K", "R": 10, "row_tiles": 52, "G": 4, "K": 1024, "tile_bytes": 9216,
                   "kc": 1024, "kc_group": 1, "out": 2048},
          "unit": {"kind": "gu", "fmt": "NVFP4", "R": 16, "row_tiles": 64, "G": 1, "K": 2304, "tile_bytes": 9216,
                   "kc": 1024, "kc_group": 3, "out": 1024, "act": "situ", "expert_halves": 1, "qt": 1}}
+GEMMS["gu_mix"] = GEMMS["gu"] | {"row_tiles": 44, "up": ("Q6_K", 10, 1)}  # (a pass: 4 gate tiles, then 7 up tiles)
 GEMMS["units"] = GEMMS["unit"] | {"row_tiles": 72, "out": 1152}
 GEMMS["third"] = {"kind": "down", "fmt": "NVFP4", "R": 16, "row_tiles": 72, "G": 2, "K": 1024, "tile_bytes": 9216, "kc": 1024,
                   "kc_group": 1, "out": 2304, "third": 128}
@@ -397,7 +399,8 @@ def test_expert_streams(name: str, pairs: bool) -> None:
         out = _columns(op, at, EG.BLOCK_BDS, plan, waits=waits, slab=slab, half_bytes=half, a=a, c=c_, **place, **kw)
         chains = [(taps, start, passes) for start, passes in place.get("parts", ((0, op.ph),))
                   for taps in op.w_chains(half, place.get("third", 0))]
-        later = len(place.get("parts", (0,))) - 1  # (blocks a chunk with weights has after its first)
+        # (blocks a chunk with weights has after its first: a part's, where the BDs do not hold its tasks one of a task each)
+        later = len(place.get("parts", (0,))) * len(op.w_blocks) - 1
         for c, blocks in enumerate(out):
             n, shared = int(plan.counts[c]), int(plan.shared[c])
             assert len(blocks) == n + (c % 2 and 0 < shared < n) + later * (n - c % 2 * shared)
@@ -407,10 +410,10 @@ def test_expert_streams(name: str, pairs: bool) -> None:
                 active = plan.sizes[c, k] > M or k + 1 == n
                 follows = c % 2 == 1 and k < shared
                 assert len(t.weights) == (0 if follows else len(chains))
-                for (packet, bds, repeat), (taps, start, passes) in zip(t.weights, chains):
-                    assert packet == (ctl.PAIR if k < shared else ctl.XID) and repeat == passes
-                    assert all(_packet(w) == packet for w in bds)
-                    assert [_address(w) for w in bds] == [base[e] + start + 2 * t.offset - op.hdr_skip for t in taps]
+                for (_, bds, repeat), (taps, start, passes) in zip(t.weights, chains):
+                    ids = (ctl.PAIR, ctl.PAIR2) if k < shared else (ctl.XID, ctl.XID2)  # (a weight stream each)
+                    assert [_packet(w) for w in bds] == [ids[t.stream] for t in taps] and repeat == passes
+                    assert [_address(w) for w in bds] == [base[e] + start + t.at for t in taps]
                     assert [w[0] for w in bds] == [t.sizes[1] * t.sizes[2] * t.sizes[3] // 2 for t in taps]
                 block, strips, repeat = t.inputs
                 early = ahead and k and (c % 2 == 0 or k > shared)
@@ -475,4 +478,4 @@ def test_route() -> None:
     regs = dict(ctl.ROUTE)
     assert set(regs) == {MR.SW_SOUTH7_SLOT1 + 4, MR.SW_MASTER_TILE_CTRL}
     assert regs[MR.SW_SOUTH7_SLOT1 + 4] & 0xFF == MR.CTL_ARB | MR.CTL_MSEL << 4
-    assert len({ctl.CID, ctl.XID, ctl.PAIR}) == 3
+    assert len({ctl.CID, ctl.XID, ctl.XID2, ctl.PAIR, ctl.PAIR2}) == 5

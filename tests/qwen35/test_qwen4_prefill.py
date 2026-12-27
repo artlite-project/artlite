@@ -122,16 +122,16 @@ class _Types(GGUFFile):
 @pytest.mark.parametrize("types", [
     {r"ple_(key|value)": "Q3_K"}, {r"hc_(attn|ffn)_down": "IQ4_XS", r"[0-4]\.hc_ffn_down": "Q5_K"},
     {r"hc_attn_up": "IQ3_S", r"hc_ffn_up": "Q3_K"}, {r"ffn_down_shexp": "Q3_K"},
-    {r"ffn_down_shexp": "IQ3_XXS"},
+    {r"ffn_down_shexp": "IQ3_XXS"}, {r"exps": "Q6_K", r"ffn_gate_exps": "Q4_K", r"ffn_(gate|up|down)_shexp": "Q8_0"},
     {r"exps": "Q6_K", r"(gate|up)_exps": "Q5_K",
      r"attn_(q|k|v|output|gate|qkv)\.|ssm_(out|alpha|beta)|_shexp|hc_|ple|^output\.": "Q8_0"}],
     ids=["engram-Q3_K", "down-IQ4_XS-Q5_K", "up-IQ3_S-Q3_K", "shared-down-Q3_K", "shared-down-IQ3_XXS",
-         "few-types"])
+         "experts-Q4_K-Q6_K", "few-types"])
 def test_type_mixes(types: dict[str, str]) -> None:
     """(host only) Files whose tensors have other types than unsloth's (llama-quantize's K-quants, imatrix mixes): the
     decode design, all its formats code pages, and the prefill's operators of every chunk size plan and render: the
     Engram's rows at one pitch in every sub-chunk's size, the mixers' downs and ups (tiles of more than 16 rows: fewer a
-    pass) and the shared expert's down in theirs."""
+    pass), the shared expert's down in theirs, the experts' gate and up of two."""
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill_hc import HcPrefill
 

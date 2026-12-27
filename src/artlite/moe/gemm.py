@@ -14,13 +14,10 @@ GemmQd, ``prefill.gemm``), model-independent.
   ``prefill.row_group.row_group_gemm``, column c's outputs from c ``shared_pitch`` on.
 """
 
-from ..formats import gu_tiles
-from ..gemm.geometry import L1Error, gu_groups, planar
+from ..gemm.geometry import L1Error
 from ..operators.design import COLS
 from ..prefill import gemm as PG
 from ..prefill.row_group import row_group_tiles
-
-PASS = 64  # rows of a tile-major pass
 
 
 def gated(region: object) -> bool:
@@ -77,7 +74,7 @@ def router(region: object, T: int, *, ops: dict | None = None, whole: bool = Fal
         kw.update(mc_param=mc_param, mc_unit=mc_unit)
     op = PG.gemm_op(kw, T, "qkv", ops)
     assert op.geo.writes(0, pitch), (tiles, passes)
-    return PG.Gemm(op, region.offset - op.hdr_skip)
+    return PG.Gemm(op, region.offset - op.w_skip)
 
 
 def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
@@ -86,10 +83,9 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
     ``whole``: as ``router``'s."""
     b = region.block("sgu")
     assert not region.half, "an MoE layer's input of whole K chunks"
+    assert not b.fmt2 or region.kc_group == region.n_kc, "two formats: a row tile's K chunks together"
     per = width // COLS  # (outputs per column)
-    pl = planar(b.fmt, b.R, region.kc)
-    # (tiles and outputs per pass: a whole SiLU group, 64; else a window of 32: half a group of Q8_0's)
-    tp, w = (gu_tiles(b.R), PASS) if gu_groups(b.fmt, b.R, region.kc) else (PASS // b.R, PASS // 2)
+    w, tp, tiles = PG.gate_up_passes(b, region.kc)
     passes = b.tiles // tp
     assert passes * w == per, (passes, per)
     kw = {"fmt": b.fmt, "rows": b.R, "M": T, "K": region.K, "N": width, "tile_bytes": region.tile_bytes,
@@ -97,12 +93,10 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
           "out_cols": [[per * c + w * p for p in range(passes)] for c in range(COLS)], "kc": region.kc,
           "kc_group": region.kc_group, "silu": True, "act": "silu", "c_bfp16": True,
           "blocks": ((region.rt0["sgu"], passes),), "region_rt": min(region.n_rt, region.rt0["sgu"] + b.tiles),
-          "a_cols": (0, 2 * region.K)}
-    if pl:
-        kw["tiles"] = tp
+          "a_cols": (0, 2 * region.K), **tiles}
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
-    if pl and whole:  # token chunks of CHUNK_UNIT: 2 MAC rows of 128 (one C tile, no pingpong) where they fit L1, the
+    if tiles and whole:  # token chunks of CHUNK_UNIT: 2 MAC rows of 128 (one C tile, no pingpong) where they fit L1, the
         # weights streamed once per chunk (Q8_0's half groups: 0.36 instead of 0.48 ms at T 1024), else of 64
         try:
             op = PG.gemm_qd_op(kw, mac_rows=2, m=CHUNK_UNIT // 2, ops=ops, pingpong=False)
@@ -111,7 +105,7 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
     else:
         op = PG.gemm_op(kw, T, "gu", ops)
     assert op.geo.writes(0, per), (b.fmt, b.R, w)
-    return PG.Gemm(op, region.offset - op.hdr_skip)
+    return PG.Gemm(op, region.offset - op.w_skip)
 
 
 def shared_pitch(image: object, layers: list[int]) -> int:

@@ -15,6 +15,7 @@ import pytest
 
 from artlite.decode.image import Block, Region
 from artlite.formats import FORMATS, KT
+from artlite.gemm.dataflow import Dataflow
 from artlite.gemm.gemm_q import GemmQOperator
 from artlite.gemm.gemm_qd import GemmQdOperator
 from artlite.gemm.geometry import LINE, line_window
@@ -128,9 +129,9 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
     """Word indices (into W) of the L1 weight objects of one token chunk, in consumption order (dequantized tile-major
     tiles: those of the cores of ``half``, its ``tq`` tiles)."""
     words = []
-    # (the W argument starts hdr_skip bytes before the matrix: unit sl of a tile is at its start -
-    # hdr_skip + sl slices in the matrix)
-    col = c * op.col_bytes // 4
+    # (the W argument starts w_skip bytes before the matrix, of two weight streams the larger hdr_skip: unit sl of a
+    # tile is at its start - hdr_skip + sl slices in the matrix)
+    col = (c * op.col_bytes + op.w_skip - op.hdr_skip) // 4
     tw = op.tile_bytes // 4
     fmt = op.fmt
 
@@ -181,7 +182,7 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
                     rows = [(g // R, g % R) for g in range(op.n_read)] + [(None, 0)] * (op.n - op.n_read)
                     w = [0 if t is None else base[t] + (2 * P * kt + i) * R + r
                          for i in range(2 * P) for t, r in rows]
-                elif op.planar:  # [plane][word ii][row g]: word 2 kt + ii of plane pl of tile row g; padding rows 0
+                elif op.planar:  # [plane][row g][word ii]: word 2 kt + ii of plane pl of tile row g; padding rows 0
                     R, P, pm = op.R, FORMATS[fmt].planes, FORMATS[fmt].plane_major
                     if op.us > 1:  # (sub-units: gathered rows [sub-unit][tile][row 16])
                         rows = [((g % (op.tiles * 16)) // 16, g // (op.tiles * 16) * 16 + g % 16)
@@ -191,7 +192,7 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
                     rows += [(None, 0)] * (op.n - op.n_read)
                     at = [b if isinstance(b, list) else [b + r * P * 8 for r in range(R)] for b in base]  # (unit rows)
                     w = [0 if t is None else (base[t] + (pl * R + r) * 8 if pm else at[t][r] + pl * 8) + 2 * kt + ii
-                         for pl in range(P) for ii in range(2) for t, r in rows]
+                         for pl in range(P) for t, r in rows for ii in range(2)]
                 elif fmt == "BFP16":  # [16-row block][k8][8-row half][panel of 18 words]
                     w = [base[2 * b + h] + (8 * kt + q) * 18 + e
                          for b in range(op.tiles // 2) for q in range(8) for h in range(2) for e in range(18)]
@@ -202,6 +203,13 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
                          for il in range(2) for s in range(4) for r in range(16)]
                 words.append(np.array(w))
     return words
+
+
+def _in_turns(op: GemmQOperator, strip: list[np.ndarray]) -> list[np.ndarray]:
+    """One pass's A objects in the order of the weights: whole, or each weight stream's turn over them
+    (``Dataflow.turns``)."""
+    n = len(strip) // op.flow.turns
+    return [a for t in range(op.flow.turns) for _ in op.geo.weights for a in strip[t * n:(t + 1) * n]]
 
 
 def _expected_a(op: GemmQOperator, ch: int, row: int) -> list[np.ndarray]:
@@ -338,7 +346,7 @@ def _check_activations(op: GemmQOperator, df: object) -> None:
             dm.check_shim_tap(tap, 2)
             l2 = dm.receive(dm.read(a_units, tap), df.a_obj, df.a_wdims)
             l1 = dm.receive(dm.send(l2, None, repeat=df.a_repeat), df.a_l1)
-            want = _expected_a(op, ch, row) * op.passes
+            want = _in_turns(op, _expected_a(op, ch, row)) * op.passes
             assert len(l1) == len(want), (len(l1), len(want))
             for i, (got, exp) in enumerate(zip(l1, want)):
                 assert (got == exp).all(), f"chunk {ch} row {row}: A object {i} differs"
@@ -385,7 +393,8 @@ def _check_outputs(op: GemmQOperator, df: object) -> None:
                     elif op.c_bfp16:  # panels [group][col block][36 units] (two parts: [part][group][...], a
                         # group's row of both parts' panels in C; ``ptail``: a pass pair's even and odd tiles' two in turn)
                         v = ids.reshape(op.c_parts, m // 8, no // 8, 36)
-                        v = v.reshape(op.c_parts, m // 8, -1, 72).transpose(1, 2, 0, 3) if op.ptail else v.transpose(1, 0, 2, 3)
+                        v = (v.reshape(op.c_parts, m // 8, -1, 72).transpose(1, 2, 0, 3) if op.ptail else
+                             v.transpose(1, 0, 2, 3))
                         v = v.reshape(m // 8, -1, 36)
                         cols = col0 + np.arange(no * op.c_parts)
                         for g in range(m // 8):
@@ -504,6 +513,48 @@ def test_gemm_qd_planar_dataflow(fmt: str, R: int, S: int, kc: int, kw: dict) ->
     _check_activations(op, df)
     _check_outputs(op, df)
     _check_l1_qd(op)
+
+
+# (gate format, rows, up format, rows, m, K, groups of 128 rows a column, A resident): two weight streams
+CASES_UP = [("Q4_K", 16, "Q6_K", 11, 96, 4096, 6, True), ("IQ3_S", 20, "IQ4_XS", 16, 64, 2048, 4, True),
+            ("Q4_K", 16, "Q6_K", 11, 96, 5120, 8, False), ("Q3_K", 21, "Q4_K", 16, 96, 6144, 3, False),
+            ("Q8_0", 8, "BFP16", 8, 64, 2048, 1, True), ("Q8_0", 8, "Q6_K", 11, 64, 2048, 1, True)]  # (one pass)
+
+
+@pytest.mark.parametrize("fmt,R,fmt2,R2,m,K,passes,resident", CASES_UP,
+                         ids=[f"{a}+{b}-K{k}" for a, _, b, _, _, k, *_ in CASES_UP])
+def test_gemm_qd_two_streams(fmt: str, R: int, fmt2: str, R2: int, m: int, K: int, passes: int, resident: bool) -> None:
+    """Gate and up rows of two formats: a column's fills give each stream its tiles, in turns of equal parts of K, and A
+    follows the turns."""
+    S, kc = 9280, 1024
+    na, nb = -(-64 // R), -(-64 // R2)
+    op = GemmQdOperator(fmt=fmt, rows=R, up=(fmt2, R2, 1), M=6 * m, m=m, K=K, N=COLS * passes * 64, tile_bytes=S,
+                        col_bytes=passes * (na + nb) * (K // kc) * S, passes=passes, silu=True, c_bfp16=True, kc=kc,
+                        out_cols=[[c * passes * 64 + 64 * p for p in range(passes)] for c in range(COLS)],
+                        kc_group=K // kc, tiles=na + nb, region_rt=passes * (na + nb), blocks=((0, passes),))
+    df, streams = op.flow, op.geo.weights
+    assert df.a_res == resident and df.turns == (1 if resident else K // kc) and len(streams) == 2
+    w_units = np.arange(op.w_bytes // 2, dtype=np.int64)
+    for c in (0, COLS - 1):
+        got: list[list[np.ndarray]] = [[], []]
+        for task in df.b_tasks(c):
+            assert {tap.sizes[0] for _, tap in task} == {passes}, "a task's BDs iterate over the block's passes"
+            fills = [(i, dm.read(w_units, tap).reshape(passes, -1)) for i, tap in task]
+            order = [i for i, _ in itertools.groupby(fills, key=lambda f: f[0])]
+            assert order == [0, 1] * df.turns, "the streams alternate"
+            for i in (0, 1):
+                turns = [sum(f.shape[1] for _, f in g) for j, g in itertools.groupby(fills, key=lambda f: f[0]) if j == i]
+                assert len(set(turns)) == 1, "equal turns"
+                got[i].append(np.concatenate([f for j, f in fills if j == i], axis=1).reshape(-1))
+        for geo, words in zip(streams, got, strict=True):
+            flow = Dataflow.make(geo)
+            pairs = np.concatenate(words).reshape(-1, 2)
+            assert (pairs[:, 1] == pairs[:, 0] + 1).all() and (pairs[:, 0] % 2 == 0).all(), "weights move in words"
+            l1 = dm.receive(dm.send(dm.receive(pairs[:, 0] // 2, flow.b_obj, flow.b_wdims), flow.b_rdims), flow.b_l1)
+            want = _expected_b(geo, c)
+            assert len(l1) == len(want) and all((a == b).all() for a, b in zip(l1, want, strict=True)), (c, geo.fmt)
+    _check_activations(op, df)
+    _check_outputs(op, df)
 
 
 # (format, rows, tile bytes, kc, kwargs): weight-resident passes (``w_res``)

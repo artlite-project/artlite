@@ -15,12 +15,14 @@
   the prefill as after decode steps (the tokenizer: test_tokenizer.py).
 """
 
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 from ml_dtypes import bfloat16
 
+from artlite import _native
 from artlite.decode.protocol import SLOTS as NB
 from artlite.decode.protocol import XB, packed_slots
 from artlite.decode.step import Part
@@ -62,6 +64,17 @@ def _gguf() -> GGUFFile:
     path = gemma_gguf("Q4_0")
     require(path)
     return GGUFFile(path)
+
+
+def _as_q8_0(g: GGUFFile, names: list[str], where: Path) -> None:
+    """Tensors of the opened file quantized again, to Q8_0: each a file in ``where``, one more of the model's."""
+    for name in names:
+        t = g.tensor(name)
+        raw = np.empty((t.rows, t.cols // 32 * 34), np.uint8)
+        _native.quantize_q8_0(np.asarray(t.dequantize()).astype(bfloat16).view(np.uint16), raw)
+        raw.tofile(where / name)
+        g.shards.append((str(where / name), np.memmap(where / name, np.uint8, "r")))
+        g._place(name, ((t.cols, t.rows), "Q8_0", 0, raw.nbytes), len(g.shards) - 1)
 
 
 def _rel_positions(got: torch.Tensor, want: torch.Tensor) -> torch.Tensor:
@@ -106,16 +119,17 @@ def npu() -> object:
 
 # (the layers, the relative rms error allowed): the host model leaves out the panels' 14 bits and the 32-k sums'
 # bf16 rounding, a few 0.1% per stage; a slice fed the raw embedding is not what its layers were trained on, and the
-# four layers from 22 on double the difference with every layer
-@pytest.mark.parametrize(("layers", "tol", "kv_k"), [([0, 5], 0.015, "hilo"), ([22, 23, 24, 29], 0.04, "hilo"),
-                                                    ([0, 5], 0.015, "single")],
-                         ids=["swa+full-hilo", "shared-kv-hilo", "swa+full-single"])
-def test_gemma_overlay_layers(layers: list[int], tol: float, kv_k: str) -> None:
+# four layers from 22 on double the difference with every layer; two-formats: the up projections as Q8_0 beside their
+# Q4_0 gates
+@pytest.mark.parametrize(("layers", "tol", "kv_k", "q8"), [([0, 5], 0.015, "hilo", ""), ([22, 23, 24, 29], 0.04, "hilo", ""),
+                                                          ([0, 5], 0.015, "single", ""), ([0, 5], 0.015, "hilo", "ffn_up")],
+                         ids=["swa+full-hilo", "shared-kv-hilo", "swa+full-single", "two-formats"])
+def test_gemma_overlay_layers(layers: list[int], tol: float, kv_k: str, q8: str, tmp_path: Path) -> None:
     """The text in steps of 1 token, of 3 (steps of 3 and 2) and of NB on one overlay (``reset`` between the runs);
     the worst error over the runs (single K blocks, ``--kv-k single``: on one layer set)."""
-    import numpy as np
-
     g = _gguf()
+    if q8:
+        _as_q8_0(g, [f"blk.{layer}.{q8}.weight" for layer in layers], tmp_path)
     ids = GemmaTokenizer(g).encode(chat_prompt(g, [{"role": "user", "content": PROMPT}]))[:20]
     model = ref.GemmaNpuRef(g, layers, VOCAB, kp=2 if kv_k == "hilo" else 1)
     trace: dict[str, torch.Tensor] = {}

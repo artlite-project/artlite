@@ -83,7 +83,7 @@ SMOKE = (
     "llama/test_image.py::test_config[1B]", "llama/test_image.py::test_layout[1B]", "llama/test_image.py::test_pack_image",
     "llama/test_image.py::test_qwen3[0.6B-10240-151936-eos0]", "llama/test_image.py::test_pack_tails[embedding-4B-True]",
     "qwen35/test_image.py::test_layout[9B]", "qwen35/test_image.py::test_pack_image[9B]",
-    "qwen35/test_image.py::test_pack_moe", "qwen35/test_image.py::test_gate_up_windows",
+    "qwen35/test_image.py::test_pack_moe", "qwen35/test_image.py::test_gate_up_rows",
     "qwen35/test_image.py::test_pack_tails[kev-pairs]", "qwen35/test_image.py::test_pack_tails[d3-lite-pairs]",
     "server/test_server.py::test_stream", "server/test_server.py::test_tool_calls",
     "server/test_server.py::test_prompt_cache", "server/test_server.py::test_errors",

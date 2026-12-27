@@ -194,7 +194,8 @@ __attribute__((noinline)) void {{ p }}_iq3sg(const uint8_t *__restrict lo, const
     dims_2d_t wh = dims_2d_from_steps(8, {{ LS // 64 }}, 1);
     dims_2d_t wm = dims_2d_from_steps(8, {{ SP // 32 }}, 1);
     dims_2d_t wu = dims_2d_from_steps(8, 2, 32);
-    for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (pre-RA II 31: qrs 24 = the gathers, unpacks and stores)  // (32 rows bp, list ks) = (it / 8, it % 8)
+    AIE_TRY_INITIATION_INTERVAL(24) AIE_LOOP_AGGRESSIVE_REALLOC
+    for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (32 rows bp, list ks) = (it / 8, it % 8)
         const v64acc32 q = mac_elem_64_2(*ph, eight, mul_elem_64_2(*pl, four));
         const v16int32 sv = set_v16int32(0, *pm);
 {% for j in range(4) %}

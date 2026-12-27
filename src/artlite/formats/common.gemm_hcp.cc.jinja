@@ -1,0 +1,17 @@
+{# The planar gather's header slots (GemmQd: Q6_K, Q5_K, P5_128, planar Q4_0 / Q4_1), collected; hcp_unit: a header of
+   several units (``unit``) #}
+{% set unit = hcp_unit is defined %}
+// k-tile slot kt{{ " of header unit unit" if unit else "" }}: the planes {{ hp0 }} .. {{ planes - 1 }} of its weight object, [plane][g {{ n }}][word ii 2], -> hb ({{ "[unit]" if unit else "" }}[kt][plane][ii][g] words)
+void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, {{ "int32_t unit, " if unit else "" }}int32_t kt)
+{
+    const int32_t *__restrict s = (const int32_t *)b + {{ 2 * hp0 * n }};
+    int32_t *__restrict d = (int32_t *)hb + {{ hs }} * {{ "(4 * unit + kt)" if unit else "kt" }};
+    int c = 0;
+    for (int i = 0; i < {{ hs // 32 }}; i++) {
+        const auto [w0, w1] = aie::interleave_unzip(aie::load_v<16>(s), aie::load_v<16>(s + 16), 1);
+        aie::store_v(d, w0);
+        aie::store_v(d + {{ n }}, w1);
+        s += 32;
+        d = add_2d_ptr(d, {{ n + 16 }}, {{ n // 16 - 1 }}, c, 16);
+    }
+}

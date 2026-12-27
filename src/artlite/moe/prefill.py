@@ -109,7 +109,7 @@ class MoEPrefill:
 
     def _op(self, op: ExpertGemmOperator) -> ExpertGemmOperator:
         """One object per distinct design (the layers share them)."""
-        key = (op.kind, op.fmt, op.R, op.passes, op.G, op.cap, op.N)
+        key = (op.kind, op.geo, op.cap, op.c_blocks)
         return self._ops.setdefault(key, op)
 
     # ------------------------------------------------------------------

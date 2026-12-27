@@ -95,4 +95,4 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
             op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)
     assert all(op.geo.writes(region.rt0[x.name] * G * R, PG._valid(region, i)) for i, x in enumerate(region.blocks)), \
         (b.fmt, R, G)
-    return PG.Gemm(op, region.offset - op.hdr_skip)
+    return PG.Gemm(op, region.offset - op.w_skip)

@@ -44,14 +44,12 @@ def pace_levels(word: int) -> dict[int, int]:
 
 class Paced:
     """A paced core's input FIFO (``pc``: the PACE parameter's handle, the core's timestamp buffer, the kernels
-    ``_pace0`` / ``_pace1``; ``cls``): each acquire idles first (its level's share of the work since the previous one
-    returned) and notes when it returned."""
+    ``_pace0`` / ``_pace1``) at a level: each acquire idles first (its level's share of the work since the core's previous
+    one returned) and notes when it returned."""
 
-    def __init__(self, h: object, pc: tuple, cls: int):
-        self.h = h
-        prm, self.st, self.k0, self.k1 = pc
-        self.level = arith.andi(arith.shrui(prm.read(), arith.constant(IrT.i32(), PACE_BITS * cls)),
-                                arith.constant(IrT.i32(), (1 << PACE_BITS) - 1))
+    def __init__(self, h: object, pc: tuple, level: object):
+        self.h, self.level = h, level
+        _, self.st, self.k0, self.k1 = pc
 
     def acquire(self, n: int) -> object:
         self.k1(self.st, self.level)
@@ -63,14 +61,16 @@ class Paced:
         self.h.release(n)
 
 
-def run_paced(pc: tuple | None, cls: int | None, body: Callable[[object], None], h: object) -> None:
-    """A worker's item: ``body`` of its input FIFO handle h; on the core ``pc`` is given to (``_pace_args``) in two
-    copies, the one of the paced handle at a nonzero level (level 0 runs the unpaced code: a branch per item)."""
+def run_paced(pc: tuple | None, cls: int | None, body: Callable[..., None], *inputs: object) -> None:
+    """A worker's item: ``body`` of its input FIFOs' handles; on the core ``pc`` is given to (``_pace_args``) in two
+    copies, the one of the paced handles at a nonzero level of the class (level 0 runs the unpaced code: a branch per
+    item)."""
     if pc is None:
-        body(h)
+        body(*inputs)
         return
-    w = Paced(h, pc, cls)
-    with if_(arith.cmpi(arith.CmpIPredicate.ne, w.level, arith.constant(IrT.i32(), 0))) as branch:
-        body(w)
+    level = arith.andi(arith.shrui(pc[0].read(), arith.constant(IrT.i32(), PACE_BITS * cls)),
+                       arith.constant(IrT.i32(), (1 << PACE_BITS) - 1))
+    with if_(arith.cmpi(arith.CmpIPredicate.ne, level, arith.constant(IrT.i32(), 0))) as branch:
+        body(*(Paced(h, pc, level) for h in inputs))
     with else_(branch):
-        body(h)
+        body(*inputs)

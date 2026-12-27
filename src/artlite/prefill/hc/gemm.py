@@ -40,7 +40,7 @@ def down(region: Region, T: int, *, pitch: int, ops: dict | None = None,
         kw.update(mc_param=mc_param, mc_unit=mc_unit)
     op = PG.gemm_op(kw, T, "qkv", ops)
     assert op.geo.writes(0, PG._valid(region, 0)), (b.fmt, b.R)
-    return PG.Gemm(op, region.offset - op.hdr_skip)
+    return PG.Gemm(op, region.offset - op.w_skip)
 
 
 UP_M = (48, 32)  # tokens per MAC row, the first whose four slots' C tiles and a pass's C object fit L1 (Q6_K's, Q5_K's)

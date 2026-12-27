@@ -20,7 +20,6 @@ namespace {
 {% set sact = km.act(km.SIGMOID255, table_arg=True) %}
 {{ sact.src }}
 {% endif %}
-{% from "artlite/gemm/gemm_q.epilogue.cc.jinja" import times_up %}
 
 }  // namespace
 
@@ -40,14 +39,7 @@ void {{ p }}_zero(bfloat16 *__restrict out)
 }
 {% endif %}
 
-{# the dequantizing kernels: n = the pass's MMUL columns, a dq call converts n_mac of them (halves: one half) #}
-{% set n_mac = n %}
-{% set n = nd %}
-{% set half_arg = ", int32_t half" if halves > 1 else "" %}
-
-{% include "gemm/" ~ fmt %}
-
-{% set n = n_mac %}
+{{ dq_src }}
 {% if c_pack and carry %}
 {% set nv = (n_c + 31) // 32 %}
 // whole-line drains: C (m x {{ n_c }} row-major; the memtile drains windows of {{ win }} columns from each row) row t =
@@ -282,7 +274,7 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
     event0();
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
-{% if halves > 1 and 64 % R %}
+{% if halves > 1 and window == 64 %}
     const bfloat16 *__restrict gate = c0 + 256 * half;
     const bfloat16 *__restrict up = c1 + 256 * half;
 {% else %}
@@ -303,7 +295,19 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
     al::panel *__restrict hout = (*hout_)[0];
 {% endif %}
     {{ act }}<{{ mp * n // 2 }}>(gate{{ at }}, scratch, {{ args }});
-{{ times_up("up" ~ at, "scratch", "hout", mp * n // 128, run=gu_run, period=128 * gu_run) }}
+    {   // (y up as bfp16 panels, II 4 per 64 values; the up rows' runs of {{ 64 * gu_run }} values {{ 128 * gu_run }} apart)
+        const bfloat16 __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>(up{{ at }});
+        const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>(scratch);
+        al::BOut<aie_dm_resource::b> o(hout);
+        int cu = 0;
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int i = 0; i < {{ mp * n // 128 }}; i++) {
+            aie::vector<bfloat16, 64> hv = aie::mul(aie::load_v<64>(py), aie::load_v<64>(pu)).template to_vector<bfloat16>();
+            o.push(aie::accum<accfloat, 64>(hv).template to_vector<bfp16ebs8>());
+            pu = add_2d_ptr(pu, {{ 64 * (gu_run + 1) }}, {{ gu_run - 1 }}, cu, 64);
+            py += 64;
+        }
+    }
 {% if parts > 1 %}
     }
 {% endif %}

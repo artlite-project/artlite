@@ -182,9 +182,6 @@ class SparkPrefill(ChunkPrefill):
         ffn_k = max(r.K for r in self.img.regions if r.name == "down")
         self.rb = {"PX": 4 * H, "PXN": 9 * self.kmax // 8, "G": 2 * COLS * pitch, "QS": COLS * s.qc * AP.SLOT // 8,
                    "A": 9 * COLS * s.qc * AP.HD // 8, "HP": 9 * ffn_k // 8}  # (Y, F: C slots, ``_c_slot``)
-        split = [r for r in self.img.regions if r.name == "gate_up" and r.blocks[0].fmt2]
-        if split:  # (split gate / up blocks: their GEMMs' rows, ``prefill.gemm``)
-            self.rb["GU"] = max(2 * PG.gu_columns(self.img, r) for r in split)
         self.np_off: dict[str | tuple[int, str] | tuple[str, int], int] = {"in": 0}
         k = 1
         for L in self.layers:
@@ -260,11 +257,8 @@ class SparkPrefill(ChunkPrefill):
                     rl += [(g.op, tok("A", j * t, g.op, i=0), self._w(g), sl("Y", (k * j + g.part) * cb, g.op, i=2))
                            for g in plan.gemms for j in range(S)]
                 else:
-                    gu = plans[(L, "gate_up")]
-                    rl += [(g.op, tok("PXN", j * t, g.op, i=0), self._w(g), tok(g.c or "HP", j * t, g.op, i=2))
-                           for g in gu.gemms for j in range(S)]
-                    if gu.act is not None:  # (a split block: its GEMMs' rows into the down's panels)
-                        rl += [(gu.act, tok("GU", j * t, gu.act, i=0), tok("HP", j * t, gu.act, i=1)) for j in range(S)]
+                    rl += [(g.op, tok("PXN", j * t, g.op, i=0), self._w(g), tok("HP", j * t, g.op, i=2))
+                           for g in plans[(L, "gate_up")].gemms for j in range(S)]
                     rl += [(g.op, sl("HP", j * t * rb["HP"] + 2 * g.a_off, g.op, i=0), self._w(g),
                             sl("F", (k * j + g.part) * cb, g.op, i=2)) for g in plan.gemms for j in range(S)]
                 n = self._norm(t, "add", k, cb)

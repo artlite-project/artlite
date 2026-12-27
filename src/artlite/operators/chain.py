@@ -23,13 +23,15 @@ class ChainPart:
     """A BD of ``chained_fill`` reading another runtime buffer than the fill's, or with a scratchpad parameter: the
     element offset added to the tap's, or the transfer's length in passes of the tap (as ``ObjectFifoHandle.fill``),
     or in ``length_unit`` elements (a tap of one pass per unit: [1, 2, d1, d0] with length_unit d1 d0 keeps d2's stride,
-    which a d2 of size 1 loses)."""
+    which a d2 of size 1 loses); packet: the stream id its transfer goes out under, where packet-switched FIFOs pin
+    one channel together (a task of any of them may then move objects of the others)."""
 
     src: object
     tap: TensorAccessPattern
     offset_parameter: object = None
     length_parameter: object = None
     length_unit: int | None = None
+    packet: int | None = None
 
 
 def chained_fill(prod: object, src: object, taps: list[TensorAccessPattern | ChainPart], group: TaskGroup, *,
@@ -44,26 +46,30 @@ def chained_fill(prod: object, src: object, taps: list[TensorAccessPattern | Cha
     rp = rt.register_parameter(repeat_parameter)
     parts = [t if isinstance(t, ChainPart) else ChainPart(src, t) for t in taps]
     parts = [ChainPart(p.src, p.tap, rt.register_parameter(p.offset_parameter),
-                       rt.register_parameter(p.length_parameter), p.length_unit) for p in parts]
+                       rt.register_parameter(p.length_parameter), p.length_unit, p.packet) for p in parts]
     reps = parts[0].tap.sizes[0]
     assert all(len(p.tap.sizes) == 4 and p.tap.sizes[0] == reps for p in parts) and reps <= MAX_BD_ITER
     assert len(parts) <= TILE_BDS, f"a chain of {len(parts)} BDs: a shim tile's DMA has {TILE_BDS}"
 
     class _Chain(DMATask):
         def resolve(self, loc: object = None, ip: object = None) -> None:
-            task = dma_configure_task_for(self._alloc, repeat_count=reps - 1, issue_token=wait)
+            # (packets of several FIFOs: MLIR-AIE's check that a FIFO's transfers are whole objects of it reads the
+            # task's own repeat count, never its start's)
+            at_start = {"repeat_count": reps - 1} if any(p.packet is not None for p in parts) else {}
+            task = dma_configure_task_for(self._alloc, issue_token=wait, **({} if at_start else {"repeat_count": reps - 1}))
             with bds(task) as bd:
                 for i, p in enumerate(parts):
                     with bd[i]:
                         shim_dma_bd(p.src.op, tap=p.tap, offset_parameter=p.offset_parameter,
                                     length_parameter=p.length_parameter, length_unit=p.length_unit,
+                                    packet=None if p.packet is None else (0, p.packet),
                                     transfer_len=0 if p.length_parameter is not None else None)
                         if i + 1 < len(parts):
                             next_bd(bd[i + 1])
                         else:
                             EndOp()
             self._task = task
-            dma_start_task(task, repeat_parameter=rp)
+            dma_start_task(task, repeat_parameter=rp, **at_start)
 
     if prod._endpoint is None:
         prod.endpoint = RuntimeEndpoint(prod._shim_tile)

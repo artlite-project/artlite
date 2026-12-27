@@ -16,7 +16,13 @@ from artlite.prefill.rotate import PrefillRotOperator, row_floats
 
 from ..numerics import to_panels
 from ..operators import kmath_sim as ks
-from .test_gate_up import vtanh  # noqa: F401 (the fixture)
+from ..operators.elementwise import vtanh_table
+
+
+@pytest.fixture(scope="module")
+def vtanh() -> None:
+    """``kmath_sim``'s vtanh: the NPU's."""
+    ks.load_vtanh(vtanh_table())
 
 
 def _f32(x: np.ndarray) -> np.ndarray:

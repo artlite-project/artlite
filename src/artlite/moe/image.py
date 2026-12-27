@@ -29,8 +29,9 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from ..decode import phases as mp
-from ..decode.image import GU_WINDOW, NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
+from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
 from ..decode.route import column_experts, quads
+from ..formats import GU_WINDOW
 from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
 
@@ -71,7 +72,8 @@ class MoeImage:
         self._add(layer, "sdown", [("sdown", (b + "ffn_down_shexp.weight",), group_rows(column_rows(H), R, KC // Fs))],
                   Fs, G=KC // Fs)
         gu, down = (b + "ffn_gate_exps.weight", b + "ffn_up_exps.weight"), b + "ffn_down_exps.weight"
-        self._add_slab(layer, "exp_gu", [("gu", gu, self._slab_rows("gu", *(self.R[f] for f in dict.fromkeys(map(self.fmt, gu)))))], H)
+        rows = self._slab_rows("gu", *(self.R[f] for f in dict.fromkeys(map(self.fmt, gu))))
+        self._add_slab(layer, "exp_gu", [("gu", gu, rows)], H)
         if self.__dict__.get("paro"):  # (PARO experts: a half's groups of the downs' rotation before its down tiles; a
             # rotated image's plain experts: the identity, ``qwen35.image``'s ``rotated``)
             self.rot_slab(layer, "" if self.__dict__.get("identity") else down, 2 * E)

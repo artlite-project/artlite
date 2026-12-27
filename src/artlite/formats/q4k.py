@@ -20,7 +20,7 @@ from .common import (
     dq_kernel,
 )
 
-# GemmQ / GemmQd: the records' expansion (with the shared 6-bit plane8), then the tile-major dequant
+# GemmQ / GemmQd: the records' expansion (6-bit scales: ``gemm/scales6``), then the tile-major dequant
 _GEMM = templating.source("artlite/formats/q4k.gemm.cc.jinja")
 
 
@@ -31,7 +31,8 @@ _MM = templating.source("artlite/formats/q4k.mm.cc.jinja")
 
 
 class Q4KSlot(Slot):
-    formats = (TileFormat("Q4_K", 3, 144, 16, 8, 128, 16, planes=4, ws_planes=2, word_major=True, mmv="q4k"),)
+    formats = (TileFormat("Q4_K", 3, 144, 16, 8, 128, 16, planes=4, ws_planes=2, word_major=True,
+                          dq_row_cycles=6.0, mmv="q4k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q4_K": _GEMM, "mmv/q4kmm": _MM, "mmv/Q4_K": _MMV}
 
     def planar(self, fmt: str, rows: int, kc: int) -> bool:

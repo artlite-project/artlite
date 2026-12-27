@@ -104,12 +104,12 @@ class DqKernels:
     ``hdr(b, hb if collect else ws, [unit,] kt)`` per header unit and k-tile slot, ``chunk(hb, ws)`` once,
     then per super-block ``sb(hb, ws, sb)`` and per k-tile ``dq(b, ws, d, sb, kt, [half,] [ex])`` (GemmQ ``hg`` > 1:
     the header unit once per group of K chunks, ``sb(hb, ws, sb, q)`` with the chunk q in the group); ``ex_ty``:
-    the type of a buffer of the core that ``dq`` takes last. The optional kernels and the ``ex`` buffer are
-    the Worker's arguments after ``hb``, in this order. ``qt``: (a ``Region.qt`` input of a format with a header: an
-    MoE's expert gate / up, ``moe.expert_gemm``) after the tail chunk's header unit ``qt(hb)``, which moves each row
-    tile's records of the tail tile to the rows ``sb`` reads for super-block 0. ``units`` (``Slot.unit_bytes``): no
-    header kernel (``hdr``
-    None); per unit ``sb(b, ws, hb, sb)`` on the weight object, then ``dq`` per k-tile on the same object. ``tables``:
+    the type of a buffer of the core that ``dq`` takes last (``ex_init``: its initial value, Q5_K's constants). The
+    optional kernels and the ``ex`` buffer are the Worker's arguments after ``hb``, in this order. ``qt``: (a
+    ``Region.qt`` input of a format with a header: an MoE's expert gate / up, ``moe.expert_gemm``) after the tail
+    chunk's header unit ``qt(hb)``, which moves each row tile's records of the tail tile to the rows ``sb`` reads for
+    super-block 0. ``units`` (``Slot.unit_bytes``): no header kernel (``hdr`` None); per unit ``sb(b, ws, hb, sb)`` on
+    the weight object, then ``dq`` per k-tile on the same object. ``tables``:
     (type, words) of a lookup table the core holds twice (buffers "tab", "tabb" of ``Slot.qd_scratch``, in two 16 KB
     regions: IQ3_XXS's grid for the gathers; words (2, n): each copy's own), passed to ``dq`` after ``ex``."""
 
@@ -121,6 +121,7 @@ class DqKernels:
     chunk: object = None
     qt: object = None
     ex_ty: object = None
+    ex_init: np.ndarray | None = None
     units: bool = False
     tables: tuple[object, np.ndarray] | None = None
 
@@ -249,7 +250,7 @@ def unit_windows(R: int, T: int) -> dict[str, Callable]:
 def dq_kernel(op: object, kernel: KernelFn, B_l1_ty: object, ws_ty: object, D_ty: object,
               extra: list | None = None) -> object:
     """GemmQd's ``dq(b, ws, d, sb, kt, [half,] *extra)``."""
-    return kernel("dq", [B_l1_ty, ws_ty, D_ty, i32, i32] + [i32] * (op.halves - 1) + (extra or []))
+    return kernel("dq", [B_l1_ty, ws_ty, D_ty, i32, i32] + [i32] * (op.dq_halves - 1) + (extra or []))
 
 
 def collected_header(kernel: KernelFn, B_l1_ty: object, ws_ty: object, hb_ty: object,
@@ -278,8 +279,10 @@ SOURCES = {
 # the decode GEMV's scale tables and per-super-block scaling of the formats with a bf16 scale per 32-k group (Q4_0, Q4_1,
 # Q8_0)
 "mmv/dtab": templating.source("artlite/formats/common.mmv_dtab.cc.jinja"),
-# the 6-bit scale expansion of Q4_K and Q5_K (``outs``: Q4_K's scattered group stores)
-"gemm/plane8": templating.source("artlite/formats/common.gemm_plane8.cc.jinja"),
+# the header slots of the planar gather's formats (Q6_K, Q5_K, P5_128, planar Q4_0 / Q4_1), collected
+"gemm/hcp": templating.source("artlite/formats/common.gemm_hcp.cc.jinja"),
+# the 6-bit scale expansion of Q4_K and Q5_K
+"gemm/scales6": templating.source("artlite/formats/common.gemm_scales6.cc.jinja"),
 # GemmQ / GemmQd's dequant of the tile-major Q4 tiles (Q4_0 / Q4_1 of 16 rows x 2048, Q4_K); BFP16 kernels render it
 # too, unused
 "gemm/dq_tile_major": templating.source("artlite/formats/common.gemm_dq_tile_major.cc.jinja"),

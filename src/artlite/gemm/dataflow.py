@@ -2,13 +2,15 @@
 walks of the FIFOs (``Dataflow``), pure host arithmetic over a ``Geometry`` that ``tests/gemm/test_dma.py`` checks
 against the layout the kernels expect.
 
-B (weights): shim -> memtile objects of ``b_obj`` words (one super-block slice of the pass's tiles, written with
-``b_wdims``) -> L1 objects of ``b_l1`` words (one 64-k tile, sent with ``b_rdims``, which may zero-pad it) to the
-column's cores (``b_parts`` = 2: the memtile object in two segments, each written with ``b_wdims``, segment h read with
-``b_rdims`` to the cores of half h). A: shim -> memtile objects of ``a_obj`` (bfp16 panels: the row's strip if ``a_res``,
-sent ``a_repeat`` times, else K chunks; written with ``a_wdims`` in MAC pop order) -> L1 objects of ``a_l1`` (one k-tile).
-A resident strip is a ring of ``a_pieces`` pieces (``l1_layout.ring_pools``): the next token chunk's comes in behind the
-last pass over this one's.
+B (weights; of two formats: a stream each, ``b_tasks``): shim -> memtile objects of ``b_obj`` words (one super-block
+slice of the pass's tiles, written with ``b_wdims``) -> L1 objects of ``b_l1`` words (one 64-k tile, sent with
+``b_rdims``, which may zero-pad it) to the column's cores (``b_parts`` = 2: the memtile object in two segments, each
+written with ``b_wdims``, segment h read with ``b_rdims`` to the cores of half h). A: shim -> memtile objects of
+``a_obj`` (bfp16 panels: the row's strip if ``a_res``, sent ``a_repeat`` times, else K chunks; written with ``a_wdims``
+in MAC pop order) -> L1 objects of ``a_l1`` (one k-tile). Two weight streams take turns over the strip: one each per
+pass over a resident one, else one each per K chunk (``turns`` a pass), which the memtile sends to both. A resident
+strip is a ring of ``a_pieces`` pieces (``l1_layout.ring_pools``): the next token chunk's comes in behind the last pass
+over this one's.
 C: each core's objects of ``c_l1`` joined in the memtile, sent to the shim with ``c_dims``. Sizes in elements of the
 FIFO object types: weights i32 words, A and C bf16 units.
 
@@ -50,6 +52,7 @@ class Dataflow:
     a_wdims: TensorAccessPattern | None
     a_repeat: int
     a_pieces: int
+    turns: int  # (two weight streams: the turns that each takes in a pass, over K / turns)
     c_l1: int
     c_dims: TensorAccessPattern | None
     b_repeat: int  # (``w_res``: the pass's weight object sent once per token chunk)
@@ -67,8 +70,10 @@ class Dataflow:
         if geo.planar:
             # tile slices of 32-byte planes per row (plane major: [plane][row R][8 words], Q5_K / Q6_K; row major:
             # the Q4 nibbles [row R][step s][8 words]): S2MM writes [plane][g = t R + r][8 words]; MM2S reads
-            # k-tile objects [plane][word ii 2][g] (words 2 kt + ii: groups 2 kt + ii) of the first n_read rows,
-            # zero-padded to n (64-byte aligned runs of 16 rows for the dequant's loads)
+            # k-tile objects [plane][g][word ii 2] (words 2 kt + ii: groups 2 kt + ii) of the first n_read rows,
+            # zero-padded to n (blocks of 16 rows, 128 aligned bytes, for the dequant's loads). The two words of a row
+            # stay together: a memtile channel sends 8 bytes a cycle, but 4 where its walk's runs are of one word
+            # ([plane][ii][g], which would spare the kernels ``al::unzip_nibbles``)
             R, T, TR, P = geo.R, geo.tiles, geo.TR, FORMATS[geo.fmt].planes
             if geo.units:  # (the unit of the pass's tiles as it arrives, each tile's padded to whole lines; in
                 # parts: the stream [part][tile] written as [tile][part])
@@ -89,11 +94,12 @@ class Dataflow:
                     wdims = [(TR, 8), (P, 8 * TR), (8, 1)]
                 else:
                     wdims = [(T, 8 * R), (R, 8), (P, 8 * TR), (8, 1)]
-                rdims = [(4, 2), (P, 8 * TR), (2, 1), (geo.n_read, 8)]
+                rdims = [(4, 2), (P, 8 * TR), (geo.n_read, 8), (2, 1)]
             # (a padded MM2S BD moves its padded walk, not the object: reading fewer rows than the memtile
             # holds needs a padding, if only of zeros)
             if not geo.units and (geo.n > geo.n_read or geo.n_read < TR):
-                rpad = [(0, 0)] * (len(rdims) - 1) + [(0, geo.n - geo.n_read)]
+                rows = len(rdims) - (1 if FORMATS[geo.fmt].word_major else 2)  # (their dimension)
+                rpad = [(0, geo.n - geo.n_read if i == rows else 0) for i in range(len(rdims))]
         elif (dims := slot(geo.fmt).tile_major_dims(geo)) is not None:  # (BFP16; Q4_K: word-major, no S2MM walk)
             wdims, rdims = dims
         else:
@@ -111,12 +117,16 @@ class Dataflow:
         # (``w_res``: the memtile object holds the pass's slices, one deep, each read as a slice object is)
         n_obj = geo.pass_fill_words // 2 // obj_w if geo.w_res else 1
         others = (n_obj if geo.w_res else 2) * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
+        if geo.up is not None:  # (the up rows' weights)
+            others += 2 * geo.up.tiles * geo.up.slice
         room = min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
-        one = (geo.passes * geo.G == 1 and not (geo.a_split or geo.dual) and K % geo.kc == 0
+        sweeps = geo.passes * geo.G * len(geo.weights)  # (over the A strip, per token chunk)
+        one = (sweeps == 1 and not (geo.a_split or geo.dual) and K % geo.kc == 0
                and 2 * m * geo.kc * 9 // 8 <= room)
         # (``a_split``: the column's core rows' strips in one memtile object)
         a_res = not (one or geo.w_res) and (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= room
         assert a_res or not geo.a_split, "a_split: the column's strips resident in its memtile"
+        assert a_res or all(w.kc == geo.kc and w.hg == 1 and not w.tail for w in geo.weights[1:]), "turns of whole K chunks"
         ak = K if a_res else geo.kc
         if geo.w_res:  # (A's K chunks two deep beside the pass's weights: the largest that fit)
             ak = next((a for a in (geo.kc, geo.kc // 2, geo.kc // 4) if K % a == 0 and a % KT == 0
@@ -143,7 +153,9 @@ class Dataflow:
             b_rdims=None if noperm or rdims is None else stream_walk(obj_w * n_obj // parts, rdims, rpad), b_parts=parts,
             a_res=a_res, a_obj=a_obj, a_l1=m * 36, a_wdims=stream_walk(a_obj, a_wdims),
             # (``dual``: a pass pair takes the strip once, a part its half)
-            a_repeat=geo.passes * geo.G // (2 if geo.dual else 1) if a_res and geo.passes * geo.G > 1 else 1,
+            # (else a K chunk once per weight stream)
+            a_repeat=max(sweeps // (2 if geo.dual else 1), 1) if a_res else len(geo.weights),
+            turns=1 if a_res or geo.up is None else geo.n_kc,
             # (whole k-tiles; ``a_split``'s strips come in one after another, not piece by piece)
             a_pieces=next(n for n in (4, 2, 1) if ak // KT % n == 0) if a_res and not geo.a_split else 1,
             c_l1=c_l1,
@@ -166,6 +178,11 @@ class Dataflow:
                     stream_walk(c_l1, [(m // r, r * no), (r, t), (no // t, r * t), (t, 1)])),
             b_repeat=geo.mc if geo.w_res else 1)
 
+    def _column(self, c: int) -> int:
+        """Where column c's weight units start in the W argument (bf16 units): ``hdr_skip`` bytes before its tiles."""
+        geo = self.geo
+        return (c * geo.col_bytes + geo.w_skip - geo.hdr_skip) // 2
+
     def _hg_bds(self, c: int, j0: int, np_: int) -> list[TensorAccessPattern]:
         """``hg`` > 1: the weight fill of passes j0 .. (row tiles j0 + tiles p) as BDs [np_ (passes), 3 dims]: per
         header group its unit's two 16-row sub-units ([tile][chunks 2 su, 2 su + 1][1 KB]; a group of fewer than 4
@@ -174,7 +191,7 @@ class Dataflow:
         geo = self.geo
         tw, (nsl, sw) = geo.tile_bytes // 2, geo.fill_units
         nt, g, rs, n_rt, ps = geo.tiles, geo.kc_group, geo.rt_stride, geo.region_rt, geo.pass_step
-        base = c * geo.col_bytes // 2
+        base = self._column(c)
         w_dims = (1, geo.w_bytes // 2)
         hw = geo.slice // 2 // geo.hg  # (a tile's header, bf16 units)
 
@@ -209,7 +226,7 @@ class Dataflow:
         geo = self.geo
         tw, (_, sw) = geo.tile_bytes // 2, geo.fill_units
         assert geo.us == 1 and geo.hg == 1 and (geo.k_rep == 1 or geo.qt), "a tail: plain units"
-        base = c * geo.col_bytes // 2
+        base = self._column(c)
         w_dims = (1, geo.w_bytes // 2)
         step = 2 if geo.ptail or geo.dual else 1  # (passes per iteration)
         pt = max(geo.pt_part, 0)  # (parity e: ``pt_part``'s every pass; ``dual``: both parts of a pair)
@@ -285,9 +302,8 @@ class Dataflow:
             return out
         tw, (nsl, sw) = geo.tile_bytes // 2, geo.fill_units
         nt, nk, g, rs, ps = geo.tiles, geo.n_kc, geo.kc_group, geo.rt_stride, geo.pass_step
-        # units start hdr_skip bytes before each tile (a header shorter than a slice: see __init__); the
-        # W argument starts hdr_skip bytes before the matrix
-        base = c * geo.col_bytes // 2
+        # (units start hdr_skip bytes before each tile, a header shorter than a slice: see ``Geometry.variants``)
+        base = self._column(c)
         w_dims = (1, geo.w_bytes // 2)
         n_rt = geo.region_rt  # row tiles of the column
         out: list[tuple[int, TensorAccessPattern]] = []
@@ -339,21 +355,26 @@ class Dataflow:
             chains = [self._hg_bds(c, rt0, np_) for rt0, np_ in geo.blocks]
             assert sum(map(len, chains)) <= MAX_CHAIN_BDS, "chained weight fills of more than MAX_CHAIN_BDS shim BDs"
             return chains
+        if not geo.dual and (len(self.b_taps(c)) == len(geo.blocks) or max(n for _, n in geo.blocks) > MAX_BD_ITER):
+            return None  # (one fill per block already; a BD iterates at most MAX_BD_ITER times)
+        return self._pass_chains(c)
+
+    def _pass_chains(self, c: int) -> list[list[TensorAccessPattern]]:
+        """``b_chain``'s tasks of a geometry of whole K chunks, a header unit per chunk."""
+        geo = self.geo
         tw, (nsl, sw) = geo.tile_bytes // 2, geo.fill_units
         nt, nk, g, rs, ps = geo.tiles, geo.n_kc, geo.kc_group, geo.rt_stride, geo.pass_step
-        base = c * geo.col_bytes // 2
+        base = self._column(c)
         n_rt = geo.region_rt
         w_dims = (1, geo.w_bytes // 2)
+        assert max(n for _, n in geo.blocks) <= MAX_BD_ITER * (2 if geo.dual else 1)
         if geo.dual:  # (per pass pair, each part's chunks: a BD each, its row tiles ``dual`` on for the second)
-            assert g == nk and geo.run == 1 and geo.k_rep == 1 and max(n for _, n in geo.blocks) // 2 <= MAX_BD_ITER
+            assert g == nk and geo.run == 1 and geo.k_rep == 1
             chains = [[TensorAccessPattern(w_dims, base + ((rt0 + part * geo.dual) * rs + k) * tw,
                                            [np_ // 2, nsl, nt, sw], [ps * rs * tw, sw, rs * tw, 1])
                        for part in range(2) for k in range(nk)] for rt0, np_ in geo.blocks]
             assert sum(map(len, chains)) <= MAX_CHAIN_BDS, "chained weight fills of more than MAX_CHAIN_BDS shim BDs"
             return chains
-        taps = self.b_taps(c)
-        if len(taps) == len(geo.blocks) or max(n for _, n in geo.blocks) > MAX_BD_ITER:
-            return None  # (one fill per block already; a BD iterates at most MAX_BD_ITER times)
         if geo.run > 1:  # (objects of run tiles: a BD per unit, [pass][object][its tile][words])
             n = geo.run
             return [[TensorAccessPattern(w_dims, base + rt0 // n * tw + u * sw, [np_, nt // n, n, sw],
@@ -364,13 +385,51 @@ class Dataflow:
                                      [ps * rs * tw, sw, rs * tw, 1]) for k in range(nk)]
                 for rt0, np_ in geo.blocks]
 
+    def b_tasks(self, c: int) -> list[list[tuple[int, TensorAccessPattern]]]:
+        """The weight fills of column c for a token chunk as shim tasks, each a chain of BDs (weight stream, tap) that
+        iterate over a block's passes together: ``b_chain``'s, else a task per tap of ``b_taps``; of two streams
+        (``Geometry.up``) a block's gate and up fills in one chain, a turn's of each at a time (``turns``): the order in
+        which its core reads them."""
+        if (up := self.geo.up) is None:
+            return [[(0, t) for t in task] for task in self.b_chain(c) or [[t] for _, t in self.b_taps(c)]]
+        turns = [[self._turn_fills(task) for task in flow._block_tasks(c)] for flow in (self, Dataflow.make(up))]
+        tasks = [[(i, t) for pair in zip(*block, strict=True) for i, fills in enumerate(pair) for t in fills]
+                 for block in zip(*turns, strict=True)]
+        assert max(map(len, tasks)) <= MAX_CHAIN_BDS, "two weight streams' chained fills of more than MAX_CHAIN_BDS shim BDs"
+        return tasks
+
+    def _block_tasks(self, c: int) -> list[list[TensorAccessPattern]]:
+        """A weight stream's fills of column c as a task per block whose BDs iterate over its passes (a tap of ``b_taps``
+        that covers one pass can iterate over its K chunks instead)."""
+        if (chains := self.b_chain(c)) is not None:
+            return chains
+        taps = [t for _, t in self.b_taps(c)]
+        if [t.sizes[0] for t in taps] == [n for _, n in self.geo.blocks]:
+            return [[t] for t in taps]
+        return self._pass_chains(c)
+
+    def _turn_fills(self, task: list[TensorAccessPattern]) -> list[list[TensorAccessPattern]]:
+        """A weight stream's fills of a pass by turn (``turns``): a tap over the whole K [pass, unit, tile, words] a part of
+        its units each, a chain of taps a K chunk each."""
+        n = self.turns
+        if len(task) == 1 < n:
+            (t,) = task
+            (np_, nu, *run), (sp, su, *steps) = t.sizes, t.strides
+            assert nu % n == 0, "a turn: whole units"
+            return [[TensorAccessPattern(t.tensor_dims, t.offset + i * (nu // n) * su, [np_, nu // n, *run],
+                                         [sp, su, *steps])]
+                    for i in range(n)]
+        assert len(task) % n == 0, "a turn: whole BDs"
+        k = len(task) // n
+        return [task[i * k:(i + 1) * k] for i in range(n)]
+
     def w_fills(self, c: int) -> list[list[TensorAccessPattern]]:
         """``w_res``: the weight fill of each pass of column c as a chained task, a BD per K chunk: its tiles' units
         [1, unit, tile, words] (bf16 units), into the pass's memtile object."""
         geo = self.geo
         assert geo.w_res and not geo.tail and geo.hg == 1
         tw, (nsl, sw) = geo.tile_bytes // 2, geo.fill_units
-        base = c * geo.col_bytes // 2
+        base = self._column(c)
         w_dims = (1, geo.w_bytes // 2)
         out = []
         for p in range(geo.passes):

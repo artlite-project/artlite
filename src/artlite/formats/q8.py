@@ -44,7 +44,7 @@ class Q8Slot(Slot):
 
     def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
                    D_ty: object) -> DqKernels:
-        assert op.R % 8 == 0 and op.halves == 1 and op.n == op.TR, "Q8_0: passes of whole 16-row blocks"
+        assert op.R % 8 == 0 and op.dq_halves == 1 and op.n == op.TR, "Q8_0: passes of whole 16-row blocks"
         return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
                          dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), units=True)
 

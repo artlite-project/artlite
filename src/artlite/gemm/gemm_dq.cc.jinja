@@ -1,0 +1,5 @@
+{# The dequantizing kernels of a weight stream (``weight_stream.dq_source``), the format's own ("gemm/<fmt>"): n = the
+   pass's MMUL columns, a dq call converts n_mac of them (halves: one half). #}
+{% set n = nd %}
+{% set half_arg = ", int32_t half" if halves > 1 else "" %}
+{% include "gemm/" ~ fmt %}

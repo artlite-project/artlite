@@ -1,17 +1,21 @@
-"""The streams and the closing steps GemmQ and GemmQd designs share: B's chain (shim -> memtile -> the column's L1), A's
-strips (one per MAC row, broadcast to the columns), C's join in each column's memtile, the runtime sequence over the
-shim's producers and consumers, and the pinning of the layout's L1 regions. The operators keep what differs: their
-extra FIFOs (X or D), their cores and their buffers."""
+"""What GemmQ and GemmQd designs share besides the weights' streams (``weight_stream``): A's strips (one per MAC row,
+broadcast to the columns), C's join in each column's memtile, a core's loop over a pass's K chunks, the runtime sequence
+over the shim's producers and consumers, and the pinning of the layout's L1 regions. The operators keep what differs:
+their extra FIFOs (X or D), their cores and their buffers."""
 
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
+from aie.dialects import arith
+from aie.dialects.aie import T
 from aie.ir import Module
-from aie.iron import ObjectFifo, Program, Runtime
+from aie.iron import ObjectFifo, Port, Program, Runtime
+from aie.iron.controlflow import range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
-from ..operators.design import COLS
+from ..operators.design import COLS, range32
 from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from .dataflow import Dataflow
 
@@ -20,17 +24,6 @@ def nbytes(ty: Any) -> int:
     """The bytes of an ``np.ndarray[shape, np.dtype[T]]`` type."""
     shape, dt = ty.__args__
     return int(np.prod(shape)) * np.dtype(dt.__args__[0]).itemsize
-
-
-def b_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, depth: int) -> tuple[list[ObjectFifo], list[Any]]:
-    """B per column: the shim's fill into the memtile (``gqB_<c>``), forwarded to the column's core (``gqB1_<c>``) in
-    the k-tile objects' order (``w_res``: a pass's weights, one deep, sent once per token chunk)."""
-    res = df.geo.w_res
-    l3 = [ObjectFifo(l2_ty, name=f"gqB_{c}", depth=1 if res else 2, from_stream_per_cons=df.b_wdims) for c in range(COLS)]
-    l1 = [l3[c].cons().forward(obj_type=l1_ty, name=f"gqB1_{c}", depth=depth, tile=Tile(c, 1), to_stream=df.b_rdims,
-                               repeat_count=df.b_repeat if df.b_repeat > 1 else None)
-          for c in range(COLS)]
-    return l3, l1
 
 
 def a_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[ObjectFifo], list[Any]]:
@@ -70,17 +63,37 @@ def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple
     return l3, l1
 
 
+def k_chunks(n: int, nsb: int, *, tail: int = 0, first: object = 0) -> Iterator[Iterator[object]]:
+    """A core's loop over a pass's n K chunks, per chunk the loop over its ``nsb`` super-blocks; ``tail``: a last chunk
+    more, of the super-blocks first .. first + tail - 1 (first: an int or an i32 value) alone. One loop nest with
+    run-time bounds: a chunk's loops hold every acquire and kernel call, and a copy of them for the tail doubles a core's
+    program (4 KB of a paced gate / up core's 16)."""
+    if not tail:
+        for _ in range_(n):
+            yield range_(nsb)
+        return
+    c0, c_n, c_nsb, c_tail = (arith.constant(T.i32(), x) for x in (0, n, nsb, tail))
+    first = arith.constant(T.i32(), first) if isinstance(first, int) else first
+    end = arith.addi(first, c_tail)
+    for q in range32(n + 1):
+        full = arith.cmpi(arith.CmpIPredicate.slt, q, c_n)
+        yield range32(arith.select(full, c_nsb, end), start=arith.select(full, c0, first))
+
+
 def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows: int) -> Module:
     """The design's module: the runtime sequence (``op._sequence``) over the shim's side of the A, B and C streams
     (A_l3, B_l3, C_l3) with the operator's A panels, weights and C as arguments (A per core row, or per column:
-    ``a_split``)."""
+    ``a_split``; B_l3 of more than ``COLS`` FIFOs: a GEMM's two weight streams, packets on one channel per column, whose
+    fills the sequence issues through the first)."""
     a_l3, b_l3, c_l3 = streams
     A_ty = np.ndarray[(op.M * op.a_K * 9 // 16,), np.dtype[bfloat16]]
     W_ty = np.ndarray[(op.w_bytes // 2,), np.dtype[bfloat16]]  # bf16: fused ELFs pass bf16 buffers
     C_ty = np.ndarray[(op.c_elems,), np.dtype[bfloat16]]
-    a_prods = [a_l3[c].prod(tile=Tile(c, 0)) for c in range(COLS)] if op.a_split else \
-        [a_l3[row].prod(tile=Tile(2 * row, 0)) for row in range(rows)]
-    b_prods = [b_l3[c].prod(tile=Tile(c, 0)) for c in range(COLS)]
+    shared = len(b_l3) > COLS
+    a_port, b_port = ({"port": Port.dma(ch)} if shared else {} for ch in (0, 1))
+    a_prods = [a_l3[c].prod(tile=Tile(c, 0), **a_port) for c in range(COLS)] if op.a_split else \
+        [a_l3[row].prod(tile=Tile(2 * row, 0), **a_port) for row in range(rows)]
+    b_prods = [f.prod(tile=Tile(i % COLS, 0), **b_port) for i, f in enumerate(b_l3)]
     c_conses = [c_l3[c].cons(tile=Tile(c, 0)) for c in range(COLS)]
     sequence = op._sequence(a_prods, b_prods, c_conses, rows)
     rt = Runtime(sequence, [A_ty, W_ty, C_ty, [a_prods, b_prods, c_conses]])
@@ -90,15 +103,19 @@ def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows:
     return module
 
 
-def pin(module: Module, layout: dict[str, Any], roles: dict[str, str]) -> None:
-    """Pin the layout's regions: a FIFO ``<prefix>_...`` (at each of its ends on a core) to the region of
-    ``roles[prefix]``, a worker buffer ``gq_<role>_...`` to its role's."""
+def pin(module: Module, layout: dict[str, list[int]], name: str, roles: dict[str, str]) -> None:
+    """Pin the layout's buffers: a FIFO ``<name><key>_...`` at each of its ends on a core to the first of ``roles[key]``'s
+    addresses, a worker buffer ``<name>_<role>_...`` to its role's (``<role>1``: to the second)."""
 
-    def worker_buffer(name: str) -> int | None:
-        role = name.split("_")[1] if name.startswith("gq_") else None
-        return layout[role][0] if role in layout else None
+    def worker_buffer(buffer: str) -> int | None:
+        head, role, *_ = buffer.split("_")
+        key = role.rstrip("1")
+        at = layout.get(key, []) if head == name else []
+        i = int(role != key)
+        return at[i] if i < len(at) else None
 
-    def fifo(name: str, depth: int) -> list[int] | None:
-        return layout.get(roles.get(name.split("_")[0], ""))
+    def fifo(fifo: str, depth: int) -> list[int] | None:
+        pool = layout.get(roles.get(fifo.split("_")[0].removeprefix(name), ""))
+        return pool and pool[:depth]
 
     pin_l1_buffers(module, fifo=fifo, buffer=worker_buffer)

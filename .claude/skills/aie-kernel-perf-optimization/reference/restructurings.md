@@ -144,9 +144,20 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   uses). The transposes took GemmQ's tile-major dequant from II 46 to 40, bit-exact, and the GemmQd dequants 5-20% per
   call (Q4_0 / Q4_1, Q5_K, Q6_K); the fused form then took GemmQd's Q8_0 scale pass 27-29%, Q5_K's scale expansion
   11-13% and IQ3_S's 12% further. Every fused op reads the source register: where the source is reloaded each
-  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q6_K and IQ4_NL
-  dequants: 30 and 21 against 36 and 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
+  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's IQ4_NL
+  dequant: 21 against 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
   only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
+- **Assemble codes on the integer multiplier** where mv and `rm` are the bound and vec and st have room: `lo + c 2^k`
+  as two `vmac`s on an acc32 of 0x4300, then `vsrs` to 16 bits, is the bf16 128 + q, instead of the shift (`vups` +
+  `vsrs`), the or and the two zips with a byte 0x43 (6 mv ops per 128 codes and 2 shuffles per 64). With the masks taken
+  on packed nibbles before `vunpack` (one `vband` per 128 codes) GemmQd's Q6_K dequant went from II 40 (bound 33, mv)
+  to 24 (bound 17, st) per 4 panels, bit-exact. The operands must be computed late: scales expanded before the codes'
+  loads and unpacks hold their registers too long (II 34).
+  Codes of several bit planes need no unpack at all: a 4x16x16 MMUL of bytes and nibbles (`..._mac_conf` with
+  configuration 0; aie_api has none) takes packed nibbles, and its byte operand picks each panel's nibble rows and weighs
+  the planes (1 and 16 >> s for Q5_K's `lo` and high bit). GemmQd's Q5_K dequant went from II 52 per 8 panels, with the
+  scales expanded in a pass of its own, to II 23 per 4 with them expanded in the loop (565 -> 413 cycles per 64 rows),
+  its constants loaded each iteration through a walking pointer, so that they hold no registers.
 - **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, v, v)`,
   which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this
@@ -168,29 +179,33 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   `reference/vshuffle-modes.md`). bf16 `row8_max` took 14 -> 8 mv ops (II 22 -> 10, the minimum: 5 permutes + 3
   maxima); fp32 `row8_max` 68 -> 29 bundles with `fmax`; fp32 `rep8_t` 23 -> 13; the decode attentions' `row8_sum` ->
   1 / sum -> rows (4 scalar inverses broadcast from their registers) 74 -> 44.
-- **Transpose bytes before the arithmetic rather than bf16 results after it**: Q4_K's scale header (`formats/q4k.py`
-  `_hdr_q4k`), computed as `[row][group]` nibbles -> bf16 products -> transposes, took 12 shuffles per 128 values.
-  Doing one `T8_8x8` shuffle per 8x8 bytes and an even / odd row zip before the math, sharing the crumb words between
-  their two super-blocks, and building `128 + v` on the integer MAC (`lo + 16 c`, then OR 0x4300 to get the bf16 bits)
-  took it from 2246 to 920 cycles per K chunk. An integer accumulator constant (0x4300 as the MAC's initial value)
-  occupied a whole `dm` register and spilled.
+- **Transpose bytes before the arithmetic rather than bf16 results after it**: the 6-bit scales of Q4_K and Q5_K
+  (`gemm/scales6`), computed as `[row][group]` nibbles -> bf16 products -> transposes, took 12 shuffles per 128 values:
+  107 cycles a block of 256, too long to pipeline. Byte transposes of the source words (4 shuffles per 128 values), each
+  crumb word serving two halves, and `128 + v` built on the integer MAC (its initial value 0x4300, `+ lo + 16 c`: the
+  bf16 bits, no OR) take 30 - 42, at the same bits. The constant accumulator pays only where the loop's other values fit
+  the registers: in Q4_K's GemmQ expansion with four products an iteration it spilled (508 -> 567 cycles a K chunk); with
+  one crumb word and its two products an iteration, the pointers walked in 3-D, it takes 375.
 
 ## R8 Pointer walks instead of index math; constant offsets
 
 - **Use 3-D / 2-D walks instead of decoding a flat loop index**: Q6_K's GemmQd dequant decoded (16-row block, word,
   half) from `it` with 37 alu ops (`lshl`, `and`, `or`) and ran at II 46, alu-bound. Two pointers advanced by
   `add_3d_ptr` / `add_3d_byte` with `dims_3d_from_steps(2, step_h, 2, step_word, step_block)` after each iteration need
-  no alu ops and reach II 30 (mv-bound): 1001 -> 639 cycles per k-tile. In GdnOut, a per-row scale used for 4
+  no alu ops and reached II 30 (mv-bound): 1001 -> 639 cycles per k-tile. In GdnOut, a per-row scale used for 4
   consecutive blocks and a 4-block weight cycled per row (bf16 `[hi 32 | lo 32]` entries) use
   `dims_2d_from_steps(4, 0, 64)` and `(4, 64, 0)`. Step chains such as `s += (t & 3) != 3 ? 32 : ...` are walks too:
   the decode Q4_0 / Q4_1 code transposes went from II 13 to 9 with `add_3d_byte`.
 - **Flatten a nest into one walked loop**: an outer loop around a short pipelined inner loop pays the inner loop's
   prologue and epilogue on every outer iteration (and an inner loop that decodes its indices adds alu ops). One loop over
   the whole nest, with every pointer walked in 2-D / 3-D and the outer loop's values reloaded per iteration
-  (`dims_2d_from_steps(4, 0, 16)` repeats a scale for 4 iterations), pipelines once: Q6_K's GemmQd `_hdr_sb` took 810
-  instead of 1227 cycles (its spills gone), GemmQd's `pack2` 1040 instead of 1195, LFM3's conv group 3213 instead of
-  4624, the MoE combine 288 instead of 424 (its nest walked memory linearly). Flattening with index math does not work
-  (`rejected.md`).
+  (`dims_2d_from_steps(4, 0, 16)` repeats a scale for 4 iterations), pipelines once: GemmQd's `pack2` took 1040 instead
+  of 1195 cycles, LFM3's conv group 3213 instead of 4624, the MoE combine 288 instead of 424 (its nest walked memory
+  linearly). Flattening with index math does not work (`rejected.md`).
+- **Or unroll the short inner dimensions at constant offsets**, where they share a converted value and the body stays
+  under the post-pipeliner's 60 bundles: Q6_K's `_hdr_sb` (4 words of 16 rows per 16 scales `d`), flattened with 3-D
+  walks, converted `d` per word and multiplied 16 of a conversion's 32 lanes: 7.2 cycles a row; one iteration per 16
+  rows with the 4 words at constant offsets and full 32-lane products: 2.9, the pointer walks gone.
 - **Walk each pointer of a 1-D loop instead of sharing an index**: a copy indexed `q + j`, `a + j` ran at II 10 (Gemma's
   prefill Q selection: II 2 walked, 737 -> 164 cycles), and `dst + 64 db`, `src + 8 db` at II 4 (`al::v_put`: II 1).
   Under `minsize` the walked loop is not pipelined (139 -> 460 cycles), so `v_put`'s callers are not `minsize`.

@@ -22,11 +22,13 @@ from aie.helpers.taplib import TensorAccessPattern
 
 from .. import _native, txn
 from ..decode.route import CTL_ARB, CTL_MSEL
+from ..gemm.weight_stream import STREAM_IDS
 from ..npu_regs import SHIM_TILE
 from ..operators.fused.ctrlpkt import parity, slot
 
-CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decode overlay's: ``decode.route``)
-PAIR = 4  # (``expert_gemm``) the channel's data for its column and the next one
+CID = 9  # stream ids: control packets (as the decode overlay's: ``decode.route``)
+XID, XID2 = STREAM_IDS  # the channel's data: a GEMM's weights, its second stream's (``expert_gemm``)
+PAIR, PAIR2 = 4, 5  # the same for the channel's column and the next one
 # the control route on a shim's MM2S1 (stream-switch slave South 7; the configuration's: slots 0 and 1, the data's ids ->
 # arbiters from 0 up, msels from 0 up -> North, East; its control-packet overlay: arbiter 5): slot 2 (CID) -> the decode
 # route's arbiter and msel -> master Tile_Ctrl, packet mode, the header kept (AM029 PL_MODULE Stream_Switch_*)

@@ -127,11 +127,16 @@ def test_minicpm5_large_scores(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> Non
 
 @pytest.mark.parametrize(("types", "resident"), [
     ({r"_(gate|up)_(sh)?exps?\.|attn_[qo]": "Q4_1"}, "Q4_1"),
-    ({r"_down_exps\.|_shexp\.|attn_[qo]": "Q8_0", r"attn_v\.": "Q5_K"}, "Q8_0")], ids=["gate-up", "down"])
+    ({r"_down_exps\.|_shexp\.|attn_[qo]": "Q8_0", r"attn_v\.": "Q5_K"}, "Q8_0"),
+    ({r"_up_exps\.": "Q5_K"}, ""), ({r"_gate_exps\.": "IQ3_S", r"_up_exps\.": "IQ4_XS"}, ""),
+    ({r"_up_exps\.|_shexp\.": "Q8_0", r"_gate_exps\.": "Q5_K"}, ""),
+    ({r"_(gate|down)_exps\.": "IQ3_XXS", r"_up_exps\.": "IQ2_S", r"_up_shexp\.": "Q6_K"}, "")],
+    ids=["gate-up", "down", "Q4_K+Q5_K", "IQ3_S+IQ4_XS", "Q5_K+Q8_0", "IQ3_XXS+IQ2_S-shared"])
 def test_minicpm5_expert_formats(types: dict[str, str], resident: str) -> None:
-    """A layer's FFN with the experts in two formats: one's kernels stay in program memory, the other's (Q4_K, 16-row
-    tiles) are a code page, which the slot still holds at the resident format's tiles. Random weights; the attention's
-    and the router's are zeros: x is the FFN's input, and the bias picks the experts, the same for every token."""
+    """A layer's FFN with the experts in several formats: one's kernels stay in program memory (``resident``: which, with
+    Q4_K's, 16-row tiles, a code page that the slot still holds at its tiles), the others' are code pages; gate and up in
+    two formats too (the experts', the shared expert's). Random weights; the attention's and the router's are zeros: x is
+    the FFN's input, and the bias picks the experts, the same for every token."""
     path = random_gguf(minicpm5_gguf(), experts=(32, 32), fill=r"^blk\.1\.(ffn_(norm|.*_exps|.*_shexp)|exp_probs_b)\.",
                        types={**types, r"^output\.": "Q8_0", r"^blk\..*(attn_(q|k|v|gate|output)|ffn_(gate|up|down)"
                               r"(_exps|_shexp)?)\.": "Q4_K"})
@@ -141,13 +146,14 @@ def test_minicpm5_expert_formats(types: dict[str, str], resident: str) -> None:
     want = ref.layer(g, 1, x, cfg=cfg, positions=np.arange(n), q8=False)["l_out"]
     ov = MiniCPM5Overlay(g, layers=[1], vocab=VOCAB, max_positions=512)
     ov.load()
-    assert set(ov.op.rows) - set(ov.op.paged) == {resident} and "Q4_K" in ov.op.paged
+    assert not resident or (set(ov.op.rows) - set(ov.op.paged) == {resident} and "Q4_K" in ov.op.paged)
     got = []
     for S in STEPS:
         ov.step(x[len(got):len(got) + S], len(got), logits=False)
         got += [ov.hidden(slot=s).copy() for s in range(S)]
     errs = _errors(np.array(got), want)
-    print(f"the layer's output: median {np.median(errs):.4f}, max {errs.max():.4f}")
+    print(f"tiles {ov.image.gate_up_tiles()}, paged {ov.op.paged}: the layer's output: median {np.median(errs):.4f}, "
+          f"max {errs.max():.4f}")
     assert errs.max() < TOL, errs
 
 

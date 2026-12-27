@@ -20,7 +20,7 @@ _MMV = templating.source("artlite/formats/bf16.mmv.cc.jinja")
 
 
 class Bf16Slot(Slot):
-    formats = (TileFormat("BFP16", 5, 288, 8, 8, 288, 0, fixed_rows=8, mmv="bfp"),)
+    formats = (TileFormat("BFP16", 5, 288, 8, 8, 288, 0, fixed_rows=8, dq_row_cycles=2.0, mmv="bfp"),)
     sources: ClassVar[dict[str, str]] = {"gemm/BFP16": _GEMM, "mmv/BFP16": _MMV}
 
     def tile_major(self, fmt: str, rows: int, kc: int) -> bool:

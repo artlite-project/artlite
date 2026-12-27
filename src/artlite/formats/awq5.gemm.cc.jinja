@@ -1,11 +1,7 @@
 // P5_128 (GemmQd, formats.awq): Q5_K's weight objects and header unit (gemm/Q5_K), the scale records holding the AWQ
 // words: of a plane, word w in slot w / 2, word w % 2: s (sb % 2), B = bf16(-s z) (2 + sb % 2), V hi, V lo (the
 // decode's), each the bf16 pair of the super-block's groups 0, 1 (128 k each).
-void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t kt)
-{
-    const bfloat16 *s = b + {{ 4 * hp0 * n }};  // (before the call: al::copy)
-    al::copy<{{ 2 * hs }}, 32>(hb + {{ 2 * hs }} * kt, s);
-}
+{% include "gemm/hcp" %}
 
 // super-block sb's words of the pass's rows: ws [16-row block][A | B][group i 8][row 16] = s, B of the 128-group of
 // 32-k group i (zero for the padding rows, whose words are zero)

@@ -318,10 +318,6 @@ class LlamaPrefill(ChunkPrefill):
         self.pr = 9 * self.kh // 8  # (a token's row of panels; PXN: a PARO checkpoint's bf16 blocks, its rotations')
         self.rb = {"PX": 2 * H, "PXN": 2 * self.kh if self.paro else self.pr, "G": 2 * COLS * pitch, "QS": COLS * s.qh * s.qunit // 8,
                    "A": 9 * COLS * s.qh * s.hd // 8, "Y": 2 * COLS * dp, "HP": 9 * PG.input_k(self.img, ("down",)) // 8}
-        split = [] if self.paro else \
-            [self.img.region(L, "gate_up") for L in self.layers if self.img.region(L, "gate_up").blocks[0].fmt2]
-        if split:  # (split gate / up blocks: their GEMMs' rows, ``prefill.gemm``)
-            self.rb["GU"] = max(2 * PG.gu_columns(self.img, r) for r in split)
         if self.paro:  # (GU: gate and up's rows; the rotated inputs as the panels they replace)
             self.rb |= {"GU": (2 if True in self.gu_dual else 4) * cfg.intermediate_size, "XR": 3 * self.pr, "AR": self.rb["A"],
                         "HR": self.rb["HP"]}
@@ -429,8 +425,6 @@ class LlamaPrefill(ChunkPrefill):
             gu = o.plans[(L, "gate_up")]
             rl += [(g.op, a_in(g, j * t), self._w(g), tok(g.c or "HP", j, g.op, i=2, extra=2 * g.c_off))
                    for g in gu.gemms for j in range(S)]
-            if gu.act is not None:  # (a split block: its GEMMs' rows into the down's panels)
-                rl += [(gu.act, tok("GU", j, gu.act, i=0), tok("HP", j, gu.act, i=1)) for j in range(S)]
             if self.paro:  # (gate and up's panels, their activation on the way)
                 rl += rot(L, "down", "GU", "HR")
             hp = "HR" if self.paro else "HP"

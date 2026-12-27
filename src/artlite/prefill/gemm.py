@@ -40,14 +40,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from ..decode.image import Block, Region, TileImage
-from ..formats import FORMATS, gu_tiles, slot
+from ..formats import FORMATS, GU_WINDOW, gu_tiles, slot
 from ..gemm.gemm_q import GemmQOperator
 from ..gemm.gemm_qd import GemmQdOperator
 from ..gemm.geometry import M_MAX, GemmSpec, gu_groups, planar
 from ..gemm.pacing import PACE_ROLES, pace_class
 from ..operators.design import COLS, MAX_BD_ITER, MAX_CHAIN_BDS
 from ..operators.util import arg_bytes
-from .gate_up import GateUpActOperator
 from .planar import PlanarPlan, choose_planar_plan, gemm_mac_rows, planar_gemm
 
 LINES: bool = True  # packed C drains in whole 64-byte lines (GemmQOperator lines=; artlite-probe --diagnose: both)
@@ -85,7 +84,7 @@ class Gemm:
     w_off: int  # the W argument: image bytes w_off .. w_off + op.w_bytes
     part: int = 0  # K part (output projections split over K: each into its own C)
     a_off: int = 0  # the A argument from this bf16 element of the panels on (K parts of one design: the part's columns)
-    c: str = ""  # its C buffer when not the phase's (a split gate / up block's parts: "GU")
+    c: str = ""  # its C buffer when not the phase's (a PARO checkpoint's gate and up: "GU")
     a: str = ""  # its A buffer when not the phase's (a PARO checkpoint's projections: their rotated inputs)
     c_off: int = 0  # its C argument from this bf16 element of the buffer on (a PARO checkpoint's up: its panels' half)
 
@@ -95,7 +94,6 @@ class PhasePlan:
     gemms: list[Gemm]
     layout: Layout | None  # (input projections)
     parts: int = 1
-    act: GateUpActOperator | None = None  # (a split gate / up block) GU -> the phase's output, after the GEMMs
 
 
 def pair_tails(name: str, fmt: str, R: int) -> bool:
@@ -123,7 +121,7 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, Any] | N
     key = (GemmSpec(**kw), T, which)
     if ops is not None and key in ops:
         return ops[key]
-    is_planar = planar(kw["fmt"], kw["rows"], kw["kc"])
+    is_planar = bool(kw.get("up")) or planar(kw["fmt"], kw["rows"], kw["kc"])  # (two formats: planar tiles' core rows)
     kw = {**kw, "pace": pace_class(which, is_planar)}
     assert kw["passes"] // (2 if kw.get("dual") else 1) <= MAX_BD_ITER, kw["passes"]  # (dual: per pass pair)
     mac_rows = gemm_mac_rows(T, which, kw["fmt"], is_planar)
@@ -364,45 +362,15 @@ def _part_seconds(plan: PhasePlan) -> float:
     return (a + c) / 56e9 + 50e-6 * plan.parts
 
 
-def split_width(b: Block) -> int:
-    """(a split gate / up block) Columns of a part's slot in GU: the wider part's pass outputs, whole 32-column lines."""
-    return -(-max(b.na * b.R, b.nb * b.R2) // 32) * 32
-
-
-def gu_columns(image: TileImage, region: Region) -> int:
-    """(a split gate / up block) GU's columns (``gate_up.GateUpActOperator.N``)."""
-    return COLS * image.cfg.intermediate_size // COLS // 64 * 2 * split_width(region.blocks[0])
-
-
-def _split_gate_up(image: TileImage, region: Region, T: int, ops: dict[tuple, Any] | None,
-                   act: str) -> PhasePlan:
-    """A split gate / up block (``decode.image.Block.fmt2``): a GEMM per part (passes of its tiles, a group apart: the pass
-    step) of plain bf16 rows into GU ([column][group][gate W | up W], ``gate_up``), then the activation into the phase's
-    output (HP: the down's panels)."""
-    (b,) = region.blocks
-    groups, W = image.cfg.intermediate_size // COLS // 64, split_width(b)
-    P, KC = groups * 2 * W, region.kc
-    assert not b.pt, "a split block's row tiles unpaired"
-    gemms = []
-    for part, (fmt, R, tiles, rt0) in enumerate(((b.fmt, b.R, b.na, 0), (b.fmt2, b.R2, b.nb, b.na))):
-        kw = {"fmt": fmt, "rows": R, "M": T, "K": region.K_in, "N": COLS * P, "tile_bytes": region.tile_bytes,
-              "col_bytes": region.col_stride, "passes": groups,
-              "out_cols": [[P * c + 2 * W * j + W * part for j in range(groups)] for c in range(COLS)], "kc": KC,
-              "kc_group": region.kc_group, "blocks": ((rt0, groups),), "pass_step": b.na + b.nb, "region_rt": region.n_rt}
-        if planar(fmt, R, KC):
-            assert slot(fmt).pass_tiles(fmt, R, tiles), (fmt, R, tiles)
-            kw.update(tiles=tiles, c_pack=True)
-        else:
-            assert tiles * R == ROWS, (fmt, R, tiles)  # (a tile-major pass: one part of 64 rows)
-        op = gemm_op(kw, T, "gu", ops)
-        gemms.append(Gemm(op, region.offset - op.hdr_skip, c="GU"))
-    # (one object per distinct activation, as the GEMMs)
-    key = ("act", T, groups, W, image.region(region.layer, "down").K_in, act)
-    if ops is None or key not in ops:
-        act_op = GateUpActOperator(T=T, groups=groups, W=W, K=key[-2], act=act)
-        if ops is not None:
-            ops[key] = act_op
-    return PhasePlan(gemms, None, act=ops[key] if ops is not None else act_op)
+def gate_up_passes(b: Block, kc: int) -> tuple[int, int, dict[str, object]]:
+    """A gate / up block's GEMM passes (``decode.image.gate_up_rows``): the outputs of a pass, the row tiles from a pass to
+    the next and the operator's keywords of its tiles. A pass is a group of 64 outputs, or half of one in 64 rows (4 Q4_K
+    tiles, 8 BFP16 or Q8_0 ones: ``geometry.gu_groups``); of two formats a group (``GemmSpec.up``)."""
+    if b.fmt2:
+        assert b.run == 1 and not b.pt, "a GEMM's passes: groups of one window, their row tiles unpaired"
+        return GU_WINDOW, b.na + b.nb, {"up": (b.fmt2, b.R2, 1)}
+    width, tiles = (GU_WINDOW, gu_tiles(b.R)) if gu_groups(b.fmt, b.R, kc) else (GU_WINDOW // 2, _tp(b))
+    return width, tiles, {"tiles": tiles} if planar(b.fmt, b.R, kc) else {}
 
 
 def joined_layout(regions: list[Region], T: int, pitch: int = 0) -> Layout:
@@ -456,7 +424,7 @@ def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: d
         if gemm_op({**kw, "M": Tr}, Tr, "gu").flow.a_res:  # (else A refetched per pass: the separate GEMMs)
             op = gemm_op(kw, T, "gu", ops)
             assert type(op) is GemmQOperator, "the dual epilogue: GemmQ"
-            return PhasePlan([Gemm(op, gate.offset - op.hdr_skip, c="GU")], None)
+            return PhasePlan([Gemm(op, gate.offset - op.w_skip, c="GU")], None)
     for part, (r, b) in enumerate(((gate, bg), (up, bu))):
         assert not planar(b.fmt, b.R, KC) and _tp(b) * b.R == ROWS and not b.pt, (b.fmt, b.R)
         kw = {"fmt": b.fmt, "rows": b.R, "M": T, "K": r.K_in, "N": COLS * groups * 64, "tile_bytes": r.tile_bytes,
@@ -466,7 +434,7 @@ def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: d
               **({"a_cols": (0, a_width)} if a_width else {})}
         op = gemm_op(kw, T, "gu", ops)
         assert type(op) is GemmQOperator, "bf16 C panels: GemmQ"
-        gemms.append(Gemm(op, r.offset - op.hdr_skip, c="GU", c_off=64 * part))
+        gemms.append(Gemm(op, r.offset - op.w_skip, c="GU", c_off=64 * part))
     return PhasePlan(gemms, None)
 
 
@@ -492,7 +460,7 @@ def _gate_up_pairs(image: TileImage, gate: Region, up: Region, T: int, ops: dict
                   "dual": dual, "act": act, **({"a_cols": (0, a_width)} if a_width else {})}
             op = gemm_op(kw, T, "gu", ops)
             assert type(op) is GemmQOperator, "the dual epilogue: GemmQ"
-            gemms.append(Gemm(op, gate.offset - op.hdr_skip, c="GU"))
+            gemms.append(Gemm(op, gate.offset - op.w_skip, c="GU"))
         return PhasePlan(gemms, None)
     for half, r in enumerate((gate, up)):
         (b,) = r.blocks
@@ -508,7 +476,7 @@ def _gate_up_pairs(image: TileImage, gate: Region, up: Region, T: int, ops: dict
                   **({"a_cols": (0, a_width)} if a_width else {})}
             op = gemm_op(kw, T, "gu", ops)
             assert type(op) is GemmQOperator, "bf16 C panels: GemmQ"
-            gemms.append(Gemm(op, r.offset - op.hdr_skip, c="GU"))
+            gemms.append(Gemm(op, r.offset - op.w_skip, c="GU"))
     return PhasePlan(gemms, None)
 
 
@@ -556,37 +524,32 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     whole lines, 256 bytes of 8 tokens, and a reader of every column's reads 2 KB runs."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
     which = WHICH[name]
-    if name == "gate_up" and region.blocks[0].fmt2:
-        return _split_gate_up(image, region, T, ops, act)
     if name == "gate_up":
         (b,) = region.blocks
-        pl = planar(b.fmt, b.R, KC)
-        # (a pass: a whole SiLU group, or 64 rows: 4 Q4_K tiles, 8 BFP16 tiles, half a group of 8 Q8_0 tiles)
-        tp, width = (gu_tiles(b.R), 64) if gu_groups(b.fmt, b.R, KC) else (_tp(b), 32)
+        width, tp, tiles = gate_up_passes(b, KC)
         passes = b.tiles // tp
         ffn = image.cfg.intermediate_size // COLS
         assert passes * width == ffn
         down_k = image.region(region.layer, "down").K_in  # (C's rows: down's A, ``input_k``)
         assert ffn * COLS <= down_k
-        ng = -(-passes // 64)
+        ng = -(-passes * len(b.formats) // 64)  # (the A strip once per pass and format)
         gemms = []
         # (a block of row tile pairs: pass pairs of tp pairs each, ``pair_tails``)
-        assert not b.pt or (b.tiles % (2 * tp) == 0 and not pl and LINES), (b.tiles, tp)
+        assert not b.pt or (b.tiles % (2 * tp) == 0 and not tiles and LINES), (b.tiles, tp)
+        assert not b.fmt2 or region.kc_group == region.n_kc, "two formats: a row tile's K chunks together"
         for i in range(ng):  # (GEMMs of consecutive passes; of pass pairs)
             p0, p1 = passes * i // ng // (1 + b.pt) * (1 + b.pt), passes * (i + 1) // ng // (1 + b.pt) * (1 + b.pt)
             oc = [[ffn * c + width * p for p in range(p0, p1)] for c in range(COLS)]
             kw = {"fmt": b.fmt, "rows": b.R, "M": T, "K": K, "N": down_k, "tile_bytes": S,
                   "col_bytes": region.col_stride, "passes": p1 - p0, "out_cols": oc, "kc": KC,
                   "kc_group": region.kc_group, "silu": True, "act": act, "c_bfp16": True,
-                  "blocks": ((tp * p0, p1 - p0),), "lines": LINES}
+                  "blocks": ((tp * p0, p1 - p0),), "lines": LINES, **tiles}
             if b.pt:  # (the block's first tile, then a pair's 2 n_kc - 1 tiles per pass tile; region_rt: the column's)
                 kw.update(blocks=((region.t0[b.name] + region.pair * tp * p0 // 2, p1 - p0),), ptail=True,
                           region_rt=region.n_t)
-            if pl:
-                kw["tiles"] = tp
             op = gemm_op(kw, T, which, ops)
             assert op.geo.writes(width * p0, width * (p1 - p0)), (b.fmt, b.R, width)
-            gemms.append(Gemm(op, region.offset - op.hdr_skip))
+            gemms.append(Gemm(op, region.offset - op.w_skip))
         return PhasePlan(gemms, None)
     if name in OUT:
         assert len(region.blocks) == 1 and pitch
@@ -611,7 +574,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
                 kw.update(kc_group=k_part, rt_stride=g)
                 op = gemm_op(kw, T, which, ops)
                 assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
-                gemms.append(Gemm(op, region.offset + ((k0 // g) * region.n_rt * g + k0 % g) * S - op.hdr_skip,
+                gemms.append(Gemm(op, region.offset + ((k0 // g) * region.n_rt * g + k0 % g) * S - op.w_skip,
                                   part=i, a_off=k0 * KC // 8 * 36))
             return PhasePlan(gemms, None, parts)
         if nk <= (k_part or MAX_CHAIN_BDS):
@@ -620,7 +583,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
                 kw.update(mc_param=mc_param, mc_unit=mc_unit)
             op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops, res_margin=res_margin)
             assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
-            return PhasePlan([Gemm(op, region.offset - op.hdr_skip)], None)
+            return PhasePlan([Gemm(op, region.offset - op.w_skip)], None)
         # K parts of whole chunk groups (chunks outer: any split), at most k_part chunks each (else what a chained fill
         # holds); parts of one width are one design, their A arguments shifted by the part's columns (one ConfigureOp
         # for them in a fused program)
@@ -636,7 +599,7 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
                      plan_T=TL)
             op = gemm_op(kw, T, which, ops)
             assert op.geo.writes(0, _valid(region, 0)), (b.fmt, b.R)
-            gemms.append(Gemm(op, region.offset + k0 * region.n_rt * S - op.hdr_skip, part=i, a_off=k0 * KC // 8 * 36))
+            gemms.append(Gemm(op, region.offset + k0 * region.n_rt * S - op.w_skip, part=i, a_off=k0 * KC // 8 * 36))
         return PhasePlan(gemms, None, parts)
     TL = layout_T or T
     if panels:
@@ -670,5 +633,5 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             kw["c_pairs"] = True
         op = gemm_op(kw, T, which, ops)
         assert all(op.geo.writes(o, _valid(region, i)) for i, o in zip(run, col0s, strict=True)), (b0.fmt, b0.R, col0s)
-        gemms.append(Gemm(op, region.offset - op.hdr_skip))
+        gemms.append(Gemm(op, region.offset - op.w_skip))
     return PhasePlan(gemms, lay)

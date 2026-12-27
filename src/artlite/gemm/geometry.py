@@ -9,10 +9,11 @@ operator reads as its own attributes).
 """
 
 import dataclasses
+import itertools
 import operator
 from dataclasses import dataclass, replace
 
-from ..formats import FORMATS, KT, gu_tiles, slot
+from ..formats import FORMATS, GU_WINDOW, KT, gu_tiles, gu_window, slot
 from ..operators.design import COLS, MAX_INNER_WORDS
 from .pacing import PACE_CLASSES
 
@@ -157,7 +158,7 @@ class GemmSpec:
     mc_unit: int = 0
     lines: bool = False
     pace: int | None = None
-    pass_step: int = 0
+    pass_step: int = 0  # (``parts``'s: ``Geometry``'s; 0: ``tiles``)
     ptail: bool = False
     c_panels: int = 0
     run: int = 1
@@ -167,6 +168,7 @@ class GemmSpec:
     a_split: int = 0
     c_u8: bool = False
     w_res: bool = False
+    up: tuple[str, int, int] | tuple[()] = ()
 
     def __post_init__(self) -> None:
         for name in ("out_cols", "blocks", "a_cols", "ablate", "qt"):
@@ -181,6 +183,24 @@ class GemmSpec:
             if f.default is dataclasses.MISSING or v != f.default:
                 out[f.name] = [list(c) for c in v] if f.name == "out_cols" else v
         return out
+
+    def parts(self) -> tuple["GemmSpec", "GemmSpec"]:
+        """(``up``) The weights of the passes' gate rows and of their up rows, as GEMMs of their own: ``GU_WINDOW`` rows a
+        pass in whole tiles of the part's format; the blocks (of whole groups) of ``run`` passes' gate tiles, then their up
+        tiles (``decode.image.gate_up_rows``)."""
+        fmt2, R2, run = self.up  # ty: ignore[invalid-assignment]  # (never () here)
+        na, nb = -(-GU_WINDOW // self.rows), -(-GU_WINDOW // R2)
+        group, blocks = run * (na + nb), blocks_of(self)
+        assert not self.pass_step and all(cnt % run == 0 for _, cnt in blocks), (self.pass_step, blocks, run)
+
+        def part(fmt: str, rows: int, tiles: int, first: int) -> GemmSpec:
+            if run == 1:  # (a group apart)
+                at, step = tuple((rt0 + first, cnt) for rt0, cnt in blocks), group
+            else:
+                at, step = tuple((rt0 + first + group * i, run) for rt0, cnt in blocks for i in range(cnt // run)), 0
+            return dataclasses.replace(self, fmt=fmt, rows=rows, tiles=tiles, blocks=at, pass_step=step)
+
+        return part(self.fmt, self.rows, na, 0), part(fmt2, R2, nb, run * na)
 
 
 @dataclass(frozen=True)
@@ -218,6 +238,7 @@ class Geometry:
     slice: int
     hdr_units: int
     hdr_skip: int
+    w_skip: int  # bytes of the W argument before the matrix: ``hdr_skip``, of two weight streams (``up``) the larger
     hg: int
     us: int
     dequant: bool  # (BFP16 tiles already hold MMUL operands)
@@ -228,7 +249,9 @@ class Geometry:
     tiles: int  # decode tiles per pass
     TR: int  # weight rows per pass
     blocks: tuple[tuple[int, int], ...]
-    pass_step: int  # row tiles from a pass's first to the next's in a block (``tiles``, or a split block's group)
+    # row tiles from a pass's first to the next's in a block (``tiles``; a part of two formats' passes: a group,
+    # ``GemmSpec.parts``)
+    pass_step: int
     pass_rt: tuple[int, ...]  # first row tile of each pass
     region_rt: int
     n_kc: int  # K chunks read (the last one a tail of ``tail`` super-blocks)
@@ -248,7 +271,8 @@ class Geometry:
     overrun: int
     w_bytes: int
     # MMUL and C objects
-    halves: int
+    halves: int  # C tiles (and D objects of a k-tile) per pass on a MAC core
+    dq_halves: int  # D objects of a k-tile that the weights here are (``up``: the gate rows', one of the two)
     n_read: int  # rows the memtile reads per pass
     n: int  # MMUL columns (planar: the rows padded to a multiple of 16)
     nm: int  # MMUL columns of a D object and a MAC core's C tile
@@ -266,6 +290,18 @@ class Geometry:
     c_u8: bool  # (C bytes, round(255 sigmoid), in bricks of ``U8_BRICK`` tokens: ``GemmSpec.c_u8``)
     w_res: bool  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
     m: int = 0
+    up: "Geometry | None" = None  # (``GemmSpec.up``) the up rows' weights, a stream of their own: the weights here (and
+    # their passes' row tiles) are the gate rows'
+
+    @property
+    def weights(self) -> tuple["Geometry", ...]:
+        """The geometries of the pass's weight streams (``weight_stream``), in the order it reads them."""
+        return (self,) if self.up is None else (self, self.up)
+
+    @property
+    def window(self) -> int:
+        """(gate / up) Outputs of a window of gate rows, then up rows (``formats.gu_window``)."""
+        return gu_window(self.R) if self.up is None else GU_WINDOW
 
     @property
     def mc(self) -> int:
@@ -273,7 +309,7 @@ class Geometry:
         return self.M // (self.nrows * self.m)
 
     def with_m(self, m: int) -> "Geometry":
-        return replace(self, m=m)
+        return replace(self, m=m, up=self.up and self.up.with_m(m))
 
     @property
     def c_tail(self) -> int:
@@ -284,7 +320,7 @@ class Geometry:
     def writes(self, at: int, n: int) -> bool:
         """Whether the passes write every one of the outputs ``at`` .. ``at + n - 1`` of the first column (the others' are
         the same at their offsets): a planner's check of a block's rows, as passes narrower than its steps leave outputs
-        that nothing writes. Not for passes that share their outputs' runs (a split block's parts, pass pairs)."""
+        that nothing writes. Not for passes that share their outputs' runs (pass pairs)."""
         end = at
         for o in self.out_cols[0]:
             if o <= end:
@@ -305,8 +341,8 @@ class Geometry:
 
     @property
     def b_l1_words(self) -> int:
-        """Words of an L1 weight object (one k-tile; planar: [plane][word 2][rows padded to n]; units: a unit of the
-        pass's tiles, [tile][``unit_pitch``])."""
+        """Words of an L1 weight object (one k-tile; planar: [plane][rows padded to n][word 2], word-major tiles [word]
+        [rows padded to n]; units: a unit of the pass's tiles, [tile][``unit_pitch``])."""
         if self.units:
             return self.tiles * self.unit_pitch // 4
         return 2 * FORMATS[self.fmt].planes * self.n if self.planar else \
@@ -366,6 +402,12 @@ class Geometry:
         return [(k0, min(self.hg, G + g - k0)) for G in range(0, self.n_kc, g) for k0 in range(G, G + g, self.hg)]
 
     @property
+    def hdr_runs(self) -> list[tuple[int, int]]:
+        """``hdr_groups`` of one chunk group (the same in every group) as runs: (chunks per header unit, units)."""
+        sizes = (r for k0, r in self.hdr_groups if k0 < self.kc_group)
+        return [(r, len(list(it))) for r, it in itertools.groupby(sizes)]
+
+    @property
     def pass_fill_words(self) -> int:
         """bf16 units of a column's weight fills per pass (every K chunk)."""
         nsl, sw = self.fill_units
@@ -385,10 +427,21 @@ class Geometry:
         return 2 * (FORMATS[self.fmt].planes - self.hdr_plane0) * self.n
 
     @staticmethod
-    def variants(spec: GemmSpec, *, dq_core: bool) -> tuple["Geometry", "Geometry | None"]:
+    def variants(spec: GemmSpec, *, dq_core: bool, part: bool = False) -> tuple["Geometry", "Geometry | None"]:
         """The geometry of ``spec`` (m not chosen) with plain C drains, and where whole-line drains are possible
         (``lines``: packed passes starting at line boundaries, or two gate/up parts in one C object) the geometry
-        with them (None: there is no such variant)."""
+        with them (None: there is no such variant). part: ``spec`` is one of a two-format GEMM's ``GemmSpec.parts``."""
+        if spec.up and not part:
+            assert dq_core and spec.silu and not (spec.qt or spec.ptail or spec.ptail_part >= 0 or spec.w_res), spec
+            gate, up = (Geometry.variants(s, dq_core=True, part=True) for s in spec.parts())
+            assert gate[0] is not None and up[0] is not None
+            # (one W argument: each stream's units from its own ``hdr_skip`` on)
+            skip = max(gate[0].hdr_skip, up[0].hdr_skip)
+            size = skip + max(g.w_bytes - g.hdr_skip for g in (gate[0], up[0]))
+            gate, up = ([g and replace(g, w_skip=skip, w_bytes=size) for g in gs] for gs in (gate, up))
+            plain, lines = (g and replace(g, up=u) for g, u in zip(gate, up, strict=True))
+            assert plain is not None
+            return plain, lines
         fmt, rows, kc, M, K, nrows, groups = spec.fmt, spec.rows, spec.kc, spec.M, spec.K, spec.nrows, spec.groups
         silu, k_rep, c_pairs = spec.silu, spec.k_rep, spec.c_pairs
         is_planar = planar(fmt, rows, kc)
@@ -438,23 +491,25 @@ class Geometry:
         # rows the memtile reads per pass: a planar SiLU pass of a whole group (128 rows and the padding rows of the
         # group's last tile) drops the padding rows when every part of the tile, header included, maps tile row r to
         # gathered row r (``hdr_direct``); else the dequant skips them
-        # whole groups run in two halves of 64 rows (a window of 32 outputs, or 64 gate rows and their up rows): the dequant writes a
-        # k-tile's rows as two D objects, a MAC core pops one A for both into two C tiles of 64 columns
+        # whole groups run in two halves of 64 rows (a window of 32 outputs, or 64 gate rows and their up rows): the
+        # dequant writes a k-tile's rows as two D objects, a MAC core pops one A for both into two C tiles of 64 columns
         # (L1 for 96 tokens per MAC row; a whole group's C tile does not fit) and drains them as two passes
-        halves = 1
+        halves = dq_halves = 1
         hdr_direct = bool(units) or slot(fmt).hdr_direct(fmt, nsb)
         # (a tail group of tiles of R rows, ``Region.qt``: its whole [8 gate | 8 up] windows, the rest of its rows
         # padding the memtile drops: Q5_K's 4 x 13 rows hold 3 windows)
         qwin = bool(silu and is_planar and spec.qt and act == "situ" and hdr_direct and 64 % rows)
-        if silu and is_planar:
-            gt = -(-128 // rows)  # tiles of a SiLU group (formats.gu_tiles)
+        if part:  # (its rows are one of the pass's two halves)
+            halves = 2
+        elif silu and is_planar:
+            gt = gu_tiles(rows)
             if tiles == gt:
-                halves = 2
+                halves = dq_halves = 2
             else:  # (half groups of whole tiles; situ's: a quarter, a tail group of Q8_0's 8-row tiles; or a tail
                 # group's windows)
                 assert qwin or (64 % rows == 0 and (TR % 64 == 0 or (act == "situ" and TR == 32))), \
                     f"planar SiLU passes: a group of {gt} tiles"
-        n_read = 128 if halves == 2 and hdr_direct else TR // 16 * 16 if qwin else TR
+        n_read = 64 * dq_halves if halves == 2 and hdr_direct else TR // 16 * 16 if qwin else TR
         q = slot(fmt).mmul_rows(fmt) if is_planar else 16
         n = -(-n_read // q) * q
         assert n == TR or is_planar, (fmt, tiles)
@@ -462,7 +517,7 @@ class Geometry:
         passes, out_cols = spec.passes, spec.out_cols
         blocks = spec.blocks or ((0, passes),)
         assert sum(cnt for _, cnt in blocks) == passes
-        step = spec.pass_step or tiles  # (row tiles from a pass to the next: a split gate / up block's parts, a group apart)
+        step = spec.pass_step or tiles  # (row tiles from a pass to the next)
         assert step >= tiles, (step, tiles)
         n_kc = -(-K // kc)
         if spec.ptail:  # (pass 2 q + e of a block (first tile T0): pairs q tiles .., row tiles of parity e; pass_rt: its
@@ -612,11 +667,13 @@ class Geometry:
             fmt=fmt, R=rows, M=M, K=K, N=N, kc=kc, nrows=nrows, tile_bytes=spec.tile_bytes, col_bytes=spec.col_bytes,
             passes=passes, out_cols=out_cols, silu=silu, act=act, c_bfp16=c_bfp16, ablate=spec.ablate, k_rep=k_rep,
             c_pairs=c_pairs, G=groups, pace=spec.pace, mc_param=spec.mc_param, mc_unit=spec.mc_unit, dq_core=dq_core,
-            planar=is_planar, nsb=nsb, units=units, slice=slice_bytes, hdr_units=hdr_units, hdr_skip=hdr_skip, hg=hg,
+            planar=is_planar, nsb=nsb, units=units, slice=slice_bytes, hdr_units=hdr_units, hdr_skip=hdr_skip,
+            w_skip=hdr_skip, hg=hg,
             us=us, dequant=dequant, ws_planes=FORMATS[fmt].ws_planes, pair=pair, tq=tq, tiles=tiles, TR=TR,
             blocks=blocks, pass_step=step, pass_rt=pass_rt, region_rt=region_rt, n_kc=n_kc, kc_group=kc_group, rt_stride=rt_stride,
             tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
-            KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, n_read=n_read, n=n, nm=nm,
+            KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, dq_halves=dq_halves,
+            n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
             c_panels=spec.c_panels, a_split=spec.a_split, c_u8=spec.c_u8, w_res=spec.w_res)
         if spec.ptail:  # (a pass pair's even and odd row tiles: the two parts of one C object, their panels in turn)
@@ -680,12 +737,13 @@ def _qt_tile(qt: tuple[tuple[int, int, int], ...], qg: int, n_kc: int, rt: int, 
 @dataclass(frozen=True)
 class L1Plan:
     """The L1 choices of a GemmQd's cores (GemmQ: one-deep C objects for ``c_pairs``, else the defaults): the C objects
-    (1: the next pass waits for the drain), the SiLU scratch in ``sxp`` parts, the dequantizing core's weight objects, the gate/up epilogue's two C tiles
+    (1: the next pass waits for the drain), the SiLU scratch in ``sxp`` parts, the dequantizing core's weight objects
+    of each stream, the gate/up epilogue's two C tiles
     in different L1 regions (``pingpong``) and in halves 16 KB apart (``csplit``)."""
 
     c_depth: int = 2
     sxp: int = 1
-    b_depth: int = B_DEPTH
+    b_depth: tuple[int, ...] = (B_DEPTH,)
     pingpong: bool = False
     csplit: int = 0
 

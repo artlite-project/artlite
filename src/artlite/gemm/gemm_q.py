@@ -62,6 +62,8 @@ Pacing (``pace``: the GEMM's class, ``pacing.PACE_CLASSES``): ``pacing``.
 from collections.abc import Iterable, Iterator
 
 import numpy as np
+from aie.dialects import arith
+from aie.dialects.aie import T
 from aie.ir import Module
 from aie.iron import Buffer, Kernel, ObjectFifo, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import range_
@@ -71,7 +73,7 @@ from ml_dtypes import bfloat16
 from ..formats import KT, kernel_template, slot
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
-from ..operators.chain import chained_fill
+from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, ceildiv_i32, range32, times_i32
 from ..operators.fused import repeat
 from ..operators.kernel_source import kernel_prefix
@@ -81,11 +83,18 @@ from .dataflow import Dataflow, drain_runs
 from .geometry import B_DEPTH, L1_BUDGET, M_MAX, TILES, GemmSpec, Geometry, L1Error, L1Plan, expose
 from .mac import MAC, render_mac
 from .pacing import PACE, PACE_CAP, PACE_IDLE, run_paced
+from .weight_stream import STREAM_IDS, WeightStream, dq_source
 
 MACF = kernel_prefix("macf")  # (the fp32-C MAC helper: ``c_pairs``)
 
 # the dequant kernels of the format (``gemm/<fmt>``) are its slot's fragment (``formats``)
 KERNEL_TEMPLATE = kernel_template(templating.source("artlite/gemm/gemm_q.cc.jinja"))
+
+
+def chunks_in_flight(fills: list[list[list]]) -> int:
+    """Token chunks whose transfers a GEMM's sequence keeps in flight (``fills``: ``Dataflow.b_tasks`` per column): two, one
+    where a chunk's weight fills hold more BDs than a queue has tasks (until the chunk's drains complete)."""
+    return 1 if any(sum(map(len, tasks)) > SHIM_QUEUE for tasks in fills) else 2
 
 
 class GemmQOperator(ArtcOperator):
@@ -94,7 +103,7 @@ class GemmQOperator(ArtcOperator):
     path (``planar``: every other dequantized tile) is GemmQdOperator's.
 
     W is passed as the byte region of the decode weight buffer that holds the
-    matrix (preceded by ``hdr_skip`` bytes: 1 KB for Q4_K tiles of 1024 columns): column c's
+    matrix (preceded by ``w_skip`` bytes: 1 KB for Q4_K tiles of 1024 columns): column c's
     tiles start at ``c * col_bytes``. ``out_cols[c][p]`` is the first output
     column of pass p of column c (4 row tiles = 4 R output columns, or 2 R
     with ``silu``: windows of gate rows, then their up rows, ``decode.image.gate_up_rows``; output silu(gate) * up).
@@ -145,7 +154,6 @@ class GemmQOperator(ArtcOperator):
         mc_unit: int = 0,
         lines: bool = False,
         pace: int | None = None,
-        pass_step: int = 0,
         ptail: bool = False,
         ptail_part: int = -1,
         c_panels: int = 0,
@@ -156,6 +164,7 @@ class GemmQOperator(ArtcOperator):
         a_split: int = 0,
         c_u8: bool = False,
         w_res: bool = False,
+        up: tuple[str, int, int] | tuple[()] = (),
         periodic: bool = False,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
@@ -186,8 +195,7 @@ class GemmQOperator(ArtcOperator):
         of it: the chunks rounded up; default nrows m): the designs of any M are one (the runtime sequence: M / (nrows
         m) chunks). ``pace``: the design's pace class (``pacing.PACE_CLASSES``; None: unpaced), its level from the
         ``PACE`` parameter (``pacing``).
-        ``pass_step``: row tiles from a pass's first to the next's within a block (default ``tiles``; a split gate / up
-        block's part: its group, ``prefill.gemm``). A K of half a chunk short (``decode.image.Region.half``: K 2560 of
+        A K of half a chunk short (``decode.image.Region.half``: K 2560 of
         tiles of 1024 columns): the last chunk's first half of the super-blocks (``Geometry.tail``); ``ptail``: a block
         of row tiles in pairs sharing that chunk's tile (``decode.image.Block.pt``; ``blocks``: (its first tile, passes),
         ``region_rt``: a column's tiles), read in pass pairs, the even row tiles' pass and the odd ones' (from the tail
@@ -213,8 +221,11 @@ class GemmQOperator(ArtcOperator):
         buffers on 4 KB pages, a page per run. ``w_res`` (GemmQd): passes outer, token chunks inner: each column's
         memtile holds a pass's weights and sends them once per chunk, A comes per pass and chunk in K chunks (the
         weights once per GEMM where the token chunks would stream them each: an output projection whose A strip is not
-        resident over a whole prompt chunk). ``periodic`` (a library's GEMM): the token-chunk loops' middles as periodic
-        regions of the runtime sequence (``_chunks``).
+        resident over a whole prompt chunk). ``up`` (GemmQd, ``silu``): the up rows' tile format, rows per tile and the
+        windows of a group (``decode.image.Block.fmt2``, ``R2``, ``run``; fmt and ``rows`` are the gate rows'): each pass
+        reads its gate rows over the whole K, then its up rows (``Geometry.up``; ``tiles``: the gate rows').
+        ``periodic`` (a library's GEMM): the token-chunk loops' middles as periodic regions of the runtime sequence
+        (``_chunks``).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -225,8 +236,8 @@ class GemmQOperator(ArtcOperator):
             out_cols=out_cols, silu=silu, act=act, nrows=nrows, c_bfp16=c_bfp16, ablate=ablate, kc=kc,
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
-            mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res)
+            mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, ptail=ptail, ptail_part=ptail_part,
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res, up=up)
         self.situ_lb, self.periodic = situ_lb, periodic
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -278,10 +289,8 @@ class GemmQOperator(ArtcOperator):
             return True
         if runs > 2:
             return False
-        chains = [flow.b_chain(c) for c in range(COLS)]
-        depth = 1 if any(ch is not None and sum(map(len, ch)) > SHIM_QUEUE for ch in chains) else 2
-        fills = max(sum(map(len, ch)) if ch is not None else len(flow.b_taps(c)) for c, ch in enumerate(chains))
-        return depth * (fills + 1 + runs) <= TILE_BDS
+        fills = [flow.b_tasks(c) for c in range(COLS)]
+        return chunks_in_flight(fills) * (max(sum(map(len, f)) for f in fills) + 1 + runs) <= TILE_BDS
 
     def _chunk_passes(self, prm: object, index: bool = False, step: int = 1) -> Iterator[object]:
         """The cores' loop over token chunks and passes: mc chunks, or ``mc_param``'s (prm: its handle); ``index``:
@@ -473,12 +482,11 @@ class GemmQOperator(ArtcOperator):
         mac = render_mac(k=KT, split=self.pair)
         if self.c_pairs:
             mac += render_mac(name=MACF, k=KT, f32=True)
-        return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.n}>", m=self.m, n=self.n, nd=self.n, halves=1, k=KT, silu=self.silu, act=self.act, situ_lb=self.situ_lb,
-                                  fmt=self.fmt,
-                                  nsb=self.nsb, dqb=False,
+        return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.n}>", m=self.m, n=self.n, halves=1,
+                                  silu=self.silu, act=self.act, situ_lb=self.situ_lb, dq_src=dq_source(self.geo, self.p, dq_core=False),
                                   c_bfp16=self.c_bfp16, ablate=self.ablate, mac_src=mac,
-                                  c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False, planar=False,
-                                  sxp=1, csplit=0, tq=self.tq, pair=self.pair,
+                                  c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False,
+                                  sxp=1, csplit=0, pair=self.pair,
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
                                   c_u8=False, bands=False, ptail=self.ptail, **self._pace_vars())
 
@@ -492,7 +500,7 @@ class GemmQOperator(ArtcOperator):
         return repeat.periodic(self.mc, head=4, tail=0)
 
     def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int) -> object:
-        """The runtime sequence (A, W, C): weight fills (``b_taps``), A strips (``a_tap``) of the
+        """The runtime sequence (A, W, C): weight fills (``b_tasks``), A strips (``a_tap``) of the
         ``ROWS`` token rows and C drains (``c_taps``)."""
 
         def sequence(A, W, C, _):
@@ -501,13 +509,11 @@ class GemmQOperator(ArtcOperator):
             # pass outputs covers many C objects); at most 2 chunks in flight. A chunk's last drain
             # completing proves its fills completed, so its BDs are recycled then.
             flow = self.flow
-            taps = [flow.b_taps(c) for c in range(COLS)]
-            chains = [flow.b_chain(c) for c in range(COLS)]
-            assert all(ch_ is not None for ch_ in chains) or max(len(t) for t in taps) <= SHIM_QUEUE, \
-                "per-pass weight fills beyond a shim queue and no chained fill (passes > MAX_BD_ITER)"
-            assert all(ch_ is None or len(ch_) <= SHIM_QUEUE for ch_ in chains), "chained fills beyond a shim queue"
-            # a chained weight fill holds one BD per K chunk until its chunk's drains complete
-            depth = 1 if any(ch_ is not None and sum(map(len, ch_)) > SHIM_QUEUE for ch_ in chains) else 2
+            tasks = [flow.b_tasks(c) for c in range(COLS)]
+            assert max(map(len, tasks)) <= SHIM_QUEUE, \
+                "weight fills beyond a shim queue (a block each, or, of passes > MAX_BD_ITER, a pass each)"
+            depth = chunks_in_flight(tasks)
+            ids = STREAM_IDS if self.up else (None,)  # (two weight streams: the packets of each)
             inflight: list[TaskGroup] = []
             if self.w_res:  # passes outer: a pass's weights once (a chained fill per column, in its first chunk's
                 # group), then per token chunk its A strips and the pass's C drains
@@ -532,12 +538,11 @@ class GemmQOperator(ArtcOperator):
             for ch in self._chunks():
                 tg = TaskGroup()
                 for c in range(COLS):
-                    if chains[c] is not None:
-                        for chain in chains[c]:
-                            chained_fill(b_prods[c], W, chain, tg)
-                        continue
-                    for _, tap in taps[c]:
-                        b_prods[c].fill(W, tap, group=tg, wait=False)
+                    for task in tasks[c]:
+                        if len(task) == 1:
+                            b_prods[c].fill(W, task[0][1], group=tg, wait=False)
+                        else:
+                            chained_fill(b_prods[c], W, [ChainPart(W, tap, packet=ids[i]) for i, tap in task], tg)
                 if self.a_split:  # (a strip of each core row per column: its K slice)
                     for c in range(COLS):
                         a_prods[c].fill(A, flow.a_split_tap(ch, c), group=tg, wait=False)
@@ -612,7 +617,7 @@ class GemmQOperator(ArtcOperator):
                                           to_stream=[df.b_rdims] * 2)
                     for c in range(COLS)]
         else:
-            b_l3, b_l1 = DP.b_chain(df, B_l2_ty, B_l1_ty, B_DEPTH)
+            b_l3, b_l1 = WeightStream(self.geo, p).fifos("gqB", depth=B_DEPTH)
         # each core's dequantized half, consumed by its partner (adjacent cores: shared memory, no DMA)
         x_f = {(c, row): ObjectFifo(X_ty, name=f"gqX_{c}_{row}", depth=2) for c in range(COLS) for row in range(ROWS)
                } if pair else {}
@@ -664,18 +669,18 @@ class GemmQOperator(ArtcOperator):
         def pair_item(prm, bf, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra):
             for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
                 c = cf.acquire(1)
-                for part in range(parts):
+                for part in range32(parts) if parts > 1 else (0,):  # (one copy of a pass's loops)
                     pass_fn(bf, af, xo, xi, zero, hdr, dq, mm, ws, st, h, c, part, *extra)
                 cf.release(1)
 
         def pass_fn(bf, af, xo, xi, zero, hdr, dq, mm, ws, st, h, c, part, *extra):
             acc = extra[1] if silu or dual else c
             zero(acc)
-            for _ in range_(self.n_full):
-                chunk_fn(bf, af, xo, xi, hdr, dq, mm, ws, st, h, acc, range_(self.nsb), *extra)
-            if self.tail:  # (its first super-blocks; ``ptail``: a pass pair's second part, the odd row tiles, the others)
-                s0 = self.tail * (part if self.ptail else max(self.pt_part, 0))
-                chunk_fn(bf, af, xo, xi, hdr, dq, mm, ws, st, h, acc, range_(s0, s0 + self.tail), *extra)
+            # (the tail: its first super-blocks; ``ptail``: a pass pair's second part, the odd row tiles, the others)
+            s0 = (arith.muli(part, arith.constant(T.i32(), self.tail)) if self.ptail and self.tail else
+                  self.tail * max(self.pt_part, 0))
+            for sbs in DP.k_chunks(self.n_full, self.nsb, tail=self.tail, first=s0):
+                chunk_fn(bf, af, xo, xi, hdr, dq, mm, ws, st, h, acc, sbs, *extra)
             if silu:  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
                 extra[0](acc, c, st, *(extra[2:4] if gelu else (0,)), *([part] if parts == 2 else []))
             elif dual:
@@ -738,7 +743,7 @@ class GemmQOperator(ArtcOperator):
         assert actual == {k: b for k, (_, b) in bufs.items()}, (actual, bufs)
         layout = self._l1_layout()
         if layout is not None:
-            DP.pin(module, layout, {"gqA1": "A", "gqB1": "B", "gqC1": "C", "gqX": "X"})
+            DP.pin(module, layout, "gq", {"A1": "A", "B1": "B", "C1": "C", "X": "X"})
         return module
 
 

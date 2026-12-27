@@ -4,8 +4,8 @@ bf16 x 2 | codes [sb][plane 5][row][32 B]: the nibbles of step s (plane s), then
 high bit of step s). Planes of 32 B per row, as Q6_K's: the prefill's dequantizing core gathers both with one
 memtile pattern.
 
-Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_sb``, ``_expand`` per k-tile into the ``ex`` buffer, ``_dq``); a
-``Region.qt`` input's tail tile holds a super-block of each row tile of its group, their records moved to the rows of
+Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_sb``, ``_dq`` with its constants, ``dq_table``, in the ``ex`` buffer);
+a ``Region.qt`` input's tail tile holds a super-block of each row tile of its group, their records moved to the rows of
 super-block 0 (``_hqt``)."""
 
 from typing import ClassVar
@@ -22,14 +22,33 @@ from .common import (
     dq_kernel,
 )
 
-# GemmQd: the 6-bit scale expansion (the shared plane8) and the planar kernels
+# GemmQd: the 6-bit scale expansion (``gemm/scales6``) and the planar kernels
 _GEMM = templating.source("artlite/formats/q5k.gemm.cc.jinja")
-# its expansion and dequant (P5_128's too: ``formats.awq``)
+# its dequant (P5_128's too: ``formats.awq``)
 _DQ = templating.source("artlite/formats/q5k.dq.cc.jinja")
 
 
 # the decode GEMV (``decode.gemv``)
 _MMV = templating.source("artlite/formats/q5k.mmv.cc.jinja")
+
+
+def dq_table() -> np.ndarray:
+    """``_dq``'s constants (int32 words), 768 bytes for steps 0, 1, then for steps 2, 3: per step s the mask of bit s of
+    a qh nibble; 134 and 128 (their product: 0x4300, the bf16 bits of 128.0); bf16 -128 and 1; per step and 8-row half h
+    the 4x16x16 MMUL's x [r 4][16 bytes], which takes nibble row 4 h + r (16 nibbles: two rows of 8 k) of the codes with
+    weight 1 and of the masked qh (nibble rows 8 on) with 16 >> s."""
+    out = []
+    for steps in ((0, 1), (2, 3)):
+        out += [np.full(64, 0x11 << s, np.uint8) for s in steps]
+        out += [np.full(64, v, np.uint8) for v in (134, 128)]
+        out += [np.full(64, v, bfloat16).view(np.uint8) for v in (-128.0, 1.0)]
+        for s in steps:
+            for h in range(2):
+                x = np.zeros((4, 2, 8), np.uint8)  # [r][codes | qh][nibble row]
+                x[range(4), 0, range(4 * h, 4 * h + 4)] = 1
+                x[range(4), 1, range(4 * h, 4 * h + 4)] = 16 >> s
+                out.append(x.reshape(-1))
+    return np.concatenate(out).view(np.int32)
 
 
 class Q5KSlot(Slot):
@@ -41,17 +60,17 @@ class Q5KSlot(Slot):
         return True  # (the scale planes)
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: the super-block's scales [group 8][A | B][g] bf16; hb: the 4 header slots; ex: the k-tile's scales
-        # expanded per MAC lane [16-row block][word 2][A 2 x 64 bf16 | C 2 x 64 fp32]
-        return {"ws": (1, 32 * op.n), "hb": (1, 4 * 4 * op.hdr_slot_words), "ex": (1, 96 * op.n)}
+        # ws: the super-block's scales [16-row block][A | B][group 8][row 16] bf16; hb: the 4 header slots; ex: dq's
+        # constants
+        return {"ws": (1, 32 * op.n), "hb": (1, 4 * 4 * op.hdr_slot_words), "ex": (1, dq_table().nbytes)}
 
     def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
                    D_ty: object) -> DqKernels:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty)
-        # (the k-tile's expanded scales: a buffer of the dequantizing core)
-        ex_ty = np.ndarray[(self.qd_scratch(op)["ex"][1] // 2,), np.dtype[bfloat16]]
+        table = dq_table()
+        ex_ty = np.ndarray[table.shape, np.dtype[np.int32]]
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty]), collect=True,
-                         unit=False, ex_ty=ex_ty, qt=kernel("hqt", [hb_ty]) if op.qt else None)
+                         unit=False, ex_ty=ex_ty, ex_init=table, qt=kernel("hqt", [hb_ty]) if op.qt else None)
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"qt": int(bool(op.qt))}

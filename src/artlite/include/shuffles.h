@@ -131,7 +131,7 @@ template <unsigned B>
 // per 4 lanes their 64-bit piece repeated and T16_8x4 (lane 8 k + i = lane 4 i + k), 2 mv ops (rep8_t: 3; zips: 3 - 4
 // shuffles, which cost loops bound by L_RM_PORT, shuffles and a bfp16 stream's pushes / flushes: GemmQ's dequant II 46
 // -> 40 per 8 panels without them). Every op reads v: where v is loaded each iteration of a loop bound by its
-// registers' reuse (the Q6_K and IQ4_NL GemmQd dequants: II 30 -> 36, 21 -> 23), rep8_t.
+// registers' reuse (the IQ4_NL GemmQd dequant: II 21 -> 23), rep8_t.
 [[clang::always_inline]] inline aie::vector<bfloat16, 64> rep8(aie::vector<bfloat16, 32> v, int e)
 {
     using V = aie::vector<bfloat16, 32>;
@@ -247,6 +247,22 @@ template <typename V>
 {
     auto [u, v] = aie::interleave_zip(lo, hi, 1);
     return aie::concat(u, v).template cast_to<bfloat16>();
+}
+
+// 16 rows of two 32-bit words (the planar prefill gather's weight objects: row r's at p + 8 r) -> word ii's: 1 mv op
+// (T32_16x2_lo / hi)
+[[clang::always_inline]] inline aie::vector<uint8, 64> unzip_words(const uint8_t *__restrict p, int ii)
+{
+    const v16int32 a = aie::load_v<16>((const int32 __aie_dm_resource_a *)p),
+                   b = aie::load_v<16>((const int32 __aie_dm_resource_a *)(p + 64));
+    return aie::vector<int32, 16>(::shuffle(a, b, ii ? T32_16x2_hi : T32_16x2_lo)).template cast_to<uint8>();
+}
+
+// unzip_words of 8 nibbles a word, a byte per nibble: the shuffle of the packed rows (2 of unpacked ones), and the
+// unpacks take load slots
+[[clang::always_inline]] inline aie::vector<uint8, 128> unzip_nibbles(const uint8_t *__restrict p, int ii)
+{
+    return aie::unpack(unzip_words(p, ii).template cast_to<uint4>());
 }
 
 // two vectors of 8 32-bit words -> 32 bf16: lanes 0 .. 15 the words' low halves, a's and b's interleaved (a0 b0 a1 b1

@@ -62,15 +62,13 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 {% include "gemm/dq_tile_major" %}
 {% else %}
 {% set parts = 2 if fmt == "Q4_1" else 1 %}
-// {{ fmt }} (GemmQd, planar: {{ R }}-row tiles of {{ 256 * nsb }} columns): weight objects [step s 4][word ii 2][g {{ n }}]
+// {{ fmt }} (GemmQd, planar: {{ R }}-row tiles of {{ 256 * nsb }} columns): weight objects [step s 4][g {{ n }}][word ii 2]
 // words (the nibbles of step s of groups 2 kt + ii), rows g of the pass's tiles zero-padded to {{ n }}. The header
 // ({{ hu }} unit{{ "s" if hu > 1 else "" }}: d{{ " | m" if parts == 2 else "" }} [row][sb][group] bf16, gathered like the codes, so a word holds the
 // bf16 pair of groups 2 j, 2 j + 1 of one row) spans the four k-tile slots of each unit: _hcp collects them in hb
 // ([unit][kt][s][ii][g] words), _hdr_sb expands a super-block's scales before its k-tiles into ws [group 8][d | m][g].
-void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t unit, int32_t kt)
-{
-    al::copy<{{ 16 * n }}, 32>(hb + {{ 16 * n }} * (4 * unit + kt), b);
-}
+{% set hcp_unit = True %}
+{% include "gemm/hcp" %}
 
 // The scratch: a super-block's scales [group 8][d | m][g {{ n }}] bf16{{ " (m unused)" if parts == 1 else "" }}, or as words of row pairs
 union {{ p }}_gw {
@@ -197,7 +195,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
     const bfloat16 *__restrict sc = ws->h;
 {% if halves > 1 %}
 {% if us == 1 %}
-    b += half * {{ 4 * n_mac }};  // (the half's 16-row blocks)
+    b += half * {{ 8 * n_mac }};  // (the half's 16-row blocks)
 {% endif %}
     sc += half * {{ n_mac }};
 {% endif %}
@@ -228,13 +226,13 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
         // (the gathered rows [sub-unit {{ us }}][tile {{ tiles }}][16 rows]: 16-row block nbn of the tiles' order is gb)
         const int nbn = {{ "half * %d + " % (n_mac // 16) if halves > 1 else "" }}nb;
         const int gb = (nbn & {{ us - 1 }}) * {{ tiles }} + (nbn >> {{ (us - 1).bit_length() }});
-        const uint8_t *__restrict row = b + 4 * (ii * {{ n }} + 16 * gb);
+        const uint8_t *__restrict row = b + 128 * gb;
 {% else %}
-        const uint8_t *__restrict row = b + 4 * (ii * {{ n }} + 16 * nb);
+        const uint8_t *__restrict row = b + 128 * nb;
 {% endif %}
         AIE_LOOP_UNROLL_FULL
         for (int s = 0; s < 4; s++) {
-            const aie::vector<uint8, 128> q = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)(row + {{ 4 * 2 * n }} * s)));
+            const aie::vector<uint8, 128> q = al::unzip_nibbles(row + {{ 4 * 2 * n }} * s, ii);
             out.push(aie::mac(C0, al::zip_b16(q.template extract<64>(0), c43), D0).template to_vector<bfp16ebs8>());
             out.push(aie::mac(C1, al::zip_b16(q.template extract<64>(1), c43), D1).template to_vector<bfp16ebs8>());
         }

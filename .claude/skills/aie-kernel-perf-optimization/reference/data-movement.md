@@ -18,6 +18,7 @@ II.
 | a DMA channel, a stream-switch port | 64 bit per cycle = 8 B at 1.8 GHz = 14.4 GB/s (AM027) |
 | a cascade (into the south or east neighbour core) | 64 B per cycle (115 GB/s), on the load A and store slots of L1 accesses (aie2p-coding section 2) |
 | the core's direct stream port | 4 B per cycle (7.2 GB/s) each way, from a DMA or another core's port; ObjectFifos do not use it, and the core spends an issue slot per 32-bit word (aie2p-coding section 2). A broadcast that includes a core port runs at that port's rate (a DMA consumer on it gets 7.0 instead of 13.2 GB/s) |
+| a memtile MM2S channel whose walk gathers | 8 B per cycle where the innermost runs are two or more adjacent 32-bit words, 4 B where they are single words; a core's S2MM scattering single words: ~4 B too. A walk that would pick one word of every row picks a pair instead, and the kernel separates the two (one `vshuffle` per 64 B, T32_16x2: `al::unzip_nibbles`; GemmQd's planar weights: an expert GEMM of Q6_K rows 350 -> 264 us a chunk, Q5_K 290 -> 235). The rate shows once the stream is a bound: compile the kernels out (`ablate`) and compare the time with the bytes |
 | a core's input DMA channel (S2MM) | 8 B per cycle: every consumer of a broadcast receives the whole stream at this rate |
 | one shim MM2S channel reading DDR alone | ~13.8 GB/s, i.e. 7.7 B per array cycle of its 8 B/cycle stream; Krackan: 14.2 GB/s |
 | one shim tile, both MM2S channels | ~27 GB/s, i.e. 15.5 B per cycle (the shim DMA's 128-bit AXI master, AM020); Krackan: 28.1 GB/s |
@@ -188,8 +189,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   - checking against the whole exact head on real steps (the estimates' error in sigma, reported separately for the
     largest logits; unused rows, such as reserved tokens filled with a constant code, err coherently and do not
     matter), and at model level (KL against llama.cpp: the exact logits are closer than the cores' bf16 logits).
-  Tiles taller than 16 rows require a design's wide frame (in an MoE design, gate / up go through the windows and every
-  format takes a page, costing ~1 ms of the 35B-A3B's step) and do not fit a dense 8-slot design (the 27B is 1.6 KB of
+  Tiles taller than 16 rows require a design's wide frame (in an MoE design, the downs' row groups of 32 rows take
+  its room and every format takes a page) and do not fit a dense 8-slot design (the 27B is 1.6 KB of
   L1 and 0.7 KB of program memory short).
 - **One item for all the readers of the same rows**: it reads them from DDR once and writes every reader's form.
   Inkling's `InkMixOperator` answers a full layer's three queries in one read of the states (1024 tokens, 5 fp32 states:

@@ -5,8 +5,8 @@ llama.cpp's residual after the slice; then decode steps (the overlay) continuing
 states), against llama.cpp and against the same overlay running every position as a decode step. ggml-org's
 Qwen3.6-35B-A3B Q4_K_M: its Q8_0 shared experts. Occamy 1.0 APEX: its
 IQ3_XXS experts (layers 20 .. 23). unsloth's Qwen3.8-27B UD-IQ4_XS: layers 12 .. 15, gate /
-up in IQ2_XS + IQ3_S, Q3_K + IQ3_XXS, IQ2_S, IQ3_XXS + IQ2_S (split blocks: ``prefill.gate_up``); UD-IQ3_XXS: layers 12 .. 15,
-IQ1_S and IQ1_M down and gate / up projections (gate / up split with IQ2_XS and IQ2_XXS)."""
+up in IQ2_XS + IQ3_S, Q3_K + IQ3_XXS, IQ2_S, IQ3_XXS + IQ2_S (GEMMs of two weight streams); UD-IQ3_XXS: layers 12 .. 15,
+IQ1_S and IQ1_M down and gate / up projections (gate / up in two formats with IQ2_XS and IQ2_XXS)."""
 
 
 import numpy as np
