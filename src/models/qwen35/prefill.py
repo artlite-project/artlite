@@ -419,13 +419,14 @@ class QwenPrefill(ChunkPrefill):
             self._ops[key] = cls(**args)
         return self._ops[key]
 
-    def _gdn_ops(self, lay: PG.Layout, T: int, packed: bool = False, tree: bool = False
+    def _gdn_ops(self, L: int, T: int, *, packed: bool = False, tree: bool = False
                  ) -> tuple[GP.GdnPrepOperator, GP.GdnScanOperator, GP.GdnOutOperator]:
-        """(the scan over the chunk of T tokens in one call: the states read and written once; ``packed``, ``tree``:
-        those variants; a tree chunk's GdnOut reads the conv state from the layer's 3 rows of CVL)"""
+        """(layer L's; the scan over the chunk of T tokens in one call: the states read and written once; ``packed``,
+        ``tree``: those variants; a tree chunk's GdnOut reads the conv state from the layer's 3 rows of CVL)"""
         t = self._t(T)
+        lay = self.sz[t].plans[(L, "gdn_in")].layout
         pk = {"pack": True} if packed else {"tree": True} if tree else {}
-        ab = {"ab32": True} if self.paro else {}  # (a PARO checkpoint's alpha and beta: fp32 planes, ``image``'s PARO)
+        ab = {"ab32": True} if self.img.region(L, "gin_z" if self.paro else "gdn_in").blocks[-1].pairs else {}
         return (self._op(GP.GdnPrepOperator, lay, T=t, t_param=SUB_T, t_max=SUB, **pk, **ab),
                 self._op(GP.GdnScanOperator, lay, T=T, sub=t, t_param=CHUNK_T, **pk),
                 self._op(GP.GdnOutOperator, lay, T=t, hslot=self.ov.hslot, cs_off=CS_OFF,
@@ -675,7 +676,7 @@ class QwenPrefill(ChunkPrefill):
             rl.append((attn, sl("QS", 0, attn, i=0), heads_ref("KV", kv0, **kv, pad=self.kv_pad), sl("A", 0, attn, i=2),
                        *([sl("SEG", 0, attn, i=3)] if packed or tree else [sl("BM", 0, attn, i=3)] if qsa else [])))
         else:
-            gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)
+            gprep, scan, gout = self._gdn_ops(L, T, packed=packed or fresh, tree=tree)
             i = self.gdn.index(L)
             pp = f"PP[{self.pp_off[L]}:{self.pp_off[L] + self.n_p}]"
             gh = f"GHDR[{ov.ghdr[L]}:{ov.ghdr[L] + gout.ghdr_bytes}]"
@@ -818,8 +819,7 @@ class QwenPrefill(ChunkPrefill):
         out = self.moe.params(T) if self.moe else {}
         out |= self.chunk_params(T)
         if self.gdn and not tree:  # (a tree chunk's GdnOut: the conv state at CVL's rows, no parameter)
-            out[GP.CONV_OFF] = self._gdn_ops(self.sz[self._t(T)].plans[(self.gdn[0], "gdn_in")].layout, T)[2] \
-                .conv_offset(n)
+            out[GP.CONV_OFF] = self._gdn_ops(self.gdn[0], T)[2].conv_offset(n)
         if self.att:
             prep = self._prep(self.sz[self._t(T)].plans[(self.att[0], "attn_in")].layout, T)
             out |= prep.params(p0, cs_row) | self.attn[T].params(p0, n)

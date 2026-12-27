@@ -1,10 +1,11 @@
 """The qwen35 weight image (models/qwen35/image.py), on the host (no NPU): the layout of a GGUF file (every row of every
 matrix in exactly one column's block, the GDN heads' column partition, MiniCPM-V's padded vocabulary and down K,
 column-major where the decode's K groups allow it; an MoE file's router planes, shared expert and expert slabs; Kev-4B's
-half regions) and the packed image's tiles and norm-weight objects at their places (the C++ packer against the slots'
+half regions; a GDN layer's alpha and beta of any types) and the packed image's tiles and norm-weight objects at their places (the C++ packer against the slots'
 ``pack_tile``: decode/test_gemv.py), an MoE's experts against the oracle's matrices (``ref.experts``)."""
 
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -13,16 +14,20 @@ import torch
 from artlite.decode.image import BLOCK_BYTES
 from artlite.decode.protocol import norm_objects
 from artlite.gguf_model import GGUFFile, QTensor
-from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf, qwen_mtp_gguf
+from artlite.model_config import QwenConfig, decision_gguf, qwen4_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
+from artlite.prefill.gemm import _runs
 from models.qwen35 import image as QI
 from models.qwen35.image import KC, NORMS, QwenImage, gdn_v_heads
 
+from .. import skeletons
 from ..decode.image_checks import check_tails, check_unpaired, pack_rows
 from ..formats.pack_ref import pack_tile, slice_fields
 from ..model_files import require, size_gguf
 from ..moe.ref import experts
+from ..numerics import bf16_round
+from ..tensors import random_tensor
 
 S = 9280
 MOE = qwen_gguf("Q4_K_M", "35B-A3B")
@@ -114,6 +119,67 @@ def test_pack_image(size: str) -> None:
             col = out[r.offset + c * r.col_stride:r.offset + c * r.col_stride + r.col_bytes].reshape(-1, S)
             for kc in range(r.n_kc):
                 assert np.array_equal(col[r.tile(r.rt0[b.name] + t, kc)], ref[0, kc]), (r.layer, r.name, b.name, kc)
+
+
+class _Changed(GGUFFile):
+    """A model's skeleton (``tests/skeletons``: every weight zero) with some tensors in its place."""
+
+    def __init__(self, path: str, tensors: dict[str, QTensor]):
+        super().__init__(skeletons.path(path))
+        self._changed = tensors
+        for n, t in tensors.items():
+            self.tensor_info[n] = (self.tensor_info[n][0], t.qtype, *self.tensor_info[n][2:])
+
+    def tensor(self, name: str) -> QTensor:
+        return self._changed[name] if name in self._changed else super().tensor(name)
+
+
+@pytest.mark.parametrize("model", ["9B", "Qwen4"])
+@pytest.mark.parametrize(("alpha", "beta"), [("F32", "F32"), ("F32", "BF16"), ("F32", "Q3_K"), ("Q8_0", "BF16"),
+                                             ("BF16", "BF16"), ("Q8_0", "Q8_0")])
+def test_alpha_beta(model: str, alpha: str, beta: str) -> None:
+    """A GDN layer's alpha and beta of every mix of types (random values in a file's skeleton): one block "ab", its
+    prefill GEMM its own; with an F32 one or of two types both as planes [hi, lo], whose sums are the file's values
+    (times w / bf16(w) of the layer's attn_norm, which Qwen4 lacks) within 4e-5 (relative RMS per row); else the rows in
+    their type's tiles."""
+    path = qwen4_gguf() if model == "Qwen4" else size_gguf(model)
+    cfg = QwenConfig.from_gguf(GGUFFile(skeletons.path(path)))
+    L, H, n = cfg.attention.index(False), cfg.hidden_size, cfg.ssm_v_heads
+    names = [f"blk.{L}.ssm_{x}.weight" for x in ("alpha", "beta")]
+    tensors = {name: replace(random_tensor(t, n, H, i), name=name)
+               for i, (name, t) in enumerate(zip(names, (alpha, beta), strict=True))}
+    w = np.ones(H, np.float32)
+    if not cfg.hc:
+        w = np.random.default_rng(3).uniform(0.5, 2, H).astype(np.float32)
+        norm = f"blk.{L}.attn_norm.weight"
+        tensors[norm] = QTensor(name=norm, qtype="F32", rows=1, cols=H, raw=w.reshape(1, -1))
+    img = QwenImage(_Changed(path, tensors), cfg, layers=[L], vocab=COLS * 64)
+    region = img.region(L, "gdn_in")
+    b = region.blocks[-1]
+    assert [x.name for x in region.blocks] == ["qkv", "z", "ab"] and b.pairs == (alpha == "F32" or alpha != beta)
+    assert not b.pairs or _runs(region)[-1] == [2]
+    out = np.zeros(img.nbytes, np.uint8)
+    img.pack(out)
+    assert all(img.tensor(name).qtype == t for name, t in zip(names, (alpha, beta), strict=True) if not b.pairs)
+    ab = np.concatenate([np.asarray(tensors[name].dequantize(), np.float32).reshape(n, H) for name in names])
+    if b.pairs:
+        ab = ab * (w / bf16_round(w))
+    for c in range(COLS):
+        heads = np.asarray(gdn_v_heads(cfg, c))
+        rows = np.concatenate([heads, n + heads])
+        if b.fmt != "BFP16":
+            assert np.array_equal(b.rows[c][b.rows[c] >= 0], rows)
+            continue
+        col = out[region.offset + c * region.col_stride:][:region.col_bytes].reshape(-1, img.tile_bytes)
+        got = np.concatenate([np.concatenate([_bfp16_rows(col[region.tile(region.rt0["ab"] + rt, kc)])
+                                              for kc in range(region.n_kc)], 1) for rt in range(b.tiles)])
+        if not b.pairs:
+            assert np.array_equal(got[:rows.size], bfp16.values(ab[rows]))
+            continue
+        got = got.reshape(-1, 2, H).sum(1)
+        assert not got[rows.size:].any()
+        err = np.sqrt(((got[:rows.size] - ab[rows]) ** 2).mean(1) / (ab[rows] ** 2).mean(1))
+        assert err.max() < 4e-5, (c, err.max())
 
 
 def _moe_image(layers: list[int] | None = None) -> tuple[GGUFFile, QwenConfig, QwenImage]:

@@ -91,16 +91,6 @@ V_P = 4 * 2 * PART  # bytes of a (column, v head) record of P: per quarter a par
 P_HEAD = 4096  # P: ssm_norm (fp32) first
 
 
-def ab_f32(layout: Layout) -> bool:
-    """gdn_in's alpha as fp32 (an F32 ``ssm_alpha`` gets a separate block of plane pairs, ``prefill.gemm``), else bf16."""
-    return "alpha" in layout.off
-
-
-def ab_off(layout: Layout) -> int:
-    """The column offset of the ab slot in gdn_in's output: alpha (2 HC bf16 units when fp32), then beta."""
-    return layout.off["alpha"] if ab_f32(layout) else layout.off["ab"]
-
-
 def jobj_bytes(vh: int) -> int:
     """Bytes of a chunk's record (GdnPrep's joined object): [K panels | Q panels | per v head of the k head d (16 fp32),
     beta (16 fp32)]."""
@@ -177,21 +167,20 @@ class GdnPrepOperator(ArtcOperator):
 
     def __init__(self, *, T: int, cfg: QwenConfig, layout: Layout, pack: bool = False, tree: bool = False,
                  ab32: bool = False, t_param: str = "", t_max: int = 0):
-        """ab32: the "ab" block's alpha and beta both fp32 (plane pairs: a PARO checkpoint's folded ``ssm_alpha`` /
-        ``ssm_beta``). t_param: the scratchpad parameter holding T (``prefill.chunks``), which the cores' loop
+        """ab32: the "ab" block's alpha and beta fp32 (plane pairs: ``image``'s ``_ab_planes``, a PARO checkpoint's folded
+        ones), else bf16. t_param: the scratchpad parameter holding T (``prefill.chunks``), which the cores' loop
         over its GDN chunks and the kernels' mask read: one device for every T up to ``t_max`` (the mask's workspace;
         default T: ``item_params``)."""
         t_max = t_max or T
         assert T % C == 0 and T <= t_max and 4 * t_max <= 2 * QB_ELEMS and not (pack and tree)
         assert t_max == T or t_param, "t_max: a device for several T"
-        assert not (ab32 and ab_f32(layout)), "ab32: one block of both"
         check_bd_iterations(T // 8, "GdnPrep")
         self.T, self.cfg, self.layout, self.pack, self.tree, self.ab32 = T, cfg, layout, pack, tree, ab32
         self.t_param, self.t_max = t_param, t_max
         self.hc = GdnDims(cfg).hc
         self.vh = self.hc // 2
-        assert {"qkv", "z"} <= set(layout.off) and ("ab" in layout.off or {"alpha", "beta"} <= set(layout.off)) \
-            and self.hc % 2 == 0 and self.hc <= 6, "two k heads of up to 3 v heads per column"
+        assert {"qkv", "z", "ab"} <= set(layout.off) and self.hc % 2 == 0 and self.hc <= 6, \
+            "two k heads of up to 3 v heads per column"
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
@@ -205,8 +194,7 @@ class GdnPrepOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _PREP.render(p=self.pfx, g=GDN, gm=MATH, helpers=helpers_source(self.cfg.rms_norm_eps), w=Attr(self.workspace()),
                             D=D, HC=self.hc,
-                            F32A=ab_f32(self.layout) or self.ab32, F32B=self.ab32,
-                            VH=self.vh, TM=self.t_max, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, eps=repr(self.cfg.rms_norm_eps),
+                            AB32=self.ab32, VH=self.vh, TM=self.t_max, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, eps=repr(self.cfg.rms_norm_eps),
                             rs=bf16_hilo(1 / math.sqrt(D)), PACK=self.pack, TREE=self.tree,
                             SEG=self.pack or self.tree)
 
@@ -325,7 +313,7 @@ class GdnPrepOperator(ArtcOperator):
                                          TensorAccessPattern((n_cv,), qkv + 2 * D + D * kh, [1, 1, 8, D], [0, 0, N, 1])],
                                  tg)
                     f.fill(M, TensorAccessPattern((self.MASK_ELEMS,), 0, [1, 1, 1, B_ELEMS], [0, 0, 0, 1]), group=tg)
-                    chained_fill(f, G, [TensorAccessPattern((T * N,), c * pitch + ab_off(lay), [n_g, 1, 8, 64],
+                    chained_fill(f, G, [TensorAccessPattern((T * N,), c * pitch + lay.off["ab"], [n_g, 1, 8, 64],
                                                             [8 * N, 0, N, 1]),
                                         TensorAccessPattern((T * N,), qkv + D * kh, [n_g, 1, 8, D], [8 * N, 0, N, 1]),
                                         TensorAccessPattern((T * N,), qkv + 2 * D + D * kh, [n_g, 1, 8, D],

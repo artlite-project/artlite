@@ -37,13 +37,24 @@ def _bits(x: np.ndarray) -> np.ndarray:
     return torch.from_numpy(np.ascontiguousarray(x, np.float32)).bfloat16().view(torch.int16).numpy().view(np.uint16)
 
 
+def _gates(G: dict, L: int, n: int, *, ab32: bool) -> tuple[np.ndarray, np.ndarray]:
+    """llama.cpp's alpha and beta of layer L's n tokens [token][v head], as the ab slot holds them: fp32 or bf16."""
+    alpha, beta = (np.asarray(G[name, L], np.float32).reshape(n, -1) for name in ("alpha", "beta"))
+    return (alpha, beta) if ab32 else (bf16_round(alpha), bf16_round(beta))
+
+
+def _ab_slot(alpha: np.ndarray, beta: np.ndarray, *, ab32: bool) -> np.ndarray:
+    """The bf16 units of a column's ab slot: alpha then beta of its v heads, fp32 (two units each) or bf16."""
+    ab = np.concatenate([alpha, beta], 1)
+    return np.ascontiguousarray(ab, np.float32).view(np.uint16) if ab32 else _bits(ab)
+
+
 @pytest.mark.parametrize(("size", "T"), [("9B", 64), ("1B", 64), ("occamy", 64), ("9B-ab32", 64), ("9B-shared", 128)])
 def test_gdn_scan(T: int, size: str) -> None:
-    """(Occamy: its F32 alpha in the ab slot as fp32, ``gdn_prefill.ab_f32``; ab32: alpha and beta both fp32 in the ab
-    slot, a PARO checkpoint's, ``GdnPrepOperator``'s ``ab32``; shared: the scan's and the prep's ``t_param``, the
-    prep's mask workspace a 256-token sub-chunk's)"""
+    """(Occamy, its alpha F32, and ab32: alpha and beta fp32 in the ab slot, ``GdnPrepOperator``'s ``ab32``; shared: the
+    scan's and the prep's ``t_param``, the prep's mask workspace a 256-token sub-chunk's)"""
     shared, size = size.endswith("-shared"), size.removesuffix("-shared")
-    size, ab32 = size.removesuffix("-ab32"), size.endswith("-ab32")
+    size, fp32 = size.removesuffix("-ab32"), size.endswith("-ab32")
     path = size_gguf(size)
     require(path)
     g = GGUFFile(path)
@@ -58,10 +69,8 @@ def test_gdn_scan(T: int, size: str) -> None:
     G_ = golden(path, tokens, layers=(L,), names="linear_attn_qkv_mixed|alpha|beta|attn_output|new_state",
                     logits="none")
     qkv = bf16_round(np.asarray(G_["linear_attn_qkv_mixed", L], np.float32).reshape(len(tokens), -1))
-    alpha = np.asarray(G_["alpha", L], np.float32).reshape(len(tokens), -1)
-    alpha = alpha if GP.ab_f32(lay) or ab32 else bf16_round(alpha)  # (the ab slot's values: fp32 or bf16)
-    beta = np.asarray(G_["beta", L], np.float32).reshape(len(tokens), -1)
-    beta = beta if ab32 else bf16_round(beta)
+    ab32 = fp32 or region.block("ab").pairs
+    alpha, beta = _gates(G_, L, len(tokens), ab32=ab32)
     op = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, t_param=CHUNK_T if shared else "")
     prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, ab32=ab32, **({"t_param": SUB_T, "t_max": 256} if shared else {}))
     fused = FusedOperator(name="gdn_scan", runlist=[(prep, "G", "CV", "P", "M", "PR"),
@@ -88,17 +97,8 @@ def test_gdn_scan(T: int, size: str) -> None:
             rows = blk.rows[c][blk.rows[c] >= 0]
             vh = gdn_v_heads(cfg, c)
             Gb[:n, c * lay.pitch + lay.off["qkv"] + np.arange(rows.size)] = _bits(qkv[t0:t0 + n][:, rows])
-            if GP.ab_f32(lay):  # (alpha fp32: two bf16 units each, beta after them)
-                a32 = np.ascontiguousarray(alpha[t0:t0 + n][:, vh], np.float32).view(np.uint16)
-                Gb[:n, c * lay.pitch + lay.off["alpha"] + np.arange(a32.shape[1])] = a32
-                Gb[:n, c * lay.pitch + lay.off["beta"] + np.arange(len(vh))] = _bits(beta[t0:t0 + n][:, vh])
-            elif ab32:  # (alpha then beta, fp32)
-                ab = np.concatenate([alpha[t0:t0 + n][:, vh], beta[t0:t0 + n][:, vh]], 1)
-                ab = np.ascontiguousarray(ab, np.float32).view(np.uint16)
-                Gb[:n, c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = ab
-            else:
-                ab = np.concatenate([alpha[t0:t0 + n][:, vh], beta[t0:t0 + n][:, vh]], 1)
-                Gb[:n, c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = _bits(ab)
+            ab = _ab_slot(alpha[t0:t0 + n][:, vh], beta[t0:t0 + n][:, vh], ab32=ab32)
+            Gb[:n, c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = ab
             o = c * lay.pitch + lay.off["qkv"]  # (this chunk's conv state: the reference's, in G's row layout)
             cv[:3, o:o + sh.ch] = torch.from_numpy(cs[c]).bfloat16().view(torch.int16).numpy()
         fused.get_buffer("G").view(np.int16)[:] = Gb.reshape(-1).view(np.int16)
@@ -228,9 +228,8 @@ def test_gdn_scan_packed(size: str) -> None:
     tokens = llama_tokenize(path, essay("apple.txt"))[:n]
     G_ = golden(path, tokens, layers=(L,), names="linear_attn_qkv_mixed|alpha|beta", logits="none")
     qkv = bf16_round(np.asarray(G_["linear_attn_qkv_mixed", L], np.float32).reshape(n, -1))
-    alpha = np.asarray(G_["alpha", L], np.float32).reshape(n, -1)
-    alpha = alpha if GP.ab_f32(lay) else bf16_round(alpha)
-    beta = bf16_round(np.asarray(G_["beta", L], np.float32).reshape(n, -1))
+    ab32 = region.block("ab").pairs
+    alpha, beta = _gates(G_, L, n, ab32=ab32)
     sh = GdnDims(cfg)
     P = GP.scan_params(g, cfg, L, blk.rows)
     cw = np.asarray(g.tensor(f"blk.{L}.ssm_conv1d.weight").raw, np.float32)
@@ -238,7 +237,7 @@ def test_gdn_scan_packed(size: str) -> None:
     A = np.asarray(g.tensor(f"blk.{L}.ssm_a").raw, np.float32).reshape(-1)
 
     def run(pack: bool, sel: np.ndarray, lo: np.ndarray | None) -> np.ndarray:
-        prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, pack=pack)
+        prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, pack=pack, ab32=ab32)
         scan = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, pack=pack)
         fused = FusedOperator(name=f"gdn_scan{'_packed' if pack else ''}",
                               runlist=[(prep, "G", "CV", "P", "M", "PR"), (scan, "PR", "G", "CV", "P", "GS", "O")],
@@ -253,13 +252,8 @@ def test_gdn_scan_packed(size: str) -> None:
             rows = blk.rows[c][blk.rows[c] >= 0]
             vh = gdn_v_heads(cfg, c)
             Gb[:len(sel), c * lay.pitch + lay.off["qkv"] + np.arange(rows.size)] = _bits(qkv[sel][:, rows])
-            if GP.ab_f32(lay):
-                a32 = np.ascontiguousarray(alpha[sel][:, vh], np.float32).view(np.uint16)
-                Gb[:len(sel), c * lay.pitch + lay.off["alpha"] + np.arange(a32.shape[1])] = a32
-                Gb[:len(sel), c * lay.pitch + lay.off["beta"] + np.arange(len(vh))] = _bits(beta[sel][:, vh])
-            else:
-                ab = np.concatenate([alpha[sel][:, vh], beta[sel][:, vh]], 1)
-                Gb[:len(sel), c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = _bits(ab)
+            ab = _ab_slot(alpha[sel][:, vh], beta[sel][:, vh], ab32=ab32)
+            Gb[:len(sel), c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = ab
         fused.get_buffer("G").view(np.int16)[:] = Gb.reshape(-1).view(np.int16)
         m = GP.GdnPrepOperator.mask(len(sel), T, lo, T)
         fused.get_buffer("M").view(np.float32)[:m.size] = m
@@ -316,9 +310,8 @@ def test_gdn_scan_tree(size: str) -> None:
     tokens = llama_tokenize(path, essay("apple.txt"))[:n]
     G_ = golden(path, tokens, layers=(L,), names="linear_attn_qkv_mixed|alpha|beta", logits="none")
     qkv = bf16_round(np.asarray(G_["linear_attn_qkv_mixed", L], np.float32).reshape(n, -1))
-    alpha = np.asarray(G_["alpha", L], np.float32).reshape(n, -1)
-    alpha = alpha if GP.ab_f32(lay) else bf16_round(alpha)
-    beta = bf16_round(np.asarray(G_["beta", L], np.float32).reshape(n, -1))
+    ab32 = region.block("ab").pairs
+    alpha, beta = _gates(G_, L, n, ab32=ab32)
     sh = GdnDims(cfg)
     P = GP.scan_params(g, cfg, L, blk.rows)
     cw = np.asarray(g.tensor(f"blk.{L}.ssm_conv1d.weight").raw, np.float32)
@@ -333,13 +326,8 @@ def test_gdn_scan_tree(size: str) -> None:
             rows = blk.rows[c][blk.rows[c] >= 0]
             vh = gdn_v_heads(cfg, c)
             Gb[at[:, None], c * lay.pitch + lay.off["qkv"] + np.arange(rows.size)] = _bits(qkv[sel][:, rows])
-            if GP.ab_f32(lay):
-                a32 = np.ascontiguousarray(alpha[sel][:, vh], np.float32).view(np.uint16)
-                Gb[at[:, None], c * lay.pitch + lay.off["alpha"] + np.arange(a32.shape[1])] = a32
-                Gb[at[:, None], c * lay.pitch + lay.off["beta"] + np.arange(len(vh))] = _bits(beta[sel][:, vh])
-            else:
-                ab = np.concatenate([alpha[sel][:, vh], beta[sel][:, vh]], 1)
-                Gb[at[:, None], c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = _bits(ab)
+            ab = _ab_slot(alpha[sel][:, vh], beta[sel][:, vh], ab32=ab32)
+            Gb[at[:, None], c * lay.pitch + lay.off["ab"] + np.arange(ab.shape[1])] = ab
         return Gb
 
     def setup(fused: FusedOperator, Gb: np.ndarray, cv: np.ndarray, gs: np.ndarray, m: np.ndarray) -> None:
@@ -355,7 +343,7 @@ def test_gdn_scan_tree(size: str) -> None:
         fused.sync_outputs()
         fused.sync_scratch_from_device()
 
-    prep, scan = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay), GP.GdnScanOperator(T=T, cfg=cfg, layout=lay)
+    prep, scan = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, ab32=ab32), GP.GdnScanOperator(T=T, cfg=cfg, layout=lay)
     alone = FusedOperator(name="gdn_scan_tree_alone",
                           runlist=[(prep, "G", "CV", "P", "M", "PR"), (scan, "PR", "G", "CV", "P", "GS", "O")],
                           input_args=["G", "P", "M", "CV", "GS"], output_args=["O"]).compile()
@@ -366,7 +354,7 @@ def test_gdn_scan_tree(size: str) -> None:
     cv_p = g_rows(np.arange(pre - 3, pre), np.arange(3))[:3]
     st_p = [ref.state_from_panels(s_p.reshape(COLS, -1)[c].reshape(-1, 1024), sh.hc) for c in range(COLS)]
     # the tree chunk: two GdnPrep calls of t tokens (the second's conv rows G's before it), the scan over both
-    tp = GP.GdnPrepOperator(T=t, cfg=cfg, layout=lay, tree=True)
+    tp = GP.GdnPrepOperator(T=t, cfg=cfg, layout=lay, tree=True, ab32=ab32)
     ts = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, sub=t, tree=True)
     pr, mb = 2 * tp.n_pr, 2 * tp.MASK_ELEMS
     tree = FusedOperator(name="gdn_scan_tree",

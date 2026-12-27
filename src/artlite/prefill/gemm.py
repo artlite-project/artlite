@@ -10,9 +10,8 @@ the image) and the layout of their output (``Layout``):
 - input projections (qwen35 gdn_in: qkv | z | alpha, beta; attn_in: q + gate | k half | v half; gemma4 qkv: q | the
   column's quarter of [K; V], gate; LFM3's in: B | C | x, qkv: q | k half | v half | gate): C rows of ``COLS`` column slices of ``pitch`` columns, block b of column c from
   c pitch + off[b] (its valid rows contiguous, the tile and pass padding after them): the attention (and GDN) cores
-  of column c read their column's slice. A block of F32 rows as plane pairs (``Block.pairs``: Occamy's GDN alpha) runs
-  as GemmQ with ``c_pairs`` (fp32 sums, two bf16 units each); the next block follows its values directly (the next block's
-  GEMM runs after it and overwrites the pass's other outputs: qwen35's [alpha | beta] slot);
+  of column c read their column's slice. A block of F32 rows as plane pairs (``Block.pairs``: an F32 GDN alpha and beta)
+  runs as GemmQ with ``c_pairs`` (fp32 sums, two bf16 units each);
 - output projections (``OUT``: into the residual stream): column c's rows (hidden / 8) at c d_pitch (``d_pitch``: one
   pitch for every layer, the residual add reads it);
 - gate_up: act(gate) up as bfp16 panels (the down projection's A; ``act``: silu, or a GELU form: Gemma's gelu, Spark-X's
@@ -20,10 +19,10 @@ the image) and the layout of their output (``Layout``):
   chunks: MiniCPM-V's 3584 in rows of 4096, Spark-X 1.7B's 6656 in rows of 7168, the padding columns never written:
   zero).
 
-A run of consecutive blocks of one tile format is one GEMM: Q4_K and BFP16 tile-major (64-row passes, GemmQ or GemmQd;
-``short``: a tile-major block of at most 32 rows in passes of 32, half the weight bytes of a pass; ``panels``: a block of
-8 plane pairs in one pass of its 16 rows, written as fp32 panels without padding),
-planar tiles (Q5_K / Q6_K, Gemma's Q4_0 of 32 rows x 512 columns, ...: ``planar.choose_planar_plan``). Limits of a
+A run of consecutive blocks of one tile format is one GEMM (a block of plane pairs one of its own): Q4_K and BFP16
+tile-major (64-row passes, GemmQ or GemmQd; ``short``: a tile-major block of at most 32 rows in passes of 32, half the
+weight bytes of a pass; ``panels``: a block of 8 plane pairs in one pass of its 16 rows, written as fp32 panels without
+padding), planar tiles (Q5_K / Q6_K, Gemma's Q4_0 of 32 rows x 512 columns, ...: ``planar.choose_planar_plan``). Limits of a
 GEMM's weight fill: a chained fill holds one shim BD per K chunk and block (16 per shim tile, with the A and C
 transfers': ``MAX_CHAIN_BDS``), so runs take at most MAX_CHAIN_BDS / n_kc blocks and a projection of more K chunks (the
 27B's down: 17; Gemma's down: 20 in two groups of 10) runs as GEMMs of K parts (whole chunk groups, or ``k_part``
@@ -164,11 +163,13 @@ def _tp(b: Block) -> int:
 
 
 def _runs(region: Region) -> list[list[int]]:
-    """Runs of consecutive blocks of one tile format (indices), at most MAX_CHAIN_BDS / n_kc blocks each."""
+    """Runs of consecutive blocks of one tile format (indices), at most MAX_CHAIN_BDS / n_kc blocks each; a block of
+    plane pairs is a run of its own (``c_pairs``)."""
     runs: list[list[int]] = []
     per = max(1, MAX_CHAIN_BDS // region.n_kc)
     for i, b in enumerate(region.blocks):
-        if runs and region.blocks[runs[-1][0]].fmt == b.fmt and len(runs[-1]) < per:
+        last = region.blocks[runs[-1][0]] if runs else None
+        if last and last.fmt == b.fmt and not (last.pairs or b.pairs) and len(runs[-1]) < per:
             runs[-1].append(i)
         else:
             runs.append([i])
@@ -265,17 +266,16 @@ def d_pitch(image: TileImage, T: int) -> int:
 
 
 def _in_layout(region: Region, T: int, pitch: int = 0) -> Layout:
-    """An input projection's output layout: per column [block 0 | block 1 | ...], each from a 32-column boundary (after
-    a block of plane pairs: right after its values, ``Block.pairs``), at a pitch of at least ``pitch``."""
+    """An input projection's output layout: per column [block 0 | block 1 | ...], each from a 32-column boundary, at a
+    pitch of at least ``pitch``."""
     off: dict[str, int] = {}
-    col = end = 0  # (end: of every block's pass outputs, a pair block's whole pass included)
+    col = 0
     for run in _runs(region):
         for i, e in zip(run, _extents(region, run, T, region.K_in, False)):
             b = region.blocks[i]
             off[b.name] = col
-            end = max(end, col + e)
-            col = col + int((b.rows[0] >= 0).sum()) if b.pairs else -(-(col + e) // 32) * 32
-    return Layout(max(-(-max(col, end) // 64) * 64, pitch), off)
+            col = -(-(col + e) // 32) * 32
+    return Layout(max(-(-col // 64) * 64, pitch), off)
 
 
 def phase_pitch(image: TileImage, name: str, T: int) -> int:
@@ -410,15 +410,14 @@ def joined_layout(regions: list[Region], T: int, pitch: int = 0) -> Layout:
     gin_z: their inputs differ), per column the regions' blocks one after the other as ``_in_layout``'s blocks of one
     region."""
     off: dict[str, int] = {}
-    col = end = 0
+    col = 0
     for r in regions:
         for run in _runs(r):
             for i, e in zip(run, _extents(r, run, T, r.K_in, False)):
                 b = r.blocks[i]
                 off[b.name] = col
-                end = max(end, col + e)
-                col = col + int((b.rows[0] >= 0).sum()) if b.pairs else -(-(col + e) // 32) * 32
-    return Layout(max(-(-max(col, end) // 64) * 64, pitch), off)
+                col = -(-(col + e) // 32) * 32
+    return Layout(max(-(-col // 64) * 64, pitch), off)
 
 
 def plan_gate_up_pair(image: TileImage, gate: Region, up: Region, T: int, ops: dict[tuple, Any] | None,

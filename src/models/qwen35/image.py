@@ -5,11 +5,11 @@ Per-column rows (the columns' work is independent up to each output projection):
 - GDN layers ("gdn_in"): column c holds q / k heads {2c, 2c + 1} (``QwenConfig.ssm_k_heads`` / 8 per column) and
   the v heads j with j % k_heads in that set (27B: 6 heads, 9B: 4), in increasing j: its rows of ``attn_qkv``
   ([q heads | k heads | v heads] of the column), of ``attn_gate`` (z of its v heads) and one tile of
-  ``ssm_alpha`` | ``ssm_beta`` (its v heads' rows: block "ab"; of two tile formats, an F32 alpha's (Occamy's): blocks
-  "alpha", its BFP16 planes (``decode.image.Block``: per head its hi and lo rows, whose outputs the decode adds,
-  packed times w / bf16(w) as the router's below, w the layer's ``attn_norm``), and "beta"). The conv channels, the delta-rule state and the gated norm
-  of a v head stay in its column; the column's GDN output (its v heads, 128 each) lands at the heads' places
-  of the ``ssm_out`` input (pairs of consecutive heads: whole Q4_K super-blocks).
+  ``ssm_alpha`` | ``ssm_beta`` (its v heads' rows: block "ab"; where one of them is F32 or their types differ, both
+  as BFP16 planes, ``_ab_planes``: per head its hi and lo rows, ``decode.image.Block``, whose outputs the decode and
+  the prefill add, packed as the router's below with the layer's ``attn_norm``). The conv channels, the delta-rule
+  state and the gated norm of a v head stay in its column; the column's GDN output (its v heads, 128 each) lands at the
+  heads' places of the ``ssm_out`` input (pairs of consecutive heads: whole Q4_K super-blocks).
 - attention layers ("attn_in"): column c holds q heads 3c .. (27B; 9B: 2 per column) with their gate rows
   (``attn_q``: per head [q 256 | gate 256]), and rows 128 c .. of ``attn_k`` and of ``attn_v`` (half a KV head); with
   QSA (Qwen4) rows 16 c .. of ``indexer.k_proj`` (block "ik", ``decode.qsa``) and the region "attn_iq" of
@@ -82,7 +82,7 @@ from artlite.decode.head import (
     head_tokens,
     lm_order,
 )
-from artlite.decode.image import Block, Region, TileImage, column_rows, gate_up_rows
+from artlite.decode.image import Block, Region, TileImage, column_rows, f32_planes, gate_up_rows
 from artlite.decode.phases import group_chunks
 from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, SLOTS, norm_objects
 from artlite.decode.rotated import RotatedImage, column_groups, copy_inverse, folded
@@ -245,17 +245,17 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         return MtpView(self, cfg)
 
     def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
-        """(an MoE model's router tensors and an F32 alpha as their copies times w / bf16(w), module docstring; dropped
-        after)"""
+        """(an MoE model's router tensors and the GDN layers' alpha and beta read as planes as their F32 copies, times
+        w / bf16(w) where a norm's weights w scale their input, module docstring; dropped after)"""
         names = []
         for L in self.layers:
             b = f"blk.{L}."
             if self.cfg.moe and self.paro:
                 names += self.moe_folded(L)
-            elif self.cfg.moe and not self.cfg.hc:  # (HC: no FFN norm, the router's planes as the file's)
-                names += self.scaled_planes(b + "post_attention_norm.weight", self.router_planes(L))
-            if not self.cfg.attention[L] and not self.paro and any(blk.name == "alpha" for blk in self.region(L, "gdn_in").blocks):
-                names += self.scaled_planes(b + "attn_norm.weight", (b + "ssm_alpha.weight",))
+            elif self.cfg.moe:  # (HC: the mixers' inputs, no norms)
+                names += self.scaled_planes("" if self.cfg.hc else b + "post_attention_norm.weight", self.router_planes(L))
+            if not self.cfg.attention[L] and not self.paro:
+                names += self.scaled_planes("" if self.cfg.hc else b + "attn_norm.weight", self._ab_planes(L))
         try:
             super().pack(out, threads=threads)
         finally:
@@ -294,8 +294,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
             d = cfg.ssm_state
             alpha, beta = self._ab_folded(layer)  # (F32: BFP16 planes, B_PAIR; one block: one prefill GEMM)
             self._add(layer, "gin_q", [("qkv", (b + "attn_qkv.weight",), qkv)], H)
-            self._add(layer, "gin_z", [("z", (b + "attn_gate.weight",), z),
-                                       ("ab", (alpha, beta), np.stack([2 * ab, 2 * ab + 1], -1).reshape(COLS, -1))], H)
+            self._add(layer, "gin_z", [("z", (b + "attn_gate.weight",), z), ("ab", (alpha, beta), f32_planes(ab))], H)
             groups = [np.concatenate([d * j // ROT + np.arange(d // ROT) for j in gdn_v_heads(cfg, c)])
                       for c in range(COLS)]
             self.rot_data(layer, "rot_g", [(self._rn(b + "ssm_out.weight"), None, groups)])
@@ -392,6 +391,13 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
             names.append(name)
         return names
 
+    def _ab_planes(self, layer: int) -> tuple[str, ...]:
+        """ssm_alpha and ssm_beta where the "ab" block reads them as BFP16 planes [hi, lo] (B_PAIR: their sums the rows, exact
+        to ~2^-16; one block, so one prefill GEMM): unless both are of one type other than F32, whose tiles hold them."""
+        names = tuple(f"blk.{layer}.{n}.weight" for n in ("ssm_alpha", "ssm_beta"))
+        types = {self.gguf.tensor_info[n][1] for n in names}
+        return names if len(types) > 1 or "F32" in types else ()
+
     def _attn_rows(self, cfg: QwenConfig) -> tuple[np.ndarray, np.ndarray]:
         """An attention layer's rows of column c: q heads with their gate rows ([q | gate] per head), half a KV head of
         K and V."""
@@ -442,15 +448,11 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         else:
             d = cfg.ssm_state
             qkv, z, ab = self._gdn_rows(cfg)
-            alpha, beta = b + "ssm_alpha.weight", b + "ssm_beta.weight"
-            if self.fmt(alpha) == self.fmt(beta):
-                abp = [("ab", (alpha, beta), ab)]
-            else:  # (an F32 alpha: its planes [hi, lo] per head, module docstring; their sums: the design's B_PAIR)
-                assert self.gguf.tensor_info[alpha][1] == "F32", (alpha, self.fmt(alpha), self.fmt(beta))
-                a = ab[:, :ab.shape[1] // 2]
-                abp = [("alpha", (alpha,), np.stack([2 * a, 2 * a + 1], -1).reshape(COLS, -1)),
-                       ("beta", (beta,), ab[:, ab.shape[1] // 2:] - cfg.ssm_v_heads)]
-            self._add(layer, "gdn_in", [("qkv", (b + "attn_qkv.weight",), qkv), ("z", (b + "attn_gate.weight",), z), *abp], H)
+            planes = self._ab_planes(layer)
+            self._planes.update(planes)
+            self._add(layer, "gdn_in", [("qkv", (b + "attn_qkv.weight",), qkv), ("z", (b + "attn_gate.weight",), z),
+                                        ("ab", (b + "ssm_alpha.weight", b + "ssm_beta.weight"),
+                                         f32_planes(ab) if planes else ab)], H)
             self._add(layer, "gdn_out", [("out", (b + "ssm_out.weight",), column_rows(H))], cfg.ssm_v_heads * d)
         if hc:
             self.hc_combine(layer, "a")

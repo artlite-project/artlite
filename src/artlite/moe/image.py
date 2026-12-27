@@ -22,6 +22,7 @@ layer:
   the core before its down).
 """
 
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -42,9 +43,14 @@ class MoeImage:
     cfg: Any
     kc: int
 
+    @cached_property
+    def _planes(self) -> set[str]:
+        """The tensors that blocks read as BFP16 planes, whatever their type (``scaled_planes`` at pack time)."""
+        return set()
+
     def qtype(self, name: str) -> str:
-        """(the router's tensors: F32, as ``scaled_planes`` packs them)"""
-        return "F32" if name in self.__dict__.get("_planes", ()) else super().qtype(name)
+        """(a tensor of ``_planes``: F32, as ``scaled_planes`` packs it)"""
+        return "F32" if name in self._planes else super().qtype(name)
 
     def _moe(self, layer: int, *, gated: bool) -> None:
         """An MoE layer's regions (module docstring); gated: the shared expert's sigmoid gate row ("sgate")."""
@@ -57,7 +63,7 @@ class MoeImage:
         if quads(E) and b + "exp_probs_b.bias" not in self.gguf:
             raise NotImplementedError(f"{self.gguf.path}: {E} experts without a selection bias: this code takes 256 of them")
         planes = (b + "ffn_gate_inp.weight", *((b + "ffn_gate_inp_shexp.weight",) if gated else ()))  # (rows 0 .. E)
-        self.__dict__.setdefault("_planes", set()).update(planes)
+        self._planes.update(planes)
         R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]
         self._add(layer, "moe_in", [("sgu", (b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight"),
                                      gate_up_rows(Fs, R)),
@@ -95,11 +101,16 @@ class MoeImage:
         return tuple(t for t in (b + "ffn_gate_inp.weight", b + "ffn_gate_inp_shexp.weight") if t in self._planes)
 
     def scaled_planes(self, norm: str, tensors: tuple[str, ...]) -> list[str]:
-        """Substitute F32 copies of ``tensors`` (F32 or BF16 matrices read as BFP16 planes) times w / bf16(w), w the
-        norm ``norm``'s weights (``_own``, until the caller drops them): the names substituted."""
-        w = self.gguf.tensor(norm).dequantize().reshape(-1)
-        bw = w.astype(bfloat16).astype(np.float32)
-        ratio = np.where(bw != 0, w / np.where(bw != 0, bw, 1), 1).astype(np.float32)
+        """Substitute F32 copies of ``tensors`` (matrices read as BFP16 planes, ``_planes``) times w / bf16(w), w the
+        norm ``norm``'s weights ("": an input without a norm, only copies of those of another type) (``_own``, until the
+        caller drops them): the names substituted."""
+        ratio: Any = np.float32(1)
+        if not norm:
+            tensors = tuple(t for t in tensors if self.gguf.tensor_info[t][1] != "F32")
+        elif tensors:
+            w = self.gguf.tensor(norm).dequantize().reshape(-1)
+            bw = w.astype(bfloat16).astype(np.float32)
+            ratio = np.where(bw != 0, w / np.where(bw != 0, bw, 1), 1).astype(np.float32)
         for name in tensors:
             t = self.gguf.tensor(name)
             raw = (np.asarray(t.dequantize(), np.float32).reshape(t.rows, t.cols) * ratio).astype(np.float32)

@@ -70,10 +70,11 @@ def test_prefill_group() -> None:
     assert not bad, f"outputs {bad} (groups, steps) differ from the chunks' one at a time"
 
 
-@pytest.mark.parametrize(("size", "La"), [("9B", 0), ("27B", 0), ("1B", 0), ("35B-A3B", 0), ("35B-A3B-ggml", 0),
-                                         ("occamy", 0), ("kev", 0), ("ud-iq4xs", 15),
+@pytest.mark.parametrize(("size", "La"), [("9B", 0), ("9B-mtp", 0), ("27B", 0), ("1B", 0), ("35B-A3B", 0),
+                                         ("35B-A3B-ggml", 0), ("occamy", 0), ("kev", 0), ("ud-iq4xs", 15),
                                          pytest.param("ud-iq3xxs", 15, marks=pytest.mark.slow)],
-                         ids=["9B", "27B", "1B", "35B-A3B", "35B-A3B-ggml", "occamy", "kev", "ud-iq4xs", "ud-iq3xxs"])
+                         ids=["9B", "9B-mtp", "27B", "1B", "35B-A3B", "35B-A3B-ggml", "occamy", "kev", "ud-iq4xs",
+                              "ud-iq3xxs"])
 def test_prefill_slice(size: str, La: int) -> None:
     """(La: the slice's attention layer, its last; 0: the one in the middle)"""
     from models.qwen35.overlay import QwenOverlay
