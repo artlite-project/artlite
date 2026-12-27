@@ -482,7 +482,7 @@ __attribute__((noinline)) int {{ p }}_slots({{ p }}_mw *__restrict ws, int S, in
     const aie::mask<64> m = aie::ge(li, (int16)sh) & aie::lt(li, (int16)(sh + nb));
 {% if pg_pairs %}
     if (pr)  // (a page's: the BFP16 page, the tile's, ``pgp_bfp16``)
-        return {{ mp }}_pg_entry<int({{ p }}_mw *, int, int, int, int, int), 1>()(ws, S, fw, nv, n, h);
+        return {{ mp }}_pg_entry<int({{ p }}_mw *, int, int, int, int, int), {{ entry.pgp }}>()(ws, S, fw, nv, n, h);
 {% elif pairs or moe %}
     if (pr) {
 {{ slot_pairs() }}

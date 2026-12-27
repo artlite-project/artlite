@@ -46,9 +46,9 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         return;
     }
 {% if qtails %}
-    if (kind == {{ K_QGU }}) {  // (a gate / up group's epilogue: ``hqgu``, the second entry of the page in: the group's
+    if (kind == {{ K_QGU }}) {  // (a gate / up group's epilogue: ``hqgu``, an entry of the page in: the group's
         // tiles' format's, the last tile's; situ's constants resident, a page writes no data: their address passed)
-        {{ mp }}_pg_entry<void(const int32_t *, {{ p }}_hs *, const float *), 1>()(cmd, scr, {{ ksitu }}_c);
+        {{ mp }}_pg_entry<void(const int32_t *, {{ p }}_hs *, const float *), {{ entry.pgq }}>()(cmd, scr, {{ ksitu }}_c);
         return;
     }
 {% endif %}
@@ -59,7 +59,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
 {% if SLOTS == 8 %}
     if (kind == {{ K_HACC8 }}) {  // (a down tile's acc of slots 4 .. 7, with the main core's of 0 .. 3: ``acc4``)
 {% if xacc %}
-        {{ mp }}_pg_entry<void(const int32_t *), {{ pha_entry }}>()(cmd);  // (the down format's page, ``pha``{{ ", after ``pgm``" if pha_entry == 2 else "" }})
+        {{ mp }}_pg_entry<void(const int32_t *), {{ entry.pha }}>()(cmd);  // (the down format's page, ``pha``)
 {% else %}
         {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
 {% endif %}

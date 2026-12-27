@@ -186,7 +186,7 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
 {% endif %}
 {% for f, role in xpages %}
 
-// (the main core's page of {{ f }}: its second entry, ``collect`` of an expert sub-phase's tile ({{ ("gate / up", "down", "gate / up or down")[role - 1] }}), as
+// (the main core's page of {{ f }}: an entry, ``collect`` of an expert sub-phase's tile ({{ ("gate / up", "down", "gate / up or down")[role - 1] }}), as
 // ``collect``'s; external, as ``pgr_route``)
 void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restrict ws, float *__restrict aw)
 {
@@ -235,7 +235,7 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
 
 {% for f in xacc %}
 
-// (the main core's page of {{ f }}: its third entry, a down tile's acc of slots 0 .. 3 after ``hacc8c``, ``acc4``'s;
+// (the main core's page of {{ f }}: an entry, a down tile's acc of slots 0 .. 3 after ``hacc8c``, ``acc4``'s;
 // external, as ``pgr_route``)
 void {{ p }}_pga_{{ f | lower }}({{ p }}_mw *__restrict ws, float *__restrict aw)
 {
@@ -243,7 +243,7 @@ void {{ p }}_pga_{{ f | lower }}({{ p }}_mw *__restrict ws, float *__restrict aw
     {{ p }}_xacc<0>(ws, aw + {{ ACC_AT // 4 }}, st->ns, st->aq, st->aw);
 }
 
-// (the helper's page of {{ f }}: its second entry, a down tile's acc of slots 4 .. 7: K_HACC8's command, ``hacc8c``'s)
+// (the helper's page of {{ f }}: an entry, a down tile's acc of slots 4 .. 7: K_HACC8's command, ``hacc8c``'s)
 void {{ p }}_pha_{{ f | lower }}(const int32_t *__restrict cmd)
 {
     {{ p }}_xacc<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
@@ -278,7 +278,7 @@ __attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t 
 {% if SLOTS == 8 %}
 
 {% if pg_pairs %}
-// (8 slots) A page's entry: BFP16's second, ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles, whose page is
+// (8 slots) An entry of BFP16's page: ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles, whose page is
 // in); external, as ``pgr_route``
 int {{ p }}_pgp_bfp16({{ p }}_mw *__restrict ws, int S, int fw, int nv, int n, int h)
 {
@@ -322,7 +322,7 @@ __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__r
 {
 {% if xacc %}
     if (ws->st->aw)  // (the down format's page, ``pga``; 0: hc, an hcu's tile, ``hacc8c``: no down's, a page without it)
-        {{ mp }}_pg_entry<void({{ p }}_mw *, float *), 2>()(ws, aw);
+        {{ mp }}_pg_entry<void({{ p }}_mw *, float *), {{ entry.pga }}>()(ws, aw);
 {% else %}
     {{ p }}_accs<0>(ws, aw + {{ ACC_AT // 4 }}, ws->st->ns, ws->st->aq, ws->st->aw);
 {% endif %}
@@ -603,7 +603,7 @@ void {{ p }}_pgr_route(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws
 {% if qtails %}
 {% for g, rs in paged_pages %}
 
-// (the helper's page of {{ g | join(", ") }}: its second entry, a gate / up group's epilogue, ``hqgu`` (of its formats' rows,
+// (the helper's page of {{ g | join(", ") }}: an entry, a gate / up group's epilogue, ``hqgu`` (of its formats' rows,
 // cmd's R); external, as ``pgr_route``; c: situ's constants, which the resident caller names so that they stay in its data)
 void {{ p }}_pgq_{{ g | join("_") | lower }}(const int32_t *__restrict cmd, {{ p }}_hs *__restrict scr, const float *__restrict c)
 {

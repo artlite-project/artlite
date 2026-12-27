@@ -647,7 +647,7 @@ __attribute__((minsize)) void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 
 {% for g in pgh_pages %}
 
-// (hc, 8 slots: the main core's page of {{ g | join(", ") }}: its second entry, an hcu tile's placement, ``cbody``;
+// (hc, 8 slots: the main core's page of {{ g | join(", ") }}: an entry, an hcu tile's placement, ``cbody``;
 // external, as ``pgr_route``)
 void {{ p }}_pgh_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, int q0, int q1, int rg)
 {
@@ -658,7 +658,7 @@ void {{ p }}_pgh_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, int q0, 
 {% if hcs_page %}
 {% for g in pgm_pages %}
 
-// (hc, 8 slots: the helper's page of {{ g | join(", ") }}: its second entry, an hcu's mix of the rows placed below e,
+// (hc, 8 slots: the helper's page of {{ g | join(", ") }}: an entry, an hcu's mix of the rows placed below e,
 // ``hmix``, K_HTMIX; external, as ``pgr_route``)
 void {{ p }}_pgm_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
 {
@@ -671,7 +671,7 @@ void {{ p }}_pgm_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, float *_
 [[clang::always_inline]] inline void {{ p }}_hmixe({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
 {
 {% if hcs_page %}
-    {{ mp }}_pg_entry<void({{ p }}_mw *, float *, int), 1>()(ws, hres, e);
+    {{ mp }}_pg_entry<void({{ p }}_mw *, float *, int), {{ entry.pgm }}>()(ws, hres, e);
 {% else %}
     {{ p }}_htmix(ws, hres, e);
 {% endif %}

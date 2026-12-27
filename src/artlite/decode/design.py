@@ -47,7 +47,7 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   last "tile", on which the helper rotates h in place, ``hrot``), down on two strips of the hold buffer in the side
   chunk (G 4 row groups: a tile's 4 blocks of R rows are separate rows; F_WS: the item's weights; F_ACCUM: into acc,
   fp32 [slot][hidden] in a model core's scratch, ``_acc``; F_ACC0 stores; F_EMITA: acc out, per 128 rows and slot);
-  the page of an expert format of 16-row tiles collects their tiles where it has room (its second entry, ``pgx``:
+  the page of an expert format of 16-row tiles collects their tiles where it has room (an entry of it, ``pgx``:
   ``experts``);
 - the combine (F_COMB): its input objects are, per slot and half of the column's residual slice, the 8 columns'
   partials of it, which the helper sums and adds into the residual (K_ACC); the residual then goes out (rotated
@@ -423,7 +423,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         rows makes the design wide (its gate / up windows of 32 rows and the downs' row groups of 32, ``acc32``);
         experts: (moe) the formats of the experts whose sub-phases' templates hold one block (a down's of 16 k rows) and
         their roles (1: gate / up, 2: down, 3: both): where all of them are paged, the pages of those of 16-row tiles
-        collect their tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if
+        collect their tiles (the main core's entry ``pgx``: code that the resident core has no room for), if
         there is room for it (``paging.link``'s ``optional``); downs: (moe) every format of the experts' downs: where the pages collect them
         all, a design of 8 slots adds a down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
         hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
@@ -533,8 +533,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                    if moe and slots in (4, 8) and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages
                                    and all(x in self.paged for x, _ in experts)))
-        # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the main core's third entry, the
-        # helper's second; every down format's page collects its tiles, so the resident cores hold no acc code)
+        # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the entries ``pga`` and, the
+        # helper's, ``pha``; every down format's page collects its tiles, so the resident cores hold no acc code)
         xdowns = {f for f, role in self.xpages if role & 2}
         self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and set(downs) <= xdowns else ()
         assert set(hcu) <= set(paged), (hcu, paged)
@@ -644,10 +644,11 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             return -(-n // 64) * 64
 
         out = {"m_ws": mt[0] - 0x70000 + TAB_BYTES}
-        out["m_xs"] = out["m_ws"] + W["size"]
+        # (the A and X objects after the sum panels in region 3: a tile's reads apart from the scratch's in region 2)
+        out["m_xs"] = max(out["m_ws"] + W["size"], 0xC000 - up(self.xs_bytes))
         tile, end = up(self.tile_bytes), out["m_xs"] + up(self.xs_bytes)
         assert self.stacks[0] + tile + XB + 4 * 2 * C_LEN <= mt[0] - 0x70000, out  # (and the C and command objects)
-        assert 0xC000 <= end and end + tile + (self.x_l1_depth - 1) * XB <= mt[1] - 0x70000, out
+        assert end + tile + (self.x_l1_depth - 1) * XB <= mt[1] - 0x70000, out
         assert ht[0] - 0x70000 >= self.stacks[1], (ht, self.stacks)
         out["h_xp"] = ht[0] - 0x70000 + TAB_BYTES
         out["h_hres"] = out["h_xp"] + up(self.xp_bytes)
@@ -819,7 +820,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  CPARTS=self.cparts,
                                  situ=self.situ,
                                  ink_page=self.ink_page, hc_page=self.hc_page, hcs_page=self.hcs_page,
-                                 pgm_pages=self.pgm_pages, pgh_pages=self.pgh_pages, pha_entry=1 + any(set(g) & set(self.xacc) for g in self.pgm_pages),
+                                 pgm_pages=self.pgm_pages, pgh_pages=self.pgh_pages, entry=self.entry_index,
                                  att_page=self.att_page, pg_pairs=self.pg_pairs, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],

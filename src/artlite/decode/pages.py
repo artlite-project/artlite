@@ -1,7 +1,7 @@
 """The decode overlay's paged code (``DecodeOverlayOperator``'s ``OverlayPages``): which kernels are code pages and
 their ids (the paged formats' GEMV pages from 1, then the helper's pages in ``helper_feature_pages``' order: the
 routing's, the residual stream's, a combine's, the Engram's, QSA's, an hcd's and an hcu's, the model's; the main core's
-``att_page``), the second entries of the format pages (``pgh``, ``pgm``, ``pgq``, ``pgp``, ``pgx``, the experts' acc),
+``att_page``), the format pages' further entries, a tile's work past its GEMV (``tile_entries``),
 the page stores in the memtiles (``pg_store``, a store per core half: ``pg_split``) and their links (``page_store``,
 ``operators.paging``), the transaction that loads them (``page_prologue``, ``load_pages``) and the program's pager
 buffers, locks and flows (``_page_parts``).
@@ -22,8 +22,10 @@ schedule ledger's core rows keep it per commit):
 
 import dataclasses
 import functools
+import itertools
 import os
 import sys
+from collections.abc import Iterable
 
 import numpy as np
 from aie.iron import Buffer, Lock
@@ -107,9 +109,46 @@ class OverlayPages:
         """The id of the model's first page of the helper (``model_pages``), 0: none."""
         return self.helper_page(self.model_pages[0][0]) if self.model_pages else 0
 
+    @functools.cached_property
+    def tile_entries(self) -> tuple[dict[str, dict[tuple[str, ...], str]], ...]:
+        """Per core half the format pages' entries past the GEMV's: kind -> page (its formats) -> its kernel. The main
+        core's: "pgx" an expert tile's collect (``xpages``; optional), "pga" a down tile's acc of slots 0 .. 3
+        (``xacc``), "pgh" an hcu tile's placement (``pgh_pages``), "pgp" the B_PAIR blocks (``pg_pairs``); the helper's:
+        "pgm" an hcu's mix (``pgm_pages``), "pha" a down tile's acc of slots 4 .. 7, "pgq" a gate / up group's epilogue
+        (every format's: ``hqgu``)."""
+        def of(kind: str, pages: Iterable[tuple[str, ...]]) -> dict[tuple[str, ...], str]:
+            return {g: f"{self.pfx}_{kind}_{'_'.join(g).lower()}" for g in pages}
+
+        xacc = [(f,) for f in self.xacc]
+        return ({"pgx": of("pgx", [(f,) for f, _ in self.xpages]), "pga": of("pga", xacc), "pgh": of("pgh", self.pgh_pages),
+                 "pgp": {g: f"{self.pfx}_pgp_bfp16" for g in self.pages if self.pg_pairs and "BFP16" in g}},
+                {"pgm": of("pgm", self.pgm_pages), "pha": of("pha", xacc),
+                 "pgq": of("pgq", self.pages if self.qtails and self.moe else ())})
+
+    @functools.cached_property
+    def entry_index(self) -> dict[str, int]:
+        """The kinds of ``tile_entries`` -> their entry's index (the GEMV's: 0), one on every page that has the kind: the
+        first where none of these pages has another. pgx's is its own on every page: ``collect`` takes a page with that
+        entry for one that collects the tile."""
+        out: dict[str, int] = {}
+        for kinds in self.tile_entries:
+            used: dict[int, set[tuple[str, ...]]] = {}
+            for kind, entries in kinds.items():
+                mine = set(self.pages if kind == "pgx" and entries else entries)
+                if mine:
+                    i = next(i for i in itertools.count(1) if not used.get(i, set()) & mine)
+                    used[i] = used.get(i, set()) | mine
+                    out[kind] = i
+        return out
+
+    @property
+    def pg_words(self) -> int:
+        """The pager's state words (``paging.PageSpec.words``): the page's id and as many entries as a page has."""
+        return max(paging.STATE_WORDS, 2 + max(self.entry_index.values(), default=0))
+
     @property
     def pg_pairs(self) -> bool:
-        """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are the BFP16 page's second entry
+        """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are an entry of the BFP16 page
         (``pgp_bfp16``): an MoE design of 8 slots, its main core's program memory for the experts' epilogues."""
         return self.moe and self.ls == 8 and (self.wide or self.rg) and "BFP16" in self.paged
 
@@ -122,7 +161,7 @@ class OverlayPages:
 
     @property
     def pgh_pages(self) -> tuple[tuple[str, ...], ...]:
-        """(hc, 8 slots) The main core's format pages whose second entry places an hcu tile's rows into the hold
+        """(hc, 8 slots) The main core's format pages with an entry that places an hcu tile's rows into the hold
         buffer's ring (``pgh``, ``cbody``): those of the hcu phases' formats (``hcu``)."""
         if not (self.hc and self.slots == 8 and self.paged):
             return ()
@@ -131,16 +170,10 @@ class OverlayPages:
 
     @property
     def pgm_pages(self) -> tuple[tuple[str, ...], ...]:
-        """(hc, 8 slots: ``hcs_page``) The helper's format pages whose second entry mixes an hcu's rows (``pgm``, after
-        the GEMV's; ``hmix``, K_HTMIX): those of the hcu phases' formats (``hcu``), and with one of them every page of
-        the experts' downs (``xacc``: their entry after it, at one index on every page)."""
-        if not self.hcs_page:
-            return ()
-        hcu, xacc = set(self.hcu or self.paged), set(self.xacc)
-        out = {g for g in self.pages if set(g) & hcu}
-        if any(set(g) & xacc for g in out):
-            out |= {g for g in self.pages if set(g) & xacc}
-        return tuple(g for g in self.pages if g in out)
+        """(hc, 8 slots: ``hcs_page``) The helper's format pages with an entry that mixes an hcu's rows (``pgm``;
+        ``hmix``, K_HTMIX): those of the hcu phases' formats (``hcu``)."""
+        hcu = set(self.hcu or self.paged) if self.hcs_page else set()
+        return tuple(g for g in self.pages if set(g) & hcu)
 
     @property
     def helper_pages(self) -> int:
@@ -189,8 +222,9 @@ class OverlayPages:
     @property
     def helper_store_pages(self) -> int:
         """(``pg_store``) The helpers' page store's room past the formats' pages, in pages of PG_ROOM: QSA's five
-        pages' (``QSA_STORE_PAGES``), an hcd's and an hcu's (``hcs_page``), the model's (``model_pages``)."""
-        return QSA_STORE_PAGES * int(self.qsa > 0) + 2 * int(bool(self.hcs_page)) + len(self.model_pages)
+        pages' (``QSA_STORE_PAGES``), an hcd's and an hcu's and, one, a combine's and the Engram's (``hcs_page``), the
+        model's (``model_pages``)."""
+        return QSA_STORE_PAGES * int(self.qsa > 0) + 3 * int(bool(self.hcs_page)) + len(self.model_pages)
 
     @property
     def pg_store_page(self) -> int:
@@ -213,7 +247,7 @@ class OverlayPages:
         bd0 = self.pg_store[0]
         bd1 = self.pg_halves()[1][1] if self.pg_split else bd0 + len(self.pages)
         return paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(h0, h1), bd0=(bd0, bd1), ctl=(c0, c1),
-                               check=self.page_check)
+                               check=self.page_check, words=self.pg_words)
 
     @property
     def page_check(self) -> bool:
@@ -231,64 +265,36 @@ class OverlayPages:
         def pager(h: int, row: int, stack: int) -> paging.Pager:
             pages = gemv.page_entries(fp, self.pages, h)
             calls = {f"{fp}_mmv": tuple(e for es in pages.values() for e in es)}
-            hcm = h == 1 and bool(self.hcs_page)
-            pgm = {gemv.page_name(g): f"{self.pfx}_pgm_{'_'.join(f.lower() for f in g)}" for g in self.pgm_pages} \
-                if hcm else {}
-            if pgm:  # (8 slots: an hcu's mix, ``hmix``, K_HTMIX: the page of its tiles' format's second entry, in since
-                # the tile's answer)
-                assert not self.qtails, "hc: no qtails designs (``pgq``, the pages' second entries)"
-                for name, entry in pgm.items():
-                    pages[name] = (*pages[name], entry)
-                calls[f"{self.pfx}_hmix"] = calls[f"{self.pfx}_hbegin"] = tuple(pgm.values())
+
+            def called(caller: str, entries: Iterable[str]) -> None:
+                calls[f"{self.pfx}_{caller}"] = (*calls.get(f"{self.pfx}_{caller}", ()), *entries)
+
+            kinds = self.tile_entries[h]
+            at = {g: {self.entry_index[kind]: entries[g] for kind, entries in kinds.items() if g in entries}
+                  for g in self.pages}
+            for g, more in at.items():
+                pages[gemv.page_name(g)] += tuple(more.get(i, "") for i in range(1, max(more, default=0) + 1))
+            for kind, entries in kinds.items():  # (each entry's callers, while the page of the tile's format is in)
+                for caller in {"pgx": ("collect",), "pga": ("acc4",), "pgh": ("cbody" if self.xpages else "collect",),
+                               "pgp": ("slots",), "pgm": ("hmix", "hbegin"), "pha": ("htask",), "pgq": ("htask",)}[kind]:
+                    if entries:
+                        called(caller, entries.values())
             for name, entries, caller in self.helper_feature_pages() if h == 1 else ():
                 pages[name] = entries
                 calls[caller] = (*calls.get(caller, ()), *entries)
-            if h == 1 and self.qtails and self.moe:  # (a gate / up group's epilogue: an entry of every format's page, the
-                # page of its tiles' format is in: ``hqgu``)
-                pgq = {gemv.page_name(g): f"{self.pfx}_pgq_{'_'.join(f.lower() for f in g)}" for g in self.pages}
-                for name, entry in pgq.items():
-                    pages[name] = (*pages[name], entry)
-                calls[f"{self.pfx}_htask"] = (*calls.get(f"{self.pfx}_htask", ()), *pgq.values())
-            if h == 0 and self.pg_pairs:  # (the B_PAIR blocks: the BFP16 page's second entry)
-                name = gemv.page_name(next(g for g in self.pages if "BFP16" in g))
-                pages[name] = (*pages[name], f"{self.pfx}_pgp_bfp16")
-                calls[f"{self.pfx}_slots"] = pages[name][1:]
             if h == 0 and self.att_page:  # (the attention's gates: the main core's page after the formats')
                 pages["ATT"] = (f"{self.pfx}_pgr_mgate", f"{self.pfx}_pgr_mrelay")
-                calls[f"{self.pfx}_mgate"] = pages["ATT"][:1]
-                calls[f"{self.pfx}_mrelay"] = pages["ATT"][1:]
-            pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
-            for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
-                assert len(pages[name]) == 1, f"{name}: collect calls the page's entry 1"
-                pages[name] = (*pages[name], entry)
-            if pgx:
-                calls[f"{self.pfx}_collect"] = tuple(pgx.values())
-            pgh = {gemv.page_name(g): f"{self.pfx}_pgh_{'_'.join(f.lower() for f in g)}" for g in self.pgh_pages} \
-                if h == 0 else {}
-            for name, entry in pgh.items():  # (8 slots: an hcu tile's placement, ``cbody``: its format's page's second
-                # entry, in since the tile's GEMV)
-                assert len(pages[name]) == 1, f"{name}: cbody calls the page's entry 1"
-                pages[name] = (*pages[name], entry)
-            if pgh:
-                cb = f"{self.pfx}_cbody" if self.xpages else f"{self.pfx}_collect"
-                calls[cb] = (*calls.get(cb, ()), *pgh.values())
-            xacc = {gemv.page_name((f,)): f"{self.pfx}_{'pga' if h == 0 else 'pha'}_{f.lower()}" for f in self.xacc}
-            for name, entry in xacc.items():  # (8 slots: a down tile's acc, the page's entry after pgx; the helper's
-                # second, its command's: ``acc4``, K_HACC8)
-                k = 2 - h + (name in pgm)
-                assert len(pages[name]) == k, f"{name}: {entry} is entry {k}"
-                pages[name] = (*pages[name], entry)
-            if xacc:
-                caller = f"{self.pfx}_acc4" if h == 0 else f"{self.pfx}_htask"
-                calls[caller] = (*calls.get(caller, ()), *xacc.values())
-            return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
-                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx or pgh),
-                                      *[f"{self.pfx}_acc4"] * bool(self.xacc),
-                                      *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
-                               (f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * hcm,
-                                *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
+                called("mgate", pages["ATT"][:1])
+                called("mrelay", pages["ATT"][1:])
+            roots = [f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * bool(self.hcs_page),
+                     *dict.fromkeys(c for _, _, c in self.model_pages)] if h == 1 else \
+                [f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(self.xpages or self.pgh_pages),
+                 *[f"{self.pfx}_acc4"] * bool(self.xacc),
+                 *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)]
+            return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls, roots=tuple(roots), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
-                               stream_id=PG_PAGE_ID[h], optional=tuple(pgx.values()), check=self.page_check)
+                               stream_id=PG_PAGE_ID[h], optional=tuple(kinds.get("pgx", {}).values()),
+                               check=self.page_check, words=self.pg_words)
         pagers = []
         for h, (row, stack) in enumerate(zip((self.MAIN_ROW, self.HELPER_ROW), self.stacks)):
             pg = pager(h, row, stack)
@@ -325,7 +331,7 @@ class OverlayPages:
             for row in rows:
                 t.write32(txn.tile_address(c, row, PG_STATE), 0)
                 if self.page_check and row in (self.MAIN_ROW, self.HELPER_ROW):
-                    t.write32(txn.tile_address(c, row, PG_STATE + 4 * paging.TRAP), 0)
+                    t.write32(txn.tile_address(c, row, PG_STATE + 4 * self.pg_words), 0)
 
     def load_pages(self, dev: OverlayDevice) -> None:
         """The pages loadable before each of ``dev``'s dispatches (``OverlayDevice.set_prologue``; a hang's report names
@@ -344,7 +350,7 @@ class OverlayPages:
         (placed buffers), the cores' wake locks and their page and request flows."""
         P, mr, hr = self.PREFIX, self.MAIN_ROW, self.HELPER_ROW
         pg_main, pg_help, locks, flows = {}, {}, [], []
-        st_ty = np.ndarray[(paging.STATE_WORDS + self.page_check,), np.dtype[np.int32]]  # (``page_check``: the trap)
+        st_ty = np.ndarray[(self.pg_words + self.page_check,), np.dtype[np.int32]]  # (``page_check``: the trap)
         for c in range(COLS) if self.paged else ():
             mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
             store = Buffer(np.ndarray[(self.pg_store[2] // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_pgstore{c}",

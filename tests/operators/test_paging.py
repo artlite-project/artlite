@@ -456,14 +456,14 @@ def test_memtile_check() -> None:
     t = txn.Txn()
     store.load(t, range(op.cols))
     for c, r in bench.tiles:
-        t.write32(txn.tile_address(c, r, ST + 4 * paging.TRAP), 0)
+        t.write32(txn.tile_address(c, r, ST + 4 * paging.STATE_WORDS), 0)
     bench.dev.dispatch(Transaction(bench.dev, t.words()))
     a, b = pg.page_id("a"), pg.page_id("b")
     n = len(bench.tiles)
     bench.run([_cmd(10, 2, a), _cmd(20, 3, a, 0), _cmd(30, 4, a, 1), _cmd(40, 3, a, 1), _cmd(0, 2, b)])
     assert bench.res(1) == [5] * n and bench.res(0) == [7] * n and bench.res(5) == [0] * n  # (b(0); pg_word<1>: 0)
     assert bench.res(6) == [61] * n  # (a(20): entry 0's word)
-    assert [bench.reg(c, r, ST + 4 * paging.TRAP) for c, r in bench.tiles] == [0x80000000 | a] * n
+    assert [bench.reg(c, r, ST + 4 * paging.STATE_WORDS) for c, r in bench.tiles] == [0x80000000 | a] * n
     msgs = paging.traps(bench.reg, [dataclasses.replace(pg, cores=tuple(bench.tiles))])
     assert len(msgs) == n and msgs[0] == f"core (0, 2) called an entry that page {a} (a) lacks: it has " \
         f"{pg.pages['a'].names[0]}", msgs[0]
