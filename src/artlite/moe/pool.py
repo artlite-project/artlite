@@ -35,15 +35,20 @@ at 96% of the resident image's speed, 94% with its MTP block and 96% with its DF
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
 the process's RSS does not grow with the experts it read. From the page cache an expert packs in ~0.12 ms in a chunk's
-batch and ~0.16 ms alone in a decode step. Where the file's experts exceed 1.2 times the available memory (llama.cpp's
-MoE cache's rule: the page cache could not keep them; ``settings.DIRECT_IO``), the experts are read past the page cache
-instead (``_Reads``: ``_native.FileReads``' direct reads of the experts' rows into a staging buffer, the adjacent
-experts of a tensor in one read, then packed from there; a decode miss ~1.1 ms on Strix Halo's SSD, the pages faulted
-in through the mapping ~1.5 ms; a prefill visit's 128 experts ~70 ms, 3.1 GB/s, through the mapping ~1.3 GB/s). A
-decode step's misses are read past it only where the experts that no slot holds exceed it too; else the same reads go
-through the page cache, which then keeps the experts the steps miss (``_Reads.steps``). On a machine of 32 GB with a
-pool of 16 GB, the misses through the cache make the decode 2% faster over a 584-token reply after a 32K prompt, and
-more as the session goes on; a prompt's staging through the cache took 1.35x as long cold, so it stays direct."""
+batch and ~0.16 ms alone in a decode step. The page cache may lose the experts to other programs (a second model loaded
+beside this one), so the packs ask for the pages ahead, a long prompt's a batch before each pack (``_ask``): on an SSD
+that reads 0.9 GB/s an 8K prompt whose experts are all on the disk takes 10.6 s instead of 15.3, page fault by page
+fault, one of 60 - 1024 tokens 26 - 31% less and a decode step 14%; from the page cache as long as without.
+
+Where the file's experts exceed 1.2 times the available memory (llama.cpp's MoE cache's rule: the page cache could not
+keep them; ``settings.DIRECT_IO``), the experts are read past the page cache instead (``_Reads``: ``_native.FileReads``'
+direct reads of the experts' rows into a staging buffer, the adjacent experts of a tensor in one read, then packed from
+there; a decode miss ~1.1 ms on Strix Halo's SSD, the pages faulted in through the mapping ~1.5 ms; a prefill visit's 128
+experts ~70 ms, 3.1 GB/s). A decode step's misses are read past it only where the experts that no slot holds exceed it
+too; else the same reads go through the page cache, which then keeps the experts the steps miss (``_Reads.steps``). On a
+machine of 32 GB with a pool of 16 GB, the misses through the cache make the decode 2% faster over a 584-token reply
+after a 32K prompt, and more as the session goes on; a prompt's staging through the cache took 1.35x as long cold, so it
+stays direct."""
 
 import os
 import time
@@ -68,6 +73,8 @@ GROUP_CHUNKS = 2  # (a prompt's chunks of ``AHEAD_TOKENS`` at least run layer-ma
 # visit's experts packed once per group, ``chunk``'s ``routings``; Qwen4 in 16 GiB, its file read past the file cache: a
 # 32K prompt 26.9 s instead of 32.4; groups of 4 another 1-2% faster, their copies of the carried buffers 4 slots, the
 # decode 2% slower)
+COLD_RATE = 2e9  # (bytes / s: experts packed slower than this came from the disk, ``_ask``; from the file cache Strix Halo
+# packs one alone at 11e9, its SSD gives 1.3e9 page fault by page fault)
 DIRECT_ROOM = 1.2  # (direct reads where the file's experts, or for a step's misses those no slot holds, exceed this many
 # times the available memory)
 
@@ -148,7 +155,8 @@ class ExpertPool:
         self.missed = np.empty((self.C, 2), np.int64)  # (a step's misses: expert, slot)
         self._blocks: dict[int, list] = {}
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
-        self._seen = {L: np.zeros(self.E, bool) for L in self.layers}  # (the experts read through the mapping so far)
+        # (the experts whose pages were asked for and, as far as the packs tell, are in the file cache since: ``_ask``)
+        self._asked = {L: np.zeros(self.E, bool) for L in self.layers}
         self._tensors = {L: sorted({t for r in image.slabs if r.layer == L for b in r.blocks for t in b.tensors})
                          for L in self.layers}
         # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into the ring, into
@@ -187,9 +195,9 @@ class ExpertPool:
              ahead: tuple[int, list[int]] | None = None, step: bool = False) -> float:
         """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``PACK_THREADS``
         threads and items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back
-        (module docstring; ``release`` False: at the next ``release``). ``step``: a decode step's misses, whose pages are
-        asked for ahead at an expert's first read. Read past the page cache (``reads``): ``ahead``, a layer's experts
-        packed next, whose reads start while these pack; ``step``'s, ``_Reads``' ``steps``. Returns its seconds."""
+        (module docstring; ``release`` False: at the next ``release``). ``ahead``: a layer's experts packed next, whose
+        reads start while these pack (through the mapping: their pages asked for, ``_ask``). ``step``: a decode step's
+        misses (past the page cache: ``_Reads``' ``steps``). Returns its seconds."""
         if not experts:
             return 0.0
         t0 = time.perf_counter()
@@ -199,17 +207,30 @@ class ExpertPool:
         if self.reads is not None:
             self.reads.pack(L, experts, ahead, step=step, **kw)
             return time.perf_counter() - t0
-        ids = [e for e, _ in experts]
-        if step and (new := [e for e in ids if not self._seen[L][e]]):
-            for name in self._tensors[L]:  # (from the disk 2.3 ms an expert instead of 3.4, page fault by page fault, on
-                # an SSD that reads 0.9 GB/s; from the page cache 0.03 ms more, once)
-                self.gguf.willneed(name, new, self.E)
-        self._seen[L][ids] = True
+        t1 = time.perf_counter()
+        self._ask(L, [e for e, _ in experts])
+        if ahead is not None:
+            self._ask(*ahead)
         pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
+        if time.perf_counter() - t1 > len(experts) * self.img.run_bytes / COLD_RATE:
+            for asked in self._asked.values():
+                asked[:] = False
         self._mapped.add(L)
         if release:
             self.release()
         return time.perf_counter() - t0
+
+    def _ask(self, L: int, experts: list[int]) -> None:
+        """Ask for the pages of layer L's experts at once: read from the disk ahead of the pack instead of page fault by
+        page fault. Only those not asked for before: for pages that the file cache holds that takes 0.01 ms an expert in a
+        prompt's batch and 0.03 in a decode step, 4 - 7% of a prompt of 60 - 200 tokens. The cache may lose them to other
+        programs: a pack as slow as the disk (``COLD_RATE``) forgets what was asked for, and a long prompt's visits,
+        whose packs run ahead of the NPU, always ask (``_pack_visit``)."""
+        asked = self._asked[L]
+        if new := [e for e in experts if not asked[e]]:
+            for name in self._tensors[L]:
+                self.gguf.willneed(name, new, self.E)
+            asked[new] = True
 
     def release(self) -> None:
         """Give the file's pages that packs read back (whole tensors: the page faults map the pages around an
@@ -321,6 +342,8 @@ class ExpertPool:
         expert[empty], slot[fill] = fill, empty
         rest = np.flatnonzero(slot < 0)
         at = np.empty(self.E, np.int64)
+        if counts is None:
+            self._asked[L][fill] = self._asked[L][rest] = False
         held = np.flatnonzero(slot >= 0)
         at[held] = self.slot_at(L, 0) + 2 * slot[held] * self.stride(L)
         at[rest] = self.img.staging_at + ((k % 2) * (self.E - self.C) + np.arange(len(rest))) * self.img.run_bytes
@@ -341,7 +364,7 @@ class ExpertPool:
         v.done = i1 = len(v.packs) if counts is not None else min(len(v.packs), i0 + STAGE_BATCH)
         rest = [p for p in v.packs[max(i0, v.fills):i1] if counts is None or counts[p[0]]]
         self.staged += len(rest)
-        nxt = v.packs[i1:i1 + STAGE_BATCH] if counts is None else []  # (direct reads: the next batch's ahead)
+        nxt = v.packs[i1:i1 + STAGE_BATCH] if counts is None else []  # (the next batch's reads ahead)
         self.pack(v.L, v.packs[i0:min(i1, v.fills)] + rest, few=False,
                   ahead=(v.L, [e for e, _ in nxt]) if nxt else None)
         return time.perf_counter() - t0

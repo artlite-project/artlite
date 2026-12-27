@@ -101,18 +101,19 @@ the decode step's layers. A prompt packs the experts that no slot holds into a r
 computes the layers before (a prompt of fewer than 320 tokens: the ones it uses, as each layer routes; one of more than
 4096 tokens runs its chunks two at a time, layer by layer, so that a layer's experts are packed once for both), and the
 slots then take each layer's most used experts. Every routed expert runs, so the text is the one with all experts in
-memory. A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the
-summary on stderr counts them. It runs one sequence at a time. A drafter's step of several tokens reads the union of
-their experts, and an MTP block's experts take as many slots of their own. Qwen4 35B-A3B's speeds and memory with a
-pool, also in 16 GiB: [qwen4](models/qwen4.md#less-memory).
+memory. A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the summary
+on stderr counts them. Where other programs took the file cache (another model loaded beside this one), the next prompt
+reads its experts from the disk ahead of the NPU, and later prompts find them cached again. It runs one sequence at a
+time. A drafter's step of several tokens reads the union of their experts, and an MTP block's experts take as many slots
+of their own. Qwen4 35B-A3B's speeds and memory with a pool, also in 16 GiB: [qwen4](models/qwen4.md#less-memory).
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
-the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most
-slots that fit; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
-could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which on
-Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. Where the file cache can
-keep the experts that no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still
-go through it, which then serves the misses that recur, more as a session goes on.
+the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots
+that fit; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
+could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which leaves
+the cache to other files and makes a decode step 5% faster on Strix Halo. Where the file cache can keep the experts that
+no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still go through it, which
+then serves the misses that recur, more as a session goes on.
 
 ## Images
 

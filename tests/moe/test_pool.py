@@ -214,30 +214,47 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
             assert not out[at - 64:at].any() and not out[at + n:at + n + 64].any()
 
 
-def test_first_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A decode step's misses ask for their rows' pages ahead of the pack, in each of the layer's tensors and once an
-    expert: not again, nor after a prompt's pack read it. A prompt's packs ask for none."""
+def test_asked_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The packs through the mapping ask for their experts' pages ahead, in each of the layer's tensors: a decode step's
+    misses once an expert, and again after a pack as slow as the disk (the file cache lost them); a long prompt's visit all
+    it packs, a batch before each pack."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
     pooled = QwenImage(g, QwenConfig.from_gguf(g), mtp=False, pool=128)
     monkeypatch.setenv("ARTLITE_DIRECT_IO", "0")
     pool = P.ExpertPool(pooled, g, np.zeros(0, np.uint8), 0)
-    log: list[object] = []
-    monkeypatch.setattr(P, "pack_tiles", lambda *a, **kw: log.append("pack"))
-    monkeypatch.setattr(g, "willneed", lambda name, parts, of: log.append((name, parts, of)))
+    log: list[tuple[str, list[int]]] = []  # (a tensor's asked experts; "pack", the packed ones)
+    monkeypatch.setattr(pooled, "place", lambda blocks, experts: [e for e, _ in experts])
+    monkeypatch.setattr(P, "pack_tiles", lambda out, experts, **kw: log.append(("pack", experts)))
+    monkeypatch.setattr(g, "willneed", lambda name, parts, of: log.append((name, parts)))
+    monkeypatch.setattr(P, "COLD_RATE", 1.0)  # (no pack slow)
     L = pool.layers[1]
     names = sorted({t for r in pooled.slabs if r.layer == L for b in r.blocks for t in b.tensors})
 
-    def asked(experts: list[int], step: bool) -> list[object]:
+    def step(experts: list[int]) -> list[tuple[str, list[int]]]:
         log.clear()
-        pool.pack(L, [(e, 0) for e in experts], step=step)
-        assert log[-1] == "pack"
+        pool.pack(L, [(e, 0) for e in experts], step=True)
+        assert log[-1] == ("pack", experts)
         return log[:-1]
 
-    assert len(names) > 1 and asked([3, 9], True) == [(n, [3, 9], pool.E) for n in names]
-    assert asked([9, 4], True) == [(n, [4], pool.E) for n in names]
-    assert asked([7, 8], False) == [] and asked([3, 8], True) == []
+    assert len(names) > 1 and step([3, 9]) == [(n, [3, 9]) for n in names]
+    assert step([9, 4]) == [(n, [4]) for n in names] and step([3, 4]) == []
+    for experts in (range(pool.E), range(pool.C, pool.E)):  # (a pool never filled, one whose slots the first visit filled)
+        log.clear()
+        pool.chunk([L, pool.layers[2]], P.AHEAD_TOKENS)
+        pool.settle()
+        B, ids = P.STAGE_BATCH, list(experts)
+        batches = [ids[i:i + B] for i in range(0, len(ids), B)]
+        packs = [k for k, (n, _) in enumerate(log) if n == "pack"][:len(batches)]
+        assert [log[k][1] for k in packs] == batches
+        for i, k in enumerate(packs):  # (asked before batch i's pack: the batches up to the next one, each once)
+            for n in names:
+                assert [e for m, es in log[:k] if m == n for e in es] == ids[:(i + 2) * B], (i, n)
+    assert step([200]) == []
+    monkeypatch.setattr(P, "COLD_RATE", float("inf"))  # (every pack slow)
+    assert step([201]) == []
+    assert not any(asked.any() for asked in pool._asked.values())
 
 
 def test_fit_slots() -> None:
