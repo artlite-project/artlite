@@ -98,8 +98,8 @@ def test_rows(chat: Run) -> None:
 
 @pytest.mark.parametrize("v", CHECK)
 def test_visit(model: ref.Model, chat: Run, v: int) -> None:
-    """A visit from llama.cpp's inputs: its tensors, its experts (where llama.cpp's 8th and 9th selection keys are more
-    than 1e-4 apart: layer 0's near-ties, 1e-5 apart, flip with its input's last bits)."""
+    """A visit from llama.cpp's inputs: its tensors, its experts and what they give (where llama.cpp's 8th and 9th
+    selection keys are more than 1e-4 apart: near-ties, 1e-5 apart, flip with the input's last bits)."""
     r, vis = chat, VISITS[v]
     (cur, blocks, messages), _, _ = r.walk(model, v)
     assert len(blocks) == {0: 0, 5: 1, 6: 1, 18: 1, 23: 2, 36: 2, 42: 3, 47: 4}[v]
@@ -108,17 +108,19 @@ def test_visit(model: ref.Model, chat: Run, v: int) -> None:
     with torch.no_grad():
         model.visit(vis, cur, blocks, ref.VisitCache(), 0, messages)
     s = vis.slot
+    logits = np.asarray(r.S["ffn_moe_logits", s]).reshape(r.T, -1)
+    keys = np.sort(1 / (1 + np.exp(-logits)) + model.vec(f"blk.{vis.layer}.exp_probs_b.bias").numpy(), -1)
+    clear = keys[:, -8] - keys[:, -9] > 1e-4
     for name, tol in (("Qcur", 3e-4), ("Kcur", 3e-4), ("Vcur", 3e-4), ("Rcur", 3e-4), ("attn_out", 2e-3),
                       ("ffn_inp", 1e-3), ("ffn_moe_logits", 3e-4), ("ffn_out", 1e-2), ("l_out", 1e-2)):
         if name == "attn_out" and vis.block:  # (a block's first layer: ffn_inp is its attention's output)
             continue
-        got = model.out[name, s].reshape(r.S[name, s].shape)
-        assert rel(got, r.S[name, s]) < tol, (name, rel(got, r.S[name, s]))
+        got, want = model.out[name, s].reshape(r.S[name, s].shape), r.S[name, s]
+        if name in ("ffn_out", "l_out"):
+            got, want = (np.asarray(x).reshape(r.T, -1)[clear] for x in (got, want))
+        assert rel(got, want) < tol, (name, rel(got, want))
     ids = np.sort(model.out["ffn_moe_topk", s].numpy(), -1)
     want = np.sort(np.asarray(r.S["ffn_moe_topk", s]).reshape(ids.shape), -1)
-    logits = np.asarray(r.S["ffn_moe_logits", s]).reshape(r.T, -1)
-    keys = np.sort(1 / (1 + np.exp(-logits)) + model.vec(f"blk.{vis.layer}.exp_probs_b.bias").numpy(), -1)
-    clear = keys[:, -8] - keys[:, -9] > 1e-4
     assert clear.mean() > 0.95 and np.array_equal(ids[clear], want[clear])
 
 

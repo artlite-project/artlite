@@ -78,7 +78,7 @@ class RootView:
     CTRL: ClassVar[dict[str, str]] = {"attn": "q", "k": "k", "v": "v", "mlp": "ffn"}
 
     def __init__(self, g: GGUFFile, c: InklingConfig):
-        self.g, self.c, self.path, self.arch = g, c, g.path, "inkling2"
+        self.g, self.c, self.path, self.arch, self.tensor_info = g, c, g.path, "inkling2", g.tensor_info
         rename = {"loop.start": "loop.core_start", "loop.end": "loop.core_end", "loop.count": "num_loops"}
         slots = [x.layer for x in sorted(c.visits, key=lambda x: x.slot)]
         self.meta: dict[str, object] = {}
