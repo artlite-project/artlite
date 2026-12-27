@@ -151,6 +151,40 @@ def test_order(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.runs == 1 and log == ["release", ("pack", 0), ("go", 0), "release", ("pack", 3), ("go", 3)]
 
 
+def test_slots_isolated() -> None:
+    """Arrival windows are tracked per step size (``begin(slots=)``) so a slow step of 4 does not make a step of 1
+    oversleep; within one size, an overshot nap records the pre-nap poll so the next step wakes earlier."""
+    pool = Recorded(C=C, E=E, layers=(0,))
+    r = Routed(pool)
+    items = routing(4)
+
+    def run_step(slots: int, delay_s: float) -> float:
+        r.mailbox.box.begin(slots)
+        t0 = time.perf_counter()
+
+        def writer() -> None:
+            time.sleep(delay_s)
+            r.write(0, items)
+
+        th = threading.Thread(target=writer)
+        th.start()
+        try:
+            assert r.mailbox._answer(0, 0)
+            return time.perf_counter() - t0
+        finally:
+            th.join()
+
+    for _ in range(8):  # (fill slots=4's window with ~20 ms arrivals)
+        run_step(4, 0.020)
+    # (slots=1 has its own window: answers a 1 ms arrival without sleeping for slots=4's 20 ms)
+    dt_s1 = run_step(1, 0.001)
+    assert dt_s1 < 0.010, dt_s1
+    # (slots=4 drops to 1 ms: first step may overshoot its nap, but records the pre-nap time so the next step does not)
+    run_step(4, 0.001)
+    dt_recover = run_step(4, 0.001)
+    assert dt_recover < 0.010, dt_recover
+
+
 def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
     """An exception out of a layer's packs (Ctrl+C) releases the array and waits for it; the step's experts of that layer,
     resident before or not, are in no slot, the others stay. Every line of the next step says wait, also when the

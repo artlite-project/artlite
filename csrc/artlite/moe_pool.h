@@ -49,8 +49,9 @@ class PoolMailbox {
   PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait, uint32_t go,
               int64_t bound_us, int64_t timeout_us);
 
-  /// Before a step is dispatched, with none running: every layer's routing unwritten, every line says wait.
-  void begin();
+  /// Before a step is dispatched, with none running: every layer's routing unwritten, every line says wait. ``slots``:
+  /// the step's slot count, whose layers' arrival times are tracked separately from other step sizes'.
+  void begin(size_t slots = 0);
   /// Layer k's experts (the layers in turn) in slots, once its routing is in memory: naps until shortly before it came
   /// in the last steps, then polls. A resident expert keeps its slot; the others take, in the order of their ids, the
   /// least recently used slots that hold none of the layer's (empty ones first, ties to the lower slot); every one's
@@ -75,8 +76,13 @@ class PoolMailbox {
   int64_t bound_, timeout_;  // (ns, as the times below)
   // of a layer's routing objects: the columns' counts, all words the host reads or rewrites, their lines (byte offsets)
   std::vector<int64_t> counts_, marks_, lines_;
-  std::vector<std::array<int64_t, 8>> came_;  // (per layer, in the last steps: from the go before it to its routing)
-  size_t steps_ = 0;
+  // per slot count, per layer: the last steps' times from the go before it to its routing
+  struct Bucket {
+    std::vector<std::array<int64_t, 8>> came;
+    size_t steps = 0;
+  };
+  std::vector<Bucket> buckets_;
+  size_t bucket_ = 0;
   int64_t went_ = 0, unwritten_ = 0, waited_ = 0;  // (the last go; the last poll before a layer's routing; the sum)
   bool clean_ = false;  // (every layer but the last one is reset: ``go``)
 };

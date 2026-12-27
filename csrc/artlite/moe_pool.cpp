@@ -31,8 +31,13 @@ constexpr int64_t kUs = 1000;  // (ns)
 // The naps end this long before a routing's earliest time in the last steps. A poll through the whole wait would keep a
 // core busy for the whole decode; it would save Qwen4's steps ~0.8% where every other core is idle too (the SoC's idle
 // states). Qwen4's routings, ~1.1 ms apart, move by up to ~0.4 ms between steps: with a margin of 150 us about one a
-// step comes before the poll starts.
+// step comes before the poll starts. On Windows a high-resolution waitable timer wakes on ~0.5 ms ticks (up to ~0.85 ms
+// past its request), so a wider margin keeps naps from overshooting the routing.
+#ifdef _WIN32
+constexpr int64_t kMargin = 900 * kUs;
+#else
 constexpr int64_t kMargin = 250 * kUs;
+#endif
 
 // The slots of a layer's n distinct experts ``ids`` (``PoolMailbox::serve``); returns the misses.
 int64_t to_slots(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clock, int64_t* miss) {
@@ -68,7 +73,8 @@ int64_t to_slots(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clock
 PoolMailbox::PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait,
                          uint32_t go, int64_t bound_us, int64_t timeout_us)
     : words_(words), layout_(std::move(layout)), layers_(std::move(layers)), wait_(wait), go_(go),
-      bound_(bound_us * kUs), timeout_(timeout_us * kUs), came_(layers_.size()) {
+      bound_(bound_us * kUs), timeout_(timeout_us * kUs), buckets_(1) {
+  buckets_[0].came.resize(layers_.size());
   const Layout& l = layout_;
   if (l.items.size() != l.addrs.size() || l.cols < 1 || l.pitch % kLineWords || layers_.empty())
     throw Error("a pool mailbox: an address per item, whole lines per column, a layer at least");
@@ -102,10 +108,14 @@ void PoolMailbox::reset(size_t k) {
   say(k, wait_);
 }
 
-void PoolMailbox::begin() {
+void PoolMailbox::begin(size_t slots) {
   for (size_t k = clean_ ? layers_.size() - 1 : 0; k < layers_.size(); k++) reset(k);
   clean_ = false;
-  steps_++;
+  if (slots >= buckets_.size()) buckets_.resize(slots + 1);
+  Bucket& b = buckets_[slots];
+  if (b.came.empty()) b.came.resize(layers_.size());
+  bucket_ = slots;
+  b.steps++;
   waited_ = 0;
   went_ = platform::uptime_ns();
 }
@@ -114,9 +124,11 @@ std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots&
   const Layer& layer = layers_.at(k);
   uint32_t* const objects = words_ + layer.objects;
   const volatile uint32_t* const in = objects;  // (the NPU writes them)
-  auto& came = came_[k];
+  Bucket& b = buckets_[bucket_];
+  auto& came = b.came[k];
   const int64_t limit = platform::uptime_ns() + timeout_, first = went_ + std::ranges::min(came) - kMargin;
   unwritten_ = went_;
+  bool slept = false;  // (a nap ran and no poll since saw every column still unwritten: the nap may have overshot)
   for (;;) {  // (first the columns' counts, which the NPU writes after the packets; below, all words used here)
     const int64_t t = platform::uptime_ns();
     _mm_mfence();
@@ -127,16 +139,20 @@ std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots&
     if (t > limit) return std::nullopt;
     const bool none = left == std::ssize(counts_);
     if (none) unwritten_ = t;
-    if (none && t < first)
+    if (none && t < first) {
       platform::nap(std::chrono::microseconds(std::min<int64_t>(kNapUs, (first - t) / kUs)));
-    else
+      slept = true;
+    } else {
+      if (none) slept = false;
       _mm_pause();
+    }
   }
   do {
     memory::flush_line_offsets(objects, lines_.data(), lines_.size());
     if (platform::uptime_ns() > limit) return std::nullopt;
   } while (std::ranges::any_of(marks_, [in](int64_t m) { return in[m] == kUnwritten; }));
-  came[steps_ % came.size()] = platform::uptime_ns() - went_;
+  // (after an overshot nap, record the last unwritten poll rather than the late wake so min(came) moves down)
+  came[b.steps % came.size()] = slept ? unwritten_ - went_ : platform::uptime_ns() - went_;
 
   std::array<uint64_t, 4> used{};  // (a bit per expert: an item's e has 8 bits)
   for (int64_t c = 0; c < layout_.cols; c++) {

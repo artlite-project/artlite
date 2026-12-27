@@ -139,22 +139,22 @@ class Mailbox:
     # The host
     # ------------------------------------------------------------------
 
-    def run(self, transaction: Transaction | Streamed, again: Callable[[], None]) -> None:
+    def run(self, transaction: Transaction | Streamed, again: Callable[[], None], *, slots: int = 0) -> None:
         """Dispatch a step and answer its waits; returns after the last one, while the step runs on
         (``OverlayDevice.wait``). A run that does not count (module docstring) ends, ``again`` makes what it changed of
         what the step reads as it was before, and the step runs again."""
         for _ in range(len(self.layers) + RUNS):
-            if self._run(transaction):
+            if self._run(transaction, slots=slots):
                 return
             self.pool.void += 1
             again()
         raise RuntimeError(f"the experts of a step's {len(self.layers)} MoE layers were not in memory within "
                            f"{BOUND_US / 1e6:.2f} s in {len(self.layers) + RUNS} runs")
 
-    def _run(self, transaction: Transaction | Streamed) -> bool:
+    def _run(self, transaction: Transaction | Streamed, *, slots: int = 0) -> bool:
         pool, counts, L = self.pool, False, self.layers[0]
         pool.settle()
-        self.box.begin()
+        self.box.begin(slots)
         self.dev.submit(transaction)
         try:
             for k, L in enumerate(self.layers):
