@@ -56,14 +56,17 @@ void q4_1(const uint8_t* b, float* o) {
   }
 }
 
-// Q5_0 (22 B per 32): w = (q - 16) d; the low nibbles as Q4_0's after a u32 whose bit j is value j's high bit
-void q5_0(const uint8_t* b, float* o) {
-  const float d = f16(b);
+// Q5_0 (22 B per 32): w = (q - 16) d / Q5_1 (24 B, m after d): w = d q + m; a u32 of the values' high bits (bit j:
+// value j's), then the low nibbles as Q4_0's
+template <bool M>
+void q5_01(const uint8_t* b, float* o) {
+  const float d = f16(b), m = M ? f16(b + 2) : 0.0f;
+  const uint8_t* lo = b + (M ? 8 : 6);
   uint32_t hi;
-  std::memcpy(&hi, b + 2, 4);
+  std::memcpy(&hi, lo - 4, 4);
   for (int j = 0; j < 32; j++) {
-    const int q = (j < 16 ? b[6 + j] & 15 : b[6 + j - 16] >> 4) | ((hi >> j) & 1) << 4;
-    o[j] = (float(q) - 16.0f) * d;
+    const int q = (j < 16 ? lo[j] & 15 : lo[j - 16] >> 4) | ((hi >> j) & 1) << 4;
+    o[j] = M ? d * float(q) + m : (float(q) - 16.0f) * d;
   }
 }
 
@@ -71,6 +74,12 @@ void q5_0(const uint8_t* b, float* o) {
 void q8_0(const uint8_t* b, float* o) {
   const float d = f16(b);
   for (int j = 0; j < 32; j++) o[j] = d * float(int8_t(b[2 + j]));
+}
+
+// Q2_0 (18 B per 64): w = (q - 1) d, q in two bits: value j bits 2 (j % 4) of byte 2 + j / 4
+void q2_0(const uint8_t* b, float* o) {
+  const float d = f16(b);
+  for (int j = 0; j < 64; j++) o[j] = (float((b[2 + j / 4] >> (2 * (j & 3))) & 3) - 1.0f) * d;
 }
 
 // Q4_K (144 B per 256) / Q5_K (176 B: the high bits qh after the scales): w = q (d sc_g) - dmin mn_g, group g = 2
@@ -185,7 +194,7 @@ struct Type {
 };
 constexpr Type TYPES[] = {{"F32", 1, 4, f32},       {"F16", 1, 2, f16_1},          {"BF16", 1, 2, bf16},
                           {"Q4_0", 32, 18, q4_0},   {"Q4_1", 32, 20, q4_1},        {"Q8_0", 32, 34, q8_0},
-                          {"Q5_0", 32, 22, q5_0},
+                          {"Q5_0", 32, 22, q5_01<false>}, {"Q5_1", 32, 24, q5_01<true>}, {"Q2_0", 64, 18, q2_0},
                           {"Q3_K", 256, 110, q3_k}, {"Q4_K", 256, 144, q45_k<false>}, {"Q5_K", 256, 176, q45_k<true>},
                           {"Q6_K", 256, 210, q6_k},   {"IQ4_NL", 32, 18, iq4_nl},    {"IQ4_XS", 256, 136, iq4_xs},
                           {"NVFP4", 64, 36, nvfp4}};

@@ -66,9 +66,9 @@ def test_hash(tmp_path: Path) -> None:
         assert np.array_equal(_rows_ref(CFG, [-1, -1, *tokens]), _rows_ref(CFG, [EOS, EOS, *tokens]))
 
 
-@pytest.mark.parametrize("qtype", ["IQ4_NL", "Q8_0"])
+@pytest.mark.parametrize("qtype", ["IQ4_NL", "Q8_0", "Q5_1"])
 def test_gather(tmp_path: Path, qtype: str) -> None:
-    """Gathered rows (IQ4_NL: the AVX-512 decode; Q8_0: the row dequantization) are the table's values rounded to
+    """Gathered rows (IQ4_NL: the AVX-512 decode; the others: the row dequantization) are the table's values rounded to
     nearest even in bf16, on one thread (300 rows) and on several (3000); a row outside the table refuses."""
     e, w = _engram(tmp_path / "t.gguf", qtype)
     if qtype == "IQ4_NL":
