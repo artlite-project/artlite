@@ -27,7 +27,7 @@ _MMV = templating.source("artlite/formats/q6k.mmv.cc.jinja")
 
 class Q6KSlot(Slot):
     formats = (TileFormat("Q6_K", 2, 210, 16, 1, 192, 16, planes=6, plane_major=True, header_pad32=True,
-                          ws_planes=2, dq_row_cycles=12.5, mmv="q6k"),)
+                          ws_planes=2, dq_row_cycles=8.5, mmv="q6k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q6_K": _GEMM, "mmv/Q6_K": _MMV}
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:

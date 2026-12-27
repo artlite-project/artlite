@@ -59,7 +59,7 @@ class AwqSlot(Q4KSlot):
 
 class Awq5Slot(Q5KSlot):
     formats = (TileFormat("P5_128", 22, 176, 16, 1, 160, 16, planes=5, plane_major=True, ws_planes=2,
-                          dq_row_cycles=10.5, mmv="p5"),)
+                          dq_row_cycles=7.7, mmv="p5"),)
     sources: ClassVar[dict[str, str]] = {"gemm/P5_128": _GEMM5, "mmv/P5_128": _MMV5}
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:

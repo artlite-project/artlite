@@ -199,7 +199,7 @@ class FlashMoePrefill(ChunkPrefill):
 
     def _size_ops(self, t: int) -> SimpleNamespace:
         """The operators of sub-chunks of t tokens: the GEMM plans (qkv at its layout's pitch, the output projections at
-        ``d_pitch``, in resident K parts where those cost less: ``prefill.gemm.resident_k_part``), the norms, the
+        ``d_pitch``, down in resident K parts where those cost less: ``prefill.gemm.resident_k_part``), the norms, the
         attention preps (per kind, qkv layout and block size)."""
         cfg, img, H = self.cfg, self.img, self.H
         dp, qp = PG.d_pitch(img, t), PG.phase_pitch(img, "qkv", t)
@@ -208,8 +208,8 @@ class FlashMoePrefill(ChunkPrefill):
             region = img.region(L, name)
             pitch = dp if name in PG.OUT else qp if name == "qkv" else 0
             key = (name, region.K, region.kc_group, tuple(b.formats for b in region.blocks), t)
-            if key not in self._k_parts:
-                self._k_parts[key] = PG.resident_k_part(img, region, t, pitch=pitch)
+            if key not in self._k_parts:  # (o in one part: the MoE block's norm adds one)
+                self._k_parts[key] = 0 if name == "o" else PG.resident_k_part(img, region, t, pitch=pitch)
             return PG.plan_phase(img, region, t, pitch=pitch, ops=self._gemms, k_part=self._k_parts[key])
 
         plans = {(L, n): plan(L, n) for L in self.layers for n in self._phases(L)}

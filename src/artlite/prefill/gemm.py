@@ -47,7 +47,7 @@ from ..gemm.geometry import M_MAX, GemmSpec, gu_groups, planar
 from ..gemm.pacing import PACE_ROLES, pace_class
 from ..operators.design import COLS, MAX_BD_ITER, MAX_CHAIN_BDS
 from ..operators.util import arg_bytes
-from .planar import PlanarPlan, choose_planar_plan, gemm_mac_rows, planar_gemm
+from .planar import M_CHOICES, PlanarPlan, choose_planar_plan, gemm_mac_rows, planar_gemm, planar_seconds
 
 LINES: bool = True  # packed C drains in whole 64-byte lines (GemmQOperator lines=; artlite-probe --diagnose: both)
 ROWS = 64  # rows of a tile-major pass (gemm_q: 4 tiles of 16 rows, 8 BFP16 tiles of 8)
@@ -326,23 +326,23 @@ def _kw(region: Region, run: list[int], T: int, K: int, N: int, out_cols: list[l
 
 def resident_k_part(image: TileImage, region: Region, T: int, *, pitch: int, k_part: int = 0) -> int:
     """K chunks per part (``plan_phase``'s ``k_part``) for an output projection whose A strips do not stay in the
-    memtile as planned with ``k_part``: the fewest parts (of whole chunk groups, or within a group) whose strips do, if
-    they cost less by ``_part_seconds`` (else ``k_part``)."""
+    memtile as planned with ``k_part``, or only strips of fewer tokens a MAC row: the fewest parts (of whole chunk groups,
+    or within a group) whose strips do, more while they cost less by ``_part_seconds`` (else ``k_part``)."""
     if region.name not in OUT:
         return k_part
     base = plan_phase(image, region, T, pitch=pitch, k_part=k_part)
-    if all(g.op.flow.a_res for g in base.gemms):
+    if all(g.op.flow.a_res and not (g.op.geo.planar and g.op.m < max(M_CHOICES)) for g in base.gemms):
         return k_part
     g, nk = region.kc_group, region.n_kc
-    sizes = [n for n in range(min(nk - 1, MAX_CHAIN_BDS), 0, -1) if n % g == 0] + \
-        [d for d in range(g - 1, 0, -1) if g % d == 0]
+    top = min((k_part or nk) - 1, MAX_CHAIN_BDS)
+    sizes = [n for n in range(top, 0, -1) if n % g == 0] + [d for d in range(min(g - 1, top), 0, -1) if g % d == 0]
     best, cost = k_part, _part_seconds(base)
     for n in sorted(sizes, key=lambda n: (-(-nk // n), -n)):  # (the fewest parts first)
         plan = plan_phase(image, region, T, pitch=pitch, k_part=n)
         if all(p.op.flow.a_res for p in plan.gemms):
-            if (c := _part_seconds(plan)) < cost:
-                best, cost = n, c
-            break
+            if (c := _part_seconds(plan)) >= cost:
+                break
+            best, cost = n, c
     return best
 
 
@@ -354,12 +354,17 @@ def plan_down_parts(image: TileImage, region: Region, T: int, *, down_chunks: in
 
 
 def _part_seconds(plan: PhasePlan) -> float:
-    """What an output projection's K split costs per call (the rest is the same): its A reads (a strip refetched per
-    pass when not resident), each part's C written and read by the residual add, at the DDR read rate (~56 GB/s), and
-    ~50 us per part (fitted: the 27B's down in 2 -> 6 Q6_K parts at T = 256)."""
-    a = sum(g.op.M * g.op.K * 9 / 8 * (1 if g.op.flow.a_res else g.op.passes) for g in plan.gemms)
-    c = 2 * plan.parts * max(arg_bytes(g.op, 2) for g in plan.gemms)
-    return (a + c) / 56e9 + 50e-6 * plan.parts
+    """What an output projection split in K costs per call, without what every split does: its GEMMs (planar tiles:
+    ``planar_seconds``; the others, of one count of tokens a MAC row: their A reads, a strip refetched per pass when not
+    resident), each part's C written at the DDR rate (~56 GB/s) and ~50 us per part (whole prompts of Llama 1B Q6_K, whose
+    down runs in 2 or 4 parts, and of the 27B, 2 .. 6; the residual add's reads of C charged too: 1B 0.7% slower)."""
+    def gemm(op: GemmQOperator) -> float:
+        if op.geo.planar:
+            return planar_seconds(op)
+        return op.M * op.K * 9 / 8 * (1 if op.flow.a_res else op.passes) / 56e9
+
+    c = plan.parts * max(arg_bytes(g.op, 2) for g in plan.gemms)
+    return sum(gemm(g.op) for g in plan.gemms) + c / 56e9 + 50e-6 * plan.parts
 
 
 def gate_up_passes(b: Block, kc: int) -> tuple[int, int, dict[str, object]]:

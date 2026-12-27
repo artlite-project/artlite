@@ -286,8 +286,8 @@ class QwenPrefill(ChunkPrefill):
             region = img.region(L, name)
             pitch = self.pitch.get(name, dpt) if name != "gate_up" else 0
             key = (name, region.K_in, region.kc_group, tuple(b.formats for b in region.blocks), t)
-            if key not in self._k_parts:
-                self._k_parts[key] = PG.resident_k_part(img, region, t, pitch=pitch)
+            if key not in self._k_parts:  # (an MoE layer's output projection in one part: its norm adds one)
+                self._k_parts[key] = 0 if self.moe else PG.resident_k_part(img, region, t, pitch=pitch)
             plan = PG.plan_phase(img, region, t, pitch=pitch, ops=self._gemms, k_part=self._k_parts[key])
             if name == "gdn_in" and t != SUB:  # (the conv states' rows in G: SUB's pitch and qkv block)
                 sub = PG.plan_phase(img, region, SUB, pitch=pitch).layout

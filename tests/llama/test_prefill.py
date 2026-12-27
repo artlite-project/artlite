@@ -9,17 +9,22 @@ prefill/test_norm.py):
   and packed chunks on Qwen3-Embedding-0.6B Q8_0 (all-Q8_0 GEMMs).
 """
 
+import re
+
 import numpy as np
 import pytest
 import torch
 from ml_dtypes import bfloat16
 
 from artlite.decode import kv as KV
+from artlite.gguf_model import GGUFFile
+from artlite.model_config import llama_gguf
 from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
 from artlite.prefill import attn as PA
 from artlite.prefill.gemm import Layout
 
+from .. import skeletons
 from ..decode import kv_ref
 from ..model_files import llama_path, require
 from ..numerics import rel
@@ -295,7 +300,6 @@ def test_prefill_caches(quant: str, size: str, kv_k: str, n: int, p0: int) -> No
     against hi / lo inputs there): p0 tokens as decode steps first (a prefill continued after a decode), then n in the
     planner's chunks; the last token's output row against the decode path's LM input, and its logits."""
 
-    from artlite.gguf_model import GGUFFile
     from models.llama.overlay import LlamaOverlay
     from models.llama.prefill import LlamaPrefill
     from models.tokenizer import BpeTokenizer
@@ -351,7 +355,6 @@ def test_prefill_sequences() -> None:
     slot: every slot's logits and LM-head input, and each sequence's caches at the end, are those of the sequence alone
     (its prefill, then steps of one), bit for bit."""
     from artlite.decode.step import Part
-    from artlite.gguf_model import GGUFFile
     from models.llama.overlay import LlamaOverlay
     from models.llama.prefill import LlamaPrefill
     from models.tokenizer import BpeTokenizer
@@ -428,8 +431,6 @@ def test_chunk_params_to_the_end() -> None:
     smaller chunk at the caches' end (with a pad short of the largest chunk, a 256-token chunk of a 32K prompt at
     31808 of 32768 positions was refused: its attention's P_FO)."""
 
-    from artlite.gguf_model import GGUFFile
-    from artlite.model_config import llama_gguf
     from models.llama.overlay import LlamaOverlay
     from models.llama.prefill import LlamaPrefill
 
@@ -450,6 +451,23 @@ def test_chunk_params_to_the_end() -> None:
     assert not refused, (len(refused), refused[:3])
 
 
+@pytest.mark.parametrize("fmt", ["Q5_K", "Q6_K", "Q8_0", "IQ4_XS"])
+def test_output_types(fmt: str) -> None:
+    """(host only) Llama 3.1 8B with its o and down in another format (its Q5_K_M, Q6_K and Q8_0 files): o stays one GEMM
+    over its whole K at every sub-chunk size (the norm after it adds one delta), whatever parts down runs in, and the
+    operators render."""
+    from models.llama.overlay import LlamaOverlay
+    from models.llama.prefill import LlamaPrefill
+
+    g = GGUFFile(skeletons.path(llama_gguf("Q4_K_S", "8B")))
+    for n, (dims, _, *rest) in g.tensor_info.items():
+        if re.search(r"attn_output\.|ffn_down", n):
+            g.tensor_info[n] = (dims, fmt, *rest)
+    pf = LlamaPrefill(LlamaOverlay(g, layers=[0, 1]))
+    for op in {id(op): op for rl in pf.runlists.values() for op, *_ in rl}.values():
+        assert op.kernel_source() is not None
+
+
 # (history: a shared prefix in the caches, of up to RING_HOLD groups the ring attention's, longer the window's;
 # segments' lengths: starts at 32-token key chunks and inside them, inside sub-chunks and records)
 PACKED_SLICE = [(0, [192, 64, 45, 107, 120, 96, 200, 150]), (64, [100, 28, 300, 37, 199, 280]),
@@ -467,7 +485,6 @@ def test_prefill_packed(p0: int, lengths: list[int]) -> None:
     attention's key chunks); with the window attention the rows of a segment that starts at a 32-token chunk of keys
     up to its last V record bit-identical (the ring attention takes the key chunks in another order)."""
 
-    from artlite.gguf_model import GGUFFile
     from artlite.model_config import qwen3_gguf
     from models.llama.overlay import LlamaOverlay
     from models.llama.prefill import LlamaPrefill

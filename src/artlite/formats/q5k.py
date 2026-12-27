@@ -53,7 +53,7 @@ def dq_table() -> np.ndarray:
 
 class Q5KSlot(Slot):
     formats = (TileFormat("Q5_K", 6, 176, 16, 1, 160, 16, planes=5, plane_major=True, ws_planes=2,
-                          dq_row_cycles=10.5, mmv="q5k"),)
+                          dq_row_cycles=7.7, mmv="q5k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q5_K": _GEMM, "gemm/q5k_dq": _DQ, "mmv/Q5_K": _MMV}
 
     def hdr_direct(self, fmt: str, nsb: int) -> bool:

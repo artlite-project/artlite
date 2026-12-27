@@ -147,15 +147,15 @@ def test_prefill_norm_padded(T: int, add: bool, cols: int) -> None:
 
 # (T, E, d_pitch, cols, rows, deltas): Llama's and qwen35's projections in K parts
 DELTAS = [(64, 5120, 660, 4, 96, 2), (256, 4096, 528, 8, 256, 2), (512, 2048, 264, 8, 512, 2),
-          (256, 5120, 660, 8, 288, 4), (64, 5120, 0, 2, 64, 5)]
+          (256, 5120, 660, 8, 288, 4), (64, 5120, 0, 2, 64, 5), (256, 2560, 320, 8, 288, 3), (1024, 4096, 544, 8, 1024, 7)]
 
 
 @pytest.mark.parametrize(("T", "E", "d_pitch", "cols", "rows", "n"), DELTAS,
                          ids=[f"T{a}-E{b}-dp{c}-c{d}-r{e}-n{f}" for a, b, c, d, e, f in DELTAS])
 def test_prefill_norm_deltas(T: int, E: int, d_pitch: int, cols: int, rows: int, n: int):
     """x += d1 + .. + dn (a projection in n K parts, each ``rows`` rows after the previous: a GEMM's padded C, a norm
-    block of Llama's; two deltas at E 2048: the replay design, more: the hold design): the sum rounded once to bf16,
-    bit for bit."""
+    block of Llama's; E 2560: no whole runs of 1024; two deltas at E 2048: the replay design, more: the hold design): the
+    sum rounded once to bf16, bit for bit."""
     g = torch.Generator().manual_seed(T + E + n)
     x = (torch.randn(T, E, generator=g) * 2).bfloat16()
     d = torch.randn(n, T, E, generator=g).bfloat16()
@@ -170,7 +170,7 @@ def test_prefill_norm_deltas(T: int, E: int, d_pitch: int, cols: int, rows: int,
     op.dispatch(xb, artlite.from_numpy(to_numpy(dpad.flatten()), dev), artlite.from_numpy(to_numpy(w), dev), xb, xnb)
     xb.sync_from_device()
     xnb.sync_from_device()
-    xs = (x.float() + d.float().sum(0)).bfloat16()
+    xs = sum(d.float(), x.float()).bfloat16()  # (x + d1 + ..: in fp32 the order counts)
     assert torch.equal(to_torch(xb.numpy()).view(T, E), xs)
     ref = xs.float() * torch.rsqrt((xs.float() ** 2).mean(-1, keepdim=True) + 1e-5) * w.float()
     xn = to_torch(_from_panels(xnb.numpy(), T, E))

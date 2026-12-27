@@ -254,8 +254,8 @@ class SparkPrefill(ChunkPrefill):
                 plan = plans[(L, name)]
                 cb, k = self._c_slot(plan), plan.parts
                 if name == "attn_out":
-                    rl += [(g.op, tok("A", j * t, g.op, i=0), self._w(g), sl("Y", (k * j + g.part) * cb, g.op, i=2))
-                           for g in plan.gemms for j in range(S)]
+                    rl += [(g.op, sl("A", j * t * rb["A"] + 2 * g.a_off, g.op, i=0), self._w(g),
+                            sl("Y", (k * j + g.part) * cb, g.op, i=2)) for g in plan.gemms for j in range(S)]
                 else:
                     rl += [(g.op, tok("PXN", j * t, g.op, i=0), self._w(g), tok("HP", j * t, g.op, i=2))
                            for g in plans[(L, "gate_up")].gemms for j in range(S)]

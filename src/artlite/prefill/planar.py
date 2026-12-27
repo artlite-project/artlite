@@ -12,6 +12,8 @@ from ..gemm.gemm_qd import GemmQdOperator, k_tile_cycles
 from ..gemm.geometry import LINE, GemmSpec, L1Error, MemtileError, line_window
 from ..operators.design import COLS
 
+M_CHOICES = (96, 80, 64)  # tokens per MAC row of a planar GemmQd (``planar_gemm``)
+
 
 @dataclass(frozen=True)
 class PlanarPlan:
@@ -119,23 +121,25 @@ def _choose_planar_plan(block_rows: tuple[int, ...], R: int, *, few_passes: bool
 
 
 def planar_gemm(kw: dict[str, object], T: int, *, res_margin: float = 1.0) -> GemmQdOperator:
-    """A planar GemmQd of T >= 256 tokens on 3 MAC rows with the tokens per MAC row that fit L1 and need the least
-    time: a weight sweep per 3 m tokens, per k-tile the slower of the dequant and the MAC cores (3B Q6_K down T = 2048
-    at 96 instead of 64: 7.39 instead of 9.24 ms, V 1.07 instead of 1.26). ``w_res`` in kw: the passes outer with
-    their weights resident where that fits and ``planar_seconds`` finds it faster (Qwen4's output projections at
-    T = 4096: 2.45 ms against 4.11 with the weights streamed per chunk), else the chunks outer. ``res_margin``: resident
-    up to that multiple of the other form's estimate (for a caller that measured its GEMM: ``planar_seconds`` rates
-    some resident forms too slow, Inkling 2's o at T = 4096 2.52 against 2.50 ms, measured 2.14 against 2.50)."""
+    """A planar GemmQd of T >= 256 tokens on 3 MAC rows with the tokens per MAC row (``M_CHOICES``) that fit L1 and need
+    the least time by ``planar_seconds``: more tokens are fewer weight sweeps (3B Q6_K down T = 2048 at 96 instead of 64:
+    7.39 instead of 9.24 ms, V 1.07 instead of 1.26), but the A strip of fewer can stay in the memtile (Q5_K, K 4096, per
+    1152 tokens in 6 passes: 0.95 ms at 80, 1.31 at 96). ``w_res`` in kw: the passes outer with their weights resident
+    where that fits and ``planar_seconds`` finds it faster (Qwen4's output projections at T = 4096: 2.45 ms against 4.11
+    with the weights streamed per chunk), else the chunks outer. ``res_margin``: resident up to that multiple of the
+    other form's estimate (for a caller that measured its GEMM: ``planar_seconds`` rates some resident forms too slow,
+    Inkling 2's o at T = 4096 2.52 against 2.50 ms, measured 2.14 against 2.50)."""
     best = None
     # (a weight-resident GemmQd reads no ``mc_param``, ``Geometry`` refuses it: those candidates stay a device per T)
     cand_kw = {k: v for k, v in kw.items() if k not in ("mc_param", "mc_unit")} if kw.get("w_res") else kw
-    for m in (96, 80, 64):
+    for m in M_CHOICES:
         try:
             cand = GemmQdOperator(mac_rows=3, m=m, periodic=True, **cand_kw)
         except (L1Error, MemtileError):
             continue
         sweeps = -(-T // (3 * m))
-        cost = (sweeps * k_tile_cycles(cand), sweeps * m)  # (ties: fewer padded tokens)
+        # (where the DDR reads bound it, the faster cores; then fewer padded tokens)
+        cost = (planar_seconds(cand), sweeps * k_tile_cycles(cand), sweeps * m)
         if best is None or cost < best[0]:
             best = (cost, cand)
     if kw.get("w_res"):

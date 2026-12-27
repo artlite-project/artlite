@@ -100,13 +100,13 @@ def plan_gemm(img: TileImage, region: Region, T: int, *, pitch: int = 0, ops: di
               k_parts: dict[tuple, int] | None = None) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with the SiLU epilogue; down in K parts of
     ``DOWN_CHUNKS`` chunks where its chunk groups divide into them (1B, 3B: 2 x 4; its C tile's bf16 sums over fewer
-    k-tiles: 3B KL(same) 0.00071 -> 0.00031 on a chat prompt); an output projection whose A strips would still be
+    k-tiles: 3B KL(same) 0.00071 -> 0.00031 on a chat prompt); a down whose A strips would still be
     refetched per pass in the parts whose strips stay in the memtile, where they cost less
-    (``prefill.gemm.resident_k_part``: 8B's Q4_K down in 4, 3B's Q6_K down at 1024 tokens in 4). ``k_parts``: the
+    (``prefill.gemm.resident_k_part``: 8B's Q4_K down in 4, 3B's Q6_K down from 256 tokens on in 4). ``k_parts``: the
     choices per region shape, kept across calls."""
     k = DOWN_CHUNKS if region.name == "down" and region.kc_group % DOWN_CHUNKS == 0 and \
         region.n_kc // DOWN_CHUNKS in (2, 4) else 0
-    if region.name in PG.OUT:
+    if region.name == "down":  # (o in one part: the norm after it adds one)
         cache = {} if k_parts is None else k_parts
         key = (region.name, region.K_in, region.kc_group, tuple(b.fmt for b in region.blocks), T, pitch, k)
         if key not in cache:

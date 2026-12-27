@@ -96,11 +96,13 @@ def hold_design(op: "PrefillNormOperator") -> Module:
     rb = E // 8 * U  # (a panel row's bf16; in runs of 1152, or 1024)
     run = 1152 if U == 36 else 1024
     assert rb % run == 0
+    w_run = 1024 if E % 1024 == 0 else 512
+    assert E % w_run == 0, E
 
     def seq(x, d, w, xo, xn, xh, dh, oh, ph):
         tg = TaskGroup()
         for c in range(cols):
-            xh[c].fill(w, TensorAccessPattern((E,), 0, [1, 1, E // 1024, 1024], [0, 0, 1024, 1]), group=tg)
+            xh[c].fill(w, TensorAccessPattern((E,), 0, [1, 1, E // w_run, w_run], [0, 0, w_run, 1]), group=tg)
             xh[c].fill(x, chunks(c), group=tg)
             # (per group a tap per delta: its HG rows of 8 column blocks, d_pitch apart)
             chained_fill(dh[c], d, [TensorAccessPattern((n_ds,), tc * ed * c + k * op.d_stride,
