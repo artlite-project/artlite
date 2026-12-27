@@ -60,7 +60,7 @@ def test_answer(slots: int) -> None:
     for k, L in enumerate((0, 3)):
         r.write(L, items)
         assert r.mailbox._answer(k, L)
-        slot = {e: s for s, e in enumerate(used(items))}
+        slot = {e: pool.home_slot(L, s) for s, e in enumerate(used(items))}
         for c, want in enumerate(r.packets(L, [[(slot[e], h0, h1) for e, h0, h1 in col] for col in items])):
             assert np.array_equal(r.words(L, c)[:len(want)], want), (L, c)
         assert pool.done[k] == (L, [(e, pool.slot_at(L, slot[e])) for e in used(items)])
@@ -157,7 +157,7 @@ def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
     exception came after the step's last go."""
     pool = Recorded(C=C, E=E)
     r = Routed(pool)
-    assert r.serve(3, [3, 9]) == [0, 1]
+    assert r.serve(3, [3, 9]) == [pool.home_slot(3, 0), pool.home_slot(3, 1)]
     r.step = dict.fromkeys(pool.layers, routing(4))
     pack = pool.pack
 
@@ -170,8 +170,8 @@ def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(KeyboardInterrupt):
         r.mailbox.run(None, unused)
     assert (r.runs, r.waits, pool.void) == (1, 1, 0) and r.dev.stale and [r.says(L) for L in (0, 3)] == [MB.P, MB.P]
-    held = {int(e) for e in pool.expert[3] if e >= 0}
-    assert held == {9} and [int(pool.slot[3][e]) for e in (3, 9, 40)] == [-1, 1, -1]  # (3: the step's too)
+    held = {int(e) for e in pool.experts(3)}
+    assert held == {9} and [int(pool.slot[3][e]) for e in (3, 9, 40)] == [-1, pool.home_slot(3, 1), -1]  # (3: the step's too)
     monkeypatch.setattr(pool, "pack", pack)
     r.mailbox.run(None, unused)
     assert pool.done[-1] == (3, [(e, pool.slot_at(3, int(pool.slot[3][e]))) for e in used(routing(4))])

@@ -137,9 +137,28 @@ class _Visit:
     job: Future | None = None
 
 
+@dataclass
+class _Group:
+    """Equal-stride MoE layers sharing G = len(layers) * C slots in the image (``ExpertPool``):
+    ``offsets`` (G,) byte offsets in ``out``, ``slot`` (L, E) group slot index or -1, ``owner_layer`` and
+    ``owner_expert`` (G,) -1 when empty, ``last`` (G,) access clock, ``dirty``: queues need ``PoolMailbox.sync``."""
+
+    id: int
+    layers: list[int]
+    index: dict[int, int]
+    stride: int
+    offsets: np.ndarray
+    slot: np.ndarray
+    owner_layer: np.ndarray
+    owner_expert: np.ndarray
+    last: np.ndarray
+    dirty: bool = True
+
+
 class ExpertPool:
-    """The slots of a pooled image (``image.pool`` C per MoE layer) in its buffer ``out`` (uint8; ``base``: its device
-    address): which expert each slot holds, an LRU clock per slot, the packs."""
+    """The slots of a pooled image (``image.pool`` C per MoE layer, shared across equal-stride layers) in its buffer
+    ``out`` (uint8; ``base``: its device address): which (layer, expert) each slot holds, an access clock per slot,
+    the packs."""
 
     def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int):
         """(the experts read past the page cache, ``_Reads``, or through it: ``direct_reads``)"""
@@ -148,11 +167,27 @@ class ExpertPool:
         self.C, self.E = image.pool, image.slabs[0].cols // 2
         self.layers = list(dict.fromkeys(r.layer for r in image.slabs))
         self.first = {L: next(r for r in image.slabs if r.layer == L) for L in self.layers}  # (a layer's slab base)
-        self.expert = {L: np.full(self.C, -1, np.int64) for L in self.layers}  # (each slot's expert, -1: empty)
-        self.slot = {L: np.full(self.E, -1, np.int64) for L in self.layers}  # (each expert's slot, -1: not resident)
-        self.last = {L: np.zeros(self.C, np.int64) for L in self.layers}  # (each slot's last use: ``clock``)
+        by_stride: dict[int, list[int]] = {}
+        for L in self.layers:
+            by_stride.setdefault(self.first[L].col_stride, []).append(L)
+        self.groups: list[_Group] = []
+        self._group: dict[int, _Group] = {}
+        for gid, (stride, ls) in enumerate(by_stride.items()):
+            G = len(ls) * self.C
+            offsets = np.concatenate([
+                self.first[L].offset + 2 * np.arange(self.C, dtype=np.int64) * stride for L in ls
+            ])
+            g = _Group(
+                id=gid, layers=ls, index={L: i for i, L in enumerate(ls)}, stride=stride, offsets=offsets,
+                slot=np.full((len(ls), self.E), -1, np.int64), owner_layer=np.full(G, -1, np.int64),
+                owner_expert=np.full(G, -1, np.int64), last=np.zeros(G, np.int64),
+            )
+            self.groups.append(g)
+            for L in ls:
+                self._group[L] = g
+        self.slot = {L: self._group[L].slot[self._group[L].index[L]] for L in self.layers}  # (each expert's group slot)
         self.clock = 0
-        self.missed = np.empty((self.C, 2), np.int64)  # (a step's misses: expert, slot)
+        self.missed = np.empty((min(self.E, max(g.offsets.size for g in self.groups)), 2), np.int64)  # (expert, slot)
         self._blocks: dict[int, list] = {}
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
         # (the experts whose pages were asked for and, as far as the packs tell, are in the file cache since: ``_ask``)
@@ -179,9 +214,17 @@ class ExpertPool:
             self.reads = None
 
     def slot_at(self, L: int, s: int) -> int:
-        """Slot s's run in the image (byte offset)."""
-        r = self.first[L]
-        return r.offset + 2 * s * r.col_stride
+        """Group slot s's run in the image (byte offset)."""
+        return int(self._group[L].offsets[s])
+
+    def home_slot(self, L: int, local: int) -> int:
+        """Layer L's local slot ``local`` (0 .. C - 1) as a group slot index."""
+        return self._group[L].index[L] * self.C + local
+
+    def experts(self, L: int) -> np.ndarray:
+        """Resident expert ids currently held by layer L (in slot order)."""
+        g = self._group[L]
+        return g.owner_expert[g.owner_layer == g.index[L]]
 
     def stride(self, L: int) -> int:
         """A half's bytes of layer L's experts (the slab regions' column stride)."""
@@ -255,10 +298,35 @@ class ExpertPool:
 
     def forget(self, L: int) -> None:
         """The slots that layer L's experts took last are empty: a step given up meanwhile may not have packed them."""
-        at = np.flatnonzero(self.last[L] == self.clock)
-        e = self.expert[L][at]
-        self.slot[L][e[e >= 0]] = -1
-        self.expert[L][at], self.last[L][at] = -1, 0
+        g = self._group[L]
+        i = g.index[L]
+        at = np.flatnonzero((g.owner_layer == i) & (g.last == self.clock))
+        e = g.owner_expert[at]
+        g.slot[i, e[e >= 0]] = -1
+        g.owner_layer[at], g.owner_expert[at], g.last[at] = -1, -1, 0
+        g.dirty = True
+
+    def _rebalance_for_prefill(self) -> None:
+        """Ensure every layer in a shared group has at most C resident slots before a prefill chunk starts, so each
+        layer can fill up to C slots and its non-resident experts always fit in the E - C staging ring."""
+        for g in self.groups:
+            if len(g.layers) == 1:
+                continue
+            changed = False
+            for i in range(len(g.layers)):
+                owned = np.flatnonzero(g.owner_layer == i)
+                over = len(owned) - self.C
+                if over <= 0:
+                    continue
+                # Evict coldest slots first (ties: non-home slots before home slots).
+                home = (owned >= i * self.C) & (owned < (i + 1) * self.C)
+                drop = owned[np.lexsort((home, g.last[owned]))][:over]
+                e = g.owner_expert[drop]
+                g.slot[i, e[e >= 0]] = -1
+                g.owner_layer[drop], g.owner_expert[drop], g.last[drop] = -1, -1, 0
+                changed = True
+            if changed:
+                g.dirty = True
 
     # ------------------------------------------------------------------
     # The prefill: a chunk's experts through the ring
@@ -276,6 +344,8 @@ class ExpertPool:
             self._pending.clear()
         self._visits, self._k, self._early = list(layers), 0, tokens >= AHEAD_TOKENS
         assert routings == 1 or self._early, (routings, tokens)
+        if self._early:
+            self._rebalance_for_prefill()
         self._routings, self._routed = routings, 0
         if self._early:
             for k in range(2):
@@ -327,25 +397,54 @@ class ExpertPool:
             self._last.result()
             self._last = None
 
+    def _free_for(self, g: _Group, i: int, need: int) -> np.ndarray:
+        """Up to ``need`` empty group slots for local layer ``i``, preferring its home slab."""
+        if need <= 0:
+            return np.empty(0, np.int64)
+        all_empty = np.flatnonzero(g.owner_layer < 0)
+        home = (all_empty >= i * self.C) & (all_empty < (i + 1) * self.C)
+        return np.concatenate([all_empty[home], all_empty[~home]])[:need]
+
     def _pack_visit(self, k: int, counts: np.ndarray | None = None) -> None:
         """Visit k's experts that the slots do not hold (in id order; a layer never filled: its empty slots take the
         lowest ids first) packed into the ring's half k % 2 by the worker (``counts``: the visit's routing known, only
         the experts it uses, into the empty slots first), in batches of ``STAGE_BATCH`` while its routing is not known
         (``_stage``)."""
         L = self._visits[k]
-        slot, expert = self.slot[L], self.expert[L]
-        empty, fill = np.flatnonzero(expert < 0), np.flatnonzero(slot < 0)
+        g = self._group[L]
+        i = g.index[L]
+        slot = g.slot[i]
+        have = int((g.owner_layer == i).sum())
+        empty = self._free_for(g, i, max(0, self.C - have))
+        fill = np.flatnonzero(slot < 0)
         if counts is not None:  # (the routing known: only experts it uses fill the empty slots)
             fill = fill[counts[fill] > 0]
         fill = fill[:len(empty)]
         empty = empty[:len(fill)]
-        expert[empty], slot[fill] = fill, empty
+        if len(fill):
+            g.owner_layer[empty], g.owner_expert[empty], slot[fill] = i, fill, empty
+            g.dirty = True
         rest = np.flatnonzero(slot < 0)
+        if counts is not None and len(rest) > self.E - self.C:
+            rest = rest[counts[rest] > 0]
+            over = len(rest) - (self.E - self.C)
+            if over > 0:  # (a short chunk routing > E - C non-resident experts: reclaim `over` cold slots from g)
+                busy = {i, *(g.index[v.L] for v in self._pending.values() if self._group[v.L] is g)}
+                cands = np.flatnonzero((g.owner_layer >= 0) & ~np.isin(g.owner_layer, list(busy)))
+                counts_l = np.bincount(g.owner_layer[g.owner_layer >= 0], minlength=len(g.layers))
+                surplus = counts_l[g.owner_layer[cands]] <= self.C  # (prefer layers with > C slots first)
+                take = cands[np.lexsort((g.last[cands], surplus))][:over]
+                old_l, old_e = g.owner_layer[take], g.owner_expert[take]
+                g.slot[old_l, old_e] = -1
+                extra, rest = rest[:over], rest[over:]
+                g.owner_layer[take], g.owner_expert[take], slot[extra] = i, extra, take
+                fill = np.concatenate([fill, extra])
+                g.dirty = True
         at = np.empty(self.E, np.int64)
         if counts is None:
             self._asked[L][fill] = self._asked[L][rest] = False
         held = np.flatnonzero(slot >= 0)
-        at[held] = self.slot_at(L, 0) + 2 * slot[held] * self.stride(L)
+        at[held] = g.offsets[slot[held]]
         at[rest] = self.img.staging_at + ((k % 2) * (self.E - self.C) + np.arange(len(rest))) * self.img.run_bytes
         v = self._pending[k] = _Visit(L=L, at=at, counts=counts, packs=[(int(e), int(at[e])) for e in (*fill, *rest)],
                                     fills=len(fill))
@@ -375,18 +474,24 @@ class ExpertPool:
         then the least recently used); the slots' clocks follow the counts (the most used, the most recent)."""
         v = self._pending.pop(k)
         L, at, counts = v.L, v.at, v.counts
-        slot, expert, last = self.slot[L], self.expert[L], self.last[L]
+        g = self._group[L]
+        i = g.index[L]
+        slot = g.slot[i]
+        my = np.flatnonzero(g.owner_layer == i)
+        if len(my) < self.C:
+            my = np.concatenate([my, self._free_for(g, i, self.C - len(my))])
         used = np.flatnonzero(counts > 0)
-        want = used[np.lexsort((slot[used] < 0, -counts[used]))][:self.C]  # (stable: equal keys keep the id order)
+        want = used[np.lexsort((slot[used] < 0, -counts[used]))][:len(my)]  # (stable: equal keys keep the id order)
         new = want[slot[want] < 0]
-        cand = np.flatnonzero(~np.isin(expert, want))  # (slots of no wanted expert: empty, then least recent)
-        free = cand[np.argsort(np.where(expert[cand] >= 0, last[cand], -1), kind="stable")][:len(new)]
-        old = expert[free]
+        cand = my[~np.isin(g.owner_expert[my], want)]  # (slots of no wanted expert: empty, then least recent)
+        free = cand[np.argsort(np.where(g.owner_layer[cand] >= 0, g.last[cand], -1), kind="stable")][:len(new)]
+        old = g.owner_expert[free]
         slot[old[old >= 0]] = -1
-        expert[free], slot[new] = new, free
-        last[slot[want[::-1]]] = self.clock + 1 + np.arange(len(want))  # (the least used first)
+        g.owner_layer[free], g.owner_expert[free], slot[new] = i, new, free
+        g.last[slot[want[::-1]]] = self.clock + 1 + np.arange(len(want))  # (the least used first)
         self.clock += 1 + len(want)
         self.slotted += len(new)
+        g.dirty = True
         if len(new):
             n = 2 * self.stride(L)
             self._submit(self._copy, [(self.slot_at(L, int(s)), int(at[e]), n) for e, s in zip(new, free)])

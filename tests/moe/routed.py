@@ -91,7 +91,7 @@ class Routed:
     def packets(self, L: int, items: Items) -> list[np.ndarray]:
         """The columns' control packets (``route_ref.packet_words``) for layer L's items at the runs of the slots that
         stand in their place of the experts."""
-        base = self.pool.base + self.pool.slot_at(L, 0)
+        base = self.pool.base + int(self.pool._group[L].offsets[0])
         return [route_ref.packet_words(c, base=base, stride=self.pool.stride(L), a_packet=3, chains=self.chains)
                 for c in items]
 

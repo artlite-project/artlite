@@ -41,7 +41,7 @@ class Late:
         w = ov.dev.view("ACT")[at:].view("u4")
         n = int(w[meta + M_NITEM])
         if n <= MR.MAX_ITEMS:
-            base = ov.expert_pool.base + ov.expert_pool.slot_at(L, 0)
+            base = ov.expert_pool.base + ov.expert_pool.first[L].offset
             addr = [int(w[a]) | (int(w[a + 1]) & 0xFFFF) << 32 for a in map(MR.address_word, range(n))]
             assert all(a - base in (0, ov.expert_pool.stride(L)) for a in addr), (L, addr, base)
         return n

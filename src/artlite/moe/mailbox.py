@@ -102,9 +102,13 @@ class Mailbox:
             act.view(np.uint32), cols=COLS, pitch=pitch // 4, count=meta + M_NITEM,
             items=[first + MR.item_words(slots) * i for i in items],
             addrs=[MR.address_word(i) for i in items],
-            layers=[(cp[L] // 4, (at + LINE * k + PUSH) // 4 - 1, pool.base + pool.first[L].offset, pool.stride(L))
-                    for k, L in enumerate(self.layers)],
+            layers=[(cp[L] // 4, (at + LINE * k + PUSH) // 4 - 1, pool._group[L].id, pool._group[L].index[L],
+                     pool.stride(L)) for k, L in enumerate(self.layers)],
+            groups=[(g.slot, g.owner_layer, g.owner_expert, g.last, [pool.base + int(o) for o in g.offsets], pool.C)
+                    for g in pool.groups],
             wait=T, go=P, bound_us=BOUND_US, timeout_us=TIMEOUT_US)
+        for g in pool.groups:
+            g.dirty = False
 
     # ------------------------------------------------------------------
     # A step's transaction
@@ -151,9 +155,17 @@ class Mailbox:
         raise RuntimeError(f"the experts of a step's {len(self.layers)} MoE layers were not in memory within "
                            f"{BOUND_US / 1e6:.2f} s in {len(self.layers) + RUNS} runs")
 
+    def _sync(self) -> None:
+        """Rebuild S3-FIFO queues for any stride group mutated outside decode (prefill or ``forget``)."""
+        for g in self.pool.groups:
+            if g.dirty:
+                self.box.sync(g.id)
+                g.dirty = False
+
     def _run(self, transaction: Transaction | Streamed) -> bool:
         pool, counts, L = self.pool, False, self.layers[0]
         pool.settle()
+        self._sync()
         self.box.begin()
         self.dev.submit(transaction)
         try:
@@ -175,8 +187,12 @@ class Mailbox:
     def _answer(self, k: int, L: int) -> bool:
         """Layer L's experts, the k-th's, in slots and its go in time."""
         pool = self.pool
+        g = pool._group[L]
+        if g.dirty:
+            self.box.sync(g.id)
+            g.dirty = False
         pool.clock += 1
-        got = self.box.serve(k, pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed)
+        got = self.box.serve(k, pool.clock, pool.missed)
         if got is None:
             return False
         n, m = got
