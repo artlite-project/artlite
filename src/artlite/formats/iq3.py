@@ -22,12 +22,15 @@ A core's half tile (two super-blocks) takes ~2300 cycles. The table (``grid_word
 resident or written by the format's page (``decode.design``'s tables); the panel loop takes its two copies as pointer
 parameters (llvm-aie gives the gathers a memory operand only then)."""
 
+from functools import partial
+from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
+from ml_dtypes import bfloat16
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, unit_windows
+from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels, unit_windows
 
 
 def grid_words() -> np.ndarray:
@@ -37,6 +40,19 @@ def grid_words() -> np.ndarray:
 
     g = np.ascontiguousarray(iq3xxs_grid()).view(np.uint32).reshape(32, 8)
     return np.concatenate([g, g], 1).reshape(-1)
+
+
+GEMM_TAB = 4096  # bytes of a copy of the prefill's grid table
+
+
+def gemm_words() -> np.ndarray:
+    """A copy of the grid table for the prefill's 4x64 gathers (GEMM_TAB / 4 uint32): entry i its 4 values g as
+    bits(bf16(g)) - 0x4000 (the gathers' lanes 0, 2 read an entry from the lower half of a 64-byte line, 1, 3 from the
+    upper: per group of 4 entries their 32 bytes twice)."""
+    from ..gguf_model import iq3xxs_grid
+
+    g = (iq3xxs_grid().astype(bfloat16).view(np.uint16) - 0x4000).astype(np.uint16).reshape(64, 16)
+    return np.ascontiguousarray(np.concatenate([g, g], 1)).view(np.uint32).reshape(-1)
 
 
 # the decode GEMV (``decode.gemv``; the header's realignment and the scaling by d: ``mmv/k23``)
@@ -52,12 +68,12 @@ _PANEL = templating.source("artlite/formats/iq3.panel.cc.jinja")
 # the signs and scales of 16 rows' sign / scale words (``mmv/iq3signs``: IQ3_XXS's and IQ2's decode, before them)
 SIGNS = templating.source("artlite/formats/iq3.signs.cc.jinja")
 
-# GemmQd (prefill) on super-block units: the pass's rows compacted (``_compact``: tile t's rows from R t on)
+# GemmQd (prefill) on super-block units: the pass's rows compacted (tile t's rows from R t on: ``Iq3Slot._windows``)
 _GEMM = templating.source("artlite/formats/iq3.gemm.cc.jinja")
 
 
 class Iq3Slot(Slot):
-    formats = (TileFormat("IQ3_XXS", 10, 98, 24, 1, 98, 0, planes=3, pad8_row=64, unit_align=16, dq_row_cycles=11.0,
+    formats = (TileFormat("IQ3_XXS", 10, 98, 24, 1, 98, 0, planes=3, pad8_row=64, unit_align=16, dq_row_cycles=8.5,
                           mmv="iq3"),)
     sources: ClassVar[dict[str, str]] = {"mmv/IQ3_XXS": _MMV, "mmv/iq3panel": _PANEL, "mmv/iq3c": _XSC,
                                          "mmv/iq3signs": SIGNS, "gemm/IQ3_XXS": _GEMM}
@@ -82,36 +98,51 @@ class Iq3Slot(Slot):
         return tiles <= 6
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: S, the signs, a call's codes, the index lists (module docstring of gemm/IQ3_XXS); hb: d; the grid
-        # table's two copies (in two 16 KB regions: ``gemm_qd``)
-        return {"ws": (1, self._ws(op)["size"]), "hb": (1, max(2 * op.n, 64)), "tab": (1, TAB_BYTES),
-                "tabb": (1, TAB_BYTES)}
+        # ws: S, the signs (_sb: first the sign / scale words), a k-tile's index lists (``gemm/IQ3_XXS``'s head
+        # comment); hb: d; the grid table's two copies (in two 16 KB regions: ``gemm_qd``)
+        return {"ws": (1, 64 * op.n), "hb": (1, max(2 * op.n, 64)), "tab": (1, GEMM_TAB), "tabb": (1, GEMM_TAB)}
 
-    def _ws(self, op: object) -> dict[str, int]:
-        """Byte offsets in the prefill dequant's scratch: the codes (WU: a dq call's, or a unit's sign / scale words),
-        the index lists (WL); its size."""
-        WU = 48 * op.n
-        WL = WU + max(64 * op.nm, 32 * op.n)
-        return {"WU": WU, "WL": WL, "size": WL + 8 * self.list_bytes(op.n)}
-
-    @staticmethod
-    def list_bytes(n: int) -> int:
-        """Bytes of a compacted index list of n rows in the prefill dequant's scratch (whole 64-byte lines)."""
-        return -(-2 * n // 64) * 64
-
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
         assert 16 < op.R <= 24 and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n)  # (3 row groups)
-        tab_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [tab_ty, tab_ty]), units=True,
-                         tables=(tab_ty, grid_words()))
+        return unit_kernels(op, kernel, **types, table=gemm_words())
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         U, I, S, _ = self.unit(op.R)
-        ws = self._ws(op)
-        return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "LS": self.list_bytes(op.n), **ws,
-                **unit_windows(op.R, op.tiles)}
+        return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "size": 64 * op.n,
+                "windows": partial(self._windows, op), "mask": unit_windows(op.R, op.tiles)["mask"]}
+
+    @staticmethod
+    def _windows(op: object, e: int, step: int, streams: int
+                 ) -> tuple[list[list[SimpleNamespace]], list[list[tuple[int, int, int]]]]:
+        """The compaction of the pass's rows of e bytes (tile t's from t times the unit pitch on) into 64-byte lines:
+        per load FIFO (``streams``: about as many loads each) its windows of 64 bytes of the tiles, per line the
+        (window, lo, hi) whose bytes lo .. hi - 1 are the line's. Rows of a tile that fit 64 bytes are one window,
+        rotated by rot bytes if they cross into a second line (a move-slot operation for a load less); more rows a
+        window per line.
+        A window: its index i and first line, its place at, fill: a jump before it (64 B after the FIFO's last window
+        it takes only a pop), inc: the bytes to the FIFO's next window past the 64 read (after the last: to the first,
+        ``step`` bytes on, where the loop's next iteration starts)."""
+        pieces, one = unit_windows(op.R, op.tiles)["seg"], e * op.R <= 64
+        order: list[SimpleNamespace] = []
+        lines: list[list[tuple[int, int, int]]] = []
+        for c in range(-(-e * op.n // 64)):
+            lines.append([])
+            for t, q0, q1 in pieces(64 // e * c, min(64 // e * (c + 1), op.n)):
+                start = e * op.R * t - 64 * c  # (the tile's first row in the line; < 0: it started in the one before)
+                if not (one and start < 0):
+                    rot = -start % 64 if one and start + e * min(op.R, op.n - op.R * t) > 64 else 0
+                    order.append(SimpleNamespace(i=len(order), line=c, rot=rot,
+                                                 at=t * op.unit_pitch - (0 if rot else start)))
+                lines[c].append((len(order) - 1, e * q0 - 64 * c, e * q1 - 64 * c))
+        loads = [1 + (i == 0 or w.at != order[i - 1].at + 64) for i, w in enumerate(order)]
+        runs: list[list[SimpleNamespace]] = [[] for _ in range(streams)]
+        for w in order:
+            runs[sum(loads[:w.i]) * streams // sum(loads)].append(w)
+        for run in runs:
+            for i, w in enumerate(run):
+                w.fill = i == 0 or w.at != run[i - 1].at + 64
+                w.inc = run[i + 1].at - w.at - 64 if i + 1 < len(run) else step and run[0].at + step - w.at - 64
+        return runs, lines
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

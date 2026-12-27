@@ -86,7 +86,7 @@ template, make the loop's body an `always_inline` lambda and write a loop over i
   2 spills with the target alone; DFlash's conv-in: 1132 cycles with the second, 1456 with the target alone).
 - **`AIE_PREPARE_FOR_POSTPIPELINING`** for short bodies whose registers fit: less stack and often fewer bytes (the decode's
   input strip without weights: 877 cycles, 512 B of code and 256 B of stack; with an II target 886, 672 B and 448 B).
-- **The rewrite modes and `AIE_LOOP_GPR_REALLOC`** on a post-RA pipelined loop above its slot bound (IQ2's dequant panels:
+- **The rewrite modes and `AIE_LOOP_GPR_REALLOC`** on a post-RA pipelined loop above its slot bound (a dequant's panels:
   II 18 -> 14 with BASIC; the split attention's gated output: 32 -> 24 with SWPAWARE), or alone on a pre-RA pipelined
   one. SWPAWARE takes `q40_mm`'s loop from II 16 to 12 at 4 slots and is slower at 8.
 

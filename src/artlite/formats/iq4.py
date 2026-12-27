@@ -19,16 +19,18 @@ per panel, two panels per iteration (II 20, bound by the gathers' DM_ADA port); 
 y += sum_i c_i d_i (IQ4_NL: bf16 d).
 
 Prefill (``gemm/IQ4_NL``, ``gemm/IQ4_XS``: GemmQd on super-block units, a pass of whole 16-row tiles, MMUL row block t =
-tile t): per k-tile and tile the 8 k-steps' 64 code bytes each by 16 gathers of a table of the byte values' bf16 pairs
-(``bf16_pair_words``: 32-bit entries, 4x32), w = S v rounded once into bfp16, S = d (IQ4_NL) or bf16(d (ls - 32))
-(IQ4_XS: per unit, ``_sb``)."""
+tile t): w = S v rounded once into bfp16, S = d (IQ4_NL) or bf16(d (ls - 32)) (IQ4_XS). No table: v is a polynomial of
+the code with three 8-bit products, exact for the 16 codes, and S v an integer product m v (m: S's 8-bit significand)
+added to the low bits of a float M of S's sign and exponent, M subtracted again (II 11 per two panels, bound by the
+vector unit; 16 gathers of bf16 value pairs: 21). Per unit ``_sb`` writes the rows' M and m; |S| 2^16 stays in
+fp32's range (d is a GGUF's fp16)."""
 
 from typing import ClassVar
 
 import numpy as np
 
 from ..operators import templating
-from .common import TAB, DqKernels, Slot, TileFormat, dq_kernel, i32
+from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
 
 
 def pair_words() -> np.ndarray:
@@ -39,19 +41,6 @@ def pair_words() -> np.ndarray:
     v = IQ4_VALUES.view(np.uint8).astype(np.uint16)
     e = v[np.arange(256) & 15] | v[np.arange(256) >> 4] << 8
     return np.concatenate([e.reshape(16, 16)] * 2, 1).reshape(-1).view(np.uint32)
-
-
-TAB_PREFILL = 2048  # (the prefill's table copies)
-
-
-def bf16_pair_words() -> np.ndarray:
-    """The prefill's table (512 uint32 = 2 KB) of the 16 values v: entry b = [bf16(v[b & 15]),
-    bf16(v[b >> 4])] at byte 8 b, i.e. per group of 8 entries their 32 bytes twice (4x32 gathers)."""
-    from ..gguf_model import IQ4_VALUES
-
-    v = (IQ4_VALUES.astype(np.float32).view(np.uint32) >> 16).astype(np.uint32)
-    e = v[np.arange(256) & 15] | v[np.arange(256) >> 4] << 16
-    return np.concatenate([e.reshape(32, 8)] * 2, 1).reshape(-1)
 
 
 # GemmQd (prefill) on super-block units of whole 16-row tiles
@@ -68,8 +57,8 @@ _XS = templating.source("artlite/formats/iq4.xs.cc.jinja")
 
 
 class Iq4Slot(Slot):
-    formats = (TileFormat("IQ4_NL", 11, 144, 16, 8, 144, 0, planes=4, unit_align=64, dq_row_cycles=9.0, mmv="iq4nl"),
-               TileFormat("IQ4_XS", 12, 136, 16, 8, 136, 0, planes=4, unit_align=64, dq_row_cycles=9.0,
+    formats = (TileFormat("IQ4_NL", 11, 144, 16, 8, 144, 0, planes=4, unit_align=64, dq_row_cycles=7.0, mmv="iq4nl"),
+               TileFormat("IQ4_XS", 12, 136, 16, 8, 136, 0, planes=4, unit_align=64, dq_row_cycles=7.2,
                           mmv="iq4xs"))
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
@@ -88,17 +77,12 @@ class Iq4Slot(Slot):
         return tiles <= 8
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: IQ4_XS's scales S [i][n] bf16; the bf16 pair table's two copies (``gemm_qd``: two regions)
-        return {"ws": (1, 16 * op.n if op.fmt == "IQ4_XS" else 64), "hb": (1, 64), "tab": (1, TAB_PREFILL),
-                "tabb": (1, TAB_PREFILL)}
+        # ws: the unit's scales [i 8][16-row block][64 B] (``_sb``)
+        return {"ws": (1, 32 * op.n), "hb": (1, 64)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
         assert op.R == 16 and op.unit_pitch % 64 == 0, (op.R, op.unit_pitch)
-        tab_ty = np.ndarray[(TAB_PREFILL // 4,), np.dtype[np.uint32]]
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [tab_ty, tab_ty]), units=True,
-                         tables=(tab_ty, bf16_pair_words()))
+        return unit_kernels(op, kernel, **types)
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"UP": op.unit_pitch}

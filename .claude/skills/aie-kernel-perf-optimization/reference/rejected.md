@@ -127,8 +127,13 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | idea | result |
 |---|---|
 | IQ3_S prefill: gather per tile in its row groups and compact by 4-row halves on the store (no index or sign compaction) | 168 tile-panels per k-tile instead of 128, and 32-byte half stores on QEY_RS: II 35-37 per 4 panels (12 panels per iteration for constant offsets do not pipeline) |
-| IQ3_S prefill: 32-bit grid entries (no unpack, 4 KB copies) | `_iq3sg` 532 vs. 535 cycles (II 31 either way), and no pinned layout fits the dequantizing core |
-| IQ3_S prefill: gathers, signs and the bfp16 conversion in a single loop | II 59 per 4 panels with spills (mv 47, including 17 `vmov`): 981 vs. 538 + 233 cycles for two loops |
+| Prefill dequants: diag(S) as a bfp16 operand of the MMUL, for the scale of a panel's rows | not exact: S has an 8-bit significand and its sign, a bfp16 mantissa 8 bits with the sign |
+| IQ3_S prefill: gathers, signs and the bfp16 conversion in one loop with a bf16 scale per lane | II 59 per 4 panels with spills (mv 47, 17 of them `vmov`); with the scale on the integer multiplier (R14) the single loop runs at II 13 per 2 |
+| IQ4 prefill: the levels from two products (a quartic through y^2) instead of three | exact only with factors past 8 bits |
+| IQ4 prefill: the codes held in registers from the polynomial's first stage to its third | II 14 at best over ~600 orders, against 11 with a load per stage |
+| IQ3_XXS prefill: 4 panels an iteration | II 23 at best over 500 random statement orders (412 cycles against 390 with 2 panels at II 11) |
+| IQ1_M prefill: gathers and panels in one loop | II 33 at best: 567 cycles a call against 175 + 209 in two loops |
+| IQ1_M prefill: two whole copies of the 8 KB table (no gathers of one half that wait for each other) | ~600 against ~707 simulated cycles per 64 rows, for 8 KB more L1: pairs with IQ3_S and IQ3_XXS lose a weight stream's second buffer |
 | IQ3_S decode: a word of 9th bits per 4 panels in the records (a re-layout), with a `vsel` inside the loop instead of `_iq3s_hb` | II 33 instead of 29: 841 vs. 736 + 122 cycles per super-block |
 | Unroll gather loops to 8 panels per iteration (any target II) | not pipelined, spills |
 | IQ3_XXS / IQ4 decode panel loops at target IIs | II 39 / 21 unchanged (their QEY_RS bounds are 30 / 18) |

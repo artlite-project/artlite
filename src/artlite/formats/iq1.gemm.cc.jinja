@@ -1,184 +1,269 @@
-// IQ1_S / IQ1_M (GemmQd, super-block units: formats/iq1.py; F {{ F }}): the weight object is a unit of the pass's {{ tiles }}
-// tiles ({{ UNIT }} B each, at a pitch of {{ UP }} B: IQ1_S [MK | SC | D], IQ1_M [LO | HB | SC | D]). MMUL row q is tile q / 32's
-// row q % 32 (no compaction). Per k-tile, on its first call (_prep): IQ1_M's 8 index lists as gather offsets, each twice
-// ([ks 8][{{ 2 * LP }}] u16: 4 lo + 1024 b8 + the table copy of b10 from the lower copy), per (16-row block, ks) the rows' bit 9
-// (IQ1_M: 16 bits, twice) and their deltas' signs (u32 each), the scales S = bf16(d (2 s + 1)) / 8 [i'' 2][h 2][{{ NS }}]; per
-// call the panels' codes 64 + 8 g + delta (IQ1_S: from MK, _iq1m; IQ1_M: _iq1g, per two panels the decode's gathers and
-// pick, ``mmv/iq1``'s _iq1_g), then the panels (_iqs: w = S (8 g + delta), exact in fp32, rounded once into bfp16).
-// The scratch (ws): {{ "the lists l, " if F else "" }}the words m [{{ n // 16 }} blocks][ks 8][2], the scales S s, a call's codes u [{{ n_mac // 16 }} blocks][ks
-// 8][rh 2][64]
-{% set gw = {"l": WL, "m": WM, "s": WS, "u": WU, "size": size} if F else {"m": WM, "s": WS, "u": WU, "size": size} %}
-{{ region_struct(p ~ "_gw", gw, l="uint16_t", m="uint32_t", s="bfloat16") }}
-
-// the scales of a group's or half's 32 rows: S = bf16((2 s + 1) d / 8) (s: 3-bit scales; D8: the rows' d / 8) at o, o2
-[[clang::always_inline]] inline void {{ p }}_iq1sc(aie::vector<uint8, 32> s, aie::vector<bfloat16, 32> D8,
-                                                   bfloat16 *__restrict o, bfloat16 *__restrict o2)
-{
-    const aie::vector<bfloat16, 32> e = aie::add(aie::unpack(aie::add(s, s)), aie::broadcast<uint16, 32>(0x4301)).template cast_to<bfloat16>();
-    const aie::vector<bfloat16, 32> v = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(-128.0f)), e,
-                                                 aie::broadcast<bfloat16, 32>(1.0f)).template to_vector<bfloat16>();  // (2 s + 1)
-    const aie::vector<bfloat16, 32> S = aie::mul(v, D8).template to_vector<bfloat16>();
-    aie::store_v(o, S);
-    aie::store_v(o2, S);
-}
-
-// A tile's part of k-tile kt's prep (u: its unit; pl, pw, ps: its rows' lists (IQ1_M), words, scales; D0, D1: the
-// table slots' offsets from the lower copy)
-__attribute__((noinline)) void {{ p }}_prep1(const uint8_t *__restrict u, {{ "uint16_t *__restrict pl, " if F else "" }}uint32_t *__restrict pw,
-                                             bfloat16 *__restrict ps, int kt{{ ", uint16_t D0, uint16_t D1" if F else "" }})
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-{% if F %}
-    const uint32_t *pm = (const uint32_t *)(u + 1024) + {{ 16 * B }} * (kt >> 1) + 8 * (kt & 1);  // (the k-tile's words)
-{% endif %}
-    const aie::vector<bfloat16, 32> D8 = aie::mul(aie::load_v<32>((const bfloat16 *)(u + {{ DO }})),
-                                                  aie::broadcast<bfloat16, 32>(0.125f)).template to_vector<bfloat16>();
+// IQ1_S / IQ1_M (GemmQd, super-block units: formats/iq1.py; F {{ F }}): the weight object is a unit of the pass's
+// {{ tiles }} tiles ({{ UNIT }} B each, at a pitch of {{ UP }} B: IQ1_S [MK | SC | D], IQ1_M [LO | HB | SC | D]). MMUL
+// row q is tile q / 32's row q % 32 (no compaction).
 {% if F == 0 %}
-    // (the rows' bytes of groups 2 kt, 2 kt + 1: SC [row][i' 4], byte kt)
-    const v64uint8 sc0 = shift_bytes(aie::load_v<64>(u + {{ SCO }}).to_native(), aie::load_v<64>(u + {{ SCO + 64 }}).to_native(), kt);
-    const v64uint8 sc1 = shift_bytes(aie::load_v<64>(u + {{ SCO + 64 }}).to_native(), aie::load_v<64>(u + {{ SCO + 128 }}).to_native(), kt);
-    const aie::vector<uint8, 32> c = aie::concat(aie::vector<uint8, 64>(::shuffle(sc0, T8_16x4)).template extract<16>(0),
-                                                 aie::vector<uint8, 64>(::shuffle(sc1, T8_16x4)).template extract<16>(0));
-    const unsigned dw0 = aie::gt(aie::bit_and(c, aie::broadcast<uint8, 32>(8)), aie::broadcast<uint8, 32>(0)).to_uint32();
-    const unsigned dw1 = aie::gt(c, aie::broadcast<uint8, 32>(127)).to_uint32();
-    const aie::vector<uint8, 32> s0 = aie::bit_and(c, aie::broadcast<uint8, 32>(7));
-    {{ p }}_iq1sc(s0, D8, ps, ps + {{ NS }});
-    {{ p }}_iq1sc(aie::bit_and(aie::downshift(c, 4), aie::broadcast<uint8, 32>(7)), D8, ps + {{ 2 * NS }}, ps + {{ 3 * NS }});
+// w = d (2 s + 1) / 8 (8 g + delta) = T (1 + 8 g delta), T = delta bf16(d (2 s + 1) / 8). Per k-tile, on its first call
+// (_prep): T and the rows' delta masks; per call the panels (_iq1s: 1 + 8 g delta from the grid masks of the unit, one
+// product with T, exact in fp32, rounded once into bfp16).
+// The scratch (ws): the delta masks m [i'' 2][{{ n }}] (bytes 0 or 0xFF), T s [i'' 2][{{ n }}]
+{{ region_struct(p ~ "_gw", {"m": WM, "s": WS, "size": size}, s="bfloat16") }}
 {% else %}
-    AIE_LOOP_UNROLL_FULL
-    for (int g = 0; g < 4; g++) {  // (SC [row][i 8]: groups 2 kt, 2 kt + 1 of rows 8 g .. -> [i'' 2][r 8] bytes s0 | s1 << 4)
-        const v64uint8 v = shift_bytes(aie::load_v<64>(u + {{ SCO }} + 64 * g).to_native(), aie::load_v<64>(u + {{ SCO + 64 }} + 64 * g).to_native(), 2 * kt);
-        const aie::vector<uint8, 16> c = aie::vector<uint8, 64>(::shuffle(v, T8_8x8)).template extract<16>(0);
-        AIE_LOOP_UNROLL_FULL
-        for (int h = 0; h < 2; h++) {
-            const aie::vector<uint8, 16> s = h ? aie::downshift(c, 4) : aie::bit_and(c, aie::broadcast<uint8, 16>(15));
-            const aie::vector<bfloat16, 16> e = aie::add(aie::unpack(aie::add(s, s)), aie::broadcast<uint16, 16>(0x4301)).template cast_to<bfloat16>();
-            const aie::vector<bfloat16, 16> v21 = aie::mac(aie::accum<accfloat, 16>(aie::broadcast<float, 16>(-128.0f)), e,
-                                                           aie::broadcast<bfloat16, 16>(1.0f)).template to_vector<bfloat16>();
-            const aie::vector<bfloat16, 16> d16 = D8.template extract<8>(g).template grow_replicate<16>();
-            const aie::vector<bfloat16, 16> S = aie::mul(v21, d16).template to_vector<bfloat16>();
-            aie::store_v(ps + {{ NS }} * h + 8 * g, S.template extract<8>(0));
-            aie::store_v(ps + {{ 2 * NS }} + {{ NS }} * h + 8 * g, S.template extract<8>(1));
-        }
-    }
-{% endif %}
-    AIE_LOOP_UNROLL_FULL
-    for (int ks = 0; ks < 8; ks++) {
-{% if F == 0 %}
-        const uint32_t d = ks < 4 ? dw0 : dw1;
-        pw[2 * ks + 1] = d & 0xFFFF;  // (block 2 t: rows 0 .. 15)
-        pw[16 + 2 * ks + 1] = d >> 16;  // (block 2 t + 1)
-    }
-}
-{% else %}
-        aie::vector<uint16, 32> o = aie::unpack(aie::load_v<32>(u + 256 * kt + 32 * ks));
-        o = aie::add(o, o);
-        o = aie::add(o, o);
-        o = aie::select(o, aie::add(o, (uint16)1024), aie::mask<32>::from_uint32(pm[ks]));
-        o = aie::add(o, aie::select(aie::broadcast<uint16, 32>(D0), aie::broadcast<uint16, 32>(D1),
-                                    aie::mask<32>::from_uint32(pm[32 + ks])));
-        aie::store_v(pl + {{ 2 * LP }} * ks, aie::vector<uint16, 32>(::shuffle(o.to_native(), o.to_native(), T16_2x32_lo)));
-        aie::store_v(pl + {{ 2 * LP }} * ks + 32, aie::vector<uint16, 32>(::shuffle(o.to_native(), o.to_native(), T16_2x32_hi)));
-        const uint32_t h = pm[16 + ks];  // (bit 9 of rows 0 .. 31)
-        const uint32_t d = pm[48 + ks];
-        pw[2 * ks] = (h & 0xFFFF) * 0x10001u;  // (block 2 t: rows 0 .. 15)
-        pw[2 * ks + 1] = d & 0xFFFF;
-        pw[16 + 2 * ks] = (h >> 16) * 0x10001u;  // (block 2 t + 1)
-        pw[16 + 2 * ks + 1] = d >> 16;
-    }
-}
+// w = S (8 g + delta), S = bf16(d (2 s + 1) / 8). Per k-tile, on its first call: the gathers' offsets and the deltas'
+// masks (_lists), the scales (_scales); per call the panels' values g (_iq1g), then the panels (_iq1p).
+// S (8 g + delta) is an integer product put into the low bits of a float (IQ4's: iq4.gemm.cc.jinja): with S = +- m 2^e
+// (m: 8 bits) and M = +- 1.x 2^(e + 20) the bits of M plus m v, v = 64 g + 8 delta, as an integer, are the bits of M +
+// S v / 8, and - M in fp32 leaves w exactly (d is a GGUF's fp16: M is in fp32's range). M is S 2^13 with its mantissa's
+// first bit set: its lower 16 bits are 0, so |m v| < 2^15 stays within its binade.
+// The scratch (ws): the offsets l [block {{ n // 16 }}][pair of k-steps 4][k-step 2][row 16], the delta masks m
+// [tile][pair 4][k-step 2][row 32] (bytes 0 or 0xFF), the scales' M (their upper 16 bits) h [block][pair 4][r 8][rh 2]
+// and m b [block][pair 4][row 16]. A call's values u [block][ks 8][rh 2][64] lie in the D object that its panels then
+// fill, from byte {{ 8 * n_mac }} on: panel j ends (72 j + 72) before the values of the panels after it begin
+// ({{ 8 * n_mac }} + 64 (j + 1), j < {{ n_mac }})
+{{ region_struct(p ~ "_gw", {"l": WL, "m": WM, "h": WH, "b": WB, "size": size}, l="int16_t", h="uint16_t") }}
 {% endif %}
 
-// The prep of k-tile kt (groups 2 kt, 2 kt + 1): the index lists (IQ1_M), the words, the scales (module comment), per tile
-__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, int kt{{ ",\n                                            const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
+{% if F == 0 %}
+// The prep of k-tile kt: per tile SC [row][i' 4], byte kt: the nibbles s | dneg << 3 of the rows' groups i'' 0 and 1.
+// The product by 16 or 1 modulo 256 puts a group's nibble into the upper 4 bits; e = the bf16 24 + delta (2 s + 1) / 8
+// (0x41C0 +- (2 s + 1)), T = bf16(d e - 24 d), exact in fp32
+__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict sc, uint8_t *__restrict m, bfloat16 *__restrict s,
+                                            int kt)
 {
-{% if F %}
-    // (the table's copies: the slots of index bit 10; the offsets from the lower one)
-    const uintptr_t ta = (uintptr_t)tab_ab, tb = (uintptr_t)tab_cd, base = ta < tb ? ta : tb;
-    const uint16_t D0 = (uint16_t)(ta - base), D1 = (uint16_t)(tb - base);
-{% endif %}
-{% for t in range(tiles) %}
-    {{ p }}_prep1(b + {{ t * UP }}, {{ "ws->l + %d, " % (64 * t) if F else "" }}ws->m + {{ 32 * t }}, ws->s + {{ 32 * t }}, kt{{ ", D0, D1" if F else "" }});
+    using B = aie::vector<uint8, 64>;
+    using F = aie::vector<bfloat16, 32>;
+    const uint8_t __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(sc);
+    const unsigned col0 = T8_64x2_lo + (kt & 1), col1 = T8_64x2_lo + (kt >> 1);
+    const v64int8 z = broadcast_zero_to_v64int8(), km1 = broadcast_to_v64int8(-1), k70 = broadcast_to_v64int8(0x70);
+    const v64int8 k41 = broadcast_to_v64int8(0x41), kC0 = broadcast_to_v64int8((char)0xC0);
+    const B up = aie::concat(aie::broadcast<uint8, 32>(16), aie::broadcast<uint8, 32>(1));
+    const aie::accum<acc32, 64> one(aie::broadcast<uint8, 64>(1), 3);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int t = 0; t < {{ tiles }}; t++) {
+        const v64int8 c2 = ::shuffle((v64int8)aie::load_v<64>(pc), (v64int8)aie::load_v<64>(pc + 64), col0);
+        const B c(::shuffle((v64uint8)c2, (v64uint8)c2, col1));
+        const v64int8 y = (v64int8)aie::mul(c, up).template to_vector<uint8>(0);
+        const v2int32 neg = (v2int32)ltz(y);  // ([i'' 2][row 32])
+        const B s4((v64uint8)band(y, k70));
+        const v64int8 k = (v64int8)aie::mac(one, s4, (uint8)1).template to_vector<uint8>(3);  // (2 s + 1)
+        const v64int8 e = __builtin_aie2p_vaddsub8(kC0, k, neg);
+        const F d = aie::load_v<32>((const bfloat16 __aie_dm_resource_a *)(pc + {{ DO - SCO }}));
+        const aie::accum<accfloat, 32> a = aie::mul(d, aie::broadcast<bfloat16, 32>(-24.0f));
+        const aie::vector<int8, 64> dn(__builtin_aie2p_vsel8(z, km1, neg));
+{% for i, half in [(0, "lo"), (1, "hi")] %}
+        const F e{{ i }}((v32bfloat16)::shuffle(e, k41, T8_2x64_{{ half }}));
+        aie::store_v(s + {{ i * n }}, aie::mac(a, e{{ i }}, d).template to_vector<bfloat16>());
+        aie::store_v((int8 *)m + {{ i * n }}, dn.template extract<32>({{ i }}));
 {% endfor %}
+        s += 32;
+        m += 32;
+        pc += {{ UP }};
+    }
 }
-{% if F == 0 %}
 
-// (IQ1_S) The codes of a call's panels (u [16-row block][ks 8][rh 2][64]) from the masks (MK: per k-tile and tile [ks 8][j 2][A
-// 16 | B 16], rows 16 j .. of the tile: row block 2 t + j) and the deltas' words: 64 + delta + sel(0, 8, A) signed by B, two
-// row blocks (a tile's 32 rows) per 64-byte load
-__attribute__((noinline)) void {{ p }}_iq1m(const uint8_t *__restrict b, int kt, const uint32_t *__restrict wd,
-                                            uint8_t *__restrict u)
+// The panels of a dq call (stage: [16-row block][ks 8][rh 2]) from the masks (mk: per tile [ks 8][j 2][A 16 | B 16],
+// rows 16 j .. of the tile, bit k of A = value k nonzero, of B = negative), an iteration the 8 panels of a (block,
+// i''): a word of A or B is 32 lanes' mask. 1 + 8 g delta = 1 where A is clear, else -7 where B differs from the
+// delta's mask, else 9
+__attribute__((noinline)) void {{ p }}_iq1s(const uint8_t *__restrict mk, const uint8_t *__restrict m,
+                                            const bfloat16 *__restrict s, al::panel *__restrict stage)
 {
-    const v64int8 z = broadcast_zero_to_v64int8(), km1 = broadcast_to_v64int8(-1), k8 = broadcast_to_v64int8(8);
-    const v64int8 k63 = broadcast_to_v64int8(63), k65 = broadcast_to_v64int8(65);
-    AIE_LOOP_NO_UNROLL
-    for (int t = 0; t < {{ n_mac // 32 }}; t++) {
-        const v16int32 __aie_dm_resource_a *__restrict pk = (const v16int32 __aie_dm_resource_a *)(b + {{ UP }} * t + {{ MKO }} + 512 * kt);
-        const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd + 32 * t + 1);
-        v64int8 __aie_dm_resource_c *__restrict pu = (v64int8 __aie_dm_resource_c *)(u + 2048 * t);
-        AIE_PREPARE_FOR_POSTPIPELINING
-        for (int ks = 0; ks < 8; ks++) {
-            const v16int32 s = *pk++;  // ([j 2][A 16 | B 16])
-            const v16int32 e = (v16int32)::sel(z, km1, (unsigned long long)pw[0] | (unsigned long long)pw[16] << 16);
-            pw += 2;
-            pu[0] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 0)),
-                                             __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 0)), ext_v2int32(s, 2));
-            pu[1] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 1)),
-                                             __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 1)), ext_v2int32(s, 3));
-            pu[16] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 2)),
-                                              __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 4)), ext_v2int32(s, 6));
-            pu[17] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 3)),
-                                              __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 5)), ext_v2int32(s, 7));
-            pu += 2;
+    const uint32_t __aie_dm_resource_a *__restrict pk = (const uint32_t __aie_dm_resource_a *)mk;
+    const uint32_t __aie_dm_resource_a *__restrict pm = (const uint32_t __aie_dm_resource_a *)m;
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(s);
+    using panel_t = al::BV::native_pointer_type __aie_dm_resource_c;
+    panel_t *__restrict po = (panel_t *)stage;
+    fifo_state_t fs;
+    fs.pos = 0;
+    const v32int16 k1 = broadcast_to_v32int16((short)0x3F80), k9 = broadcast_to_v32int16((short)0x4110);
+    const v32int16 km7 = broadcast_to_v32int16((short)0xC0E0);
+    // (i'', then the tile's next block, then the next tile)
+    dims_3d_t wk = dims_3d_from_steps(2, 64, 2, 8, {{ UP // 4 }});
+    dims_2d_t wm = dims_2d_from_steps(2, {{ n // 4 }}, 4), ws = dims_2d_from_steps(2, {{ n }}, 16);
+    AIE_TRY_INITIATION_INTERVAL(70) AIE_LOOP_SUBTREE_PRESSURE  // (II 48; 49 without the second, 56 post-RA)
+    for (int it = 0; it < {{ n_mac // 8 }}; it++) {
+        aie::vector<bfloat16, 64> T0, T1;
+        al::rep8x2(aie::load_v<16>(ps), T0, T1);
+{% for w in range(4) %}
+        const uint32_t d{{ w }} = pm[{{ w }}];
+{% endfor %}
+{% for l in range(4) %}
+{% for rh in range(2) %}
+        {
+{% for w in range(2) %}
+{% set q = 2 * rh + w %}
+            const v32int16 g{{ w }} = ::sel(k9, km7, pk[{{ 16 * l + q + 4 }}] ^ d{{ q }});
+            const v32int16 e{{ w }} = ::sel(k1, g{{ w }}, pk[{{ 16 * l + q }}]);
+{% endfor %}
+            const aie::vector<bfloat16, 64> e(concat((v32bfloat16)e0, (v32bfloat16)e1));
+            fifo_st_push(po, aie::mul(e, T{{ rh }}).template to_vector<bfp16ebs8>().to_native(), fs);
         }
+{% endfor %}
+{% endfor %}
+        fifo_st_flush(po, fs);
+        pk = add_3d_ptr(pk, wk);
+        pm = add_2d_ptr(pm, wm);
+        ps = add_2d_ptr(ps, ws);
     }
 }
 {% else %}
+// The offsets and the deltas' masks of k-tile kt, an iteration a (tile, pair of k-steps): lo: LO's bytes of the k-tile,
+// hw: its words of HB (bits 8, 9, 10 and the deltas, 16 words apart). An offset is the index - 384, bit 10 replaced by
+// adding (0) or subtracting (1) h10, half the way from the table's second half to the first in entries: the gathers
+// count from entry 384 of the halves' middle (_dq)
+__attribute__((noinline)) void {{ p }}_lists(const uint8_t *__restrict lo, const int32_t *__restrict hw,
+                                             int16_t *__restrict l, uint8_t *__restrict m, int h10)
+{
+    const uint8_t __aie_dm_resource_b *__restrict pb = al::bank<aie_dm_resource::b>(lo);
+    const int32_t __aie_dm_resource_a *__restrict pw = al::bank<aie_dm_resource::a>(hw);
+    const v32int16 k8 = broadcast_to_v32int16((short)-128), k9 = broadcast_to_v32int16((short)-256);
+    const v32int16 k10 = broadcast_to_v32int16((short)h10);
+    const v64int8 z = broadcast_zero_to_v64int8(), km1 = broadcast_to_v64int8(-1);
+    v16int16 *__restrict pl = (v16int16 *)l;
+    v64int8 *__restrict pm = (v64int8 *)m;
+    int cb = 0, cw = 0, cl = 0;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int it = 0; it < {{ 4 * tiles }}; it++) {
+{% for j in range(2) %}
+        {
+            v32int16 o = (v32int16)(v32uint16)aie::unpack(aie::load_v<32>(pb + {{ 32 * j }}));
+            o = __builtin_aie2p_vaddsub16(o, k8, pw[{{ j }}]);
+            o = __builtin_aie2p_vaddsub16(o, k9, pw[{{ 16 + j }}]);
+            o = __builtin_aie2p_vaddsub16(o, k10, pw[{{ 32 + j }}]);
+            pl[{{ j }}] = extract_v16int16(o, 0);  // (the tile's two 16-row blocks)
+            pl[{{ 8 + j }}] = extract_v16int16(o, 1);
+        }
+{% endfor %}
+        *pm++ = __builtin_aie2p_vsel8(z, km1, (v2int32){pw[48], pw[49]});
+        pb = add_2d_byte(pb, {{ UP - 192 }}, 3, cb, 64);
+        pw = add_2d_ptr(pw, {{ UP // 4 - 6 }}, 3, cw, 2);
+        pl = add_2d_ptr(pl, 10, 3, cl, 2);
+    }
+}
 
-// The codes of a call's panels (u [16-row block][ks 8][rh 2][64]): per (block, ks) two panels as the decode's (8 4x16
-// gathers, the candidates in order, [Ae | Be | Ao | Bo] by one byte transpose, bit 9 picking a row's half), the codes 64 +
-// delta + sel(0, 8, A) signed by B
-__attribute__((noinline)) void {{ p }}_iq1g(const uint16_t *__restrict li, const uint32_t *__restrict wd,
-                                            const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd,
-                                            uint8_t *__restrict u)
+// The scales of k-tile kt, an iteration a 16-row block: SC [row][i 8], bytes 2 kt and 2 kt + 1: 4 nibbles s a row, one
+// per pair of k-steps. e = the bf16 2^10 (128 + 2 s + 1), S 2^13 = bf16(d e - 2^17 d), exact in fp32: h = its bits |
+// 0x40 (M's upper 16), b = m: its mantissa with the leading 1
+__attribute__((noinline)) void {{ p }}_scales(const uint8_t *__restrict sc, uint16_t *__restrict h,
+                                              uint8_t *__restrict b, int kt)
+{
+    using V = aie::vector<uint16, 32>;
+    using F = aie::vector<bfloat16, 32>;
+    using B = aie::vector<uint8, 64>;
+    const uint8_t __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(sc);
+    const uint8_t __aie_dm_resource_a *__restrict pd = pc + {{ DO - SCO }};
+    const unsigned col = T16_16x4_lo + (kt >> 1), half = 32 * (kt & 1);
+    const aie::accum<acc32, 64> k48(aie::broadcast<uint16, 64>(0x4801), 0);
+    const V k40 = aie::broadcast<uint16, 32>(0x40);
+    const B k80 = aie::broadcast<uint8, 64>(0x80);
+    int cc = 0, cd = 0;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int it = 0; it < {{ 2 * tiles }}; it++) {
+        const v16int32 t = (v16int32)::shuffle((v32int16)aie::load_v<64>(pc), (v32int16)aie::load_v<64>(pc + 64), col);
+        const v64uint4 c = (v64uint4)extract_v8int32(::shift_bytes(t, t, half), 0);
+        const B n(::shuffle((v64uint8)aie::unpack(aie::vector<uint4, 64>(c)), T8_16x4));  // ([pair 4][row 16])
+        const aie::accum<acc32, 64> e = aie::mac(k48, n, (uint8)2);
+        const aie::vector<bfloat16, 16> d16 = aie::load_v<16>((const bfloat16 __aie_dm_resource_a *)pd);
+        const F d = aie::concat(d16, d16);
+        const aie::accum<accfloat, 32> a = aie::mul(d, aie::broadcast<bfloat16, 32>(-131072.0f));
+{% for i in range(2) %}
+        const F e{{ i }} = e.template extract<32>({{ i }}).template to_vector<uint16>().template cast_to<bfloat16>();
+        const F s{{ i }} = aie::mac(a, e{{ i }}, d).template to_vector<bfloat16>();
+        const V h{{ i }} = aie::bit_or(s{{ i }}.template cast_to<uint16>(), k40);
+{% endfor %}
+        const V r0(::shuffle(h0, h1, T128_4x2_lo)), r8(::shuffle(h0, h1, T128_4x2_hi));  // [pair 4][r 8], [r 8 .. 15]
+        aie::store_v(h, V(::shuffle(r0, r8, T16_2x32_lo)));
+        aie::store_v(h + 32, V(::shuffle(r0, r8, T16_2x32_hi)));
+        const B m(::shuffle((v64uint8)(v32bfloat16)s0, (v64uint8)(v32bfloat16)s1, T8_64x2_lo));
+        aie::store_v(b, aie::bit_or(m, k80));
+        h += 64;
+        b += 64;
+        pc = add_2d_byte(pc, {{ UP - 128 }}, 1, cc, 128);
+        pd = add_2d_byte(pd, {{ UP - 32 }}, 1, cd, 32);
+    }
+}
+
+// The values g of a call's panels (u [16-row block][ks 8][rh 2][64]), an iteration a (block, pair of k-steps). A table
+// entry is two bytes of 4 codes c = g mod 4 each, value k at bits 2 (k % 4) of byte k / 4. A lane of a 4x16 gather
+// returns 8 bytes, its entry first: two gathers are the 8 rows of an 8x8x8 integer product with X, whose value k is
+// that byte times 4^(3 - k % 4) modulo 256 (the conversion to 8 bits wraps): 64 g in its upper two bits, lower codes
+// below them
+__attribute__((noinline)) void {{ p }}_iq1g(const int16_t *__restrict l, const uint32_t *__restrict tab_ab,
+                                            const uint32_t *__restrict tab_cd, uint8_t *__restrict u)
 {
     const v16int32 b16 = al::table_b16(tab_ab, tab_cd);
-    const v64int8 z = broadcast_zero_to_v64int8(), km1 = broadcast_to_v64int8(-1), k8 = broadcast_to_v64int8(8);
-    const v64int8 k63 = broadcast_to_v64int8(63), k65 = broadcast_to_v64int8(65);
-    const v16uint16 __aie_dm_resource_a *__restrict pi = (const v16uint16 __aie_dm_resource_a *)li;
-    const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd);
-    v64int8 __aie_dm_resource_c *__restrict pu = (v64int8 __aie_dm_resource_c *)u;
-    dims_2d_t wi = dims_2d_from_steps(8, {{ 2 * LP // 16 }}, 2);  // (lists: ks, then the next block's 16 rows)
-    for (int it = 0; it < {{ n_mac // 2 }}; it++) {  // (block, ks) = (it / 8, it % 8)
-        const v16int32 a0 = add((v16int32)ups_to_v16acc32(pi[0], 0, 0), b16);
-        const v16int32 a1 = add((v16int32)ups_to_v16acc32(pi[1], 0, 0), b16);
-        pi = add_2d_ptr(pi, wi);
-        const v8int32 a00 = extract_v8int32(a0, 0), a01 = extract_v8int32(a0, 1);
-        const v8int32 a10 = extract_v8int32(a1, 0), a11 = extract_v8int32(a1, 1);
-        const v16int32 x0 = ::shuffle(concat(load_4x16_lo(a00), load_4x16_hi(a00)), concat(load_4x16_lo(a01), load_4x16_hi(a01)), T16_16x4_lo);
-        const v16int32 x1 = ::shuffle(concat(load_4x16_lo(a10), load_4x16_hi(a10)), concat(load_4x16_lo(a11), load_4x16_hi(a11)), T16_16x4_lo);
-        const v16int32 t = (v16int32)::shuffle((v64int8)::shuffle(x0, x1, T256_2x2_lo), T8_16x4);
-        const v16int32 s = (v16int32)::sel((v64int8)t, (v64int8)shift_bytes(t, t, 32), (unsigned long long)pw[0]);
-        const v16int32 e = (v16int32)::sel(z, km1, (unsigned long long)pw[1]);
-        pw += 2;
-        pu[0] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 0)),
-                                         __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 0)), ext_v2int32(s, 2));
-        pu[1] = __builtin_aie2p_vaddsub8(__builtin_aie2p_vsel8(k65, k63, ext_v2int32(e, 1)),
-                                         __builtin_aie2p_vsel8(z, k8, ext_v2int32(s, 1)), ext_v2int32(s, 3));
-        pu += 2;
+    const v64uint8 X = (v64uint8)::sel(broadcast_zero_to_v16int32(), broadcast_s32(0x01041040), 0x9);
+    const v32int16 __aie_dm_resource_a *__restrict pl = (const v32int16 __aie_dm_resource_a *)l;
+    uint8_t __aie_dm_resource_c *__restrict pu = al::bank<aie_dm_resource::c>(u);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int it = 0; it < {{ n_mac // 4 }}; it++) {
+        const v32acc32 o = ups_to_v32acc32(*pl++, 2);  // (4 B an entry)
+{% for l in range(2) %}
+        const v16int32 a{{ l }} = add((v16int32)extract_v16acc32(o, {{ l }}), b16);
+{% endfor %}
+{% for l in range(2) %}
+{% for rh in range(2) %}
+        {
+            const v8int32 a = extract_v8int32(a{{ l }}, {{ rh }});
+            const v64uint8 y = (v64uint8)concat(load_4x16_lo(a), load_4x16_hi(a));
+            const aie::accum<acc32, 64> g(mul_8x8_8x8(y, X));
+            aie::store_v(pu + {{ 128 * l + 64 * rh }}, g.template to_vector<uint8>(0));
+        }
+{% endfor %}
+{% endfor %}
+        pu += 256;
     }
 }
 
+// The panels from their values u, an iteration a (16-row block, pair of k-steps): v = 64 g + 8 delta, M + m v with M's
+// upper 16 bits shifted up on the way into the accumulator, - M (fp32) shifted the same way
+__attribute__((noinline)) void {{ p }}_iq1p(const uint8_t *__restrict u, const uint8_t *__restrict m,
+                                            const uint16_t *__restrict h, const uint8_t *__restrict b,
+                                            al::panel *__restrict stage)
+{
+    const uint8_t __aie_dm_resource_b *__restrict pu = al::bank<aie_dm_resource::b>(u);
+    const int32_t __aie_dm_resource_a *__restrict pm = (const int32_t __aie_dm_resource_a *)m;
+    const uint16_t __aie_dm_resource_a *__restrict ph = al::bank<aie_dm_resource::a>(h);
+    const uint8_t __aie_dm_resource_a *__restrict pb = al::bank<aie_dm_resource::a>(b);
+    using panel_t = al::BV::native_pointer_type __aie_dm_resource_c;
+    panel_t *__restrict po = (panel_t *)stage;
+    fifo_state_t fs;
+    fs.pos = 0;
+    using V8 = aie::vector<uint16, 8>;
+    const V8 zero = aie::zeros<uint16, 8>(), one = aie::broadcast<uint16, 8>(1);
+    const v32uint16 K0 = aie::concat(one, zero).template grow<32>(), K1 = aie::concat(zero, one).template grow<32>();
+    const v64int8 k8 = broadcast_to_v64int8(8), kC0 = broadcast_to_v64int8((char)0xC0);
+    dims_3d_t wm = dims_3d_from_steps(4, 16, 2, 4, 64);  // (the pairs, then the tile's next block, then the next tile)
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int it = 0; it < {{ n_mac // 4 }}; it++) {
+        const v32uint16 hs = aie::load_v<16>(ph).template grow<32>();  // [r 8][rh 2]
+        const v16int32 ms = (v16int32)(v64uint8)aie::load_v<16>(pb).template grow<64>();
+{% for rh in range(2) %}
+        const v64acc32 M{{ rh }} = mul_8x2_2x8(hs, K{{ rh }});
+        const v64uint8 m{{ rh }} = (v64uint8)al::bcst_shuffle<64>(ms, {{ rh }}, T8_8x8);
+{% endfor %}
+{% for l in range(2) %}
+{% for rh in range(2) %}
+{% set w = 8 * l + 2 * rh %}
+        {
+            const v64int8 g = band((v64int8)aie::load_v<64>(pu + {{ 128 * l + 64 * rh }}), kC0);
+            const v64int8 v = __builtin_aie2p_vaddsub8(g, k8, (v2int32){pm[{{ w }}], pm[{{ w + 1 }}]});
+            const v64accfloat z = (v64accfloat)al::mac_up16(M{{ rh }}, m{{ rh }}, v);
+            const aie::accum<accfloat, 64> wv(al::sub_up16(z, M{{ rh }}));
+            fifo_st_push(po, wv.template to_vector<bfp16ebs8>().to_native(), fs);
+        }
+{% endfor %}
+{% endfor %}
+        fifo_st_flush(po, fs);
+        pu += 256;
+        ph += 16;
+        pb += 16;
+        pm = add_3d_ptr(pm, wm);
+    }
+}
 {% endif %}
 
-{% include "artlite/formats/iq2.panels.cc.jinja" %}
-
-void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
-{
-}
-
-// k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
-// half]: on its first call the k-tile's prep, the codes (_iq1g), then the panels (_iqs)
+// k-tile kt (groups 2 kt, 2 kt + 1) -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order
+// [16-row block][k-step ks][8-row half]: on its first call the k-tile's prep, then the panels
 void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
 {
@@ -188,21 +273,34 @@ void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::pane
 {% if "dq" in ablate %}
     return;
 {% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+{% if F %}
+    // (the table's halves in the two copies: every lane counts from their middle, _lists)
+    const int h10 = ((int)(uintptr_t)tab_ab - (int)(uintptr_t)tab_cd) >> 3;
+    const uint32_t *base = tab_ab - h10 + 384;
+{% endif %}
 {% if halves > 1 %}
-    if (half == 0)
-        {{ p }}_prep(b, ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
     const int r0 = {{ n_mac }} * half;  // (the half's first row)
+    if (half == 0) {
 {% else %}
-    {{ p }}_prep(b, ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
     const int r0 = 0;
+    {
 {% endif %}
 {% if F %}
-    const uint32_t *base = (uintptr_t)tab_ab < (uintptr_t)tab_cd ? tab_ab : tab_cd;  // (every lane at the lower copy)
-    {{ p }}_iq1g(ws->l + 2 * r0, ws->m + r0, base, base, ws->u);
+        const int32_t *hw = (const int32_t *)(b + 1024) + {{ 16 * B }} * (kt >> 1) + 8 * (kt & 1);
+        {{ p }}_lists(b + 256 * kt, hw, ws->l, ws->m, h10);
+        {{ p }}_scales(b + {{ SCO }}, ws->h, ws->b, kt);
 {% else %}
-    {{ p }}_iq1m(b + {{ UP }} * (r0 >> 5), kt, ws->m + r0, ws->u);
+        {{ p }}_prep(b + {{ SCO }}, ws->m, ws->s, kt);
 {% endif %}
-    {{ p }}_iqs(ws->u, ws->s + r0, stage);
+    }
+{% if F %}
+    uint8_t *u = (uint8_t *)stage + {{ 8 * n_mac }};
+    {{ p }}_iq1g(ws->l + 8 * r0, base, base, u);
+    {{ p }}_iq1p(u, ws->m + 8 * r0, ws->h + 4 * r0, ws->b + 4 * r0, stage);
+{% else %}
+    {{ p }}_iq1s(b + {{ UP }} * (r0 >> 5) + {{ MKO }} + 512 * kt, ws->m + r0, ws->s + r0, stage);
+{% endif %}
 {% if "ev_dq" in ablate %}
     event1();
 {% endif %}

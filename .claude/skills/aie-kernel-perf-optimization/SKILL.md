@@ -129,11 +129,13 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
   score loop's epilogue. Keep `o` in two copies one region apart, and move rare paths out of line (88 -> 15.1 ms per
   layer; qwen35 1B 9.95 -> 4.95 ms; LFM3 11.4 -> 9.6 ms).
 - **R14 Weight panels from gathers** (IQ3_XXS's grid, IQ3_S's grid, IQ4's value pairs): upshift indices into an
-  accumulator on the load, load the masks for several panels with one vector load, keep FIFOs out of the gather loop,
-  use a lossless re-encoding that removes decode steps, and move the MMUL into a separate loop (4596 -> ~2300 cycles
-  per half tile). Order 16-bit entries with one `T16_16x4_lo` shuffle, apply a 9th index bit on the MMUL from
-  precomputed bytes, count the stores against the `QEY_RS` port they share with the gathers, and build compacted rows
-  from constant windows (enough records per iteration that every shift is a constant).
+  accumulator on the load, load the masks for several panels with one vector load, use a lossless re-encoding that
+  removes decode steps, and move the decode's MMUL into a separate loop (4596 -> ~2300 cycles per half tile). Order
+  16-bit entries with one `T16_16x4_lo` shuffle, apply a 9th index bit on the MMUL from precomputed bytes, and count the
+  stores against the `QEY_RS` port they share with the gathers. In a prefill dequant: a small table as an exact integer
+  polynomial of the code (no gathers), the scale as an integer product in an fp32's low bits, a grid's values in the
+  table in their final format or as nibbles for one integer MMUL, and compacted rows from load FIFOs with constant pops
+  (IQ4 1.6x, IQ3_XXS 1.55x, IQ2_S and IQ1_S 1.8x, IQ1_M 2.6x fewer cycles).
 
 ## 3. Memory stalls and L1 placement
 

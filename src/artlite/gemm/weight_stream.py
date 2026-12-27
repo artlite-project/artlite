@@ -22,7 +22,7 @@ from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
 from ..formats import FORMATS, KT, kernel_template, slot
-from ..formats.common import DqKernels, table_copies
+from ..formats.common import DqKernels, table_copies, table_type
 from ..operators import templating
 from ..operators.design import COLS
 from . import design_parts as DP
@@ -129,16 +129,16 @@ class WeightStream:
             out += [Buffer(t[key], name=f"{name}_{key}{self.tag}{s or ''}_{c}") for key in ("ws", "hb")]
         if dk.ex_ty is not None:
             out.append(Buffer(dk.ex_ty, name=f"{name}_ex{self.tag}_{c}", initial_value=dk.ex_init))
-        if dk.tables is not None:  # (a lookup table's two copies, in two regions: ``GemmQdOperator._place_dq``)
-            out += [Buffer(dk.tables[0], name=f"{name}_{key}{self.tag}_{c}", initial_value=t)
-                    for key, t in zip(("tab", "tabb"), table_copies(dk.tables[1]), strict=True)]
+        if dk.table is not None:  # (a lookup table's two copies, in two regions: ``gemm_qd.place_around``)
+            out += [Buffer(table_type(copy), name=f"{name}_{key}{self.tag}_{c}", initial_value=copy)
+                    for key, copy in zip(("tab", "tabb"), table_copies(dk.table), strict=True)]
         return out
 
     @property
     def n_arguments(self) -> int:
         """How many ``arguments`` there are."""
         dk = self.kernels
-        return len(self._named) + 2 * self.states + (dk.ex_ty is not None) + 2 * (dk.tables is not None)
+        return len(self._named) + 2 * self.states + (dk.ex_ty is not None) + 2 * (dk.table is not None)
 
     def core(self, b: Any, d: Any, args: list[Any]) -> "StreamCore":
         """The stream in its core's program: ``b`` its weights' consumer, ``d`` the D objects' producer, ``args`` its
@@ -195,7 +195,8 @@ class StreamCore:
         sbk = self.kernels.get("sb")
         if self.stream.kernels.units:  # (one weight object: the super-block's unit)
             b = self.b.acquire(1)
-            sbk(b, ws, hb, sb)
+            if sbk is not None:
+                sbk(b, ws, hb, sb)
             for kt in range_(4) if kts is None else kts:
                 self._k_tile(b, ws, sb, kt)
             self.b.release(1)

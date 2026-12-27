@@ -16,8 +16,8 @@ rows x 8 k: row 8 g + r's 8-k block 4 i + l, one grid entry):
 w = D S q: S = (2 ls + 1) / 4 of the 32-group (IQ2_XXS), 2 sc + 1 of the 16-group (IQ2_XS, IQ2_S); q = the index's
 grid value (``gguf_model.iq2_grid``: 8 values per index, in {8, 25, 43}) negated where its sign is set.
 
-The grids as gather tables (``grid_words``): entry i = [A | B] (16 bits), A's bit k = value k of the entry >= 25, B's =
-value k is 43, so that g = 43 where B, else 25 where A, else 8.
+The grids as the decode's gather tables (``grid_words``): entry i = [A | B] (16 bits), A's bit k = value k of the entry
+>= 25, B's = value k is 43, so that g = 43 where B, else 25 where A, else 8.
 
 Decode (``mmv/iq2``): per super-block the signs as masks and the scales (``_iq2_ss``; IQ2_XXS and IQ2_XS through
 IQ3_XXS's ``_iq3_signs``), then per half (4 groups) the gather offsets (``_iq2_off``: 4 lo + 1024 b8 + D b9, IQ2_XXS 16 (lo
@@ -27,18 +27,27 @@ values by two 4x64 gathers from ``value_words``; the signs by a masked subtract)
 group c = bf16 of its two panels' sums) and the scaling (``_iq2_sc``: y += hilo(sum c S) D). The decode's tables: IQ2_XXS's
 values as its halves (index bit 7, 2 KB each), IQ2_S's masks as its halves (index bit 9, 2 KB each), one half in each copy
 slot of the core half (``common.TAB``), every lane at the first copy and D its distance to the second; IQ2_XS's masks 2
-KB per copy (lanes 0, 1 of a gather from one copy, 2, 3 from the other). The prefill's (``grid_words``): the masks, IQ2_XXS
-1 KB.
+KB per copy (lanes 0, 1 of a gather from one copy, 2, 3 from the other).
+
+Prefill (GemmQd, ``gemm/IQ2_*``): on a k-tile's first call its index lists, the signs as masks and the scales; per call
+the panels' values g (``_iq2g``), then the panels with their signs (``_iq2s``). The tables (``nibble_words``) hold an
+entry's 8 values as nibbles, which one integer MMUL per panel turns into g: the gathers bound that loop (10 cycles per 4
+panels). From the masks A | B a panel takes a byte transpose, two selects and the moves of their masks, all in the move
+slot (9 cycles a panel). A table is 4 KB (IQ2_XXS 2 KB); IQ2_S's index bit 9 picks the copy, so that all lanes of a gather
+read from one base, and lanes 0 and 2 or 1 and 3 with the same bit 9 cost a cycle (two whole copies: 16 KB). The values of
+a call lie in the D object that its panels then fill, not in the scratch.
 """
 
+import functools
 from typing import ClassVar
 
 import numpy as np
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, table_copies
+from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
 
-FORMATS = (("IQ2_XXS", 14, 66), ("IQ2_XS", 15, 74), ("IQ2_S", 16, 82))  # (name, fid, GGUF bytes per 256)
+# (name, fid, GGUF bytes per 256, dq_row_cycles)
+FORMATS = (("IQ2_XXS", 14, 66, 12.0), ("IQ2_XS", 15, 74, 13.0), ("IQ2_S", 16, 82, 13.5))
 UNIT = 2304  # bytes of a super-block's unit
 ROWS = 24  # rows of a tile (3 row groups)
 
@@ -57,8 +66,22 @@ def grid_words(fmt: str) -> np.ndarray:
     return out if len(out) > 1 else out[0]
 
 
+@functools.cache
+def nibble_words(fmt: str) -> np.ndarray:
+    """The grid as the prefill's 4x32 gather tables (uint32, one row per copy): entry i = its 8 values as nibbles c
+    (value k at bits 4 k), g = 25 - 17 c modulo 256: 1, 0, 14 for 8, 25, 43; entry i at address 8 i of a table whose
+    32-byte groups of 8 entries are stored twice; IQ2_S: its halves (entries 512 h ..) in copy h."""
+    from ..gguf_model import iq2_grid
+
+    c = np.select([(g := iq2_grid(fmt)) == 8, g == 43], [1, 14], 0).astype(np.uint32)
+    e = (c << (4 * np.arange(8, dtype=np.uint32))).sum(-1, dtype=np.uint32)
+    tables = e.reshape(-1, min(e.size, 512))
+    words = [np.concatenate([t.reshape(-1, 8)] * 2, 1).reshape(-1) for t in tables]
+    return np.stack(words if len(words) == 2 else words * 2)
+
+
 def value_words() -> np.ndarray:
-    """IQ2_XXS's grid as the decode's 4x64 gather table (``Slot.mmv_table``; the prefill's: ``grid_words``): (2, 512)
+    """IQ2_XXS's grid as the decode's 4x64 gather table (``Slot.mmv_table``): (2, 512)
     uint32, slot s holding the entries of index bit 7 = s, entry i's 8 values as bytes at byte 64 G + 8 e of its slot and
     again 32 further (a 4x64 lane reads the 32-byte half of its parity), G = (i & 127) >> 2, e = i & 3: offset 16 (i &
     127) + D b7."""
@@ -76,9 +99,9 @@ _GEMM = templating.source("artlite/formats/iq2.gemm.cc.jinja")
 
 
 class Iq2Slot(Slot):
-    formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=2, unit_fixed=UNIT, dq_row_cycles=11.0,
-                               mmv=name.lower().replace("_", "")) for name, fid, nb in FORMATS)
-    sources: ClassVar[dict[str, str]] = {"mmv/iq2": _MMV, **{f"gemm/{name}": _GEMM for name, _, _ in FORMATS}}
+    formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=2, unit_fixed=UNIT, dq_row_cycles=dq,
+                               mmv=name.lower().replace("_", "")) for name, fid, nb, dq in FORMATS)
+    sources: ClassVar[dict[str, str]] = {"mmv/iq2": _MMV, **{f"gemm/{name}": _GEMM for name, *_ in FORMATS}}
 
     # GemmQd (prefill): super-block units
 
@@ -95,36 +118,28 @@ class Iq2Slot(Slot):
 
     def _ws(self, op: object) -> dict[str, int]:
         """The prefill dequant's scratch (bytes, ``gemm/IQ2_*``'s): the lists' and the scales' pitch LP (rows: the pass's
-        tiles' or the MMUL's), the lists WL [ks 8][LP] u16, the masks WM [16-row block][i'' 2][64], the scales WS [i'' 2]
-        [h 2][LP] bf16, a call's codes WU [16-row block][i'' 2][8][64]; its size."""
+        tiles' or the MMUL's), the lists WL [ks 8][LP] i16, the masks WM [16-row block][i'' 2][64], the scales WS [i'' 2]
+        [h 2][LP] bf16; its size (a call's values g lie in the D object that its panels fill: the kernels' source)."""
         LP = -(-max(op.n, ROWS * op.tiles) // 16) * 16
         WL = 0
         WM = WL + 16 * LP
         WS = WM + 8 * op.n
-        WU = WS + 8 * LP
-        return {"LP": LP, "NS": LP, "WL": WL, "WM": WM, "WS": WS, "WU": WU, "size": WU + 64 * op.nm}
+        return {"LP": LP, "NS": LP, "WL": WL, "WM": WM, "WS": WS, "size": WS + 8 * LP}
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: the lists, masks, scales, a call's codes (``_ws``); hb: unused; the grid table's two copies (in two 16 KB
-        # regions: ``gemm_qd``)
-        return {"ws": (1, self._ws(op)["size"]), "hb": (1, 64), "tab": (1, TAB_BYTES), "tabb": (1, TAB_BYTES)}
+        # ws: the lists, masks and scales (``_ws``); hb: unused; the grid table's two copies (in two 16 KB regions:
+        # ``gemm_qd``)
+        tab = nibble_words(op.fmt)[0].nbytes
+        return {"ws": (1, self._ws(op)["size"]), "hb": (1, 64), "tab": (1, tab), "tabb": (1, tab)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
         assert op.R == ROWS and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n, op.nm)
         assert op.unit_pitch == UNIT, op.unit_pitch
-        tab_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
-        words = grid_words(op.fmt)
-        tables = np.zeros((2, TAB_BYTES // 4), np.uint32)
-        for i, w in enumerate(table_copies(words)):
-            tables[i, :w.size] = w
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [tab_ty, tab_ty]), units=True,
-                         tables=(tab_ty, tables))
+        return unit_kernels(op, kernel, **types, sb=False, table=nibble_words(op.fmt))
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         hsrc = [(h // 3, h % 3) if h // 3 < op.tiles else None for h in range(op.n // 8)]
-        return {"UP": op.unit_pitch, "F2": [f for f, _, _ in FORMATS].index(op.fmt), "hsrc": hsrc, **self._ws(op)}
+        return {"UP": op.unit_pitch, "F2": [f for f, *_ in FORMATS].index(op.fmt), "hsrc": hsrc, **self._ws(op)}
 
     # the decode GEMV
 

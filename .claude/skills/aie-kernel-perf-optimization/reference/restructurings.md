@@ -144,9 +144,8 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   uses). The transposes took GemmQ's tile-major dequant from II 46 to 40, bit-exact, and the GemmQd dequants 5-20% per
   call (Q4_0 / Q4_1, Q5_K, Q6_K); the fused form then took GemmQd's Q8_0 scale pass 27-29%, Q5_K's scale expansion
   11-13% and IQ3_S's 12% further. Every fused op reads the source register: where the source is reloaded each
-  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's IQ4_NL
-  dequant: 21 against 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
-  only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
+  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q4_0
+  dequant of 4 iterations: 36 against 38). The fused op writes x registers only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
 - **Assemble codes on the integer multiplier** where mv and `rm` are the bound and vec and st have room: `lo + c 2^k`
   as two `vmac`s on an acc32 of 0x4300, then `vsrs` to 16 bits, is the bf16 128 + q, instead of the shift (`vups` +
   `vsrs`), the or and the two zips with a byte 0x43 (6 mv ops per 128 codes and 2 shuffles per 64). With the masks taken
@@ -452,7 +451,7 @@ group and core, on the 1B (MiniCPM-V's LM) at p0 = 16K:
   - Llama's cores (`decode/attn.py`, one head dim: 16 rows, A depth 2) with the octet softmax and P V: on the 1B at
     16K, a step of 4 tokens went from 32.8 to 26.4 ms (its `pexp`'s per-pair exp2 calls were the largest part).
 
-## R14 Weight panels from gathers (IQ3_XXS, `formats/iq3.py`)
+## R14 Weight panels from gathers (the IQ formats, `formats/iq*.py`)
 
 An IQ3_XXS weight is a grid entry (4 values per 8-bit index) with a sign. An 8x8 MMUL panel is 16 entries, read by 4
 `load_4x32` gathers (entry i at byte 8 i; lanes 0, 1 read one table copy and lanes 2, 3 the other: see `numerics.md`
@@ -469,10 +468,12 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
 - **Masks**: two scalar `lda` per panel cost DM_ADA slots (II 13 instead of 10 per 2 panels) and collided with the
   panels' stores in the scratch's region (memory stall 254 vs. 73 cycles per window with them compiled out). One
   64-byte vector load per 6 panels plus `ext_v2int32` brings it to 101.
-- **No FIFO in the gather loop**: a `fifo_ld_*` stream there created a recurrence through its registers (post-RA RecMII
-  45), and two streams in one loop spill the FIFO state every iteration (136 bytes). Instead, realign in a separate
-  loop, read unaligned words as aligned blocks with `shift_bytes` (`_k23w2`), or store the data aligned (the tile layout
-  is ours: the indices sit in 8-row panels, padded to 24 rows using the tile's spare bytes).
+- **A FIFO in the gather loop** holds its registers across the iteration: a stream refilled by data-dependent or several
+  pops created a recurrence through them (post-RA RecMII 45), and two streams spill the FIFO state every iteration (136
+  bytes). One stream with one pop of 64 bytes an iteration, its steps a 3-D walk of constants, is free (IQ3_XXS's
+  prefill: its signs beside 8 gathers at II 11 per 2 panels). Otherwise realign in a separate loop, read unaligned words
+  as aligned blocks with `shift_bytes` (`_k23w2`), or store the data aligned (the tile layout is ours: the indices sit
+  in 8-row panels, padded to 24 rows using the tile's spare bytes).
 - **Run the MMUL in a separate loop** when the panels come from gathers: write the built panels to the scratch and
   multiply them in the next loop (II 17 per 12 panels). Fused with the gathers, the loop ran out of registers (post-RA)
   or took 869 instead of 639 + 164 cycles (IQ2_XXS's value gathers: 270 vs. 171 + 87, with spills). Panels built from
@@ -513,8 +514,7 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
 - **No table where the values are piecewise linear in a rank** (NVFP4's 0, 1, 2, 3, 4, 6, 8, 12 and their negatives,
   `formats/nvfp4.py`): the packer stores each value's rank as a signed nibble, and the kernel adds a multiple of the rank
   and one of its int8 `min` / `max` per change of slope in an acc32 (a panel: 3 on the move slot, 3 MACs): 3 cycles per
-  panel against the gathers' 9.5 in the decode, 6 against 10.5 with the bf16 scales and the bfp16 push in the prefill. A
-  spare code saves a `min` / `max`: -12 at rank -8 instead of -7 leaves three changes of slope of an odd function's four,
+  panel against the gathers' 9.5 in the decode, 6 with the bf16 scales and the bfp16 push in the prefill. A spare code saves a `min` / `max`: -12 at rank -8 instead of -7 leaves three changes of slope of an odd function's four,
   and with them the constants' registers (the prefill's loop: II 6 instead of 9). Starting the acc32 at the bits of 1.5
   2^23 makes the sum an fp32 after one subtraction.
 - **Skip the table when the tile has room** (IQ1_S): its 9280-B tile held 6400 B of indices, scales and `d`. The packer
@@ -526,10 +526,37 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
 - **Signs after an unpack** (IQ3_S): with `AIE_TRY_INITIATION_INTERVAL(24)` the loop reaches II 29 per 4 panels (the
   heuristic search stopped at 40), against its QEY_RS bound of 24 (aie-kernel-loops `machine-model.md` "Shared ports"). Per super-block
   it went from 976 to 736 cycles, and the decode step got 3% faster.
-- **Compacted rows from constant windows** (the prefill's IQ3_S passes: tiles of 20 rows packed into MMUL rows): with
-  the weight object, its records and the units 64-byte aligned, a window's block and shift depend only on the record's
-  phase (48 B records: 4 per 192 B; 24 B records: 8). Processing 4 lists (8 records) per iteration therefore makes every
-  `shift_bytes` and select mask a constant: the index lists went from 968 to 587 cycles per k-tile (in two loops: low
-  bytes, then 9th bits from registers), and the signs from 1271 cycles per unit to 174 per k-tile. Copying a unit's
-  scalar slots straight to their compacted places (constant offsets) instead of a strided gather plus a compaction took
-  2223 -> 659 cycles per unit.
+
+### The prefill's dequant: without a gather's table, or with one step less
+
+GemmQd's dequantizing core has about 576 cycles per 64 rows and k-tile (what its panel stream takes); these forms brought
+the lookup formats there or near it (scheduled cycles: IQ4_XS 748 -> 459, IQ3_XXS 846 -> 545, IQ2_S 1376 -> 733, IQ1_S
+916 -> 502, IQ1_M 1664 -> 573; with its bank stalls IQ3_S 1169 -> 806), bit-exact:
+- **A small table as an exact integer polynomial of the code** (IQ4, `iq4.gemm`): 16 levels fit a chain of three 8-bit
+  products with rounding shifts, `y1 = srs((q - 16)(q + 78), 4)`, `y2 = srs(y1 q + 1072, 3)`, `v = srs(y2 (q - 7) - 81, 3)`:
+  no gathers, no table in L1, II 21 -> 11 per 2 panels (vec-bound). The constants
+  come from an exhaustive search over the shifts; two products reach these levels only with factors past 8 bits.
+- **The scale on the integer multiplier, as an fp32's low bits**: with |S| = m 2^e (m 8 bits) and M = 1.5 2^(e + 23), the
+  bits of M plus the integer m v are the bits of M + S v, and subtracting M in fp32 leaves S v exactly, rounded once by
+  the bfp16 push. It saves the bf16 form of v (two shuffles and an OR a panel) and the bf16 scale per lane. M needs
+  |S| 2^23 within fp32 (a GGUF's d is fp16). One accumulator serves two row halves: the second half's M sits in the lower
+  16 bits, read shifted up (`al::mac_up16`, `al::sub_up16`: `intmac.h`). IQ3_S's form: K = 2^23 E + 128 M
+  from the exponent and significand bytes of S, then K + M q (|q| < 16) stays in K's binade.
+- **The entry's values in the table in their final format**: IQ3_XXS's 4 values as the bits of bf16(g) - 0x4000 (8 B an
+  entry, 4 KB with both copies' halves): `vaddsub16` against 0x4000 applies the sign and restores the exponent in one op.
+- **An entry's 8 values as nibbles, expanded by one integer MMUL** (IQ2): a 4x32 gather brings a panel row's 8 codes
+  c, and the 4x16x16 MMUL (R7) with one-hot rows of -17 on an accumulator of 25 gives g = 25 - 17 c per lane: one MMUL
+  a panel in place of a byte transpose, two selects and their mask moves. IQ1_M's 8 values fit 2-bit codes, an entry 2
+  bytes: a 4x16 gather returns them at a lane's start, and an 8x8x8 MMUL by the powers 4^(3 - k), modulo 256, brings
+  value k to the upper two bits of its lane.
+- **A product of two signs as one select** (IQ1_S): w = S (8 g + delta) with g in {-1, 0, 1} is (S delta)(1 + 8 g delta),
+  whose second factor is 1, 9 or -7: two selects by scalar words, the sign's word xor the delta's, and one bf16 product.
+- **Compacted rows from load FIFOs with constant pops**: tiles of 20 or 23 rows packed into MMUL rows leave each window
+  at an unaligned byte; `fifo_ld_pop_1d_byte` with the constant step to the next window reads it on the load slot, where
+  aligned loads take a `shift_bytes` more on the move slot (IQ3_S's offsets and signs, IQ3_XXS's lists). Where two
+  windows are a constant distance apart inside 64 bytes, one pop and one `shift_bytes` give both.
+- **Scattered bytes by 4x64 gathers**: a tile's eight 9th-bit words, 48 bytes apart, are two gathers with constant
+  addresses (each lane reads one half of a 64-byte line: order the lanes by the parity of the addresses).
+- **A pass's intermediate values in the output object** (IQ2): the values of a call lie in the second half of the D object
+  that its panels then fill from the start: with 64 bytes of values and 72 of output a panel, values that start 8 B a
+  panel into the object are always read before they are overwritten. It takes no scratch.

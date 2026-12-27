@@ -1,4 +1,4 @@
-"""IQ3_S tiles (R = 17 .. 20 rows in 3 row groups of 8, the third of r2 = R - 16 rows; 110 B per row and super-block,
+"""IQ3_S tiles (R = 20 rows in 3 row groups of 8, the third of r2 = 4 rows; 110 B per row and super-block,
 the GGUF block's size): per super-block a unit of ``UNIT`` B (4 per 1024-column tile, nothing else in the tile) holding
 
 - A (1536 B): the grid indices' low bytes as records [32-k group i 8][panel pair h 2][8-k panel l' 2] of 48 B: rows 0
@@ -21,21 +21,24 @@ masks as 3 x 64 bits), then per 4 panels (64 index bytes) the gather offsets 4 (
 from C's slots (``_iq3s_ss``).
 
 Prefill (``gemm/IQ3_S``: GemmQd on super-block units, IQ3_XXS's structure): the pass's rows compacted (MMUL row q = tile
-q / R's row q % R); per unit the scales S = bf16((1 + 2 sc) d) and the signs of the compacted rows; per k-tile the index
-lists compacted (the low bytes and the 9th bits as bytes, 4 lists per iteration so that every window's shift is a
-constant: the weight object, its records' k-tiles and the units are 64-byte aligned), per 4 panels the gather offsets 4 lo
-+ 8 hb on the MMUL (the decode's form), the codes 64 +- g by 4x16 gathers of the nibble grid (unpacked), the panels w = S
-(128 + u) - 192 S rounded once (as IQ3_XXS's ``_iq3s``)."""
+q / R's row q % R); per unit the scales S = bf16((1 + 2 sc) d) of the compacted rows as the exponent bytes E and
+significands M of 2^16 |S| = M / 128 2^(E - 127), transposed to a MAC panel's order, and their signs. Per k-tile the
+lists' 9th bits compacted as masks (4x64 gathers); then per ``PART`` rows, two lists per iteration, the gather offsets
+4 lo + 8 hb on the MMUL (the decode's form) and the signs, the scales' joined (every window's shift is a constant: the
+weight object, its records' k-tiles and the units are 64-byte aligned); then the panels, two per iteration: the grid's
+magnitudes by 4x16 gathers of the nibble grid (unpacked), signed to q by ``vaddsub8``, scaled on the integer MMUL: as
+fp32 bits, K = 2^23 E + 128 M and K + M q lie in E's binade M q units of its last place apart, which is |S| q: their
+difference is exact, rounded once by the push into bfp16."""
 
 from typing import ClassVar
 
 import numpy as np
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, unit_windows
-from .iq3 import Iq3Slot
+from .common import TAB, TAB_BYTES, DqKernels, KernelFn, Slot, TileFormat, unit_kernels, unit_windows
 
 UNIT = 2304  # bytes of a super-block's unit (A + B)
+PART = 64  # rows of a k-tile that the prefill dequant expands at a time
 
 
 def grid_halves() -> np.ndarray:
@@ -56,7 +59,7 @@ _GEMM = templating.source("artlite/formats/iq3s.gemm.cc.jinja")
 
 
 class Iq3sSlot(Slot):
-    formats = (TileFormat("IQ3_S", 13, 110, 20, 1, 110, 0, planes=3, unit_fixed=UNIT, dq_row_cycles=12.0, mmv="iq3s"),)
+    formats = (TileFormat("IQ3_S", 13, 110, 20, 1, 110, 0, planes=3, unit_fixed=UNIT, dq_row_cycles=12.5, mmv="iq3s"),)
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return UNIT
@@ -74,38 +77,53 @@ class Iq3sSlot(Slot):
         return tiles <= 7
 
     def mmul_rows(self, fmt: str) -> int:
-        return 32  # (the dequant's 4-panel iterations: whole 32-row blocks; the rows past the tiles d = 0)
+        return 32  # (the dequant's offsets, 9th bits and signs of d in blocks of 32 rows; the rows past the tiles d = 0)
 
     def _ws(self, op: object) -> dict[str, int]:
-        """Byte offsets in the prefill dequant's scratch (``gemm/IQ3_S``'s): after S (16 n) a k-tile's signs at a pitch SP
-        (whole 64-byte lines: aligned stores), WL the index lists' low bytes, then their 9th bits (LS bytes each: whole
-        64-byte blocks of 32 rows), at WU = WL between k-tiles the scale words (``_sb``); its size."""
-        LS = Iq3Slot.list_bytes(-(-op.n // 32) * 32)
-        SP = -(-op.n // 64) * 64
-        WU = WL = 16 * op.n + 8 * SP  # (_sb's scratch while no k-tile's lists are live)
-        return {"WU": WU, "WL": WL, "LS": LS, "SP": SP, "size": WL + max(16 * LS, 4 * op.n)}
+        """Byte offsets in the prefill dequant's scratch (``gemm/IQ3_S``'s): after the scales' exponents and
+        significands (16 n) WM a part's signs (8 lists of 64 rows; between k-tiles the scale words, ``_sb``), WK a
+        k-tile's 9th bits, WD the scales' signs (a bit a row); its size."""
+        WM = 16 * op.n
+        WK = WM + 8 * 64
+        WD = WK + 2 * op.n
+        return {"WM": WM, "WK": WK, "WD": WD, "size": WD + 64}
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: S, a k-tile's signs, the lists (``_ws``); hb: d; ex: a dq call's codes; the grid's two copies (in two 16 KB
-        # regions: ``gemm_qd``)
-        return {"ws": (1, self._ws(op)["size"]), "hb": (1, max(2 * op.n, 64)), "ex": (1, 64 * op.nm),
+        # ws: the scales, a part's signs, a k-tile's 9th bits, the scales' signs (``_ws``); hb: d; ex: a part's gather
+        # offsets; the grid's two copies (in two 16 KB regions: ``gemm_qd``)
+        return {"ws": (1, self._ws(op)["size"]), "hb": (1, max(2 * op.n, 64)), "ex": (1, 64 * min(op.nm, PART)),
                 "tab": (1, TAB_BYTES), "tabb": (1, TAB_BYTES)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
-        # (_sbp: d pairs; _iq3sg: 32 rows per iteration)
-        assert 16 < op.R <= 20 and op.R % 2 == 0 and op.n % 32 == 0 and op.nm % 32 == 0, (op.R, op.n, op.nm)
-        # (the constant windows of _prep and _sbg: the weight objects and the scratch 64-byte aligned, as the dequantizing
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+        # (_sbp: d pairs; _mk: a tile's 9th bits in whole bytes; _of*: 32 rows' offsets at a time)
+        assert op.R == 20 and op.n % 32 == 0 and op.nm % 32 == 0, (op.R, op.n, op.nm)
+        # (_mk's gathers and the aligned stores: the weight objects and the scratch 64-byte aligned, as the dequantizing
         # core's layouts place every buffer)
         assert op.unit_pitch % 64 == 0, op.unit_pitch
-        tab_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
-        ex_ty = np.ndarray[(64 * op.nm,), np.dtype[np.uint8]]
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty, tab_ty, tab_ty]), units=True,
-                         ex_ty=ex_ty, tables=(tab_ty, grid_halves()))
+        return unit_kernels(op, kernel, **types, ex=64 * min(op.nm, PART), table=grid_halves())
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
-        return {"UP": op.unit_pitch, **unit_windows(op.R, op.tiles), **self._ws(op)}
+        R, UP, nm = op.R, op.unit_pitch, op.nm
+        uw = unit_windows(R, op.tiles)
+
+        def index_windows(r0: int, rows: int) -> list[tuple[int, int, int]]:
+            """The index windows of compacted rows r0 .. in blocks of 32 rows, one per block and tile with rows in it:
+            (block, the tile's first row in it, the byte of the tile's record 0 that holds the block's row 0)."""
+            return [(c, lo - r0 - 32 * c, (UP - 2 * R) * t + 2 * (r0 + 32 * c)) for c in range(rows // 32)
+                    for t, lo, _ in uw["seg"](r0 + 32 * c, r0 + 32 * (c + 1))]
+
+        def sign_windows(r0: int, rows: int) -> list[tuple[int, int, int]]:
+            """The sign windows of compacted rows r0 .., one per tile, each of two lists: (the tile's first row, the
+            byte of list 0's or 1's record that holds row r0, which of the two: the other's are 24 bytes on or back)."""
+            out = [(lo - r0, (UP - R) * t + r0 + (24 if hi - r0 > 40 else 0), int(hi - r0 > 40))
+                   for t, lo, hi in uw["seg"](r0, r0 + rows)]
+            assert all(lo >= 24 * second for lo, _, second in out), (r0, rows, out)
+            return out
+
+        parts = [(nm * h + r, min(PART, nm - r)) for h in range(op.n // nm) for r in range(0, nm, PART)]
+        return {"UP": UP, **uw, **self._ws(op), "index_windows": index_windows, "sign_windows": sign_windows,
+                "parts": parts, "part1": parts[0][1] if len({r for _, r in parts}) == 1 else 0, "OP": min(nm, PART) // 8,
+                "MKL": (5, 7, 1, 3, 6, 0, 2, 4)}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

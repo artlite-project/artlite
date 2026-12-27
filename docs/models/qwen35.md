@@ -224,27 +224,28 @@ super-block of the rows a pass dequantizes. Alpha runs as two BFP16 planes (hi +
 
 Swift 1.5's file (APEX-I-MiniPlus V3, a Qwen3.8-27B fine-tune) keeps the FFN downs in IQ4_XS and the gate / up of the
 first and last sixteen layers in IQ3_S, of the middle thirty-two in IQ3_XXS, the GDN alpha in F32 and its MTP layer in
-Q4_0 / Q4_1. Its 9280-byte tiles hold 16 IQ4_XS rows, 20 IQ3_S rows or 23 IQ3_XXS rows. IQ4_XS and IQ4_NL map 4-bit codes
-through a table of 16 values: the cores look up two codes per byte by gathers; IQ3_S indexes a 512-entry grid of 4
-values each (`formats/iq4.py`, `formats/iq3s.py`). With ten tile formats its decode design loads every format's kernel
-as a code page, each IQ format's page bringing its lookup table. With its MTP drafter a step decodes up to 8 tokens
-(`--spec-type none`: up to 4, a design 2% faster per step).
+Q4_0 / Q4_1. Its 9280-byte tiles hold 16 IQ4_XS rows, 20 IQ3_S rows or 23 IQ3_XXS rows. IQ4_XS and IQ4_NL map 4-bit
+codes through a table of 16 values: the decode looks up two codes per byte by gathers, a prompt's GEMM computes the
+values with an integer polynomial; IQ3_S indexes a 512-entry grid of 4 values each (`formats/iq4.py`,
+`formats/iq3s.py`). With ten tile formats its decode design loads every format's kernel as a code page, each IQ format's
+page bringing its lookup table. With its MTP drafter a step decodes up to 8 tokens (`--spec-type none`: up to 4, a
+design 2% faster per step).
 
 unsloth's dynamic quantizations of Qwen3.8-27B (UD-IQ4_XS, UD-IQ3_XXS and UD-IQ1_M tested) choose a format per tensor:
 most of a layer in IQ4_XS, Q4_K, Q5_K or Q6_K, some FFN tensors in IQ3_S, IQ3_XXS, Q3_K, IQ2_S, IQ2_XS or IQ2_XXS, and
 in a third of the layers the FFN gate and up in two different formats. Such a layer's gate / up tiles hold, per group of
-64 outputs, its gate rows in tiles of one format, then its up rows in tiles of the other (`decode.image.gate_up_rows`): a
-decode step keeps the gate rows' outputs until the up rows' come (`decode.design`'s `gate_up`), and so does a prompt's
-GEMM, which streams the two formats side by side (`gemm.gemm_qd`). The IQ2 formats index grids of 8 values each, from {8,
-25, 43} (256, 512 and 1024 entries): the cores look an entry up as two 8-bit masks (IQ2_XXS's as its 8 values,
-`formats/iq2.py`), 24 rows per tile. The files from UD-IQ3_S down hold IQ1_S and IQ1_M tensors too (UD-IQ3_XXS a few FFN
-tensors, UD-IQ1_M 42% of its bytes): their grid has 2048 entries of 8 values from {-1, 0, 1}, 32 rows per tile
-(`formats/iq1.py`). An IQ1_S tile holds each block's grid entry itself (its GGUF blocks leave the room in a tile), an
-IQ1_M tile the indices: the cores look those up in a table twice the size of a core's table room, so each entry is
-stored once and read by two lanes. More formats than a design of 4 slots pages: these files decode up to 8 tokens per
-dispatch. Their IQ tiles keep the cores busier than their bytes keep the DMA, so the smaller files are not
-proportionally faster: without a drafter a step of UD-IQ4_XS (14.4 GB of weights on the NPU) takes 308 ms, of UD-IQ3_XXS
-(11.5 GB) 296 ms, of UD-IQ1_M (8.7 GB) 253 ms.
+64 outputs, its gate rows in tiles of one format, then its up rows in tiles of the other (`decode.image.gate_up_rows`):
+a decode step keeps the gate rows' outputs until the up rows' come (`decode.design`'s `gate_up`), and so does a prompt's
+GEMM, which streams the two formats side by side (`gemm.gemm_qd`). The IQ2 formats index grids of 8 values each, from
+{8, 25, 43} (256, 512 and 1024 entries): the decode looks an entry up as two 8-bit masks (IQ2_XXS's as its 8 values), a
+prompt's GEMM as its 8 values in nibbles (`formats/iq2.py`), 24 rows per tile. The files from UD-IQ3_S down hold IQ1_S
+and IQ1_M tensors too (UD-IQ3_XXS a few FFN tensors, UD-IQ1_M 42% of its bytes): their grid has 2048 entries of 8 values
+from {-1, 0, 1}, 32 rows per tile (`formats/iq1.py`). An IQ1_S tile holds each block's grid entry itself (its GGUF
+blocks leave the room in a tile), an IQ1_M tile the indices: the decode looks those up in a table twice the size of a
+core's table room, so each entry is stored once and read by two lanes. More formats than a design of 4 slots pages:
+these files decode up to 8 tokens per dispatch. Their IQ tiles keep the cores busier than their bytes keep the DMA, so
+the smaller files are not proportionally faster: without a drafter a step of UD-IQ4_XS (14.4 GB of weights on the NPU)
+takes 308 ms, of UD-IQ3_XXS (11.5 GB) 296 ms, of UD-IQ1_M (8.7 GB) 253 ms.
 
 ## Multi-token prediction (Qwen3.8-27B, Qwen3.6-27B, Qwen3.5-9B, Qwen3.6-35B-A3B, Occamy 1.0)
 

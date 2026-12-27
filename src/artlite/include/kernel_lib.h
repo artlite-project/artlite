@@ -7,6 +7,7 @@
 
 #include "attn.h"
 #include "fp32.h"
+#include "intmac.h"
 #include "mem.h"
 #include "panels.h"
 #include "shuffles.h"

@@ -35,12 +35,13 @@ annotations drive.
   instead of 159, and a GemmQ gate/up epilogue through the SiLU table takes 2290 cycles per call vs. 1753 scheduled (512
   gathers).
 - mlir-aie's LUT kernels place their table pairs the same way (`AIE_BANK_A` / `AIE_BANK_B`, `aie_bank_placement.h`).
-- aiecc's placement puts the two copies wherever they fit, often in the same region. When a GemmQd format uses a gather
-  table and its MAC cores do not fit a planar plan (m 96), aiecc placed both copies in one region, causing 1177 of 3170
-  cycles per call in memory stalls on the IQ4_XS down dequant, and 360 of 1461 on IQ3_S. In that case
-  `GemmQdOperator._dq_layout` pins only the dequantizing core (weight objects in regions 2 / 3, or, when they are wider
-  than a region, the two copies at the two ends of the core's memory): the stalls drop to 127 and 47 cycles, and the
-  GEMMs get 28% and 24% faster.
+- aiecc's placement puts the two copies wherever they fit, often in the same region (360 of 1461 cycles a call in memory
+  stalls on an IQ3_S down dequant, 47 with the copies apart: the GEMM 24% faster). `gemm.gemm_qd.place_around` places a
+  dequantizing core whose format has tables: the copies first, in two regions, neither the one of the D objects (the
+  core's own panels and D's DMA write there), then every other buffer in the region that holds the fewest; without room
+  for that, first fit. First fit right after the tables stacks the weight objects and the scratch in one region (IQ2_S's
+  down: 168 us a chunk against 157). Where the MAC cores fit no planned layout (m 96), `GemmQdOperator._dq_layout` pins
+  the dequantizing core alone, by the same rule.
 - `kmath.table_pass` takes the two copies as two pointers (for static tables: the bank sections below; with
   `table_arg`: two buffers of the core, each `ActTable.table_words` long).
 

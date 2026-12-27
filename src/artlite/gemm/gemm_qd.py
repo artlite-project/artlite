@@ -75,6 +75,62 @@ PLANAR_PLANS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
+def _regions(lo: int, size: int) -> set[int]:
+    """The 16 KB regions that a buffer lies in."""
+    return set(range(lo // REGION, (lo + size - 1) // REGION + 1))
+
+
+@functools.lru_cache(maxsize=4096)
+def place_around(buffers: tuple[tuple[str, int, int], ...],
+                 taken: tuple[tuple[int, int], ...]) -> dict[str, list[int]] | None:
+    """Addresses for the dequantizing core's ``buffers`` ((key, count, bytes)) around the ones already placed (``taken``:
+    (address, bytes), the D objects), above the stack: first-fit in their order. With a gather table its two copies
+    (``tab``, ``tabb``) go first, each at an end of a region's free part, in two regions (a gather reads both copies in a
+    cycle) and, where that fits, away from D (the core's stores and the DMA's reads of it meet the gathers: IQ3_XXS's
+    dequant 569 cycles per 64 rows and k-tile, 659 with one copy in D's region); then the others, each in the region that
+    holds the fewest buffers (first-fit: an IQ2_S expert's down 168 us a chunk instead of 157), first-fit where they do not
+    fit so. None if they do not fit."""
+    tables = [(k, size) for k, _, size in buffers if k.startswith("tab")]
+    others = [(k, size) for k, n, size in buffers if not k.startswith("tab") for _ in range(n)]
+
+    def take(free: list[tuple[int, int]], lo: int, size: int) -> list[tuple[int, int]]:
+        return [g for a, b in free for g in (((a, lo), (lo + size, b)) if a <= lo < b else ((a, b),)) if g[0] < g[1]]
+
+    def ends(free: list[tuple[int, int]], size: int) -> list[tuple[int, int]]:
+        """The first and the last address for ``size`` bytes in each region's part of each gap."""
+        parts = [(max(a, r * REGION), min(b, (r + 1) * REGION)) for a, b in free for r in sorted(_regions(a, b - a))]
+        return [(a, b - size) for a, b in parts if b - a >= size]
+
+    def place(free: list[tuple[int, int]], out: dict[str, list[int]], avoid: set[int],
+              spread: bool) -> dict[str, list[int]] | None:
+        """``out`` with the tables it lacks, then the others, in ``free``'s gaps."""
+        if len(out) < len(tables):
+            key, size = tables[len(out)]
+            twin = _regions(out["tab" + key[4:]][0], size) if key.startswith("tabb") else set()
+            at = [lo for lo in dict.fromkeys(itertools.chain(*ends(free, size))) if not _regions(lo, size) & (avoid | twin)]
+            return next((p for lo in at if (p := place(take(free, lo, size), {**out, key: [lo]}, avoid, spread)) is not None),
+                        None)
+        out, held = {k: list(v) for k, v in out.items()}, [*taken, *((out[k][0], size) for k, size in tables)]
+        for key, size in others:
+            at = [lo for lo, _ in ends(free, size)] if spread else [a for a, b in free if b - a >= size][:1]
+            if not at:
+                return None
+            lo = min(at, key=lambda a: (sum(a // REGION in _regions(*h) for h in held), a))
+            out.setdefault(key, []).append(lo)
+            free = take(free, lo, size)
+            held.append((lo, size))
+        return out
+
+    free = [(0x0800, 0x10000)]
+    for lo, size in taken:
+        free = take(free, lo, size)
+    if sum(size for _, size in tables + others) > sum(b - a for a, b in free):
+        return None
+    hot = set().union(*(_regions(*t) for t in taken))
+    tries = [(avoid, spread) for avoid in (hot, set()) for spread in (True, False)] if tables else [(set(), False)]
+    return next((p for t in tries if (p := place(free, {}, *t)) is not None), None)
+
+
 class GemmQdOperator(GemmQOperator):
     """C (M, N) = A (M, K) @ W^T on decode tiles of a dequantized format (Q4_0 / Q4_1 / Q4_K / Q5_K / Q6_K / Q2_K /
     Q3_K), the dequant on one core per column (row 2), ``mac_rows`` MAC cores (rows 3 ..). Arguments as GemmQOperator
@@ -240,7 +296,7 @@ class GemmQdOperator(GemmQOperator):
         """Planar tiles: the MAC cores' buffers by ``PLANAR_PLANS`` (``_place_apart``, else crossed, else separate, for
         one C tile, g4, else g1, for a pass's two halves, g1 for pingpong; g1s for C tiles in halves, ``csplit``), the
         other buffers first-fit in regions 3 .. 0; the dequantizing core's D objects
-        at the MAC cores' addresses, its other buffers first-fit around them. None if nothing fits. Measured at T = 2048
+        at the MAC cores' addresses, its other buffers around them (``place_around``). None if nothing fits. Measured at T = 2048
         against aiecc's placement (alternating runs): 3B Q2_K down (Q3_K, m 64, n 128, crossed) 5.74 -> 5.15 ms (aiecc
         put A and D of one k-tile in one region: the MAC cores' memory stall 1.58 -> 0.62 ms), gate/up (g4) 7.41 -> 7.13,
         3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged. ``_place_apart`` against
@@ -326,75 +382,23 @@ class GemmQdOperator(GemmQOperator):
         return None if dq is None else {**dq, "D": lay["D"]}
 
     def _dq_layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
-        """A planar GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core pinned, of the MAC
-        cores the D objects alone, at its addresses (their other buffers aiecc's): its weight objects in regions 2 and 3
-        (the DMA writes them), the D objects in region 1, the rest first-fit as ``_place_dq``; weight objects wider than a
-        region: the table's copies at the two ends of its memory, the rest in between (in one region every gather waits a
-        cycle: aiecc put IQ4_XS's two in region 3, its dequant 37% in memory stalls). None if it does not fit."""
-        dq = self._dq_buffers(g, lp.b_depth)
-        if "tab" not in dq or g.up:
+        """A GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core pinned (aiecc puts a table's
+        two copies in one region: every gather waits a cycle), of the MAC cores the D objects alone, at its addresses
+        (their other buffers aiecc's): D from region 1 on, the rest around it (``place_around``). None if it does not
+        fit."""
+        n, size = (dq := self._dq_buffers(g, lp.b_depth))["D"]
+        if not any(k.startswith("tab") for k in dq):
             return None
-        b_size, d_size = (align64(dq[k][1]) for k in ("B", "D"))
-        if lp.b_depth == (2,) and b_size <= REGION and 2 * d_size <= REGION:
-            return self._place_dq(g, lp, {}, {"D": [REGION, REGION + d_size], "B": [2 * REGION, 3 * REGION]})
-        # (weight objects wider than a region: the table's copies at the two ends, region 0 after the stack and the top
-        # of region 3, everything else in between)
-        size_of = {k: align64(v[1]) for k, v in dq.items()}
-        tabb = 0x10000 - size_of["tabb"]
-        lay, at = {"tab": [0x0800], "tabb": [tabb]}, 0x0800 + size_of["tab"]
-        for key in (k for k in dq if k not in ("tab", "tabb")):
-            for _ in range(dq[key][0]):
-                lay.setdefault(key, []).append(at)
-                at += size_of[key]
-        if at > tabb or size_of["tab"] > REGION - 0x0800:
-            return None
-        return lay
+        return self._place_dq(g, lp, {}, {"D": [REGION + i * align64(size) for i in range(n)]})
 
     def _place_dq(self, g: Geometry, lp: L1Plan, lay: dict[str, list[int]],
                   fixed: dict[str, list[int]]) -> dict[str, list[int]] | None:
-        """The dequantizing core's buffers into ``lay``: ``fixed`` (D: the MAC cores' addresses, or B and D) where
-        given, the others first-fit in the gaps around them; a gather table's two copies each within one region,
-        "tabb" in another region than "tab", both out of the D objects' regions where they fit (the DMA reading a D
-        object meets the gathers: an IQ3_XXS expert gate / up 360 -> 347 us per chunk), the core's other buffers then
-        within one region where they fit. None if something does not fit."""
-        dq = self._dq_buffers(g, lp.b_depth)
-        size_of = {k: align64(v[1]) for k, v in dq.items()}
-        lay = {**lay, **fixed}
-        edges = [0x0800] + [e for k, addrs in fixed.items() for a in sorted(addrs) for e in (a, a + size_of[k])]
-        edges = [0x0800] + sorted(edges[1:]) + [0x10000]
-        free = [[lo, hi] for lo, hi in zip(edges[::2], edges[1::2]) if hi > lo]
-        tables = any(k.startswith("tab") for k in dq)
-
-        def regions(lo: int, size: int) -> set[int]:
-            return set(range(lo // REGION, (lo + size - 1) // REGION + 1))
-
-        def fit(size: int, one: bool, avoid: set[int]) -> tuple[list[int], int] | None:
-            """(gap, start) of the lowest place for a buffer (one: within one region; avoid: in none of these)."""
-            for iv in free:
-                lo = iv[0]
-                while lo + size <= iv[1]:
-                    if (not one or len(regions(lo, size)) == 1) and not regions(lo, size) & avoid:
-                        return iv, lo
-                    lo = (lo // REGION + 1) * REGION
-            return None
-
-        d_regions = {r for a in lay["D"] for r in regions(a, size_of["D"])}
-        for key in (k for k in dq if k not in fixed):
-            n, size = dq[key][0], size_of[key]
-            for _ in range(n):
-                if key.startswith("tab"):
-                    other = regions(lay["tab" + key[4:]][0], size) if key.startswith("tabb") else set()
-                    found = fit(size, True, other | d_regions) or fit(size, True, other)
-                else:
-                    found = (tables and fit(size, True, set())) or fit(size, False, set())
-                if found is None:
-                    return None
-                iv, lo = found
-                if lo > iv[0]:  # (the gap before it stays free)
-                    free.insert(free.index(iv), [iv[0], lo])
-                lay.setdefault(key, []).append(lo)
-                iv[0] = lo + size
-        return lay
+        """The dequantizing core's buffers into ``lay``: ``fixed`` (D: the MAC cores' addresses) where given, the others
+        around them (``place_around``)."""
+        dq = {k: (n, align64(size)) for k, (n, size) in self._dq_buffers(g, lp.b_depth).items()}
+        out = place_around(tuple((k, *v) for k, v in dq.items() if k not in fixed),
+                           tuple((lo, dq[k][1]) for k, addrs in fixed.items() for lo in addrs))
+        return None if out is None else {**lay, **fixed, **{k: list(v) for k, v in out.items()}}
 
     def get_kernel_src(self) -> str:
         # (without forcing the post-RA pipeliner: II 33 per block instead of 34)
@@ -613,8 +617,7 @@ def k_tile_cycles(op: GemmQdOperator) -> float:
     """Estimated cycles per k-tile of a GemmQd pass (of two weight streams: a k-tile of each) on planar tiles: the slowest
     of the dequantizing core, the MAC cores (MMUL m n / 8, A and D ports 9 m and 9 n: 72 B per token or row at 8 B per
     cycle) and the column's weight stream (its tiles' bytes per k-tile at ~3.9 B per cycle: 56 GB/s over 8 columns at
-    1.81 GHz). The dequant: ``TileFormat.dq_row_cycles`` (measured order: Q4 nibbles ~6, Q5_K ~10.5 with its scale
-    expansion, Q6_K ~12.5)."""
+    1.81 GHz). The dequant: ``TileFormat.dq_row_cycles``."""
     m, n = op.m, op.nm * op.halves  # (halves: the dequant converts, the MAC cores multiply both)
     dq = sum(FORMATS[w.fmt].dq_row_cycles * w.nm * w.dq_halves for w in op.weights)
     weights = sum(w.tiles * w.tile_bytes / (4 * w.nsb) for w in op.weights)  # (a tile: nsb super-blocks of 4 k-tiles)

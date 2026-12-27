@@ -1,7 +1,7 @@
 """Shared pieces of the tile-format slots: the ``TileFormat`` record, the ``Slot`` interface (the hooks the
 operators call) and the kernel-source fragments several slots include."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -26,9 +26,9 @@ class TileFormat:
     and super-block stored for the rows rounded up to a multiple of 8 (IQ3_XXS: its indices in 8-row panels); unit_align:
     each super-block's slice padded to a multiple of these bytes (``unit_bytes``; IQ3_XXS: a super-block unit holds the
     slice's indices, sign / scale words and d); unit_fixed: the bytes of every super-block's slice whatever the rows
-    (IQ3_S: 17 .. 20 rows in 3 row groups, the last group's spare bytes holding other fields); ws_planes: GemmQ's expanded
-    scale planes (tile-major formats); dq_row_cycles: GemmQd's planar dequant, cycles per row (MMUL
-    column) and k-tile on the dequantizing core (measured; ``gemm_qd.k_tile_cycles``). Methods take
+    (IQ3_S: 20 rows in 3 row groups, the last group's spare bytes holding other fields); ws_planes: GemmQ's expanded
+    scale planes (tile-major formats); dq_row_cycles: cycles per row (MMUL
+    column) and k-tile on GemmQd's dequantizing core (measured; ``gemm_qd.k_tile_cycles``; None: no estimate). Methods take
     ``nsb``, the super-blocks of a tile (4: 1024 columns, 2: 512); word_major: the tile is stored [word][row][4 B] (header words, then each
     super-block's code words: a row group's word is one contiguous load), else [row][...] parts; the prefill GEMM's
     memtile gathers a k-tile's words into [word][row]; mmv: the name of the decode GEMV's kernel (``decode.gemv``:
@@ -108,10 +108,10 @@ class DqKernels:
     optional kernels and the ``ex`` buffer are the Worker's arguments after ``hb``, in this order. ``qt``: (a
     ``Region.qt`` input of a format with a header: an MoE's expert gate / up, ``moe.expert_gemm``) after the tail
     chunk's header unit ``qt(hb)``, which moves each row tile's records of the tail tile to the rows ``sb`` reads for
-    super-block 0. ``units`` (``Slot.unit_bytes``): no header kernel (``hdr`` None); per unit ``sb(b, ws, hb, sb)`` on
-    the weight object, then ``dq`` per k-tile on the same object. ``tables``:
-    (type, words) of a lookup table the core holds twice (buffers "tab", "tabb" of ``Slot.qd_scratch``, in two 16 KB
-    regions: IQ3_XXS's grid for the gathers; words (2, n): each copy's own), passed to ``dq`` after ``ex``."""
+    super-block 0. ``units`` (``unit_kernels``): no header kernel (``hdr`` None); per unit ``sb(b, ws, hb, sb)`` (if the
+    format has one) on the weight object, then ``dq`` per k-tile on the same object. ``table``: a lookup table the core
+    holds twice (its uint32 words: ``table_copies``; buffers "tab", "tabb" of ``Slot.qd_scratch``, in two 16 KB regions),
+    passed to ``dq`` after ``ex``."""
 
     hdr: object
     dq: object
@@ -123,7 +123,7 @@ class DqKernels:
     ex_ty: object = None
     ex_init: np.ndarray | None = None
     units: bool = False
-    tables: tuple[object, np.ndarray] | None = None
+    table: np.ndarray | None = None
 
 
 class Slot:
@@ -248,9 +248,25 @@ def unit_windows(R: int, T: int) -> dict[str, Callable]:
 
 
 def dq_kernel(op: object, kernel: KernelFn, B_l1_ty: object, ws_ty: object, D_ty: object,
-              extra: list | None = None) -> object:
+              extra: Sequence[object] = ()) -> object:
     """GemmQd's ``dq(b, ws, d, sb, kt, [half,] *extra)``."""
-    return kernel("dq", [B_l1_ty, ws_ty, D_ty, i32, i32] + [i32] * (op.dq_halves - 1) + (extra or []))
+    return kernel("dq", [B_l1_ty, ws_ty, D_ty, i32, i32] + [i32] * (op.dq_halves - 1) + [*extra])
+
+
+def table_type(copy: np.ndarray) -> object:
+    """The type of a kernel's argument that a copy of a gather table goes to."""
+    return np.ndarray[copy.shape, np.dtype[np.uint32]]
+
+
+def unit_kernels(op: object, kernel: KernelFn, *, B_l1_ty: object, ws_ty: object, hb_ty: object, D_ty: object,
+                 sb: bool = True, ex: int = 0, table: np.ndarray | None = None) -> DqKernels:
+    """GemmQd's kernels of a format whose weight objects are super-block units (``Slot.unit_bytes``): ``sb`` once per
+    unit, unless its ``dq`` computes the scales itself, and ``dq``, whose last arguments are a buffer of ``ex`` bytes
+    and the two copies of a lookup ``table``."""
+    ex_ty = np.ndarray[(ex,), np.dtype[np.uint8]] if ex else None
+    extra = ([ex_ty] if ex else []) + ([table_type(t) for t in table_copies(table)] if table is not None else [])
+    return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]) if sb else None,
+                     dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, extra), units=True, ex_ty=ex_ty, table=table)
 
 
 def collected_header(kernel: KernelFn, B_l1_ty: object, ws_ty: object, hb_ty: object,

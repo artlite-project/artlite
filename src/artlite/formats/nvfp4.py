@@ -13,9 +13,9 @@
 
 w = d v, d per 16-k group.
 
-Three int8 min / max and three multiplies a panel of 8 rows x 8 k, where the gathers of a table of the byte values' value
-pairs (IQ4_NL's kernels) take 8 (decode, II 19 per two panels against 6) or 16 of 32 bits per two panels (prefill, 21
-against 12); the odd form 4 s - clip(s, 4) - 2 clip(s, 6) takes four min / max (II 8 and 18). No min / max form of two exists.
+Three int8 min / max and three multiplies a panel of 8 rows x 8 k: II 6 per two panels in the decode and 12 in the
+prefill (a gather table of the byte values' value pairs, as in IQ4_NL's decode: 8 gathers a panel, II 19 per two); the odd
+form 4 s - clip(s, 4) - 2 clip(s, 6) takes four min / max (II 8 and 18). No min / max form of two exists.
 
 Decode (``mmv/NVFP4``): the weight panels (``_nv_w``), then the MMUL against the x panels, per 16-k group the rows' sums c
 (two k-steps: twice IQ4_NL's chains), and y += sum_j c_j d_j (bf16 d: the products exact; ``_nv_sc``), the scales converted
@@ -27,7 +27,7 @@ group 4][row 16] (``_sb``), per k-tile a loop over its panels: v as bf16, w = d 
 from typing import ClassVar
 
 from ..operators import templating
-from .common import DqKernels, Slot, TileFormat, dq_kernel, i32
+from .common import DqKernels, KernelFn, Slot, TileFormat, unit_kernels
 
 _SCALE_MUL_CXX = "0x1p116f"  # (a scale code's bf16 bits b << 4 times this: its value)
 
@@ -54,11 +54,9 @@ class Nvfp4Slot(Slot):
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
         return {"ws": (1, 32 * op.n), "hb": (1, 64)}  # (ws: the unit's scales d, 16 per row, bf16)
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
         assert op.R == 16 and op.unit_pitch % 64 == 0, (op.R, op.unit_pitch)
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, []), units=True)
+        return unit_kernels(op, kernel, **types)
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"UP": op.unit_pitch, "SCALE_MUL": _SCALE_MUL_CXX}

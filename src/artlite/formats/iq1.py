@@ -23,12 +23,12 @@ w = d (2 s + 1) (g + delta / 8): g the index's grid value (``gguf_model.iq1_grid
 delta = -1 where dneg, else 1; s per 32-k group (IQ1_S) or 16-k half (IQ1_M), delta per group (IQ1_S) or 8-k block
 (IQ1_M).
 
-IQ1_M's grid as a gather table (``grid_words``): entry i = [A | B] (16 bits); 2048 entries, 4 KB: no room for the 4x16
-gathers' two copies of each 32-byte half (``common.TAB``'s two 2 KB slots per core half), so the table holds every entry
-once. Index bit 10 picks the slot, bits 0 .. 7 the entry's line and place (byte 4 lo), bit 8 the slot's upper 1 KB, bit 9
-the line's 32-byte half; a gather lane reads the half of its parity, so a row's entry is gathered by two lanes (the even
-one reads half 0, the odd one half 1) and bit 9 picks. A gather's two rows share a table region in half of the gathers
-(their bit 10), and wait a cycle for its banks.
+IQ1_M's grid as the decode's gather table (``grid_words``): entry i = [A | B] (16 bits); 2048 entries, 4 KB: no room for
+the 4x16 gathers' two copies of each 32-byte half (``common.TAB``'s two 2 KB slots per core half), so the table holds
+every entry once. Index bit 10 picks the slot, bits 0 .. 7 the entry's line and place (byte 4 lo), bit 8 the slot's
+upper 1 KB, bit 9 the line's 32-byte half; a gather lane reads the half of its parity, so a row's entry is gathered by two
+lanes (the even one reads half 0, the odd one half 1) and bit 9 picks. A gather's two rows share a table region in half
+of the gathers (their bit 10), and wait a cycle for its banks.
 
 Decode (``mmv/iq1``): per super-block the scales 2 s + 1 as bf16 and d (``_iq1_ss``; IQ1_S: also the deltas, through the
 32-k sum panels: per row group yu = XS (delta (2 s + 1) / 8) on the MMUL, which the half's scaling starts from), then per
@@ -40,9 +40,17 @@ copy's distance from its first, each twice; ``_iq1_g``: per two panels 8 4x16 ga
 the MMUL (``_iq1_x``: per 16-k half h of a group c = bf16 of its two panels' sums) and y += hilo(yu + sum c (2 s + 1)) d
 (``_iq1_sc``; 8 slots: ``_k23scg``).
 
-Prefill (``gemm/IQ1_*``): GemmQd on super-block units, IQ2's structure (``iq2``): per k-tile the scales S = bf16(d (2 s +
-1) / 8) (IQ1_M: and the offsets), per panel the codes (IQ1_S: from MK; IQ1_M: by the decode's gathers and pick), w = S (8
-g + delta) rounded once."""
+Prefill (GemmQd, ``gemm/IQ1_*``): on a k-tile's first call the rows' scales S = bf16(d (2 s + 1) / 8) and the deltas'
+masks, per call the panels w = S (8 g + delta), rounded once. IQ1_S (``_prep``, ``_iq1s``): 1 + 8 g delta is 1, 9 or -7,
+two selects by words of MK, and one product with S delta gives the panel. IQ1_M: also the gathers' offsets on the first
+call (``_lists``, ``_scales``), and per call first the panels' values g (``_iq1g``), which lie in the D object that the
+panels (``_iq1p``) then fill. Its table (``code_words``) holds an entry's 8 values as 2-bit codes, 2 bytes: a 4x16
+gather returns them at each lane's start, and one integer MMUL per panel turns them into 64 g. The gathers bound that
+loop (9 cycles per 4 panels; the decode's masks also take a transpose and two selects a panel). Index bit 10 picks the
+table's half (4 KB each) by the offset, so that all lanes of a gather read from one base, and lanes 0 and 2 or 1 and 3
+with the same bit 10 cost a cycle (two whole copies: 16 KB). S (8 g + delta) is an integer product in the low bits of a
+float (IQ4's: ``iq4``).
+"""
 
 import functools
 from typing import ClassVar
@@ -50,9 +58,9 @@ from typing import ClassVar
 import numpy as np
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32
+from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
 
-FORMATS = (("IQ1_S", 17, 50), ("IQ1_M", 18, 56))  # (name, fid, GGUF bytes per 256)
+FORMATS = (("IQ1_S", 17, 50, 8.0), ("IQ1_M", 18, 56, 11.0))  # (name, fid, GGUF bytes per 256, dq_row_cycles)
 ROWS = 32  # rows of a tile (4 row groups)
 UNITS = {"IQ1_S": 2240, "IQ1_M": 1856}  # bytes of a super-block's unit
 MK = 0  # the IQ1_S units' first part (module docstring)
@@ -74,10 +82,23 @@ def grid_masks() -> np.ndarray:
     return out
 
 
+@functools.cache
+def code_words() -> np.ndarray:
+    """IQ1_M's grid as the prefill's 4x16 gather table: (2, 1024) uint32, half h holding the entries of index bit 10 =
+    h: entry i = its 8 values as 2-bit codes g mod 4 (value k at bits 2 k) at address 4 (i & 1023) of a half whose
+    32-byte groups of 16 entries are stored twice."""
+    from ..gguf_model import iq1_grid
+
+    e = ((iq1_grid().astype(np.int32) & 3) << 2 * np.arange(8)).sum(-1).astype(np.uint16).reshape(2, -1, 1, 16)
+    out = np.ascontiguousarray(np.concatenate([e, e], 2)).reshape(2, -1).view(np.uint32)
+    out.flags.writeable = False
+    return out
+
+
 def grid_words() -> np.ndarray:
-    """IQ1_M's grid as the gather table's two slots (``Slot.mmv_table``): (2, 512) uint32, slot s holding the entries of
-    index bit 10 = s: entry i (A | B << 8) at byte 64 L + 32 h + 2 p of its slot, L = (i >> 4 & 15) + 16 (i >> 8 & 1), h
-    = i >> 9 & 1, p = i & 15 (module docstring)."""
+    """IQ1_M's grid as the decode gather table's two slots (``Slot.mmv_table``): (2, 512) uint32, slot s holding the
+    entries of index bit 10 = s: entry i (A | B << 8) at byte 64 L + 32 h + 2 p of its slot, L = (i >> 4 & 15) + 16 (i
+    >> 8 & 1), h = i >> 9 & 1, p = i & 15 (module docstring)."""
     e = grid_masks()
     i = np.arange(2048)
     pos = 32 * ((i >> 4 & 15) + 16 * (i >> 8 & 1)) + 16 * (i >> 9 & 1) + (i & 15)  # (the halfword in its slot)
@@ -94,9 +115,9 @@ _GEMM = templating.source("artlite/formats/iq1.gemm.cc.jinja")
 
 
 class Iq1Slot(Slot):
-    formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=1, unit_fixed=UNITS[name], dq_row_cycles=24.0,
-                               mmv=name.lower().replace("_", "")) for name, fid, nb in FORMATS)
-    sources: ClassVar[dict[str, str]] = {"mmv/iq1": _MMV, **{f"gemm/{name}": _GEMM for name, _, _ in FORMATS}}
+    formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=1, unit_fixed=UNITS[name], dq_row_cycles=dq,
+                               mmv=name.lower().replace("_", "")) for name, fid, nb, dq in FORMATS)
+    sources: ClassVar[dict[str, str]] = {"mmv/iq1": _MMV, **{f"gemm/{name}": _GEMM for name, *_ in FORMATS}}
 
     # GemmQd (prefill): super-block units
 
@@ -110,33 +131,24 @@ class Iq1Slot(Slot):
         return tiles <= 4  # (MMUL columns <= 128: a gate / up pass of a whole SiLU group)
 
     def _ws(self, op: object) -> dict[str, int]:
-        """The prefill dequant's scratch (bytes, ``gemm/IQ1_*``'s): the lists' and the scales' pitch LP (rows), the lists
-        WL [ks 8][2 LP] u16 (IQ1_M), the words WM [16-row block][ks 8][2] u32, the scales WS [i'' 2][h 2][LP] bf16, a call's
-        codes WU [16-row block][ks 8][rh 2][64]; its size."""
-        LP = -(-max(op.n, ROWS * op.tiles) // 16) * 16
-        WL = 0
-        WM = WL + (32 * LP if op.fmt == "IQ1_M" else 0)
-        WS = WM + 4 * op.n
-        WU = WS + 8 * LP
-        return {"LP": LP, "NS": LP, "WL": WL, "WM": WM, "WS": WS, "WU": WU, "size": WU + 64 * op.nm}
+        """The prefill dequant's scratch (bytes, ``gemm/IQ1_*``'s) and its size. IQ1_S: the deltas' masks WM [i'' 2][n],
+        the scales WS [i'' 2][n] bf16. IQ1_M: the gathers' offsets WL [16-row block][ks 8][16] i16, the deltas' masks
+        WM [tile][ks 8][32], the scales as WH [block][4][16] u16 and WB [block][4][16] (a call's values g lie in the D
+        object that its panels fill: the kernels' source)."""
+        n = op.n
+        if op.fmt == "IQ1_S":
+            return {"WM": 0, "WS": 2 * n, "size": 6 * n}
+        return {"WL": 0, "WM": 16 * n, "WH": 24 * n, "WB": 32 * n, "size": 36 * n}
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
-        # ws: the lists, words, scales, a call's codes (``_ws``); hb: unused; IQ1_M: the grid table's two slots (``gemm_qd``)
-        tabs = {"tab": (1, TAB_BYTES), "tabb": (1, TAB_BYTES)} if op.fmt == "IQ1_M" else {}
+        # ws: the prep's results (``_ws``); hb: unused; IQ1_M: the grid table's halves (two 16 KB regions: ``gemm_qd``)
+        tabs = dict.fromkeys(("tab", "tabb"), (1, code_words()[0].nbytes)) if op.fmt == "IQ1_M" else {}
         return {"ws": (1, self._ws(op)["size"]), "hb": (1, 64), **tabs}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
-        assert op.R == ROWS and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n, op.nm)
+    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+        assert op.R == ROWS and op.n == ROWS * op.tiles and op.nm % ROWS == 0, (op.R, op.n, op.tiles, op.nm)
         assert op.unit_pitch == UNITS[op.fmt], op.unit_pitch
-        if op.fmt == "IQ1_S":
-            assert op.nm % 32 == 0, op.nm  # (a call's rows whole tiles: ``_iq1m``'s two row blocks per load)
-            return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                             dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), units=True)
-        tab_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
-        return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]),
-                         dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [tab_ty, tab_ty]), units=True,
-                         tables=(tab_ty, grid_words()))
+        return unit_kernels(op, kernel, **types, sb=False, table=code_words() if op.fmt == "IQ1_M" else None)
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"UP": op.unit_pitch, "UNIT": UNITS[op.fmt], "F": int(op.fmt == "IQ1_M"), "B": PLANES, "MKO": MK,
