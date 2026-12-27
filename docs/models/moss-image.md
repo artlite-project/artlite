@@ -48,6 +48,11 @@ MOSS-Image-Base has the same layout and runs the same way (`-m OpenMOSS-Team/MOS
 Only its `transformer/` differs from SFT's: beside a downloaded SFT, its `text_encoder/` and `vae/` can be links to
 SFT's.
 
+The DiT can also be ComfyUI's single BF16 file (`diffusion_models/moss_image_sft_bf16.safetensors` or
+`moss_image_base_bf16.safetensors` of [Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image)): put it, or a
+link to it, into `transformer/` beside `config.json`, in place of the shards and their `.index.json`. Its int8 files are
+another format, which Artlite does not read.
+
 The text encoder can also come from a Qwen3.5-9B GGUF file (`--text-encoder`, below), but the directory still needs
 `text_encoder/config.json` and `tokenizer/`: `--exclude "text_encoder/model*"` in the download leaves out the rest of
 the text encoder (16.8 GB).

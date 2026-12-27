@@ -83,8 +83,8 @@ def gguf_matrix(g: GGUFFile, name: str, rows: int = 0, *, dequantize: bool = Fal
     n, k = (rows, t.rows * t.cols // rows) if rows else (t.rows, t.cols)
     if t.qtype not in _GGUF_KINDS:
         if not dequantize:
-            raise NotImplementedError(f"{g.path}: {name} is {t.qtype}: the NPU's media encoders take mmproj files of "
-                                      f"Q8_0, BF16, F16 or F32 weights (use the model's Q8_0 mmproj)")
+            raise NotImplementedError(f"{g.path}: {name} is {t.qtype}: the NPU's vision, audio and image networks take "
+                                      f"Q8_0, BF16, F16 or F32 weights (of an mmproj: the model's Q8_0 or BF16 file)")
         v = np.ascontiguousarray(g.rows(name, np.arange(t.rows)), np.float32).reshape(n, k)
         return Wt.of(Source(sname, "F32", n, k, v.view(np.uint8)))
     raw = t.raw if t.raw.dtype == np.uint8 else np.ascontiguousarray(t.raw).view(np.uint8)
