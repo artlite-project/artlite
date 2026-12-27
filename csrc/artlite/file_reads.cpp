@@ -29,6 +29,16 @@ constexpr size_t kRowItem = 256;            // (n-gram rows a thread reads at a 
 
 #ifdef _WIN32
 using Native = HANDLE;
+
+struct OverlappedEvent {
+  HANDLE h = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  OverlappedEvent() = default;
+  ~OverlappedEvent() {
+    if (h) ::CloseHandle(h);
+  }
+  OverlappedEvent(const OverlappedEvent&) = delete;
+  OverlappedEvent& operator=(const OverlappedEvent&) = delete;
+};
 #else
 using Native = int;
 #endif
@@ -124,18 +134,19 @@ struct FileReads::Impl {
     size_t got = 0;
     while (got < bytes) {
 #ifdef _WIN32
+      thread_local OverlappedEvent ev;
+      if (!ev.h) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "CreateEvent");
+      ::ResetEvent(ev.h);
       OVERLAPPED ov{};
       const uint64_t at = offset + got;
       ov.Offset = static_cast<DWORD>(at);
       ov.OffsetHigh = static_cast<DWORD>(at >> 32);
-      ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-      if (!ov.hEvent) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "CreateEvent");
+      ov.hEvent = ev.h;
       DWORD r = 0;
       const BOOL ok = (::ReadFile(f.h, dst + got, static_cast<DWORD>(bytes - got), nullptr, &ov) ||
                        ::GetLastError() == ERROR_IO_PENDING) &&
                       ::GetOverlappedResult(f.h, &ov, &r, TRUE);
       const DWORD err = ok ? 0 : ::GetLastError();
-      ::CloseHandle(ov.hEvent);
       if (!ok && err != ERROR_HANDLE_EOF) throw std::system_error(static_cast<int>(err), std::system_category(), "read");
 #else
       const ssize_t r = ::pread(f.h, dst + got, bytes - got, static_cast<off_t>(offset + got));

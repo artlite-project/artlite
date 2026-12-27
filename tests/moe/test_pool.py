@@ -283,9 +283,10 @@ def test_fit_slots() -> None:
 
 
 def test_direct_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``direct_reads`` (auto): the page cache where the free memory holds 1.2 times the file's experts; direct reads
-    for a prompt's staging where it does not, a decode step's misses through the page cache while it holds 1.2 times
-    those that no slot holds, direct ones below; ``ARTLITE_DIRECT_IO`` 1 and 0 set both."""
+    """``direct_reads`` (auto): on Linux, the page cache where the free memory holds 1.2 times the file's experts,
+    direct reads for a prompt's staging where it does not, and a decode step's misses through the page cache while it
+    holds 1.2 times those that no slot holds; on Windows, False for both in auto (``ExpertPool`` uses buffered
+    ``_Reads``); ``ARTLITE_DIRECT_IO`` 1 and 0 set both on either platform."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
@@ -293,11 +294,20 @@ def test_direct_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     pooled, E, C = QwenImage(g, cfg, mtp=False, pool=128), cfg.n_experts, 128
     experts = sum(g.tensor_info[t][3] for t in {t for r in pooled.slabs for b in r.blocks for t in b.tensors})
     monkeypatch.delenv("ARTLITE_DIRECT_IO", raising=False)
+    monkeypatch.setattr(P.portable, "WINDOWS", False)
     whole, rest = experts / P.DIRECT_ROOM, experts * (E - C) / E / P.DIRECT_ROOM  # (the bounds: a byte each side)
     for free, want in ((whole + 1, (False, False)), (whole - 1, (True, False)), (rest + 1, (True, False)),
                        (rest - 1, (True, True))):
         monkeypatch.setattr(P.portable, "available_memory", lambda free=int(free): free)
         assert P.direct_reads(pooled, g) == want, (free, experts)
-    for mode, want in (("1", (True, True)), ("0", (False, False))):
-        monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
-        assert P.direct_reads(pooled, g) == want
+    monkeypatch.setattr(P.portable, "WINDOWS", True)
+    for free in (whole + 1, rest - 1):
+        monkeypatch.setattr(P.portable, "available_memory", lambda free=int(free): free)
+        assert P.direct_reads(pooled, g) == (False, False)
+    pool = P.ExpertPool(pooled, g, np.zeros(0, np.uint8), 0)
+    assert pool.reads is not None and not pool.reads.files.direct and pool.reads.steps is pool.reads.files
+    for win in (False, True):
+        monkeypatch.setattr(P.portable, "WINDOWS", win)
+        for mode, want in (("1", (True, True)), ("0", (False, False))):
+            monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
+            assert P.direct_reads(pooled, g) == want
