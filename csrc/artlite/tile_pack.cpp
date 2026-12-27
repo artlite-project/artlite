@@ -1472,6 +1472,23 @@ struct Item {
   int64_t t0, nt;  // row tiles
 };
 
+struct PackScratch {
+  platform::AlignedPtr<uint8_t> tile;
+  size_t cap = 0;
+  std::vector<uint8_t> part;
+
+  uint8_t* ensure_tile(size_t bytes) {
+    const size_t need = (bytes + 63) / 64 * 64;
+    if (need > cap) {
+      auto buf = platform::aligned_buffer<uint8_t>(64, need);
+      if (!buf) throw std::bad_alloc();
+      tile = std::move(buf);
+      cap = need;
+    }
+    return tile.get();
+  }
+};
+
 }  // namespace
 
 TileFormat tile_format(std::string_view name) {
@@ -1486,9 +1503,10 @@ size_t used_bytes(TileFormat f, int R, int nsb) { return info(f).used_bytes(R, n
 
 void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blocks, const PackOptions& opt) {
   // checks, the work items, the tensors in order of first use
+  const bool has_files = !opt.files.empty();
   pack::Items run;
   std::unordered_map<const uint8_t*, uint32_t> tensor_of;
-  std::vector<std::vector<uint32_t>> block_tensors(blocks.size());
+  std::vector<std::vector<uint32_t>> block_tensors(has_files ? blocks.size() : 0);
   std::vector<Item> items;
   size_t max_S = 64;
   auto file_of = [&](const uint8_t* data) {  // (the mapping that holds a tensor's first byte; -1: memory)
@@ -1532,11 +1550,13 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
     int64_t total = 0;
     for (auto [data, rows] : b.tensors) {
       total += rows;
-      auto [it, added] = tensor_of.try_emplace(data, static_cast<uint32_t>(run.tensors.size()));
-      if (added) run.tensors.push_back({data, 0, file_of(data)});
-      pack::Tensor& x = run.tensors[it->second];  // (the bytes any block reads of it)
-      x.bytes = std::max(x.bytes, size_t(rows) * stride);
-      block_tensors[bi].push_back(it->second);
+      if (has_files) {
+        auto [it, added] = tensor_of.try_emplace(data, static_cast<uint32_t>(run.tensors.size()));
+        if (added) run.tensors.push_back({data, 0, file_of(data)});
+        pack::Tensor& x = run.tensors[it->second];  // (the bytes any block reads of it)
+        x.bytes = std::max(x.bytes, size_t(rows) * stride);
+        block_tensors[bi].push_back(it->second);
+      }
     }
     const int64_t indices = f32 ? 2 * total : total;  // (F32: two planes per row)
     for (int64_t i = 0; i < b.cols * b.n; i++)
@@ -1550,20 +1570,25 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
     for (int c = 0; c < b.cols; c++)
       for (int64_t t0 = 0; t0 < tiles; t0 += step) {
         items.push_back({static_cast<int>(bi), c, t0, std::min(step, tiles - t0)});
-        run.add(block_tensors[bi], size_t(items.back().nt) * tile_rows * stride);
+        if (has_files) run.add(block_tensors[bi], size_t(items.back().nt) * tile_rows * stride);
       }
   }
+  if (!has_files) run.bytes.resize(items.size());
 
   pack::Views views(run, opt.files);
   std::vector<std::vector<const uint8_t*>> rows_of(blocks.size());  // (per block its tensors' bytes: the views')
-  for (size_t bi = 0; bi < blocks.size(); bi++)
-    for (uint32_t t : block_tensors[bi]) rows_of[bi].push_back(run.tensors[t].data);
+  for (size_t bi = 0; bi < blocks.size(); bi++) {
+    if (has_files) {
+      for (uint32_t t : block_tensors[bi]) rows_of[bi].push_back(run.tensors[t].data);
+    } else {
+      for (auto [data, _] : blocks[bi].tensors) rows_of[bi].push_back(data);
+    }
+  }
   pack::run_items(run, views, opt.threads, [&] {
-    auto tile = std::shared_ptr<uint8_t>(platform::aligned_buffer<uint8_t>(64, (max_S + 63) / 64 * 64).release(),
-                                         platform::AlignedFree{});
-    if (!tile) throw std::bad_alloc();
-    auto part = std::make_shared<std::vector<uint8_t>>();  // (the rows of a chunk past a row's end: its super-blocks,
-                                                           // then zero ones)
+    thread_local PackScratch scratch;
+    uint8_t* tile = scratch.ensure_tile(max_S);
+    std::vector<uint8_t>* part = &scratch.part;  // (the rows of a chunk past a row's end: its super-blocks,
+                                                 // then zero ones)
     return std::function<void(size_t)>([&, tile, part](size_t k) {
       const uint8_t* src[256];
       const uint8_t *rows_a[256], *rows_b[256], **base = rows_a, **next = rows_b;  // (this row tile's rows, the next's)
@@ -1576,7 +1601,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
       const size_t bb = fi.block_bytes, row_bytes = size_t(b.row_sb) * bb;
       const size_t stride = b.k_bytes ? b.row_stride : row_bytes, k0 = b.k_bytes ? b.k0 : 0;
       const size_t kb = b.k_bytes ? b.k_bytes : row_bytes;  // (a row's bytes of the tensor's; zero bytes past them)
-      std::memset(tile.get(), 0, b.S);  // (the padding stays zero: every tile writes the same bytes)
+      std::memset(tile, 0, b.S);  // (the padding stays zero: every tile writes the same bytes)
       uint8_t* col = out + b.offset + it.col * b.col_stride;
       const int64_t tiles = b.n / tile_rows;
       auto row_bases = [&](int64_t rt, const uint8_t** out_base, uint8_t* out_lo) {  // (row tile rt's rows)
@@ -1621,8 +1646,8 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
               std::memcpy(p + h * bb, next[r] ? next[r] + at : kZeroRow, h * bb);
               src[r] = p;
             }
-            fi.pack(tile.get(), src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
-            memory::stream_copy(col + (b.tile0 + rt / 2 * (2 * b.n_kc - 1) + kc) * b.S, tile.get(), b.S);
+            fi.pack(tile, src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
+            memory::stream_copy(col + (b.tile0 + rt / 2 * (2 * b.n_kc - 1) + kc) * b.S, tile, b.S);
             continue;
           }
           // (the chunk's bytes of a row: its super-blocks, a slice's last part of one)
@@ -1649,12 +1674,12 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
               src[r] = p;
             }
           }
-          fi.pack(tile.get(), src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
+          fi.pack(tile, src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
           const int64_t g = b.kc_group;
           const int64_t idx = b.pair ? b.tile0 + rt / 2 * (2 * b.n_kc - 1) + (odd ? b.n_kc : 0) + kc
                               : b.qt ? b.tile0 + rt / qg * (qg * (b.n_kc - 1) + 1) + rt % qg * (b.n_kc - 1) + kc
                               : b.tile0 >= 0 ? b.tile0 + rt * b.n_kc + kc : (kc / g * b.n_rt + b.rt0 + rt) * g + kc % g;
-          memory::stream_copy(col + idx * b.S, tile.get(), b.S);
+          memory::stream_copy(col + idx * b.S, tile, b.S);
         }
         if (b.qt && (rt % qg == qg - 1 || rt + 1 == tiles)) {
           // the group's tail tile: per tile row its row tiles' last qt super-blocks
@@ -1671,9 +1696,9 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             }
           }
           for (int r = 0; r < b.R; r++) src[r] = part->data() + r * row;
-          fi.pack(tile.get(), src, TileAux{tlo, opt.iq1_masks}, b.R, b.nsb);
+          fi.pack(tile, src, TileAux{tlo, opt.iq1_masks}, b.R, b.nsb);
           const int64_t idx = b.tile0 + g0 / qg * (qg * (b.n_kc - 1) + 1) + m * (b.n_kc - 1);
-          memory::stream_copy(col + idx * b.S, tile.get(), b.S);
+          memory::stream_copy(col + idx * b.S, tile, b.S);
         }
       }
     });

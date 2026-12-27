@@ -1,10 +1,12 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -20,6 +22,43 @@
 using namespace nb::literals;
 
 namespace artlite::bindings {
+
+namespace {
+
+struct PyReadStream {
+  nb::object keep_parent;
+  nb::object keep_out;
+  std::unique_ptr<artlite::FileReads::Stream> stream;
+
+  void finish() {
+    if (stream) {
+      {
+        nb::gil_scoped_release release;
+        stream->finish();
+      }
+      stream.reset();
+    }
+    keep_out = nb::none();
+    keep_parent = nb::none();
+  }
+
+  ~PyReadStream() { finish(); }
+};
+
+std::vector<artlite::FileReads::Read> parse_reads(Array<uint8_t> out, Array<const int64_t, 2> reads) {
+  if (reads.shape(1) != 4) throw artlite::Error("FileReads.read: reads are rows of (file, offset, bytes, at)");
+  std::vector<artlite::FileReads::Read> rs(reads.shape(0));
+  for (size_t i = 0; i < rs.size(); i++) {
+    const int64_t* r = reads.data() + 4 * i;
+    if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] < 0 || size_t(r[3]) > out.shape(0) ||
+        size_t(r[2]) > out.shape(0) - size_t(r[3]))
+      throw artlite::Error("FileReads.read: a read outside out");
+    rs[i] = {uint32_t(r[0]), uint64_t(r[1]), size_t(r[2]), out.data() + r[3]};
+  }
+  return rs;
+}
+
+}  // namespace
 
 void bind_gguf(nb::module_& m) {
   m.def(
@@ -105,6 +144,21 @@ void bind_gguf(nb::module_& m) {
       "Rows of a table (table: (rows, row bytes) of a GGUF type, a type of dequant_supported) decoded into out (n, cols) "
       "as bf16 bits rounded to nearest even: artlite::engram_gather.");
 
+  nb::class_<PyReadStream>(m, "FileReadStream")
+      .def(
+          "__enter__", [](PyReadStream& self) -> PyReadStream& { return self; }, nb::rv_policy::reference)
+      .def("__exit__", [](PyReadStream& self, nb::args) { self.finish(); })
+      .def("finish", &PyReadStream::finish,
+           "Stop claiming new pieces and wait for all active workers to finish touching out.")
+      .def(
+          "next",
+          [](PyReadStream& self) {
+            if (!self.stream) return std::vector<uint32_t>{};
+            nb::gil_scoped_release release;
+            return self.stream->next();
+          },
+          "Wait until at least one group not yet returned completes, returning all newly completed group ids.");
+
   nb::class_<artlite::FileReads>(m, "FileReads")
       .def(nb::init<const std::vector<std::string>&, bool, unsigned>(), "paths"_a, "direct"_a, "threads"_a = 8,
            "The files of paths read at scattered offsets by threads threads (the caller among them): direct, past the "
@@ -115,15 +169,7 @@ void bind_gguf(nb::module_& m) {
       .def(
           "read",
           [](artlite::FileReads& self, Array<uint8_t> out, Array<const int64_t, 2> reads) {
-            if (reads.shape(1) != 4) throw artlite::Error("FileReads.read: reads are rows of (file, offset, bytes, at)");
-            std::vector<artlite::FileReads::Read> rs(reads.shape(0));
-            for (size_t i = 0; i < rs.size(); i++) {
-              const int64_t* r = reads.data() + 4 * i;
-              if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] < 0 || size_t(r[3]) > out.shape(0) ||
-                  size_t(r[2]) > out.shape(0) - size_t(r[3]))
-                throw artlite::Error("FileReads.read: a read outside out");
-              rs[i] = {uint32_t(r[0]), uint64_t(r[1]), size_t(r[2]), out.data() + r[3]};
-            }
+            auto rs = parse_reads(out, reads);
             nb::gil_scoped_release release;
             self.read(rs);
           },
@@ -131,6 +177,28 @@ void bind_gguf(nb::module_& m) {
           "Read each (file, offset, bytes, at) of reads (int64, n x 4) into out[at:at + bytes] (direct: offset, bytes "
           "and out's address at at multiples of 4096; a file's last read may end past it, those bytes left as they "
           "are).")
+      .def(
+          "stream",
+          [](nb::object self_obj, nb::object out_obj, Array<const int64_t, 2> reads, Array<const int32_t> groups) {
+            auto& self = nb::cast<artlite::FileReads&>(self_obj);
+            auto out = nb::cast<Array<uint8_t>>(out_obj, false);
+            auto rs = parse_reads(out, reads);
+            if (groups.shape(0) != rs.size())
+              throw artlite::Error("FileReads.stream: groups must have one entry per read");
+            std::vector<uint32_t> gs(rs.size());
+            for (size_t i = 0; i < rs.size(); i++) {
+              if (groups.data()[i] < 0) throw artlite::Error("FileReads.stream: group ids must be non-negative");
+              gs[i] = static_cast<uint32_t>(groups.data()[i]);
+            }
+            auto out_st = std::make_unique<PyReadStream>();
+            out_st->keep_parent = std::move(self_obj);
+            out_st->keep_out = std::move(out_obj);
+            out_st->stream = std::make_unique<artlite::FileReads::Stream>(self, rs, gs);
+            return out_st;
+          },
+          "out"_a.noconvert(), "reads"_a, "groups"_a,
+          "Start a grouped read on the pool's workers, returning a FileReadStream context manager whose next() yields "
+          "completed group ids as their reads finish while remaining reads continue in the background.")
       .def(
           "read_rows",
           [](artlite::FileReads& self, uint32_t file, uint64_t base, uint64_t stride, Array<const int32_t> rows,

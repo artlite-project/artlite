@@ -131,6 +131,47 @@ void Views::drop(size_t tensor) {
 
 void run_items(const Items& items, Views& views, unsigned threads,
                const std::function<std::function<void(size_t)>()>& make) {
+  std::atomic<size_t> next{0};
+  std::atomic<bool> failed{false};
+  std::mutex mutex;  // (the tensors' counts, the first error)
+  std::exception_ptr error;
+
+  bool has_views = false;
+  for (const auto& v : views.views_)
+    if (v.base) {
+      has_views = true;
+      break;
+    }
+
+  if (!has_views) {
+    auto fast = [&] {
+      try {
+        auto body = make();
+        for (size_t k; !failed && (k = next++) < items.size();) body(k);
+        _mm_sfence();
+      } catch (...) {
+        std::lock_guard lock(mutex);
+        if (!error) error = std::current_exception();
+        failed = true;
+      }
+    };
+    threads = threads ? threads : std::max(1u, std::thread::hardware_concurrency() / 2);
+    threads = static_cast<unsigned>(std::min<size_t>(threads, std::max<size_t>(1, items.size())));
+    if (threads == 1) {
+      fast();
+    } else {
+      const std::function<void()> work = fast;
+      if (!run_kept(threads, work)) {
+        std::vector<std::thread> pool;
+        for (unsigned i = 1; i < threads; i++) pool.emplace_back(platform::unpinned(fast));
+        fast();
+        for (auto& th : pool) th.join();
+      }
+    }
+    if (error) std::rethrow_exception(error);
+    return;
+  }
+
   struct State {
     int64_t left = 0;                  // items
     std::atomic<int64_t> pending{0};   // pieces not read yet
@@ -140,12 +181,10 @@ void run_items(const Items& items, Views& views, unsigned threads,
   for (size_t k = 0; k < items.size(); k++)
     for (size_t i = items.begin[k]; i < items.begin[k + 1]; i++) state[items.tensors_of[i]].left++;
 
-  std::atomic<size_t> next{0}, done_bytes{0};
+  std::atomic<size_t> done_bytes{0};
   std::atomic<size_t> needed{0};  // (tensors 0 .. needed - 1: a claimed item reads them; the readers never hold them
                                   // back)
-  std::atomic<bool> failed{false}, finished{false};
-  std::mutex mutex;  // (the tensors' counts, the first error)
-  std::exception_ptr error;
+  std::atomic<bool> finished{false};
 
   auto worker = [&] {
     try {

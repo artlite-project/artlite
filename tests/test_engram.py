@@ -111,6 +111,50 @@ def test_read_rows(tmp_path: Path) -> None:
     reads.read_rows(0, base, stride, np.zeros(2, np.int32), np.empty((2, 0), np.uint8))
 
 
+@pytest.mark.parametrize("threads", [1, 4])
+def test_read_stream(tmp_path: Path, threads: int) -> None:
+    """``FileReads.stream`` yields every group once with exact bytes across multi-piece, multi-group and single-thread
+    runs, and cleans up safely on early exit or invalid arguments."""
+    data = np.random.default_rng(1).integers(0, 256, 3 << 20, np.uint8)
+    path = tmp_path / "stream"
+    data.tofile(path)
+    fr = _native.FileReads([str(path)], False, threads)
+    # 5 reads across 3 groups (including a >1 MB read split into multiple pieces and sparse group ids).
+    specs = [
+        (0, 4096, 65536, 0, 0),
+        (0, 128 << 10, 1400 << 10, 65536, 1),
+        (0, 1600 << 10, 32768, 65536 + (1400 << 10), 1),
+        (0, 2000 << 10, 49152, 65536 + (1400 << 10) + 32768, 3),
+        (0, 2200 << 10, 16384, 65536 + (1400 << 10) + 32768 + 49152, 3),
+    ]
+    total = sum(s[2] for s in specs)
+    out = np.zeros(total, np.uint8)
+    reads = np.array([s[:4] for s in specs], np.int64)
+    groups = np.array([s[4] for s in specs], np.int32)
+    seen: list[int] = []
+    with fr.stream(out, reads, groups) as st:
+        while ready := st.next():
+            for gid in ready:
+                seen.append(int(gid))
+                for f, off, n, at, g in specs:
+                    if g == gid:
+                        assert np.array_equal(out[at:at + n], data[off:off + n])
+        assert st.next() == []
+    assert sorted(seen) == [0, 1, 3]
+    # Early exit before draining all groups leaves the FileReads usable for subsequent calls.
+    out.fill(0)
+    with fr.stream(out, reads, groups) as st:
+        first = st.next()
+        assert first
+    fr.read(out, reads[:1])
+    assert np.array_equal(out[:specs[0][2]], data[specs[0][1]:specs[0][1] + specs[0][2]])
+    # Validation errors.
+    with pytest.raises(Error):
+        fr.stream(out, reads, groups[:-1])
+    with pytest.raises(Error):
+        fr.stream(out, reads, np.array([-1] * len(specs), np.int32))
+
+
 def test_model_table() -> None:
     """Qwen4's table (the second of its files): its configuration's rows within it, a prompt's rows decoded as the
     file's row dequantization rounded to bf16."""

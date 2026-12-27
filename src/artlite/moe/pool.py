@@ -528,12 +528,13 @@ class ExpertPool:
 
 
 class _Reads:
-    """An expert pool's experts read past the page cache (``_native.FileReads``, direct): a batch's rows of each tensor
-    of its layer's blocks (an expert's: its rows' range, the same for every expert of the tensor), the adjacent experts
-    of a tensor in one read, into a staging buffer of ``BATCH`` experts at most, then packed from there with the blocks'
-    rows rebased (``place``'s blocks of the staging buffer). Two buffers: a batch's reads start while the one before
-    packs (``pack``'s next batch, its ``ahead``: the caller's next batch, read by a thread of its own). A decode step's
-    misses: ``steps``' reads (``steps`` False: through the page cache, module docstring)."""
+    """An expert pool's experts read through ``_native.FileReads``: a batch's rows of each tensor of its layer's blocks
+    (an expert's: its rows' range, the same for every expert of the tensor), the adjacent experts of a tensor in one
+    read, into a staging buffer of ``BATCH`` experts at most, then packed from there with precomputed rebased block
+    rows. Two buffers: a prefill batch's reads start while the one before packs (``pack``'s next batch, its ``ahead``:
+    the caller's next batch, read by a thread of its own). A single-batch decode miss streams tensor groups via
+    ``FileReads.stream`` so each completed component packs while remaining reads are still in flight (``steps``: direct
+    or buffered)."""
 
     BATCH = STAGE_BATCH
 
@@ -543,21 +544,23 @@ class _Reads:
         self.files = _native.FileReads([p for p, _ in files], True, READ_THREADS)
         self.steps = self.files if steps else _native.FileReads([p for p, _ in files], False, READ_THREADS)
         self._maps = [(m.ctypes.data, m.size) for _, m in files]
-        self._layers: dict[int, list[tuple]] = {}
+        self._layers: dict[int, tuple[list[tuple], list[tuple[int, int, int]], list[tuple[list[tuple[int, int, int]], list[tuple]]]]] = {}
         self._per = 0  # (an expert's staging bytes at most: its tensors' rows, each range's alignment slack)
         self._bufs = [np.empty(0, np.uint8)] * 2
         self._next = 0
         self._reader = ThreadPoolExecutor(1, thread_name_prefix="expert-read", initializer=portable.start_cpus)
         self._ahead: tuple[int, tuple[int, ...], Future, dict] | None = None  # (layer, experts, the read, its views)
 
-    def _layer(self, L: int) -> list[tuple]:
-        """Layer L's blocks with their tensors: (region, block, [(key, stack start, rows, an expert's rows)])."""
+    def _layer(self, L: int) -> tuple[list[tuple], list[tuple[int, int, int]], list[tuple[list[tuple[int, int, int]], list[tuple]]]]:
+        """Layer L's precomputed blocks (with rebased per-expert row tables), sorted unique tensor keys, and
+        disjoint tensor-key components ordered fewest tensors first for streamed decode packing."""
         if L in self._layers:
             return self._layers[L]
         pool, E = self.pool, self.pool.E
         out = []
         if L not in pool._blocks:
             pool._blocks[L] = pool.img.expert_blocks(L)
+        first_off = pool.first[L].offset
         for r, x in pool._blocks[L]:
             ts, start = [], 0
             for t in x[10]:
@@ -567,20 +570,49 @@ class _Reads:
                 n = t.shape[0] // E  # (an expert's rows: rows e n .. (e + 1) n - 1)
                 ts.append(((f, at - self._maps[f][0], n * t.shape[1]), start, n, t.shape[1]))
                 start += t.shape[0]
-            out.append((r, x, ts))
-        self._layers[L] = out
-        per = sum(-(-k[2] // _native.FileReads.ALIGN) * _native.FileReads.ALIGN + _native.FileReads.ALIGN
-                  for k in {k for _, _, ts in out for k, *_ in ts})
+            rel = r.offset - first_off  # (the region's first byte in a half)
+            starts = np.array([t[1] for t in ts], np.int64)
+            counts = np.array([t[2] for t in ts], np.int64)
+            local = np.concatenate([[0], np.cumsum(counts)[:-1]])
+            rows_all = x[11].reshape(E, 2, -1)
+            idx = np.searchsorted(starts, rows_all, side="right") - 1
+            e_col = np.arange(E, dtype=np.int64)[:, None, None]
+            off = rows_all - starts[idx] - e_col * counts[idx]
+            assert ((rows_all < 0) | ((off >= 0) & (off < counts[idx]))).all(), r.name
+            rebased = np.ascontiguousarray(np.where(rows_all >= 0, off + local[idx], -1))
+            row_of = (rebased[0],) if bool((rebased == rebased[0]).all()) else tuple(
+                np.ascontiguousarray(rebased[e]) for e in range(E)
+            )
+            t_spec = [(t[0], t[2], t[3]) for t in ts]
+            out.append((x[:8], x[9], x[12:], t_spec, rel, row_of))
+        keys = sorted({k for _, _, _, t_spec, _, _ in out for k, _, _ in t_spec})
+        comps: list[tuple[set[tuple[int, int, int]], list[tuple]]] = []
+        for blk in out:
+            bkeys = {k for k, _, _ in blk[3]}
+            hit = [i for i, (ck, _) in enumerate(comps) if ck & bkeys]
+            if not hit:
+                comps.append((set(bkeys), [blk]))
+            else:
+                i0 = hit[0]
+                comps[i0][0].update(bkeys)
+                comps[i0][1].append(blk)
+                for i in reversed(hit[1:]):
+                    comps[i0][0].update(comps[i][0])
+                    comps[i0][1].extend(comps[i][1])
+                    del comps[i]
+        components = [(sorted(ck), blks) for ck, blks in sorted(comps, key=lambda c: (len(c[0]), min(c[0])))]
+        self._layers[L] = (out, keys, components)
+        per = sum(-(-k[2] // _native.FileReads.ALIGN) * _native.FileReads.ALIGN + _native.FileReads.ALIGN for k in keys)
         if per > self._per:
             self._per = per
             self._bufs = [_aligned(self.BATCH * per) for _ in range(2)]
-        return out
+        return out, keys, components
 
     def _read(self, L: int, experts: list[int], buf: np.ndarray, files: Any = None) -> dict:
         """Read layer L's experts (distinct ids) into buf by ``files`` (None: ``files``): {(tensor key, e): its rows'
         bytes}."""
         A = _native.FileReads.ALIGN
-        keys = sorted({k for _, _, ts in self._layer(L) for k, *_ in ts})
+        _, keys, _ = self._layer(L)
         es = sorted(experts)
         reads, views, at = [], {}, 0
         for key in keys:
@@ -603,6 +635,81 @@ class _Reads:
         (files or self.files).read(buf, np.array(reads, np.int64).reshape(-1, 4))
         return views
 
+    @staticmethod
+    def _build_blocks(blks: list[tuple], batch: list[tuple[int, int]], got: dict) -> list[tuple]:
+        """Build ``pack_tiles`` block tuples for ``blks`` and ``batch`` from precomputed rebased rows."""
+        blocks = []
+        for head, col_stride, tail, t_spec, rel, row_of in blks:
+            shared = len(row_of) == 1
+            r0 = row_of[0] if shared else None
+            for e, at in batch:
+                tensors = [got[key, e].reshape(nr, nc) for key, nr, nc in t_spec]
+                blocks.append((*head, at + rel, col_stride, tensors, r0 if shared else row_of[e], *tail))
+        return blocks
+
+    def _pack_stream(self, L: int, experts: list[tuple[int, int]], buf: np.ndarray, files: Any, kw: dict[str, Any]) -> None:
+        """Read and pack a single decode-miss batch by streaming disjoint tensor components per adjacent-expert run."""
+        A = _native.FileReads.ALIGN
+        out_blks, _, components = self._layer(L)
+        ordered = sorted(experts)
+        runs: list[list[tuple[int, int]]] = []
+        i = 0
+        while i < len(ordered):
+            j = i + 1
+            while j < len(ordered) and ordered[j][0] == ordered[j - 1][0] + 1:
+                j += 1
+            runs.append(ordered[i:j])
+            i = j
+        if len(runs) * len(components) <= 1:
+            got = self._read(L, [e for e, _ in ordered], buf, files)
+            pack_tiles(self.pool.out, self._build_blocks(out_blks, ordered, got), **kw)
+            return
+        reads: list[tuple[int, int, int, int]] = []
+        groups: list[int] = []
+        group_specs: list[tuple[list[tuple[int, int]], list[tuple], dict[tuple[tuple[int, int, int], int], int]]] = []
+        at = 0
+        for run in runs:
+            e0, e1 = run[0][0], run[-1][0]
+            for comp_keys, comp_blks in components:
+                gid = len(group_specs)
+                offsets: dict[tuple[tuple[int, int, int], int], int] = {}
+                for key in comp_keys:
+                    f, off, per = key
+                    lo = off + e0 * per
+                    a = lo // A * A
+                    n = -(-(off + e1 * per + per - a) // A) * A
+                    reads.append((f, a, n, at))
+                    groups.append(gid)
+                    base = at + lo - a
+                    for k, (e, _) in enumerate(run):
+                        offsets[key, e] = base + k * per
+                    at += n
+                group_specs.append((run, comp_blks, offsets))
+        assert at <= buf.size, (at, buf.size)
+        r_arr = np.array(reads, np.int64).reshape(-1, 4)
+        g_arr = np.array(groups, np.int32)
+        with files.stream(buf, r_arr, g_arr) as stream:
+            # Build block tuples while the background workers have already started issuing reads.
+            group_blocks: list[list[tuple]] = []
+            for run, comp_blks, offsets in group_specs:
+                gblks: list[tuple] = []
+                for head, col_stride, tail, t_spec, rel, row_of in comp_blks:
+                    shared = len(row_of) == 1
+                    r0 = row_of[0] if shared else None
+                    for e, dst in run:
+                        tensors = [buf[offsets[key, e]:offsets[key, e] + key[2]].reshape(nr, nc)
+                                   for key, nr, nc in t_spec]
+                        gblks.append((*head, dst + rel, col_stride, tensors, r0 if shared else row_of[e], *tail))
+                group_blocks.append(gblks)
+            while ready := stream.next():
+                if len(ready) == 1:
+                    pack_tiles(self.pool.out, group_blocks[ready[0]], **kw)
+                else:
+                    blocks: list[tuple] = []
+                    for gid in ready:
+                        blocks.extend(group_blocks[gid])
+                    pack_tiles(self.pool.out, blocks, **kw)
+
     def _start(self, L: int, experts: list[int]) -> tuple[Future, dict]:
         """Layer L's experts read into the next buffer by the read thread."""
         self._layer(L)
@@ -615,24 +722,27 @@ class _Reads:
              step: bool = False, **kw: Any) -> None:
         """``ExpertPool.pack``'s experts (e, at) of layer L, ``BATCH`` at a time (each batch's reads while the one before
         packs; the first one's taken from an ``ahead`` read of these experts), then ``ahead``'s read started (``step``:
-        a decode step's misses, read by ``steps``)."""
+        a decode step's misses, streamed by ``steps``)."""
         pool = self.pool
         batches = [experts[i:i + self.BATCH] for i in range(0, len(experts), self.BATCH)]
         want = [e for e, _ in batches[0]]
         if self._ahead is not None and self._ahead[0] == L and set(want) <= set(self._ahead[1]):
             job, views = self._ahead[2:]
-        elif len(batches) == 1 and ahead is None:  # (a decode's misses: read here, no hand-off to the read thread)
+        elif len(batches) == 1 and ahead is None:  # (a decode's misses: stream read and pack on this thread)
             if self._ahead is not None:
                 self._ahead[2].result()
+                self._ahead = None
             self._layer(L)  # (the buffers sized for its experts)
             buf = self._bufs[self._next]
             self._next ^= 1
-            views, job = self._read(L, want, buf, self.steps if step else None), _DONE
+            self._pack_stream(L, experts, buf, self.steps if step else self.files, kw)
+            return
         else:
             if self._ahead is not None:
                 self._ahead[2].result()
             job, views = self._start(L, want)
         self._ahead = None
+        out_blks = self._layer(L)[0]
         for k, batch in enumerate(batches):
             job.result()
             got = views
@@ -641,25 +751,7 @@ class _Reads:
             elif ahead is not None and ahead[1]:
                 job, views = self._start(*ahead)
                 self._ahead = (ahead[0], tuple(ahead[1]), job, views)
-            blocks = []
-            for r, x, ts in self._layer(L):
-                rel = r.offset - pool.first[L].offset  # (the region's first byte in a half)
-                starts = np.array([t[1] for t in ts], np.int64)
-                n = np.array([t[2] for t in ts], np.int64)
-                local = np.concatenate([[0], np.cumsum(n)[:-1]])
-                for e, at in batch:
-                    rows = x[11][2 * e:2 * e + 2]
-                    i = np.searchsorted(starts, rows, side="right") - 1
-                    off = rows - starts[i] - e * n[i]
-                    assert ((rows < 0) | ((off >= 0) & (off < n[i]))).all(), (r.name, e)
-                    rows = np.where(rows >= 0, off + local[i], -1)
-                    tensors = [got[t[0], e].reshape(t[2], t[3]) for t in ts]
-                    blocks.append((*x[:8], at + rel, x[9], tensors, np.ascontiguousarray(rows), *x[12:]))
-            pack_tiles(pool.out, blocks, **kw)
-
-
-_DONE: Future = Future()
-_DONE.set_result(None)
+            pack_tiles(pool.out, self._build_blocks(out_blks, batch, got), **kw)
 
 
 def _aligned(n: int) -> np.ndarray:

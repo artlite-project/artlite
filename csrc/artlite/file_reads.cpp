@@ -3,12 +3,14 @@
 #include "artlite/file_reads.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <format>
 #include <functional>
 #include <mutex>
+#include <semaphore>
 #include <system_error>
 #include <thread>
 
@@ -44,25 +46,50 @@ struct FileReads::Impl {
     const uint8_t* view;  // (of a buffered file, unless empty: what read_rows copies from)
 #endif
   };
+
+  struct Piece {
+    const File* f;
+    uint64_t offset;
+    size_t bytes, need;
+    uint8_t* dst;
+    uint32_t group;
+  };
+
+  struct Thread {
+    std::atomic<int> go{0};  // (0: idle, 1: wakeup pending, -1: stop)
+    std::thread thread;
+    explicit Thread(Impl& im)
+        : thread([this, &im] {
+            platform::start_cpus();
+            for (;;) {
+              go.wait(0, std::memory_order_acquire);
+              const int state = go.exchange(0, std::memory_order_acq_rel);
+              if (state < 0) return;
+              if (state == 0) continue;  // (wakeup taken back before we woke)
+              im.work();
+              im.done_.release();
+            }
+          }) {}
+  };
+
   std::vector<File> files;
   bool direct = true;  // (every file's reads past the file cache)
 
-  // the threads: a run's items taken by them and its caller, one run at a time
-  std::mutex run_m, m;
-  std::condition_variable cv, done_cv;
-  std::vector<std::thread> threads;
+  // the threads: one run or stream at a time (run_m), waking only as many workers as the run has extra pieces
+  std::mutex run_m, err_m;
+  std::vector<std::unique_ptr<Thread>> threads;
   const std::function<void(size_t)>* job = nullptr;
-  size_t n = 0, next = 0, done = 0;
-  bool stop = false;
+  size_t n = 0;
+  std::atomic<size_t> next{0};
+  std::counting_semaphore<> done_{0};
   std::exception_ptr error;
 
   ~Impl() {
-    {
-      std::lock_guard lock(m);
-      stop = true;
+    for (auto& t : threads) {
+      t->go.store(-1, std::memory_order_release);
+      t->go.notify_one();
     }
-    cv.notify_all();
-    for (auto& t : threads) t.join();
+    for (auto& t : threads) t->thread.join();
     for (File& f : files) {
 #ifdef _WIN32
       if (f.view) platform::File::unmap(const_cast<uint8_t*>(f.view), f.size);
@@ -73,50 +100,69 @@ struct FileReads::Impl {
     }
   }
 
+  /// Wake up to `count` workers to claim pieces from `next` while `< n`.
+  size_t wake(size_t count) {
+    const size_t w = std::min(count, threads.size());
+    for (size_t i = 0; i < w; i++) {
+      threads[i]->go.store(1, std::memory_order_release);
+      threads[i]->go.notify_one();
+    }
+    return w;
+  }
+
+  /// Take back un-woken workers of `w` woken and wait for those that started.
+  void reap(size_t w) {
+    size_t running = 0;
+    for (size_t i = 0; i < w; i++) running += threads[i]->go.exchange(0, std::memory_order_acq_rel) == 0;
+    while (running--) done_.acquire();
+  }
+
   void run(size_t count, const std::function<void(size_t)>& f) {
     if (count == 0) return;
     std::lock_guard one(run_m);
-    {
-      std::lock_guard lock(m);
-      job = &f, n = count, next = 0, done = 0, error = nullptr;
-    }
-    cv.notify_all();
+    job = &f;
+    n = count;
+    next.store(0, std::memory_order_relaxed);
+    error = nullptr;
+    const size_t w = count > 1 ? wake(count - 1) : 0;
     work();
-    std::unique_lock lock(m);
-    done_cv.wait(lock, [&] { return done == n; });
+    reap(w);
     job = nullptr;
     if (error) std::rethrow_exception(error);
   }
 
   void work() {
     for (;;) {
-      size_t i;
-      {
-        std::lock_guard lock(m);
-        if (!job || next >= n) return;
-        i = next++;
-      }
+      const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= n) return;
       try {
         (*job)(i);
       } catch (...) {
-        std::lock_guard lock(m);
+        std::lock_guard lock(err_m);
         if (!error) error = std::current_exception();
       }
-      std::lock_guard lock(m);
-      if (++done == n) done_cv.notify_all();
     }
   }
 
-  void loop() {
-    platform::start_cpus();
-    for (;;) {
-      {
-        std::unique_lock lock(m);
-        cv.wait(lock, [&] { return stop || (job && next < n); });
-        if (stop) return;
+  std::vector<Piece> make_pieces(std::span<const Read> reads, std::span<const uint32_t> groups) const {
+    std::vector<Piece> pieces;
+    pieces.reserve(reads.size());
+    for (size_t ri = 0; ri < reads.size(); ri++) {
+      const Read& r = reads[ri];
+      const uint32_t g = groups.empty() ? 0 : groups[ri];
+      if (r.file >= files.size()) throw Error(std::format("FileReads: file {} of {}", r.file, files.size()));
+      const File& f = files[r.file];
+      if (f.direct && (r.offset % kAlign || r.bytes % kAlign || reinterpret_cast<uintptr_t>(r.dst) % kAlign))
+        throw Error("FileReads: a direct read's offset, length and buffer are multiples of 4096");
+      if (r.offset > f.size || (r.bytes > f.size - r.offset && r.bytes - (f.size - r.offset) >= kAlign))
+        throw Error(std::format("FileReads: {} bytes at {} past the end of a file of {}", r.bytes, r.offset, f.size));
+      for (size_t d = 0; d < r.bytes; d += kPiece) {
+        const size_t b = std::min(kPiece, r.bytes - d);
+        pieces.push_back({&f, r.offset + d, b, static_cast<size_t>(std::min<uint64_t>(b, f.size - (r.offset + d))),
+                          r.dst + d, g});
       }
-      work();
     }
+    return pieces;
   }
 
   /// Up to `bytes` at `offset` into dst; returns what was read (less at the end of the file).
@@ -151,6 +197,131 @@ struct FileReads::Impl {
     return got;
   }
 };
+
+struct FileReads::Stream::State {
+  Impl& im;
+  std::unique_lock<std::mutex> run_lock;
+  std::vector<Impl::Piece> pieces;
+  std::unique_ptr<std::atomic<uint32_t>[]> group_left;
+  size_t total_groups = 0;
+  size_t returned_groups = 0;
+  size_t active_workers = 0;
+  bool finished = false;
+  std::atomic<bool> stop{false};
+  std::mutex ready_m;
+  std::condition_variable ready_cv;
+  std::vector<uint32_t> ready;
+  std::exception_ptr error;
+  std::function<void(size_t)> worker_fn;
+
+  State(Impl& impl, std::span<const Read> reads, std::span<const uint32_t> groups) : im(impl) {
+    if (groups.size() != reads.size())
+      throw Error(std::format("FileReads.stream: {} groups for {} reads", groups.size(), reads.size()));
+    pieces = im.make_pieces(reads, groups);
+    if (pieces.empty()) {
+      finished = true;
+      return;
+    }
+    uint32_t max_g = 0;
+    for (const auto& p : pieces) max_g = std::max(max_g, p.group);
+    const size_t ng = size_t(max_g) + 1;
+    group_left = std::make_unique<std::atomic<uint32_t>[]>(ng);
+    for (size_t g = 0; g < ng; g++) group_left[g].store(0, std::memory_order_relaxed);
+    for (const auto& p : pieces) {
+      if (group_left[p.group].fetch_add(1, std::memory_order_relaxed) == 0) total_groups++;
+    }
+    ready.reserve(total_groups);
+    run_lock = std::unique_lock<std::mutex>(im.run_m);
+    worker_fn = [this](size_t i) { run_piece(i); };
+    im.job = &worker_fn;
+    im.n = pieces.size();
+    im.next.store(0, std::memory_order_relaxed);
+    im.error = nullptr;
+    active_workers = im.wake(pieces.size());
+  }
+
+  void run_piece(size_t i) {
+    if (stop.load(std::memory_order_acquire)) return;
+    const Impl::Piece& p = pieces[i];
+    try {
+      if (im.read_at(*p.f, p.dst, p.bytes, p.offset) < p.need)
+        throw Error(std::format("FileReads: a short read of {} bytes at {}", p.bytes, p.offset));
+    } catch (...) {
+      {
+        std::lock_guard lock(ready_m);
+        if (!error) error = std::current_exception();
+        stop.store(true, std::memory_order_release);
+      }
+      ready_cv.notify_one();
+      return;
+    }
+    if (group_left[p.group].fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      {
+        std::lock_guard lock(ready_m);
+        ready.push_back(p.group);
+      }
+      ready_cv.notify_one();
+    }
+  }
+
+  void finish() {
+    if (finished) return;
+    stop.store(true, std::memory_order_release);
+    im.reap(active_workers);
+    im.job = nullptr;
+    active_workers = 0;
+    finished = true;
+    if (run_lock.owns_lock()) run_lock.unlock();
+  }
+
+  std::vector<uint32_t> next() {
+    if (finished || returned_groups >= total_groups) {
+      finish();
+      if (error) std::rethrow_exception(error);
+      return {};
+    }
+    std::vector<uint32_t> out;
+    for (;;) {
+      {
+        std::unique_lock lock(ready_m);
+        if (error) {
+          lock.unlock();
+          finish();
+          std::rethrow_exception(error);
+        }
+        if (!ready.empty()) {
+          out.swap(ready);
+          break;
+        }
+        if (active_workers > 0) {
+          ready_cv.wait(lock, [&] { return !ready.empty() || error != nullptr || stop.load(std::memory_order_acquire); });
+          continue;
+        }
+      }
+      // Single-threaded FileReads (no background workers): caller runs pieces until a group completes.
+      const size_t i = im.next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= pieces.size()) break;
+      run_piece(i);
+    }
+    returned_groups += out.size();
+    if (returned_groups >= total_groups) {
+      finish();
+      if (error) std::rethrow_exception(error);
+    }
+    return out;
+  }
+
+  ~State() { finish(); }
+};
+
+FileReads::Stream::Stream(FileReads& parent, std::span<const Read> reads, std::span<const uint32_t> groups)
+    : state_(std::make_unique<State>(*parent.impl_, reads, groups)) {}
+
+FileReads::Stream::~Stream() = default;
+
+std::vector<uint32_t> FileReads::Stream::next() { return state_->next(); }
+
+void FileReads::Stream::finish() { state_->finish(); }
 
 FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigned threads) : impl_(new Impl) {
   Impl& im = *impl_;
@@ -193,7 +364,7 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
 #endif
     im.direct = im.direct && f.direct;
   }
-  for (unsigned i = 1; i < std::max(1u, threads); i++) im.threads.emplace_back([&im] { im.loop(); });
+  for (unsigned i = 1; i < std::max(1u, threads); i++) im.threads.push_back(std::make_unique<Impl::Thread>(im));
 }
 
 FileReads::~FileReads() = default;
@@ -202,28 +373,9 @@ bool FileReads::direct() const { return impl_->direct; }
 
 void FileReads::read(std::span<const Read> reads) {
   Impl& im = *impl_;
-  struct Piece {
-    const Impl::File* f;
-    uint64_t offset;
-    size_t bytes, need;
-    uint8_t* dst;
-  };
-  std::vector<Piece> pieces;
-  for (const Read& r : reads) {
-    if (r.file >= im.files.size()) throw Error(std::format("FileReads: file {} of {}", r.file, im.files.size()));
-    const Impl::File& f = im.files[r.file];
-    if (f.direct && (r.offset % kAlign || r.bytes % kAlign || reinterpret_cast<uintptr_t>(r.dst) % kAlign))
-      throw Error("FileReads: a direct read's offset, length and buffer are multiples of 4096");
-    if (r.offset > f.size || (r.bytes > f.size - r.offset && r.bytes - (f.size - r.offset) >= kAlign))
-      throw Error(std::format("FileReads: {} bytes at {} past the end of a file of {}", r.bytes, r.offset, f.size));
-    for (size_t d = 0; d < r.bytes; d += kPiece) {
-      const size_t b = std::min(kPiece, r.bytes - d);
-      pieces.push_back({&f, r.offset + d, b, static_cast<size_t>(std::min<uint64_t>(b, f.size - (r.offset + d))),
-                        r.dst + d});
-    }
-  }
+  const std::vector<Impl::Piece> pieces = im.make_pieces(reads, {});
   im.run(pieces.size(), [&](size_t i) {
-    const Piece& p = pieces[i];
+    const Impl::Piece& p = pieces[i];
     if (im.read_at(*p.f, p.dst, p.bytes, p.offset) < p.need)
       throw Error(std::format("FileReads: a short read of {} bytes at {}", p.bytes, p.offset));
   });

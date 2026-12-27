@@ -42,6 +42,28 @@ class FileReads {
   /// short one (past the end of its file but for the last bytes of its last page).
   void read(std::span<const Read> reads);
 
+  /// An in-flight grouped read whose pieces run on the pool's workers while the caller drains completed groups (e.g.
+  /// packing each group of an expert miss while the remaining tensors are still reading). Holds the pool's run lock
+  /// until ``finish`` (or destruction), which waits for every worker to stop touching the caller's buffers.
+  class Stream {
+   public:
+    Stream(FileReads& parent, std::span<const Read> reads, std::span<const uint32_t> groups);
+    ~Stream();
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+
+    /// Wait until at least one group not yet returned completes, returning all newly completed group ids; empty once
+    /// every group has been returned. Rethrows the first read error after stopping and joining all workers.
+    std::vector<uint32_t> next();
+
+    /// Stop claiming new pieces, wait for all active workers to finish and release the pool's run lock (idempotent).
+    void finish();
+
+   private:
+    struct State;
+    std::unique_ptr<State> state_;
+  };
+
   /// Rows `rows[0 .. n)` of `row_bytes` each, at file offset base + row * stride of file `file`, into out (n x
   /// row_bytes), through the system's file cache only (a direct read per row would read a page for a few bytes):
   /// Qwen4's n-gram rows. A thread asks for the pages of its rows at once, so that the disk reads them together, then

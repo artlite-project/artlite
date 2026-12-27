@@ -234,6 +234,7 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
     pool = P.ExpertPool(pooled, g, out, 0)
     assert (pool.reads is not None) == (reads != "mapped")
     if reads == "steps":
+        assert pool.reads is not None
         pool.reads.steps = _native.FileReads([p for p, _ in g.files], False, P.READ_THREADS)
     for L in (pool.layers[0], pool.layers[-1]):
         first = next(r for r in full.slabs if r.layer == L)
@@ -246,10 +247,12 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
         n = 2 * first.col_stride
         staging = pooled.staging_at + 5 * pooled.run_bytes
         places = [(17, pool.slot_at(L, pool.home_slot(L, 3))), (200, pool.slot_at(L, pool.home_slot(L, C - 1))),
-                  (9, staging)]
+                  (9, staging), (10, pool.slot_at(L, pool.home_slot(L, 5))),
+                  (125, pool.slot_at(L, pool.home_slot(L, 7)))]
         batch = [(e, staging + (2 + 2 * k) * pooled.run_bytes) for k, e in enumerate([*range(30, 47), 60, 62, 255])]
         pool.pack(L, places[:1], step=True)
-        pool.pack(L, places[1:], few=False, ahead=(L, [e for e, _ in batch[:P._Reads.BATCH]]))
+        pool.pack(L, places[2:], step=True)
+        pool.pack(L, places[1:2], few=False, ahead=(L, [e for e, _ in batch[:P._Reads.BATCH]]))
         pool.pack(L, batch, few=False)
         places += batch
         for e, at in places:
