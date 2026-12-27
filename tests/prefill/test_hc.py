@@ -87,7 +87,7 @@ def test_up(T: int) -> None:
     region = img.region(0, "hcu_a")
     pitch = HG.up_pitch(region)
     g8 = HG.up(region, T, pitch=pitch)
-    gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M[0])), m=HG.UP_M[0], tiles=HG.UP_TILES,
+    gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M[0])), m=HG.UP_M[0], tiles=HG.up_tiles(region),
                         slots=row_group_block(region)[0].G)  # (``up`` in bf16: the bytes' reference)
     lib = Library("t_hc_up", [gm.op, _twin(gm.op), g8.op, _twin(g8.op)]).compile().load()
     A = (torch.randn(gm.op.M, rank, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()

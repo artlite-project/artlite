@@ -1,6 +1,7 @@
 """The check of a model's file (``artlite.model_config.check_file``) on the host: what each configuration refuses and
 warns about, on small written files, and no warning on the published ones."""
 
+import dataclasses
 import inspect
 import logging
 from collections.abc import Callable, Iterable
@@ -16,6 +17,7 @@ from artlite.hf_model import open_weights
 from models.gemma4.draft import TENSORS as ASSISTANT
 from models.gemma4.draft import DraftImage
 
+from . import skeletons
 from .model_files import require
 
 LAYER = ("blk.0.attn_norm.weight", "blk.1.attn_q.weight")
@@ -62,6 +64,20 @@ def test_every_config(tmp_path: Path) -> None:
     g = _file(tmp_path / "assistant.gguf", "gemma4-assistant", prism__hadamard__version=1)
     with pytest.raises(NotImplementedError, match="Hadamard"):
         DraftImage(g, None)
+
+
+def test_repackaged_qwen4() -> None:
+    """A Qwen4 file whose metadata has no EOS token takes the end tokens by their texts, and one that counts an MTP block
+    it does not hold has none (published files of both kinds)."""
+    g = GGUFFile(skeletons.path(mc.qwen4_gguf()))
+    whole = mc.QwenConfig.from_gguf(g)
+    assert whole.nextn_layers == 1 and len(whole.eos_token_ids) == 2
+    del g.meta["tokenizer.ggml.eos_token_id"]
+    g.tensor_info = {n: t for n, t in g.tensor_info.items() if not n.startswith("blk.40.")}
+    cfg = mc.QwenConfig.from_gguf(g)
+    assert sorted(cfg.eos_token_ids) == sorted(whole.eos_token_ids)
+    assert dataclasses.replace(cfg, eos_token_ids=whole.eos_token_ids, nextn_layers=1) == whole
+    assert cfg.nextn_layers == 0
 
 
 def test_scales(tmp_path: Path) -> None:

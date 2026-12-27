@@ -22,6 +22,7 @@ bytes (rms 0.0013 of a sigmoid, below their GEMM's ~0.003), and the MoE layers f
 errors, as ``test_prefill``'s 35B-A3B: up to 14% at such tokens); the model's KL decides."""
 
 import itertools
+import re
 
 import numpy as np
 import pytest
@@ -31,6 +32,7 @@ from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
 
+from .. import skeletons
 from ..common import check_param_ranges, essay, essays, sized
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
@@ -104,6 +106,41 @@ def _paths(tokens: np.ndarray, chunks: list[tuple[int, int, int]], *, sizes: tup
           f"decode after the prefill {cont.mean():.4f}; QSA keys mean {keys.mean():.4f} max {keys.max():.4f} (blocks "
           f"{P // 4 - 1}, {P // 4}: {keys[P // 4 - 1:P // 4 + 1]})")
     return head, last, cont, keys
+
+
+class _Types(GGUFFile):
+    """The model's skeleton (host only: no weights) with the tensors whose names match a pattern in another type."""
+
+    def __init__(self, types: dict[str, str]):
+        super().__init__(skeletons.path(MODEL))
+        for n, (dims, _, *rest) in self.tensor_info.items():
+            for pattern, qtype in types.items():
+                if re.search(pattern, n):
+                    self.tensor_info[n] = (dims, qtype, *rest)
+
+
+@pytest.mark.parametrize("types", [
+    {r"ple_(key|value)": "Q3_K"}, {r"hc_(attn|ffn)_down": "IQ4_XS", r"[0-4]\.hc_ffn_down": "Q5_K"},
+    {r"hc_attn_up": "IQ3_S", r"hc_ffn_up": "Q3_K"}, {r"ffn_down_shexp": "Q3_K"},
+    {r"ffn_down_shexp": "IQ3_XXS"},
+    {r"exps": "Q6_K", r"(gate|up)_exps": "Q5_K",
+     r"attn_(q|k|v|output|gate|qkv)\.|ssm_(out|alpha|beta)|_shexp|hc_|ple|^output\.": "Q8_0"}],
+    ids=["engram-Q3_K", "down-IQ4_XS-Q5_K", "up-IQ3_S-Q3_K", "shared-down-Q3_K", "shared-down-IQ3_XXS",
+         "few-types"])
+def test_type_mixes(types: dict[str, str]) -> None:
+    """(host only) Files whose tensors have other types than unsloth's (llama-quantize's K-quants, imatrix mixes): the
+    decode design, all its formats code pages, and the prefill's operators of every chunk size plan and render: the
+    Engram's rows at one pitch in every sub-chunk's size, the mixers' downs and ups (tiles of more than 16 rows: fewer a
+    pass) and the shared expert's down in theirs."""
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill_hc import HcPrefill
+
+    ov = QwenOverlay(_Types(types), layers=LAYERS, vocab=512, max_positions=8192)
+    assert ov.op.paged == tuple(sorted(ov.image.formats()))
+    assert ov.op.pg_split  # (however few the formats: one memtile channel's BDs do not hold their pages and the helper's)
+    pf = HcPrefill(ov)
+    for op in {id(op): op for rl in pf.runlists.values() for op, *_ in rl}.values():
+        assert op.kernel_source() is not None
 
 
 @pytest.mark.parametrize("N1, T1", [(192, 256), (288, 512)], ids=["sub", "two-subs"])

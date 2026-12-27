@@ -43,21 +43,27 @@ def down(region: Region, T: int, *, pitch: int, ops: dict | None = None,
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
 
-UP_TILES = 4  # tiles per pass of ``up`` (Q6_K: 44 rows a slot, 176 outputs a pass)
 UP_M = (48, 32)  # tokens per MAC row, the first whose four slots' C tiles and a pass's C object fit L1 (Q6_K's, Q5_K's)
+
+
+def up_tiles(region: Region) -> int:
+    """Tiles per pass of ``up``: 4 (Q6_K: 44 rows a slot, 176 outputs a pass), of tiles of more than 16 rows the most of
+    64 rows a slot whose outputs are whole groups of 8 bytes (IQ3_S's 20 rows: 3; Q3_K's 21: 2)."""
+    b, _ = row_group_block(region)
+    return next(t for t in (4, 3, 2, 1) if t * b.R <= PG.ROWS and t * b.R * b.G % 8 == 0)
 
 
 def up_pitch(region: Region) -> int:
     """C columns per column of ``up`` (its passes', in whole 64-byte lines)."""
-    b, nt = row_group_block(region)
-    return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
+    (b, nt), t = row_group_block(region), up_tiles(region)
+    return -(-(-(-nt // t) * t * b.G * b.R) // 32) * 32
 
 
 def gates(region: Region) -> dict[str, int]:
     """``HcMixOperator``'s ``g_blk`` and ``g_pass`` for ``up``'s gates of the region: the bytes of a stream's block and
     of a pass, per token and column."""
     b, _ = row_group_block(region)
-    return {"g_blk": b.tiles * b.G * b.R, "g_pass": UP_TILES * b.G * b.R}
+    return {"g_blk": b.tiles * b.G * b.R, "g_pass": up_tiles(region) * b.G * b.R}
 
 
 def up(region: Region, T: int, *, pitch: int, ops: dict | None = None,
@@ -66,8 +72,8 @@ def up(region: Region, T: int, *, pitch: int, ops: dict | None = None,
     one C object (``slots``: a token's pass outputs are one run of its ``c_u8`` brick), ``UP_M`` tokens per MAC row."""
     for m in UP_M:
         try:
-            return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m, tiles=UP_TILES,
-                                  slots=row_group_block(region)[0].G, c_u8=True,
+            return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m,
+                                  tiles=up_tiles(region), slots=row_group_block(region)[0].G, c_u8=True,
                                   mc_param=mc_param, mc_unit=mc_unit)
         except L1Error:
             if m == UP_M[-1]:

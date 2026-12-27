@@ -86,8 +86,10 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         except L1Error:
             if c_u8:  # (packed C objects only: the caller's m and tiles)
                 raise
-            if R % 2 and tiles > 1:
-                return row_group_gemm(region, T, pitch=pitch, row=row, ops=ops, mac_rows=mac_rows, m=m, tiles=tiles - 1,
+            if R % 2 and tiles > 1:  # (of 64 rows a slot at most, ``pack_plan``'s; whose passes the pitch holds: 7
+                # tiles of 42 rows in 4 passes of 2, not 3 of 3)
+                t = next(t for t in range(tiles - 1, 0, -1) if t * R <= PG.ROWS and -(-nt // t) * t * G * R <= pitch)
+                return row_group_gemm(region, T, pitch=pitch, row=row, ops=ops, mac_rows=mac_rows, m=m, tiles=t,
                                       slots=slots, mc_param=mc_param, mc_unit=mc_unit)
             one = {"c_pack": True, "slots": 1} if planar(b.fmt, R, region.kc) else {}
             op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)

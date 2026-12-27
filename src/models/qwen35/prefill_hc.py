@@ -84,7 +84,7 @@ from artlite.prefill.qsa import (
 from .draft import QwenDraft
 from .draft_prefill import DraftPrefill
 from .overlay import QwenOverlay
-from .prefill import MAX_T, SMALL_S, SUB, QwenPrefill
+from .prefill import MAX_T, MOE_SIZES, SMALL_S, SUB, QwenPrefill
 
 # a mixer's five operators per sub-chunk of 256 tokens (measured, Strix Halo: HcNorm 189, down 139, HcLo 42, up 156,
 # HcMix 145 us), and its ConfigureOps
@@ -137,7 +137,7 @@ class HcPrefill(QwenPrefill):
         self.mixers = [(L, m) for L in overlay.layers for m in ("a", "f")] + [(-1, "h")]
         down = [img.region(L, f"hcd_{m}") for L, m in self.mixers]
         up = [img.region(L, f"hcu_{m}") for L, m in self.mixers]
-        ts = {min(T, SUB) for T in (self.CHUNKS or (SUB,))} | {SUB}
+        ts = {min(T, SUB) for T in self.CHUNKS or MOE_SIZES} | {SUB}  # (the sub-chunks' sizes: ``_size_ops``)
         dm = [draft.image.region(draft.L, f"hc{k}_a") for k in "du"] if draft is not None else []  # (its attention's)
         self.pd = max(HG.down_pitch(r, t) for r in down + dm[:1] for t in ts)  # (CD's columns per column: the downs' C)
         self.pu = max(HG.up_pitch(r) for r in up + dm[1:])  # (HG's: the ups' C)
@@ -188,8 +188,9 @@ class HcPrefill(QwenPrefill):
             down=down,
             # (the downs of a chunk of several sub-chunks as one item over it where its plan at T keeps the columns)
             down_T={T: {(L, m): d for L, m in self.mixers
-                        if (d := HG.down(img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms,
-                                         mc_param=CHUNK_T, mc_unit=1)).op.out_cols == down[(L, m)].op.out_cols}
+                        if HG.down_pitch(r := img.region(L, f"hcd_{m}"), T) <= self.pd
+                        and (d := HG.down(r, T, pitch=self.pd, ops=self._gemms,
+                                          mc_param=CHUNK_T, mc_unit=1)).op.out_cols == down[(L, m)].op.out_cols}
                     for T in self.sizes if self._t(T) == t and T > t},
             up={T: {(L, m): HG.up(img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms,
                                   mc_param=CHUNK_T, mc_unit=1)
@@ -198,7 +199,9 @@ class HcPrefill(QwenPrefill):
             o.hc.iq = {L: PG.plan_phase(img, img.region(L, "attn_iq"), t, ops=self._gemms) for L in self.att}
         assert cfg.hc_rank == 256
         if self.eng is not None:  # (the Engram: its GEMM, sums, combine, the attention mixer's norm after it)
-            ekv = PG.plan_phase(img, img.region(self.eng, "ekv"), t, ops=self._gemms)
+            # (EKV's rows at one pitch: the widest of the sub-chunks' sizes)
+            ekv = PG.plan_phase(img, img.region(self.eng, "ekv"), t, ops=self._gemms,
+                                pitch=max(PG.phase_pitch(img, "ekv", self._t(T)) for T in self.sizes))
             lay = ekv.layout
             o.hc.ekv = ekv
             o.hc.es = EG.EngramSumsOperator(T=t, e_pitch=lay.pitch, key_off=lay.off["key"], val_off=lay.off["value"],

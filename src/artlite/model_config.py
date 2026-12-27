@@ -115,6 +115,13 @@ def check_file(gguf: Any, tensors: frozenset[str] | None = None) -> None:
         _warn(f"{gguf.path}: tensors that Artlite does not read ({', '.join(unread[:4])}{more}): {effect}")
 
 
+def eos_token(gguf: Any) -> list[int]:
+    """The file's EOS token, or none where its metadata has no such key (repackaged files: as for llama.cpp, the tokens
+    that end a turn are then those of the texts each configuration looks for)."""
+    eos = gguf.meta.get("tokenizer.ggml.eos_token_id")
+    return [] if eos is None else [int(eos)]
+
+
 def model_path(path: str) -> str:
     """``path`` itself if it exists, else ``path`` under :data:`MODELS_DIR`."""
     return path if os.path.exists(path) else os.path.join(MODELS_DIR, path)
@@ -620,7 +627,7 @@ class LlamaConfig:
         # (where the special tokens are: the last ones, Qwen3's before 256 padding tokens, and the first, MiniCPM5's)
         ends = np.r_[0:min(64, vocab), max(64, vocab - 512):vocab]
         ids = json.loads(gguf.strings_json("tokenizer.ggml.tokens", ends))
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"]), *sorted(ids[t] for t in cls.EOG if t in ids)]
+        eos = [*eos_token(gguf), *sorted(ids[t] for t in cls.EOG if t in ids)]
         freqs = gguf.tensor("rope_freqs.weight").raw.reshape(-1) if "rope_freqs.weight" in gguf else None
         return cls(
             vocab_size=vocab,
@@ -809,7 +816,7 @@ class LfmConfig:
         assert len(heads_kv) == 1, kv
         vocab = gguf.string_count("tokenizer.ggml.tokens")
         tail = max(0, vocab - 4096)
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos = eos_token(gguf)
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail)
                 if t in ("<|im_end|>", "<|endoftext|>")]
         freqs = gguf.tensor("rope_freqs.weight").raw.reshape(-1) if "rope_freqs.weight" in gguf else None
@@ -1019,7 +1026,7 @@ class FlintConfig:
         assert "blk.0.attn_sinks.weight" in gguf and "blk.0.attn_q_norm.weight" in gguf
         vocab = gguf.string_count("tokenizer.ggml.tokens")
         tail = max(0, vocab - 512)
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos = eos_token(gguf)
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail) if t in cls.EOG]
         eos += [int(x) for x in gguf.meta.get("tokenizer.ggml.eog_token_ids", ())]
         if not bool(m("expert_weights_norm", True)):
@@ -1149,7 +1156,7 @@ class MiniCPM5Config:
         if not gguf.has_strings("tokenizer.ggml.tokens"):
             raise ValueError(f"{gguf.path}: no tokenizer.ggml.tokens in the metadata")
         vocab = gguf.string_count("tokenizer.ggml.tokens")
-        eos = [int(need("tokenizer.ggml.eos_token_id"))]
+        eos = eos_token(gguf)
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", 0)) if t in cls.EOG]
         eos += [int(x) for x in gguf.meta.get("tokenizer.ggml.eog_token_ids", ())]
         ffn = int(need("expert_feed_forward_length"))
@@ -1316,7 +1323,7 @@ class InklingConfig:
         vocab = gguf.string_count("tokenizer.ggml.tokens")
         assert vocab == int(m("vocab_size_unpadded", vocab)), f"{gguf.path}: vocabulary"
         tail = max(0, vocab - 512)
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos = eos_token(gguf)
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail) if t in cls.EOG]
         clips = float(m("attention.qk_clip")), float(m("attention.relative_clip"))
         if clips != (float(np.float32(512 ** 0.5)), 8.0):
@@ -1534,6 +1541,9 @@ class QwenConfig:
         moe = gguf.arch == "qwen35moe" or q4 and int(m("expert_count", 0)) > 0
         nextn = int(m("nextn_predict_layers", 0))
         n = int(m("block_count")) - nextn
+        if f"blk.{n}.nextn.eh_proj.weight" not in gguf.tensor_info:  # (a file quantized without its block, whose
+            # metadata still counts it)
+            nextn = 0
         rec = m("attention.recurrent_layers")
         if rec is not None:
             attention = tuple(not bool(x) for x in rec[:n])
@@ -1543,7 +1553,7 @@ class QwenConfig:
         ssm_state, inner, v_heads = int(m("ssm.state_size")), int(m("ssm.inner_size")), int(m("ssm.time_step_rank"))
         assert inner == ssm_state * v_heads, (inner, ssm_state, v_heads)
         assert int(m("attention.key_length")) == int(m("attention.value_length"))
-        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos = eos_token(gguf)
         vocab = gguf.string_count("tokenizer.ggml.tokens")
         last = gguf.strings("tokenizer.ggml.tokens", vocab - 512)
         eos += [i for i, t in enumerate(last, vocab - 512) if t in ("<|im_end|>", "<|endoftext|>")]

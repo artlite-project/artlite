@@ -150,8 +150,10 @@ class OverlayPages:
     @property
     def pg_split(self) -> bool:
         """Whether each core half's pages have a dedicated memtile channel (``pg_channels``), their BDs in both halves of
-        the memtile's BDs alike: a design of 8 slots, an MoE design of more than 4 paged formats."""
-        return self.slots >= 8 or (self.moe and len(self.pages) > 4)
+        the memtile's BDs alike: a design of 8 slots, an MoE design of more than 4 paged formats, or of fewer whose
+        pages, the helper's (hyper-connections' eight) among them, are more than PG_CH's BDs from PG_BD on."""
+        n = len(self.pages)
+        return self.slots >= 8 or (self.moe and (n > 4 or 2 * n + self.helper_pages > 48 - PG_BD))
 
     @property
     def pg_channels(self) -> tuple[int, int]:
@@ -182,7 +184,7 @@ class OverlayPages:
         size += self.helper_store_pages * page
         ch = self.pg_channels[0]
         assert self.pg_split or not m
-        return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n), 0x80000 - size, size
+        return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n + self.helper_pages), 0x80000 - size, size
 
     @property
     def helper_store_pages(self) -> int:
