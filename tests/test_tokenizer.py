@@ -124,9 +124,12 @@ def test_encode_minicpm5_long(source: str) -> None:
 @pytest.mark.parametrize("path", [qwen_gguf("Q4_K_M", "9B"), qwen4_gguf()], ids=["qwen35", "qwen4"])
 def test_markers(path: str) -> None:
     """Qwen's markers stay in a generation's text (``QWEN_MARKERS``: user-defined tokens in Qwen3.5's file, control
-    tokens in Qwen4's); the other control tokens do not."""
+    tokens in Qwen4's); the other control tokens do not. The file's EOS token is not read: a repackaged file may have
+    none."""
     require(path)
-    t = BpeTokenizer(GGUFFile(path), preserved=QWEN_MARKERS)
+    g = GGUFFile(path)
+    del g.meta["tokenizer.ggml.eos_token_id"]
+    t = BpeTokenizer(g, preserved=QWEN_MARKERS)
     reply = "<think>ok</think><tool_call>\n<function=f>\n</function>\n</tool_call>"
     ids = t.encode("<|im_start|>assistant\n" + reply + "<|im_end|>")
     assert [t.decode([i], special=True) for i in ids if t.types[i] != 1] == ["<|im_start|>", *QWEN_MARKERS, "<|im_end|>"]

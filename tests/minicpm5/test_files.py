@@ -79,8 +79,7 @@ REFUSED: dict[str, tuple[Callable[[Skeleton], None], type[Exception], str]] = {
     "unknown-type": (_retype("blk.3.attn_q.weight", 99), NotImplementedError, "type99 is not supported"),
     **{f"no-{key}": (_drop_meta(_ARCH + key), ValueError, f"no {_ARCH}{key}".replace(".", r"\."))
        for key in ("leading_dense_block_count", "expert_shared_count", "attention.key_length", "expert_weights_scale")},
-    **{f"no-{key}": (_drop_meta(f"tokenizer.ggml.{key}"), ValueError, rf"no tokenizer\.ggml\.{key}")
-       for key in ("eos_token_id", "bos_token_id")},
+    "no-bos_token_id": (_drop_meta("tokenizer.ggml.bos_token_id"), ValueError, r"no tokenizer\.ggml\.bos_token_id"),
     "value-length": (_set_meta(_ARCH + "attention.value_length", 64), NotImplementedError, "values of 64"),
     "kv-heads": (_set_meta(_ARCH + "attention.head_count_kv", 4), NotImplementedError, "over 4 KV heads"),
     **{f"{E}-experts": (_set_meta(_ARCH + "expert_count", E), NotImplementedError, f"16 of {E} experts")

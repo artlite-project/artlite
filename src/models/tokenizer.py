@@ -176,7 +176,6 @@ class BpeTokenizer:
             if len(ids) != len(set(preserved)):
                 raise ValueError(f"{gguf.path}: no tokens {sorted(set(preserved) - {names[i] for i in ids})}")
             self._decoded[False][ids] = True
-        self.eos = int(gguf.meta["tokenizer.ggml.eos_token_id"])
 
     def encode(self, text: str) -> list[int]:
         if self.plain_data and DATA in text:  # (data in it, ``as_data``: the special tokens cut out, the rest as text)
