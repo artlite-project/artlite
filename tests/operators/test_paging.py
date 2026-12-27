@@ -271,7 +271,8 @@ def probe() -> PagingProbe:
 
 
 def test_link(probe: PagingProbe) -> None:
-    """Every page at the slot (where the crt's startup code was), inside program memory, its entry first."""
+    """Every page at the slot (where the crt's startup code was), inside program memory, its entry first; an empty
+    placeholder leaves its entry word 0 (with ``check``: skipped in the stream so ``pg_none`` stays)."""
     pg = _link(probe)
     assert set(pg.pages) == {"a", "b", "big"}
     for name, page in pg.pages.items():
@@ -281,6 +282,16 @@ def test_link(probe: PagingProbe) -> None:
     assert s.size == NS * SW and s[0] == paging.header()
     with pytest.raises(paging.PagingError, match="does not fit"):
         pg.slots("big", words=SW, n=2)
+    cores = [(c, r + 2) for c in range(probe.cols) for r in range(ROWS)]
+    sparse = paging.link(_work_dir(probe), pages={"a": (f"{P}_pg_a", "", f"{P}_pg_b")}, pager=f"{P}_pg_self",
+                         calls={f"{P}_call": (f"{P}_pg_a", f"{P}_pg_b")}, roots=(f"{P}_main",), stack=STACK,
+                         cores=cores, state=ST, wake=LW, check=True)
+    pa = sparse.pages["a"]
+    assert pa.entries[0] >= sparse.slot and pa.entries[1] == 0 and pa.entries[2] >= sparse.slot
+    assert pa.names[1] == "" and paging.symbol([pa.names[2]], f"{P}_pg_b") == pa.names[2]
+    # (check=True stream writes state[0..1] and state[3], skipping the empty entry at state[2])
+    addrs = [int(pk[1]) & 0xFFFFF for pk in paging._split(sparse.stream("a"))]
+    assert ST in addrs and ST + 8 not in addrs and ST + 12 in addrs
 
 
 def test_link_drops_optional(capsys: pytest.CaptureFixture[str]) -> None:

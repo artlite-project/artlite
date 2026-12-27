@@ -533,10 +533,13 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                    if moe and slots in (4, 8) and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages
                                    and all(x in self.paged for x, _ in experts)))
-        # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the main core's third entry, the
-        # helper's second; every down format's page collects its tiles, so the resident cores hold no acc code)
+        # (8 slots: the down formats whose pages add a down tile into acc, ``pacc``: the main core's third entry, the
+        # helper's second (or third, after ``pgm``), so the resident cores hold no acc code; where every down format is
+        # in ``xpages`` (16-row tiles), ``xacc`` runs the fast 16-row accumulator instead of ``accs``)
         xdowns = {f for f, role in self.xpages if role & 2}
-        self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and set(downs) <= xdowns else ()
+        self.pacc = tuple(sorted(downs)) if slots == 8 and downs and not (self.wide or qtails or rot) \
+            and all((f,) in self.pages for f in downs) else ()
+        self.xacc = tuple(sorted(xdowns)) if self.pacc and set(downs) <= xdowns else ()
         assert set(hcu) <= set(paged), (hcu, paged)
         self.hcu = tuple(sorted(hcu))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
@@ -578,8 +581,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             # kernels are compiled apart and keep their schedules))
             self.AIECC_FLAGS = (*self.AIECC_FLAGS, "--Xopt=--rotation-max-header-size=0")
         if hc and slots == 8:  # (Q6_K's compact kernels, 544 B less of its page, ~7% more cycles on the few Q6_K tiles
-            # (the streams' ups); Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call)
-            self.COMPACT = (*self.COMPACT, "Q6_K", "Q5_K.qh")
+            # (the streams' ups); Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call; when Q5_K's page also
+            # holds its down acc ``pacc``, its compact loops and noinline tab1 leave room for ``pga_q5_k``)
+            self.COMPACT = (*self.COMPACT, "Q6_K", *(("Q5_K", "Q5_K.tab") if "Q5_K" in self.pacc else ("Q5_K.qh",)))
         super().__init__()
 
     @property
@@ -797,7 +801,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  IN_LPER=counts.input_lper(packed=self.packed, slots=self.slots, moe=self.moe,
                                                            sp=counts.local("sp")).c(),
                                  RES_SLOTS=self.res_slots, wide=self.wide, tall=self.tall, gv=Attr(gv),
-                                 rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages, xacc=self.xacc,
+                                 rows=list(self.rows.items()), rows_map=self.rows, fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages, xacc=self.xacc, pacc=self.pacc,
                                  rtab=[{FORMATS[f].fid: r for f, r in self.rows.items()}.get(i, 0)
                                        for i in range(max(FORMATS[f].fid for f in self.rows) + 1)],
                                  rowsplit=bool(self.rowsplit), rows_split=self.rowsplit,
@@ -819,7 +823,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  CPARTS=self.cparts,
                                  situ=self.situ,
                                  ink_page=self.ink_page, hc_page=self.hc_page, hcs_page=self.hcs_page,
-                                 pgm_pages=self.pgm_pages, pgh_pages=self.pgh_pages, pha_entry=1 + any(set(g) & set(self.xacc) for g in self.pgm_pages),
+                                 pgm_pages=self.pgm_pages, pgh_pages=self.pgh_pages, pha_entry=1 + any(set(g) & set(self.pacc) for g in self.pgm_pages),
                                  att_page=self.att_page, pg_pairs=self.pg_pairs, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],

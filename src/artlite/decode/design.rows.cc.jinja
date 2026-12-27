@@ -160,8 +160,14 @@ template <unsigned N>
     const aie::vector<float, 32> m = {{ p }}_grid<32>(ws->inv, s);
     const aie::vector<float, 32> vg = aie::sub(aie::add(v, m), m);
     const aie::vector<float, 32> old = aie::concat(aie::load_v<16>(pa), aie::load_v<16>(pa + 16));
+{% if pacc and not xacc %}
+    // (accs: 0 <= lo <= 15, 1 <= hi - lo <= 16, hi <= 31: a single bitmask without loading ``_iota``)
+    const aie::mask<32> km = aie::mask<32>::from_uint32(((1u << (hi - lo)) - 1u) << lo);
+    const aie::vector<float, 32> nw = aie::select(old, aie::select(aie::add(old, vg), vg, aie::mask<32>::from_uint32(st0 ? ~0u : 0u)), km);
+{% else %}
     const aie::vector<int16, 32> li = aie::load_v<32>({{ p }}_iota);
     const aie::vector<float, 32> nw = aie::select(old, st0 ? vg : aie::add(old, vg), aie::ge(li, (int16)lo) & aie::lt(li, (int16)hi));
+{% endif %}
     aie::store_v(pa, nw.template extract<16>(0));
     aie::store_v(pa + 16, nw.template extract<16>(1));
 }
@@ -295,32 +301,36 @@ template <int S0>
 // onto each slot's grid into acc ([slot - S0][H] fp32: ``gacc``; F_ACC0 stores), their lanes of yt's blocks zeroed. The
 // main core's slots 0 .. 3 into the attention core's acc (``acc4``), the helper's 4 .. 7 into the GDN core's (``hacc8``,
 // at once); in a step of 4 slots at most, the main core zeroes every slot's lanes
-template <int S0>
-__attribute__((noinline)) void {{ p }}_accs({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
+template <int S0, int R0 = 0>
+{{ "[[clang::always_inline]] inline" if pacc else "__attribute__((noinline))" }} void {{ p }}_accs({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict yt = ws->yt;
-    const int nv = w & 255, R = (w >> 8) & 255, nb = (w >> 16) & 15;
+    const int nv = w & 255, R = R0 ? R0 : ((w >> 8) & 255), nb = (w >> 16) & 15;
     const bool st0 = (w >> 24) & 1;
     const int s1 = S0 == 0 && S > 4 ? 4 : S;
     AIE_LOOP_NO_UNROLL
     for (int s = S0; s < s1; s++) {
         float *__restrict as = acc + {{ H }} * (s - S0);
+        const float *__restrict y = yt + 8 * s;
         AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < nb && R * j < nv; j++) {
-            const int k = nv - R * j > R ? R : nv - R * j, r = q + R * j, sh = r & 15;
-            const float *__restrict y = yt + 128 * j + 8 * s;
+{% if pacc %}
+        AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
+{% endif %}
+        for (int j = nb, rem = nv, r = q; j > 0 && rem > 0; j--, rem -= R, r += R, y += 128) {
+            const int k = rem > R ? R : rem, sh = r & 15;
             aie::vector<float, 32> v = aie::zeros<float, 32>();
             v.insert(0, aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + 64)));
             {{ p }}_gacc(ws, s, as + (r & ~15), aie::shuffle_up_fill(v, aie::zeros<float, 32>(), sh), st0, sh, sh + k);
         }
     }
-    const int zw = S0 == 0 && S <= 4 ? 64 : 32;  // (the floats of a row's lanes to zero: 4 slots', or all 8)
+    const bool all = S0 == 0 && S <= 4;  // (4 slots' lanes, or all 8 in a step of 4 slots at most)
+    float *__restrict z = yt + 8 * S0;
+    const int n0 = all ? 4 * nb : 2 * nb, dz = all ? 32 : 64;
     AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < 2 * nb; i++)
-        AIE_LOOP_NO_UNROLL
-        for (int z = 0; z < zw; z += 32)
-            aie::store_v(yt + 64 * i + 8 * S0 + z, aie::zeros<float, 32>());
+    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
+    for (int i = 0; i < n0; i++, z += dz)
+        aie::store_v(z, aie::zeros<float, 32>());
 }
 {% endif %}
 {% endif %}

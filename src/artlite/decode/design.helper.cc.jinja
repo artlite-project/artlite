@@ -58,7 +58,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
     }
 {% if SLOTS == 8 %}
     if (kind == {{ K_HACC8 }}) {  // (a down tile's acc of slots 4 .. 7, with the main core's of 0 .. 3: ``acc4``)
-{% if xacc %}
+{% if pacc %}
         {{ mp }}_pg_entry<void(const int32_t *), {{ pha_entry }}>()(cmd);  // (the down format's page, ``pha``{{ ", after ``pgm``" if pha_entry == 2 else "" }})
 {% else %}
         {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);

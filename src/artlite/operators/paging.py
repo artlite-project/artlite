@@ -157,8 +157,14 @@ class Pager:
     def stream(self, name: str) -> np.ndarray:
         """Page ``name`` as control packets: its code at the slot, its data, the state words, the core's loop end
         register (no loop's), the wake lock (last)."""
+        e = self.pages[name].entries
+        if self.check and 0 in e:  # (absent entries keep ``pg_none``)
+            state = [(self.state, np.array([self.page_id(name), e[0]], np.uint32)),
+                     *((self.state + 4 * (1 + i), np.array([w], np.uint32)) for i, w in enumerate(e[1:], 1) if w)]
+        else:
+            state = [(self.state, self._state(name))]
         return packets(self.stream_id, [(PM + self.slot, self.pages[name].code), *self.data.get(name, ()),
-                                        (self.state, self._state(name)),
+                                        *state,
                                         (CORE_LE, np.array([CORE_LE_RESET], np.uint32)),
                                         (CORE_LOCK0 + 16 * self.wake, np.array([1], np.uint32))])
 
@@ -453,8 +459,8 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     ref = read_object(ref_path)
     obj = read_object(os.path.join(work_dir, "kernel.o"))
     names = [s.name for s in obj.symbols if s.name]
-    entries = {e for es in pages.values() for e in es}
-    if any(es[0] in optional for es in pages.values()):
+    entries = {e for es in pages.values() for e in es if e}
+    if any(not es or not es[0] or es[0] in optional for es in pages.values()):
         raise PagingError("a page's first entry is not optional")
     if {e for es in calls.values() for e in es} - entries:
         raise PagingError(f"calls of functions no page enters: {sorted({e for es in calls.values() for e in es} - entries)}")
@@ -489,7 +495,7 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     pager_sec = entry_of[lname[pager]]
 
     def page(name: str, entries: tuple[str, ...]) -> Page:
-        esec = {entry_of[lname[e]] for e in entries}
+        esec = {entry_of[lname[e]] for e in entries if e}
         if esec & sec_resident:
             raise PagingError(f"page {name}: an entry is resident (the resident code reaches it)")
         own = _reach(obj, esec) - sec_resident
@@ -515,8 +521,8 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
             raise PagingError(f"page {name}: its code at {pt and hex(pt.addr)} ({pt and len(pt.data)} B) is not within "
                               f"[{slot:#x}, {PM_BYTES:#x})")
         code = pt.data + bytes(-len(pt.data) % 4)
-        return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) for x in entries),
-                    tuple(lname[x] for x in entries))
+        return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) if x else 0 for x in entries),
+                    tuple(lname[x] if x else "" for x in entries))
 
     out: dict[str, Page] = {}
     dropped: dict[str, tuple[str, ...]] = {}

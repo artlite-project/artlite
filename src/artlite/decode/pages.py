@@ -136,10 +136,10 @@ class OverlayPages:
         the experts' downs (``xacc``: their entry after it, at one index on every page)."""
         if not self.hcs_page:
             return ()
-        hcu, xacc = set(self.hcu or self.paged), set(self.xacc)
+        hcu, pacc = set(self.hcu or self.paged), set(self.pacc)
         out = {g for g in self.pages if set(g) & hcu}
-        if any(set(g) & xacc for g in out):
-            out |= {g for g in self.pages if set(g) & xacc}
+        if any(set(g) & pacc for g in out):
+            out |= {g for g in self.pages if set(g) & pacc}
         return tuple(g for g in self.pages if g in out)
 
     @property
@@ -272,18 +272,21 @@ class OverlayPages:
             if pgh:
                 cb = f"{self.pfx}_cbody" if self.xpages else f"{self.pfx}_collect"
                 calls[cb] = (*calls.get(cb, ()), *pgh.values())
-            xacc = {gemv.page_name((f,)): f"{self.pfx}_{'pga' if h == 0 else 'pha'}_{f.lower()}" for f in self.xacc}
-            for name, entry in xacc.items():  # (8 slots: a down tile's acc, the page's entry after pgx; the helper's
-                # second, its command's: ``acc4``, K_HACC8)
-                k = 2 - h + (name in pgm)
+            pacc = {gemv.page_name((f,)): f"{self.pfx}_{'pga' if h == 0 else 'pha'}_{f.lower()}" for f in self.pacc}
+            pha = 1 + bool(set(pacc) & set(pgm))
+            for name, entry in pacc.items():  # (8 slots: a down tile's acc, the main core's entry 2, the helper's
+                # entry 1 or 2 after pgm; slot 1 empty where the page lacks an entry there: ``acc4``, K_HACC8)
+                k = 2 if h == 0 else pha
+                if len(pages[name]) == 1 and k == 2:
+                    pages[name] = (*pages[name], "")
                 assert len(pages[name]) == k, f"{name}: {entry} is entry {k}"
                 pages[name] = (*pages[name], entry)
-            if xacc:
+            if pacc:
                 caller = f"{self.pfx}_acc4" if h == 0 else f"{self.pfx}_htask"
-                calls[caller] = (*calls.get(caller, ()), *xacc.values())
+                calls[caller] = (*calls.get(caller, ()), *pacc.values())
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
                                roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx or pgh),
-                                      *[f"{self.pfx}_acc4"] * bool(self.xacc),
+                                      *[f"{self.pfx}_acc4"] * bool(self.pacc),
                                       *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
                                (f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * hcm,
                                 *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,

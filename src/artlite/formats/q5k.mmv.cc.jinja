@@ -50,7 +50,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
 // super-block that transposes them itself (8 slots: 178 cycles a row group instead of 128, 64 B of stack instead of
 // 1280: inlined, the two super-blocks' MMUL chains spill their accumulators). Of one super-block (sbl) and row group:
 // o0 .. o3 its words (``shift_bytes`` past the pair's first), X its sum panel (8 slots: X, XL its hi, lo)
-{% if small_stack %}
+{% if small_stack or "Q5_K.tab" in compact %}
 __attribute__((noinline)) void {{ p }}_q5k_tab1(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs, int sbl,
                                                 bfloat16 *__restrict tab, float *__restrict y)
 {
@@ -103,7 +103,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, cons
                                                bfloat16 *__restrict tab, float *__restrict y, int ys)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-{% if small_stack %}
+{% if small_stack or "Q5_K.tab" in compact %}
     {{ p }}_q5k_tab1(a, xs, 0, tab, y);
     {{ p }}_q5k_tab1(a, xs, 1, tab + 256, y + ys);
 {% else %}
