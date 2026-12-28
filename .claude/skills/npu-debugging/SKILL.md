@@ -30,16 +30,19 @@ of a dispatch), **aie2p-coding** (section 9: toolchain traps and miscompiles, se
   0x9102C) is answered with a bus error, and so is a read of the 8 KB bank of program memory that a running core fetches
   from. What it does [measured]:
   - in columns 0 to 3 the driver's register read (`read_aie_reg`, `OverlayDevice.read_word`) halts the firmware: only a
-    reboot recovers. A transaction's read (maskpoll, maskwrite) loses its dispatch, and the next one works; the report
-    has fatal error type 0xc, exception type 0xd, and its `txn_op_idx` is the operation with the bad address;
-  - in columns 4 to 7 the read returns 0, with no sign.
+    reboot recovers. A transaction's read (maskpoll, maskwrite, an address patch) loses its dispatch, and the next one
+    works; the report has fatal error type 0xc, exception type 0xd, and its `txn_op_idx` is the operation with the bad
+    address;
+  - in columns 4 to 7 the read returns 0.
 
-  A write to an address with no register does nothing. A core's data memory (0 .. 0xFFFF) reads safely, and so does the
+  A write to an address with no register, or to the bank that a running core fetches from, is lost. The sign of a bad
+  access that ended nothing is the tile's sticky event AXI_MM_SLAVE_ERROR: core 58 (0x34204 bit 26), memtile 138
+  (0x94210 bit 10), shim 64 (0x34208 bit 0). A core's data memory (0 .. 0xFFFF) reads safely, and so does the
   program memory of a core that is done or that nothing can wake. Register reads beside a running dispatch are harmless
   (measured: 896 reads in ~52 ms, outputs bit-identical).
 - The firmware's own log names the address of such a read: write 4 to `fw_log_level` and 1 to `fw_log_dump_to_dmesg` (in
-  `/sys/kernel/debug/accel/<PCI address>/`, xdna-driver's module). In `Type: 12, Arg: 0xd2221000` the argument is
-  0xD0000000 + (column << 25 | row << 20 | offset).
+  `/sys/kernel/debug/accel/<PCI address>/`, xdna-driver's module) before it happens. In `Type: 12, Arg: 0x72238004` the
+  argument is (column << 25 | row << 20 | offset) + 0x70000000 for a transaction's read, + 0xD0000000 for the driver's.
 - Never call `HwContext.coredump()` yourself: the firmware stops a running context to dump it (measured: a 132 ms
   dispatch dumped at 1 ms ended in a TDR), and a dump after a TDR that kept none shows the array after its reset and
   hangs the context's next command. The driver's own dump at its hang detection is safe (section 2).
