@@ -185,8 +185,8 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   - behind its producer in one dispatch, never only alone (fences);
   - a size where some BD is reused at another iteration step.
 - A model's pipeline test runs twice in one process: a second run reuses every program, cache and shared buffer.
-  Poison shared buffers with random bytes (uniform 0xFF bfp16 panels produce no NaN) and compare every downstream
-  state, not only the final output.
+  Poison shared buffers with random bytes (bfp16 panels also with 0xFF: a block exponent of 255 makes every lane that
+  reads it a NaN) and compare every downstream state, not only the final output.
 - The smoke suite on both backends (`ARTLITE_BACKEND=xrt pytest tests -m smoke`) and a model run on a 64 MB heap
   (with its drafter: its speed too) before a stage that adds an op or a program cache closes.
 

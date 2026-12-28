@@ -183,18 +183,20 @@ def softmax_passes(e192: kmath.Fn, a: np.ndarray, *, lsum: bool = False, lo: boo
 
 
 def vexp2(a: np.ndarray) -> np.ndarray:
-    """``al::exp2_acc`` (the vexp2 LUT): Schraudolph's exp of a truncated to bf16, t: k = floor(128 t), for t < 0
-    -trunc(128 |t|) - 1 (one's complement), the value 2^e (1 + m / 128) of e = floor(k / 128), m = k - 128 e: the bf16
-    bits k + 16256, below 2^-126 a denormal (the value rounded to nearest on its grid, at most 127 units: 2^-126 (1 -
-    2^-7) at t = -126; 0 from t = -134 on; probed over every bf16 and fp32 inputs)."""
-    t = (np.asarray(a, np.float32).view(np.uint32) & 0xFFFF0000).view(np.float32).astype(np.float64)
-    t = np.clip(np.nan_to_num(t, nan=0.0), -1024.0, 1024.0)  # (beyond the range: garbage anyway)
-    k = np.where(t >= 0, np.floor(128 * t), -np.trunc(128 * -t) - 1).astype(np.int64)
-    normal = ((((k + 16256) & 0xFFFF).astype(np.uint32)) << 16).view(np.float32)
+    """``al::exp2_acc`` (``vexp2``): Schraudolph's exp of a truncated to bf16, t: k = floor(128 t), for t < 0
+    -trunc(128 |t|) - 1 (one's complement, so -0.0 gives 1 - 2^-8), the value 2^e (1 + m / 128) of e = floor(k / 128),
+    m = k - 128 e: the bf16 bits k + 16256, at most those of +inf (t >= 128), below 2^-126 a denormal (the value rounded
+    to nearest on its grid, at most 127 units: 2^-126 (1 - 2^-7) at t = -126; 0 from t = -134 on). NaN: 0x7F81."""
+    bits = np.asarray(a, np.float32).view(np.uint32)
+    t = (bits & 0xFFFF0000).view(np.float32).astype(np.float64)
+    t = np.clip(np.nan_to_num(t, nan=0.0), -1024.0, 1024.0)
+    k = np.where(np.signbit(t), -np.trunc(128 * -t) - 1, np.floor(128 * t)).astype(np.int64)
+    normal = np.minimum(k + 16256, 0x7F80)
     e = np.floor_divide(k, 128)
     den = np.minimum(np.round((128 + k - 128 * e) * np.exp2(np.minimum(e + 126, 0).astype(np.float64))), 127)  # (2^-133)
-    sub = (den.astype(np.uint32) << 16).view(np.float32)
-    return np.where(e >= -126, normal, sub)
+    out = np.where(e >= -126, normal, den.astype(np.int64))
+    out = np.where((bits & 0x7FFFFFFF) > 0x7F800000, 0x7F81, out)
+    return (out.astype(np.uint32) << 16).view(np.float32)
 
 
 _VTANH: np.ndarray | None = None  # (load_vtanh)

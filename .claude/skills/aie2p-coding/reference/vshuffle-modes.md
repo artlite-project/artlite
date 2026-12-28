@@ -14,7 +14,7 @@ read a scalar register (a mode, shift, mask or runtime index) also take an `L_RM
 |---|---|---|
 | `vshuffle` | `shuffle(a, b, mode)`, one input: `shuffle(a, mode)` | the mode's permutation of `a \|\| b` (table below); only mode bits 5..0 count (64..127 = 0..63); the unnamed 56..63 return `a`'s 16-bit lane 0, zeros elsewhere |
 | `vshift` | `shift_bytes(a, b, s)` | `(a \|\| b \|\| zeros)[s : s + 64]` for s < 128: s >= 64 shifts `b` down with zero fill (`shift_bytes(x, v, 64 + k)` = v down by k bytes, no zero register); s >= 128 as unsigned (negative values too): zeros |
-| `vshift.align` | `shiftx(a, b, step, s)` | step 1 .. 4: x = `a` down by 2^(step+1) bytes (4, 8, 16, 32) with zero fill, then `x[0 : 64 - s] \|\| b[0 : s]`; other steps (0, 5 .. 8, 16, 32, 63, 64, -1 measured) act as `vshift` |
+| `vshift.align` | `shiftx(a, b, step, s)` | step 1 .. 4: x = `a` down by 2^(step+1) bytes (4, 8, 16, 32) with zero fill, then `x[0 : 64 - s] \|\| b[0 : s]`; only bits 2..0 of the step count (9 .. 12 act as 1 .. 4); the steps 0 and 5 .. 7 act as `vshift` |
 | `vsel.8/16/32` | `sel(a, b, m)` | lane i = `b`'s where mask bit i is set, else `a`'s; `vsel.8`'s mask is 64 bits (low word: lanes 0 .. 31) |
 | `vbcst.8/16/32/64` | `broadcast_to_v64int8(c)` .. `broadcast_s32(c)`, aie::broadcast | a scalar in every lane; from a vector's lane the compiler adds a `vextract` (`vextbcst` does both) |
 | `vextbcst.16/32/64/128` | `broadcast_elem(x, i)`, `broadcast_elem_128(x, i)`; an immediate index needs no port | element i of x in every lane; i wraps modulo the elements (`.32`: 16 -> 0; `.128`: 4 -> 0, -1 -> 3). `broadcast_elem(v32bfloat16, i)` is `.32`: it repeats the bf16 pair 2 i, 2 i + 1 (the int16 form repeats lane i) |
