@@ -28,7 +28,7 @@ add_library(artlite_core OBJECT
 target_include_directories(artlite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
   set_source_files_properties(artlite/tile_pack.cpp artlite/slot_pack.cpp artlite/pack_run.cpp artlite/moe_host.cpp
-                              artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
+                              artlite/moe_pool.cpp artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
                               artlite/lora.cpp
                               PROPERTIES COMPILE_OPTIONS /arch:AVX512)
   set_source_files_properties(artlite/tap_mix.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:precise")
@@ -37,10 +37,10 @@ if(MSVC)
   # (torch's noise: its AVX2 arithmetic, the FMAs spelled out, no others)
   set_source_files_properties(artlite/torch_randn.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:precise")
 else()
-  # the weight packers' AVX-512 VBMI / GFNI code, the MoE routing's, sampling's, the DiT's panels, the n-gram rows' decode
-  # (Artlite runs on Zen 5 only)
+  # the weight packers' AVX-512 VBMI / GFNI code, the MoE routing's, an expert pool's, sampling's, the DiT's panels, the
+  # n-gram rows' decode (Artlite runs on Zen 5 only)
   set_source_files_properties(artlite/tile_pack.cpp artlite/slot_pack.cpp artlite/pack_run.cpp artlite/moe_host.cpp
-                              artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
+                              artlite/moe_pool.cpp artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
                               artlite/lora.cpp
                               PROPERTIES COMPILE_OPTIONS -march=znver5)
   set_source_files_properties(artlite/dequant.cpp artlite/paro_rounds.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)

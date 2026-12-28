@@ -933,7 +933,7 @@ class QwenPrefill(ChunkPrefill):
         """Run a group's chunks (``_group_chunks``) in one program (``_group_program``): a host function before each
         slice, after the slice before it ended (``_enter``: the chunk's parameters, its conv states, its input; the slice
         before's ``_leave``), the MoE layers' host steps with the chunk's buffers, the pool's visits routed once per
-        chunk (``ExpertPool.chunk``'s ``routings``)."""
+        chunk (``ExpertPool.chunk``)."""
         dev, lib, pool = self.ov.dev, self.lib, self.ov.expert_pool
         assert 1 < len(cs) <= self.together and pool is not None, len(cs)
         assert all(self.joins(ch.n) for ch in cs) and not (cs[0].p0 == 0 and cs[0].T in self.fresh_sizes)
@@ -961,7 +961,7 @@ class QwenPrefill(ChunkPrefill):
                 hooks[at[1]] = functools.partial(self.moe.host_route, L, n=ch.n, T=ch.T, dev=dev, lib=lib, pool=pool,
                                                  bufs=bufs[c])
                 hooks[at[2]] = functools.partial(self.moe.host_streams, L, n=ch.n, T=ch.T, dev=dev, lib=lib)
-        pool.chunk(list(marks[0]), min(ch.n for ch in cs), routings=len(cs))
+        pool.chunk(list(marks[0]), *(ch.n for ch in cs))
         self.ov.ready()
         try:
             self.dispatches = lib.run(items, splits=[*splits, *hooks], bufs=list({id(b): b for bs in bufs

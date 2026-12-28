@@ -229,39 +229,44 @@ void bind_moe(nb::module_& m) {
           "__init__",
           [](Mailbox* self, Array<uint32_t> words, int64_t cols, int64_t pitch, int64_t count,
              std::vector<int64_t> items, std::vector<int64_t> addrs,
-             const std::vector<std::tuple<int64_t, int64_t, uint64_t, int64_t>>& layers, uint32_t wait, uint32_t go,
-             int64_t bound_us, int64_t timeout_us) {
+             const std::vector<std::tuple<int64_t, int64_t, int64_t>>& layers, uint64_t base, double decay,
+             uint32_t wait, uint32_t go, int64_t bound_us, int64_t timeout_us) {
             std::vector<Mailbox::Layer> ls;
-            for (const auto& [objects, line, base, stride] : layers) ls.push_back({objects, line, base, stride});
+            for (const auto& [objects, line, stride] : layers) ls.push_back({objects, line, stride});
             new (self) Mailbox(words.data(), words.shape(0),
-                               {cols, pitch, count, std::move(items), std::move(addrs)}, std::move(ls), wait, go,
-                               bound_us, timeout_us);
+                               {cols, pitch, count, std::move(items), std::move(addrs)}, std::move(ls), base, decay,
+                               wait, go, bound_us, timeout_us);
           },
           "words"_a.noconvert(), nb::kw_only(), "cols"_a, "pitch"_a, "count"_a, "items"_a, "addrs"_a, "layers"_a,
-          "wait"_a, "go"_a, "bound_us"_a, "timeout_us"_a, nb::keep_alive<1, 2>(),
+          "base"_a, "decay"_a, "wait"_a, "go"_a, "bound_us"_a, "timeout_us"_a, nb::keep_alive<1, 2>(),
           "words: the buffer as uint32; a column's routing objects (cols of them, pitch words apart): the words of its "
           "item count, its items and their BDs' addresses (low, then high); layers: (column 0's objects, the line's "
-          "word, slot 0's device address, an expert half's bytes) each; wait, go: what a line says; bound_us: the "
-          "waits of a step that counts, at most; timeout_us: a routing that has not come by then does not come.")
+          "word, an expert half's bytes) each; base: the image's device address; decay: a score's, a step; wait, go: "
+          "what a line says; bound_us: the waits of a step that counts, at most; timeout_us: a routing that has not come "
+          "by then does not come.")
       .def("begin", &Mailbox::begin, "S"_a,
            "Before the dispatch of a step of S tokens: every routing unwritten, every line says wait.")
       .def(
           "serve",
-          [](Mailbox& self, size_t k, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
+          [](Mailbox& self, size_t k, size_t row, Array<int64_t, 2> slot, Array<double, 2> score,
+             Array<int64_t> expert, Array<const int64_t> at,
              Array<int64_t, 2> miss) -> std::optional<std::pair<int64_t, int64_t>> {
-            const size_t E = slot.shape(0), C = expert.shape(0);
-            if (last.shape(0) != C || miss.shape(0) < C || miss.shape(1) != 2)
-              throw artlite::Error("PoolMailbox.serve: the slots' experts, clocks and the misses' pairs: C entries");
+            const size_t E = slot.shape(1), G = expert.shape(0);
+            if (row >= slot.shape(0) || score.shape(0) != slot.shape(0) || score.shape(1) != E ||
+                at.shape(0) != G || miss.shape(0) < E + 1 || miss.shape(1) != 2)
+              throw artlite::Error("PoolMailbox.serve: slot, score: E a row; expert, at: G; miss: E + 1 pairs");
             nb::gil_scoped_release release;
-            const auto got = self.serve(k, {slot.data(), expert.data(), last.data(), int64_t(E), int64_t(C)}, clock,
-                                        miss.data());
+            const auto got = self.serve(k, {slot.data(), score.data(), expert.data(), at.data(),
+                                            int64_t(slot.shape(0)), int64_t(E), int64_t(G)},
+                                        int64_t(row), miss.data());
             if (!got) return std::nullopt;
             return std::pair(got->experts, got->misses);
           },
-          "k"_a, "slot"_a.noconvert(), "expert"_a.noconvert(), "last"_a.noconvert(), "clock"_a,
+          "k"_a, "row"_a, "slot"_a.noconvert(), "score"_a.noconvert(), "expert"_a.noconvert(), "at"_a,
           "miss"_a.noconvert(),
-          "Layer k's experts in slots once its routing came: slot (E), expert and last (C) updated at clock, the "
-          "misses' (expert, slot) in miss (C x 2). Returns (experts, misses), the go given where nothing missed; None: "
+          "Layer k's experts in slots once its routing came: slot and score (its layers' rows of E, layer k's: row) and "
+          "expert (the G slots', their runs' offsets: at) updated, the misses' (expert, slot) in miss, then a -1. "
+          "Returns (experts, misses), the go given where nothing missed; None: "
           "too late, the step does not count.")
       .def("go", &Mailbox::go, "k"_a, "Layer k's go, its misses packed; False: too late, the step does not count.")
       .def("release", &Mailbox::release, "Every layer's go: a step given up runs to its end.");

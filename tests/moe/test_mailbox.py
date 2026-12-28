@@ -21,7 +21,7 @@ from artlite.operators.design import COLS
 
 from ..model_files import require, size_gguf
 from .late import Late
-from .routed import ACT, Items, Recorded, Routed
+from .routed import ACT, Items, Recorded, Routed, held
 
 E, C = 64, 24
 
@@ -60,8 +60,8 @@ def test_answer(slots: int) -> None:
     for k, L in enumerate((0, 3)):
         r.write(L, items)
         assert r.mailbox._answer(k, L)
-        slot = {e: s for s, e in enumerate(used(items))}
-        for c, want in enumerate(r.packets(L, [[(slot[e], h0, h1) for e, h0, h1 in col] for col in items])):
+        slot = {e: s for s, e in enumerate(used(items), k * len(used(items)))}  # (empty ones, of the group's)
+        for c, want in enumerate(r.packets(L, [[(slot[e] - k * C, h0, h1) for e, h0, h1 in col] for col in items])):
             assert np.array_equal(r.words(L, c)[:len(want)], want), (L, c)
         assert pool.done[k] == (L, [(e, pool.slot_at(L, slot[e])) for e in used(items)])
         assert r.says(L) == MB.P
@@ -184,8 +184,8 @@ def test_naps() -> None:
 
 
 def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An exception out of a layer's packs (Ctrl+C) releases the array and waits for it; the step's experts of that layer,
-    resident before or not, are in no slot, the others stay. Every line of the next step says wait, also when the
+    """An exception out of a layer's packs (Ctrl+C) releases the array and waits for it; the step's experts of that layer
+    whose packs it cut, are in no slot, the others stay. Every line of the next step says wait, also when the
     exception came after the step's last go."""
     pool = Recorded(C=C, E=E)
     r = Routed(pool)
@@ -202,11 +202,14 @@ def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(KeyboardInterrupt):
         r.mailbox.run(None, 1, unused)
     assert (r.runs, r.waits, pool.void) == (1, 1, 0) and r.dev.stale and [r.says(L) for L in (0, 3)] == [MB.P, MB.P]
-    held = {int(e) for e in pool.expert[3] if e >= 0}
-    assert held == {9} and [int(pool.slot[3][e]) for e in (3, 9, 40)] == [-1, 1, -1]  # (3: the step's too)
+    assert held(pool, 3) == {3: 0, 9: 1} and sorted(held(pool, 0)) == used(routing(4))
+    pool.forget(3)  # (again, as after an exception before layer 3's answer: the packs since are another layer's)
+    pool.missed[0] = [3, pool.slot[0][3]]
+    pool.forget(3)
+    assert held(pool, 3) == {3: 0, 9: 1} and sorted(held(pool, 0)) == used(routing(4))
     monkeypatch.setattr(pool, "pack", pack)
     r.mailbox.run(None, 1, unused)
-    assert pool.done[-1] == (3, [(e, pool.slot_at(3, int(pool.slot[3][e]))) for e in used(routing(4))])
+    assert pool.done[-1] == (3, [(e, pool.slot_at(3, int(pool.slot[3][e]))) for e in used(routing(4)) if e != 3])
 
     def last(L: int, n: int, m: int) -> None:  # (no layer misses: after its go)
         if L == 3:

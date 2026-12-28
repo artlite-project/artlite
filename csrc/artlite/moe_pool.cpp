@@ -1,5 +1,6 @@
-// An expert pool's host side of a decode step (``moe/pool.py``, ``moe/mailbox.py``): the per-layer LRU over the slots
-// and the answers to the step's waits, on its critical path (the NPU waits for one after each MoE layer's routing).
+// An expert pool's host side of a decode step (``moe/pool.py``, ``moe/mailbox.py``): the experts' scores and slots and
+// the answers to the step's waits, on its critical path (the NPU waits for one after each MoE layer's routing).
+// Compiled with -march=znver5 (CMakeLists.txt).
 
 #include "artlite/moe_pool.h"
 
@@ -11,7 +12,7 @@
 #include <chrono>
 #include <format>
 #include <iterator>
-#include <numeric>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -34,41 +35,71 @@ constexpr int64_t kUs = 1000;  // (ns)
 // step comes before the poll starts.
 constexpr int64_t kMargin = (250 + platform::kNapLateUs) * kUs;
 
-// The slots of a layer's n distinct experts ``ids`` (``PoolMailbox::serve``); returns the misses.
-int64_t to_slots(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clock, int64_t* miss) {
-  if (int64_t(n) > s.C) throw Error(std::format("a step of {} experts for {} slots", n, s.C));
-  int64_t m = 0;
-  for (size_t i = 0; i < n; i++) {
-    const int64_t e = ids[i];
-    if (s.slot[e] >= 0)
-      s.last[s.slot[e]] = clock;  // (kept from eviction)
-    else
-      miss[2 * m++] = e;
-  }
-  if (m) {
-    std::vector<int64_t> order(size_t(s.C));
-    std::iota(order.begin(), order.end(), int64_t(0));
-    std::partial_sort(order.begin(), order.begin() + m, order.end(), [&s](int64_t a, int64_t b) {
-      return s.last[a] != s.last[b] ? s.last[a] < s.last[b] : a < b;
-    });
-    for (int64_t j = 0; j < m; j++) {
-      const int64_t f = order[size_t(j)], e = miss[2 * j];
-      if (s.expert[f] >= 0) s.slot[s.expert[f]] = -1;
-      s.expert[f] = e;
-      s.slot[e] = f;
-      miss[2 * j + 1] = f;
+// The m resident experts of the lowest scores, any layer's (ties: the earlier rows', then the lower ids), but the
+// step's own (``used``: a bit each of row ``row``'s). One pass over the rows, ~1 us for 40 layers of 256 experts.
+std::vector<std::pair<double, int64_t>> lowest(const PoolSlots& s, size_t m, int64_t row,
+                                               const std::array<uint64_t, 4>& used) {
+  std::vector<std::pair<double, int64_t>> out;  // (score, row times E plus id: a heap, the highest first)
+  const int64_t n = s.rows * s.E;
+  double bound = std::numeric_limits<double>::infinity();
+  for (int64_t k = 0; k < n; k += 8) {
+    const __mmask8 in = n - k >= 8 ? 0xFF : __mmask8((1 << (n - k)) - 1);
+    const __mmask8 held = _mm512_mask_cmpge_epi64_mask(in, _mm512_maskz_loadu_epi64(in, s.slot + k),
+                                                       _mm512_setzero_si512());
+    unsigned low = _mm512_mask_cmplt_pd_mask(held, _mm512_maskz_loadu_pd(in, s.score + k), _mm512_set1_pd(bound));
+    for (; low; low &= low - 1) {
+      const int64_t x = k + std::countr_zero(low), e = x - row * s.E;
+      if (s.score[x] >= bound || (e >= 0 && e < s.E && used[size_t(e / 64)] >> e % 64 & 1)) continue;
+      out.emplace_back(s.score[x], x);
+      std::push_heap(out.begin(), out.end());
+      if (out.size() > m) {
+        std::pop_heap(out.begin(), out.end());
+        out.pop_back();
+      }
+      if (out.size() == m) bound = out.front().first;
     }
   }
-  for (size_t i = 0; i < n; i++) s.last[s.slot[ids[i]]] = clock;
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// A step's experts of the layer at row ``row`` (a bit each) in slots (``PoolMailbox::serve``); returns the misses.
+int64_t to_slots(const std::array<uint64_t, 4>& used, const PoolSlots& s, int64_t row, double decay, int64_t* miss) {
+  int64_t* const slot = s.slot + row * s.E;
+  double* const score = s.score + row * s.E;
+  miss[0] = -1;
+  for (int64_t e = 0; e < s.E; e++) score[e] *= decay;
+  int64_t m = 0;
+  for (size_t w = 0; w < used.size(); w++)
+    for (uint64_t b = used[w]; b; b &= b - 1) {
+      const int64_t e = int64_t(64 * w) + std::countr_zero(b);
+      score[e] += 1;
+      if (slot[e] < 0) miss[2 * m++] = e;
+    }
+  if (!m) return 0;
+  int64_t empty = 0, j = 0;
+  for (int64_t f = 0; f < s.G; f++) empty += s.expert[f] < 0;
+  const auto out = m > empty ? lowest(s, size_t(m - empty), row, used) : std::vector<std::pair<double, int64_t>>{};
+  if (empty + std::ssize(out) < m) throw Error(std::format("a step of more experts than the {} slots", s.G));
+  const auto take = [&](int64_t f) {
+    const int64_t e = miss[2 * j];
+    s.expert[f] = row * s.E + e;
+    slot[e] = f;
+    miss[2 * j++ + 1] = f;
+  };
+  for (int64_t f = 0; empty && f < s.G && j < m; f++)
+    if (s.expert[f] < 0) take(f);
+  for (const auto& [score, x] : out) take(std::exchange(s.slot[x], -1));
+  miss[2 * m] = -1;
   return m;
 }
 
 }  // namespace
 
-PoolMailbox::PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait,
-                         uint32_t go, int64_t bound_us, int64_t timeout_us)
-    : words_(words), layout_(std::move(layout)), layers_(std::move(layers)), wait_(wait), go_(go),
-      bound_(bound_us * kUs), timeout_(timeout_us * kUs) {
+PoolMailbox::PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint64_t base,
+                         double decay, uint32_t wait, uint32_t go, int64_t bound_us, int64_t timeout_us)
+    : words_(words), layout_(std::move(layout)), layers_(std::move(layers)), base_(base), decay_(decay), wait_(wait),
+      go_(go), bound_(bound_us * kUs), timeout_(timeout_us * kUs) {
   const Layout& l = layout_;
   if (l.items.size() != l.addrs.size() || l.cols < 1 || l.pitch % kLineWords || layers_.empty())
     throw Error("a pool mailbox: an address per item, whole lines per column, a layer at least");
@@ -112,7 +143,7 @@ void PoolMailbox::begin(int64_t S) {
   went_ = platform::uptime_ns();
 }
 
-std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots& s, int64_t clock, int64_t* miss) {
+std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots& s, int64_t row, int64_t* miss) {
   const Layer& layer = layers_.at(k);
   uint32_t* const objects = words_ + layer.objects;
   const volatile uint32_t* const in = objects;  // (the NPU writes them)
@@ -151,16 +182,13 @@ std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots&
       used[(it & 255) / 64] |= uint64_t(1) << it % 64;
     }
   }
-  std::array<int64_t, 256> ids;
-  size_t n = 0;
-  for (size_t w = 0; w < used.size(); w++)
-    for (uint64_t b = used[w]; b; b &= b - 1) ids[n++] = int64_t(64 * w) + std::countr_zero(b);
-  const int64_t m = to_slots(ids.data(), n, s, clock, miss);
+  const int64_t m = to_slots(used, s, row, decay_, miss);
+  const int64_t* const slot = s.slot + row * s.E;
   for (int64_t c = 0; c < layout_.cols; c++) {
     uint32_t* const col = objects + c * layout_.pitch;
     for (uint32_t i = 0; i < col[layout_.count]; i++) {
       const uint32_t it = col[layout_.items[i]];
-      const uint64_t a = layer.base + uint64_t(2 * s.slot[it & 255] + (it >> 8 & 1)) * uint64_t(layer.stride);
+      const uint64_t a = base_ + uint64_t(s.at[slot[it & 255]] + (it >> 8 & 1) * layer.stride);
       uint32_t* const w = col + layout_.addrs[i];
       w[0] = uint32_t(a);
       w[1] = (w[1] & ~0xFFFFu) | uint32_t(a >> 32);  // (its packet bits kept)
@@ -170,7 +198,9 @@ std::optional<PoolMailbox::Served> PoolMailbox::serve(size_t k, const PoolSlots&
   }
   _mm_mfence();
   if (!m && !go(k)) return std::nullopt;
-  return Served{int64_t(n), m};
+  int64_t n = 0;
+  for (const uint64_t w : used) n += std::popcount(w);
+  return Served{n, m};
 }
 
 bool PoolMailbox::go(size_t k) {

@@ -45,7 +45,7 @@ from ..decode.protocol import M_NITEM, items_at
 from ..operators.design import COLS
 from ..overlay import OverlayDevice, Sequence, Streamed, Transaction
 from .ctl import ctl, push
-from .pool import ExpertPool
+from .pool import DECAY, ExpertPool
 
 P, P2, M, T, U = 5, 6, 9, 10, 11  # (the shim BDs; module docstring)
 INNER, OUTER = 64, 16384  # (the lists' entries; a BD iterates over 64 at most)
@@ -102,8 +102,8 @@ class Mailbox:
             act.view(np.uint32), cols=COLS, pitch=pitch // 4, count=meta + M_NITEM,
             items=[first + MR.item_words(slots) * i for i in items],
             addrs=[MR.address_word(i) for i in items],
-            layers=[(cp[L] // 4, (at + LINE * k + PUSH) // 4 - 1, pool.base + pool.first[L].offset, pool.stride(L))
-                    for k, L in enumerate(self.layers)],
+            layers=[(cp[L] // 4, (at + LINE * k + PUSH) // 4 - 1, pool.stride(L)) for k, L in enumerate(self.layers)],
+            base=pool.base, decay=DECAY,
             wait=T, go=P, bound_us=BOUND_US, timeout_us=TIMEOUT_US)
 
     # ------------------------------------------------------------------
@@ -175,8 +175,8 @@ class Mailbox:
     def _answer(self, k: int, L: int) -> bool:
         """Layer L's experts, the k-th's, in slots and its go in time."""
         pool = self.pool
-        pool.clock += 1
-        got = self.box.serve(k, pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed)
+        g, row = pool.row[L]
+        got = self.box.serve(k, row, g.slot, g.score, g.expert, g.at, pool.missed)
         if got is None:
             return False
         n, m = got

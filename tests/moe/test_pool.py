@@ -1,5 +1,5 @@
-"""The expert pool's host side (``artlite.moe.pool``), without the NPU: the LRU of the decode's misses (through the steps'
-mailbox: ``routed``), a prefill chunk's experts through the ring and the slots after it (``chunk``, ``route``,
+"""The expert pool's host side (``artlite.moe.pool``), without the NPU: the slots of the decode's misses (through the
+steps' mailbox: ``routed``), a prefill chunk's experts through the ring and the slots after it (``chunk``, ``route``,
 ``finish``) and, with Qwen4's file, an expert packed into a slot and into the ring byte for byte the resident image's
 run."""
 
@@ -16,67 +16,81 @@ from artlite.moe import pool as P
 from models.qwen35.image import QwenImage
 
 from ..model_files import require
-from .routed import STRIDE, Recorded, Routed
+from .routed import STRIDE, Recorded, Routed, held
 
 
 def test_serve() -> None:
-    """A step's misses go to the empty slots, then to the least recently used ones that the step does not use; each
-    layer has its own slots; the packs are the misses at their slots' runs."""
-    pool = Recorded(C=4, E=16)
+    """A step's misses go to the empty slots, then to those of the lowest scores, any layer's, that the step's layer does
+    not use: a layer's experts lose ``DECAY`` with each of its steps and gain 1 with each use (a layer that comes later in
+    the step before its own: its experts of one use score higher than an earlier layer's); the packs are the misses at
+    their slots' runs."""
+    pool = Recorded(C=2, E=16)
     serve = Routed(pool).serve
     at = [pool.slot_at(0, s) for s in range(4)]
-    assert serve(0, [1, 2]) == [0, 1]
-    assert pool.done == [(0, [(1, at[0]), (2, at[1])])]
-    assert serve(0, [2, 3, 4]) == [1, 2, 3]
-    assert serve(0, [5]) == [0]  # (expert 1's slot: the least recent)
-    assert pool.slot[0][1] == -1 and pool.expert[0][0] == 5
+    assert at == [2 * STRIDE * s for s in range(4)] and at[2] == pool.first[3].offset
+    assert serve(0, [1, 2]) == [0, 1] and serve(3, [1]) == [2] and serve(0, [2, 3]) == [1, 3]
+    assert pool.done == [(0, [(1, at[0]), (2, at[1])]), (3, [(1, at[2])]), (0, [(3, at[3])])]
+    d = P.DECAY
+    assert np.allclose(pool.row[0][0].score[:, 1:4], [[d, 1 + d, 1], [1, 0, 0]])
+    assert serve(3, [2]) == [0] and pool.slot[0][1] == -1  # (layer 0's expert 1 and layer 3's: d each, the lower slot)
+    assert serve(0, [3, 4]) == [3, 2] and held(pool, 3) == {2: 0}  # (layer 3's expert 1, used as often as 2 of layer 0,
+    # but once)
     pool.done.clear()
-    assert serve(0, [1, 5]) == [1, 0]  # (5 kept; 2, 3, 4 last used together: the first slot)
-    assert pool.done == [(0, [(1, at[1])])] and pool.slot[0][2] == -1
-    assert serve(0, [1, 5]) == [1, 0] and len(pool.done) == 1  # (all hits: no pack)
-    assert serve(3, [1]) == [0]  # (another layer's slots)
-    assert pool.done[-1] == (3, [(1, pool.slot_at(3, 0))])
-    assert serve(3, [2, 3, 4]) == [1, 2, 3]
-    assert serve(3, [1, 6]) == [0, 1]  # (1, the least recent, is the step's own: kept)
-    assert (pool.uses, pool.misses) == (16, 11)
+    assert serve(0, [3, 4]) == [3, 2] and not pool.done  # (all hits: no pack)
+    assert serve(3, [5]) == [0]  # (its own expert 2: d; layer 0's expert 2, used twice: (1 + d) d^2)
+    assert serve(3, [2, 6, 7]) == [0, 1, 2] and held(pool, 0) == {3: 3}
+    assert (pool.uses, pool.misses) == (14, 10)
     with pytest.raises(_native.Error, match="slots"):  # (more experts than slots: the overlay refuses such a pool)
-        serve(0, list(range(6, 11)))
+        serve(0, list(range(5, 10)))
+
+
+def test_groups() -> None:
+    """Layers whose experts take the same bytes share their slots; the others keep theirs."""
+    pool = Recorded(C=2, E=16, layers=(0, 1, 2, 5), large=(1, 5))
+    assert [g.layers for g in pool.groups] == [[0, 2], [1, 5]]
+    serve = Routed(pool).serve
+    assert serve(1, [1, 2, 3]) == [0, 1, 2] and serve(0, [1, 2]) == [0, 1] and serve(5, [4, 5]) == [3, 0]
+    ends = [pool.first[L].offset for L in (0, 1, 2, 5)]
+    assert ends == [0, 4 * STRIDE, 12 * STRIDE, 16 * STRIDE]
+    assert pool.done == [(1, [(1, ends[1]), (2, ends[1] + 4 * STRIDE), (3, ends[3])]), (0, [(1, 0), (2, 2 * STRIDE)]),
+                         (5, [(4, ends[3] + 4 * STRIDE), (5, ends[1])])]
+    assert held(pool, 1) == {2: 1, 3: 2} and held(pool, 2) == {}
 
 
 def test_ring() -> None:
-    """A chunk's visits pack every expert the slots do not hold into the ring's half of the visit (in id order; a layer
-    never filled: its empty slots take the lowest ids first), two visits ahead of the routing; once a visit's experts
-    have run, its slots take its C most used (ties: the resident ones first, then the lower id), copied from the ring
-    into the slots of no wanted expert (empty ones first, then the least recently used), and their clocks follow the
-    counts, so that the decode's first miss replaces the least used."""
+    """A chunk's visits pack every expert the slots do not hold into the ring's half of the visit (in id order; the empty
+    slots take the lowest ids first), two visits ahead of the routing; once a visit's experts have run, its layer's slots
+    take its experts of the highest scores (after a chunk of many tokens its most used; ties: the resident ones first,
+    then the lower id), copied from the ring, so that the decode's first miss replaces the least used."""
     E, C = 16, 4
     pool = Recorded(C=C, E=E)
     Routed(pool).serve(0, [1, 2])  # (layer 0: 1 in slot 0, 2 in slot 1; layer 3 empty)
     pool.done.clear()
-    run = {L: [pool.slot_at(L, s) for s in range(C)] for L in (0, 3)}
+    run = [pool.slot_at(0, s) for s in range(2 * C)]
     ring = [[pool.img.staging_at + (h * (E - C) + i) * pool.img.run_bytes for i in range(E - C)] for h in (0, 1)]
     pool.chunk([0, 3], 4096)
     pool.settle()
     rest0 = [e for e in range(E) if e not in (1, 2, 0, 3)]
-    assert pool.done == [(0, [(0, run[0][2]), (3, run[0][3]), *zip(rest0, ring[0])]),
-                         (3, [*((e, run[3][e]) for e in range(C)), *zip(range(C, E), ring[1])])]
+    assert pool.done == [(0, [(0, run[2]), (3, run[3]), *zip(rest0, ring[0])]),
+                         (3, [*((e, run[C + e]) for e in range(C)), *zip(range(C, E), ring[1])])]
     counts = np.zeros(E, np.int64)
     counts[[3, 1, 7, 2, 9, 10]] = [5, 3, 3, 1, 1, 1]
     at = pool.route(0, counts)
     pool.ready()
-    assert list(at[[1, 2, 0, 3]]) == run[0] and list(at[rest0]) == ring[0]
+    assert list(at[[1, 2, 0, 3]]) == run[:C] and list(at[rest0]) == ring[0]
     assert pool.copied == []  # (visit 0's experts have not run yet)
     c3 = np.zeros(E, np.int64)
     c3[[5, 6]] = [2, 1]
-    at3 = pool.route(3, c3)  # (visit 0 settles: 7 takes expert 0's slot, the one wanted expert not resident)
-    assert list(at3[:C]) == run[3] and at3[5] == ring[1][1]
-    pool.finish()  # (visit 1 settles: 5 and 6 take the slots of the lowest clocks, 0 and 1)
+    at3 = pool.route(3, c3)  # (visit 0 settles: 7 takes expert 0's slot, the one resident expert not wanted)
+    assert list(at3[:C]) == run[C:] and at3[5] == ring[1][1]
+    pool.finish()  # (visit 1 settles: 5 and 6 take the slots of two experts of no use)
     pool.settle()
     n = 2 * STRIDE
-    assert pool.copied == [[(run[0][2], ring[0][rest0.index(7)], n)], [(run[3][0], ring[1][1], n),
-                                                                        (run[3][1], ring[1][2], n)]]
-    assert [pool.slot[0][e] for e in (3, 1, 7, 2)] == [3, 0, 2, 1] and pool.slot[0][0] == -1
-    assert [pool.slot[3][e] for e in (5, 6)] == [0, 1] and pool.slot[3][2] == 2
+    assert held(pool, 0) == {3: 3, 1: 0, 7: 2, 2: 1} and held(pool, 3) == {0: C, 1: C + 1, 5: C + 2, 6: C + 3}
+    assert pool.copied == [[(run[2], ring[0][rest0.index(7)], n)],
+                           [(run[C + 2], ring[1][1], n), (run[C + 3], ring[1][2], n)]]
+    score = pool.row[0][0].score
+    assert np.allclose(score[0, [3, 1, 7, 2]], np.array([5, 3, 3, 1]) / 4096 / (1 - P.DECAY)) and not score[1, :5].any()
     pool.done.clear()
     pool.chunk([0, 3], 4096)  # (the next chunk's ring: what the slots now leave out)
     pool.settle()
@@ -85,8 +99,56 @@ def test_ring() -> None:
     pool.route(3, c3)
     pool.finish()
     pool.done.clear()
-    assert Routed(pool).serve(0, [11]) == [1]  # (expert 2's slot: the least used of the chunk's four)
-    assert pool.done == [(0, [(11, run[0][1])])]
+    serve = Routed(pool).serve
+    assert serve(0, [11, 12, 13]) == [C, C + 1, 1]  # (layer 3's two of no use, then expert 2, the least used of all)
+    assert pool.done == [(0, [(11, run[C]), (12, run[C + 1]), (13, run[1])])]
+
+
+def test_share() -> None:
+    """Layers that the decode left more slots than C give those of their lowest scores back before a long chunk, whose
+    visits fill up the others to C; a short chunk leaves every layer what it holds, and takes slots from the others only
+    for experts that the ring's half has no run for."""
+    E, C = 16, 10
+    pool = Recorded(C=C, E=E)
+    serve = Routed(pool).serve
+    serve(0, [3])
+    serve(0, list(range(14)))
+    serve(3, list(range(6)))
+    serve(0, [4, 5, 6])
+    assert (len(held(pool, 0)), len(held(pool, 3))) == (14, 6)
+    pool.done.clear()
+    ring = [[pool.img.staging_at + (h * (E - C) + i) * pool.img.run_bytes for i in range(E - C)] for h in (0, 1)]
+    a, b = np.zeros(E, np.int64), np.zeros(E, np.int64)
+    a[[1, 14]] = [2, 1]
+    b[4:] = 1
+    pool.chunk([0, 3], 20)
+    at = pool.route(0, a)
+    pool.ready()
+    before = held(pool, 0)
+    assert pool.done == [(0, [(14, ring[0][0])])] and at[1] == pool.slot_at(0, before[1])
+    at = pool.route(3, b)  # (10 of its 12 experts in no slot: 6 in the ring, 4 in slots of layer 0's lowest scores)
+    pool.ready()
+    assert (len(held(pool, 0)), len(held(pool, 3))) == (10, 10) and held(pool, 3).keys() == set(range(10))
+    assert {3, 4, 5, 6, 1, 14} <= held(pool, 0).keys()  # (visit 0 settled first: 14 used once in it, 1 twice)
+    slots = [(e, pool.slot_at(3, held(pool, 3)[e])) for e in range(6, 10)]
+    assert pool.done[1] == (3, [*slots, *zip(range(10, 16), ring[1])])
+    pool.finish()
+    pool.settle()
+    serve(0, [*range(4), *range(8, 14)])
+    serve(0, list(range(4, 14)))
+    n0, n3 = len(held(pool, 0)), len(held(pool, 3))
+    assert n0 > C and n0 + n3 == 2 * C
+    low = sorted(held(pool, 0), key=lambda e: pool.row[0][0].score[0, e])[:n0 - C]
+    pool.done.clear()
+    pool.chunk([0, 3], P.AHEAD_TOKENS)
+    pool.settle()
+    assert (len(held(pool, 0)), len(held(pool, 3))) == (C, C) and not set(low) & held(pool, 0).keys()
+    assert [len(p) for _, p in pool.done] == [E - C, E - n3]
+    ones = np.ones(E, np.int64)
+    for L in (0, 3):
+        pool.route(L, ones)
+    pool.finish()
+    pool.settle()
 
 
 def test_ring_routed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,11 +180,11 @@ def test_ring_routed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_ring_group() -> None:
-    """A group's chunks route each visit once per chunk (``chunk``'s ``routings``): its experts packed once, the same
+    """A group's chunks route each visit once per chunk (``chunk``): its experts packed once, the same
     runs for every chunk, its slots settled at the next visit's first routing to the most used of the counts' sum."""
     E, C = 16, 4
     pool = Recorded(C=C, E=E)
-    pool.chunk([0, 3], 4096, routings=2)
+    pool.chunk([0, 3], 4096, 4096)
     pool.settle()
     assert [(L, len(p)) for L, p in pool.done] == [(0, E), (3, E)]  # (each visit's experts: empty slots, the ring)
     a, b = np.zeros(E, np.int64), np.zeros(E, np.int64)
@@ -136,7 +198,7 @@ def test_ring_group() -> None:
     pool.route(3, b)
     pool.finish()
     pool.settle()
-    assert sorted(pool.expert[0]) == [4, 5, 6, 9] and len(pool.done) == 2
+    assert sorted(held(pool, 0)) == [4, 5, 6, 9] and len(pool.done) == 2
     with pytest.raises(AssertionError):  # (a visit's routings: each chunk of the group, the layers in order)
         pool.route(0, a)
 
@@ -155,19 +217,18 @@ def test_ring_short() -> None:
     counts[[1, 5, 9, 15]] = 1
     at = pool.route(0, counts)
     pool.ready()
-    rest0 = [e for e in range(E) if e not in (1, 2, 5, 9)]
-    ring = [pool.img.staging_at + i * pool.img.run_bytes for i in range(E - C)]
-    assert pool.done == [(0, [(5, pool.slot_at(0, 2)), (9, pool.slot_at(0, 3)), (15, ring[rest0.index(15)])])]
-    assert at[15] == ring[rest0.index(15)] and pool.staged == 1
+    ring = pool.img.staging_at
+    assert pool.done == [(0, [(5, pool.slot_at(0, 2)), (9, pool.slot_at(0, 3)), (15, ring)])]
+    assert at[15] == ring and pool.staged == 1
     c3 = np.zeros(E, np.int64)
     c3[[5, 6]] = [2, 1]
     pool.route(3, c3)  # (visit 0 settles: 15 takes expert 2's slot)
     pool.ready()
-    assert pool.done[1] == (3, [(5, pool.slot_at(3, 0)), (6, pool.slot_at(3, 1))])
+    assert pool.done[1] == (3, [(5, pool.slot_at(3, C)), (6, pool.slot_at(3, C + 1))])
     pool.finish()
     pool.settle()
-    assert pool.copied == [[(pool.slot_at(0, 1), ring[rest0.index(15)], 2 * STRIDE)]]
-    assert [pool.slot[0][e] for e in (1, 15, 5, 9)] == [0, 1, 2, 3] and pool.expert[3][2] == -1
+    assert pool.copied == [[(pool.slot_at(0, 1), ring, 2 * STRIDE)]]
+    assert held(pool, 0) == {1: 0, 15: 1, 5: 2, 9: 3} and held(pool, 3) == {5: C, 6: C + 1}
 
 
 def test_short_reads(monkeypatch: pytest.MonkeyPatch) -> None:

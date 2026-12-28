@@ -146,13 +146,14 @@ tokens: `--image-max-tokens 8160` or more); smaller photos: [below](#speed-and-a
 
 ## Less memory
 
-`--moe-slots N` keeps N of each layer's 256 experts in the weights on the NPU and packs the others from the model file
-when a token routes to them ([artlite-cli](../cli.md#text)); without it, the slots fit the free memory where it does
-not hold all the experts. Every routed expert runs, so the text is the one with all experts in memory. FastFlowLM
-serves smaller machines with a separate package of the model (`qwen4-lowmem:35b-a3b`, a 38.4 GB download whose routed
-experts are another quantization, GSQ-RCO IQ3_XXS, run on the CPU; by its figures on Strix Halo, decode 15.1 tokens/s
-at 1K and 14.2 at 32K, prefill 389-414 tokens/s, no drafter). Artlite runs the GGUF files above, with either drafter:
-in a cgroup of 16 GiB (below) it decodes as fast without a drafter and prefills 8K to 64K prompts 2.6-3.4x as fast.
+`--moe-slots N` keeps N experts per layer (of 256) in the weights on the NPU, in slots that the layers share, and packs
+the others from the model file when a token routes to them ([artlite-cli](../cli.md#text)); without it, the slots fit
+the free memory where it does not hold all the experts. Every routed expert runs, so the text is the one with all
+experts in memory. FastFlowLM serves smaller machines with a separate package of the model (`qwen4-lowmem:35b-a3b`, a
+38.4 GB download whose routed experts are another quantization, GSQ-RCO IQ3_XXS, run on the CPU; by its figures on
+Strix Halo, decode 15.1 tokens/s at 1K and 14.2 at 32K, prefill 389-414 tokens/s, no drafter). Artlite runs the GGUF
+files above, with either drafter: in a cgroup of 16 GiB (below) it decodes as fast without a drafter and prefills 8K to
+64K prompts 2.6-3.4x as fast.
 
 UD-IQ4_XS at 128 of 256 slots: 11.5 GB of weights instead of 20.1; loaded, the process holds 14.5 GB instead of 22.8
 for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 20.3

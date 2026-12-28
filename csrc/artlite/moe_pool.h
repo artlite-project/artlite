@@ -9,13 +9,15 @@
 
 namespace artlite {
 
-/// One MoE layer's slots of an expert pool (``moe.pool.ExpertPool``): each of the E experts' slot (-1: not resident),
-/// each of the C slots' expert (-1: empty) and last use (a clock; 0: never).
+/// The G slots of an expert pool that MoE layers of E experts of one size share (``moe.pool``): the layers' experts'
+/// slots (-1: not resident) and scores, a row of E a layer; each slot's expert (its row times E plus its id, -1: empty)
+/// and its run in the image (a byte offset).
 struct PoolSlots {
   int64_t* slot;
+  double* score;
   int64_t* expert;
-  int64_t* last;
-  int64_t E, C;
+  const int64_t* at;
+  int64_t rows, E, G;
 };
 
 /// The host's side of a pooled decode step's waits (``moe.mailbox``: the protocol). After each MoE layer's routing the
@@ -35,31 +37,30 @@ class PoolMailbox {
     int64_t cols, pitch, count;
     std::vector<int64_t> items, addrs;
   };
-  /// A layer: column 0's routing objects, its line's word that says ``wait`` or ``go``, the device address of slot 0,
-  /// the bytes of an expert's half (slot s's half h: at base + (2 s + h) stride).
+  /// A layer: column 0's routing objects, its line's word that says ``wait`` or ``go``, the bytes of an expert's half.
   struct Layer {
-    int64_t objects, line;
-    uint64_t base;
-    int64_t stride;
+    int64_t objects, line, stride;
   };
   struct Served {
     int64_t experts, misses;
   };
 
-  /// ``timeout_us``: a layer's routing has not come by then (the dispatch failed or hangs: its own wait says which).
-  PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait, uint32_t go,
-              int64_t bound_us, int64_t timeout_us);
+  /// ``base``: the image's device address. ``decay``: a score's, a step of its layer. ``timeout_us``: a layer's routing
+  /// has not come by then (the dispatch failed or hangs: its own wait says which).
+  PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint64_t base,
+              double decay, uint32_t wait, uint32_t go, int64_t bound_us, int64_t timeout_us);
 
   /// Before a step of S tokens is dispatched, with none running: every layer's routing unwritten, every line says wait.
   void begin(int64_t S);
   /// Layer k's experts (the layers in turn) in slots, once its routing is in memory: naps until shortly before it came
-  /// in the last steps of as many tokens, then polls. A resident expert keeps its slot; the others take, in the order of
-  /// their ids, the least recently used slots that hold none of the layer's (empty ones first, ties to the lower slot);
-  /// every one's last use becomes ``clock`` (larger than every clock in ``s.last``). Without a miss the go follows at
-  /// once; else the caller packs the missed experts (``miss``: (expert, slot) pairs, 2 C words) and calls ``go``.
-  /// Nothing: the step does not count (nor where no routing came in time). Throws where the words are no routing's, or
-  /// it names more than C experts.
-  std::optional<Served> serve(size_t k, const PoolSlots& s, int64_t clock, int64_t* miss);
+  /// in the last steps of as many tokens, then polls. The scores of the layer's row ``row`` decay, those of its
+  /// experts here gain 1. A resident expert keeps its slot; the others take, in the order of their ids, the slots of
+  /// the lowest scores, any layer's, that hold none of them (empty ones first; a layer that comes later in the step
+  /// has not decayed yet: its experts are needed sooner). Without a miss the go follows at once; else the caller packs
+  /// the missed experts (``miss``: (expert, slot) pairs, then a -1: 2 (E + 1) words) and calls ``go``. Nothing: the
+  /// step does not count (nor where no routing came in time). Throws where the words are no routing's, or it names
+  /// more experts than there are slots.
+  std::optional<Served> serve(size_t k, const PoolSlots& s, int64_t row, int64_t* miss);
   /// Layer k's experts are in their slots. False: the step does not count.
   bool go(size_t k);
   /// Every line says go: a step given up runs to its end.
@@ -72,6 +73,8 @@ class PoolMailbox {
   uint32_t* words_;
   Layout layout_;
   std::vector<Layer> layers_;
+  uint64_t base_;
+  double decay_;
   uint32_t wait_, go_;
   int64_t bound_, timeout_;  // (ns, as the times below)
   // of a layer's routing objects: the columns' counts, all words the host reads or rewrites, their lines (byte offsets)

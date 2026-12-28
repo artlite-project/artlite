@@ -25,16 +25,28 @@ ACT = 0x8000_5000_0000  # (ACT's)
 Items = list[list[tuple[int, int, int]]]  # (per column its items: an expert, its first and its last half)
 
 
-class Recorded(ExpertPool):
-    """A pool of a stand-in image (``layers`` of E experts, C slots each, the ring of two layers' E - C runs after them)
-    whose packs and copies are recorded, not made (its stand-in file has no tensors: no direct reads)."""
+def held(pool: ExpertPool, L: int) -> dict[int, int]:
+    """Layer L's resident experts: their slots, each slot's expert that one."""
+    g, row = pool.row[L]
+    at = {e: int(s) for e, s in enumerate(pool.slot[L]) if s >= 0}
+    assert all(g.expert[s] == row * pool.E + e for e, s in at.items())
+    return at
 
-    def __init__(self, *, C: int, E: int, layers: tuple[int, ...] = (0, 3)):
-        slabs = [SimpleNamespace(layer=L, cols=2 * E, offset=i * 2 * C * STRIDE, col_stride=STRIDE,
-                                 blocks=[SimpleNamespace(tensors=(f"blk.{L}.ffn_gate_up_exps.weight",))])
-                 for i, L in enumerate(layers)]
-        image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
-                                run_bytes=2 * STRIDE)
+
+class Recorded(ExpertPool):
+    """A pool of a stand-in image (``layers`` of E experts, C slots each, the ring of two layers' E - C runs after them;
+    ``large``: those whose experts take twice the bytes) whose packs and copies are recorded, not made (its stand-in file
+    has no tensors: no direct reads)."""
+
+    def __init__(self, *, C: int, E: int, layers: tuple[int, ...] = (0, 3), large: tuple[int, ...] = ()):
+        slabs, end = [], 0
+        for L in layers:
+            n = STRIDE * (1 + (L in large))
+            slabs.append(SimpleNamespace(layer=L, cols=2 * E, offset=end, col_stride=n,
+                                         blocks=[SimpleNamespace(tensors=(f"blk.{L}.ffn_gate_up_exps.weight",))]))
+            end += 2 * C * n
+        image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=end,
+                                run_bytes=2 * max(r.col_stride for r in slabs))
         with mock.patch.dict(os.environ, {"ARTLITE_DIRECT_IO": "0"}):
             super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
@@ -89,9 +101,9 @@ class Routed:
         return int(self.act[self.at + mailbox.LINE * self.pool.layers.index(L):].view(np.uint32)[2])
 
     def packets(self, L: int, items: Items) -> list[np.ndarray]:
-        """The columns' control packets (``route_ref.packet_words``) for layer L's items at the runs of the slots that
-        stand in their place of the experts."""
-        base = self.pool.base + self.pool.slot_at(L, 0)
+        """The columns' control packets (``route_ref.packet_words``) for layer L's items at the runs of the layer's own
+        slots that stand in their place of the experts."""
+        base = self.pool.base + self.pool.first[L].offset
         return [route_ref.packet_words(c, base=base, stride=self.pool.stride(L), a_packet=3, chains=self.chains)
                 for c in items]
 
