@@ -268,7 +268,7 @@ def test_gemv8(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8)
 
 
-COMPACT8 = [(*c, "Q6_K") for c in GEMV8 if c[0] == "Q6_K"] + [(*c, "Q5_K.qh") for c in GEMV8 if c[0] == "Q5_K"]
+COMPACT8 = [(*c, k) for k in ("Q6_K", "Q5_K.qh", "Q5_K.tab") for c in GEMV8 if c[0] == k.split(".")[0]]
 
 
 @pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name", "compact"), COMPACT8,

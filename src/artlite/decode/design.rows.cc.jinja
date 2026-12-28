@@ -62,14 +62,23 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
 }
 
 {% if moe %}
-// M = 1.5 2^23 g of slot s's grid g = 2^-14 of its rms' binade (``gacc``), from its 1 / rms (inv: the phase's, [slot][8])
+// M = 1.5 2^23 g of slot s's grid g = 2^-14 of its rms' binade (``dacc``, ``gacc``), from its 1 / rms (inv: the phase's, [slot][8])
 template <unsigned N>
 [[clang::always_inline]] inline aie::vector<float, N> {{ p }}_grid(const float *inv, int s)
 {
     const uint32_t eb = (__builtin_bit_cast(uint32_t, inv[8 * s]) >> 23) & 0xFFu;
     return aie::broadcast<float, N>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
 }
+{% if LS == 8 %}
 
+// (``grid``'s M as bits: (263 - eb) << 23 | 0x400000) of the slot whose 1 / rms is at inv
+[[clang::always_inline]] inline int32_t {{ p }}_gridw(const float *inv)
+{
+    return 0x83C00000u - (__builtin_bit_cast(uint32_t, *inv) & 0x7F800000u);
+}
+{% endif %}
+
+{% if LS != 8 %}
 // 32 rows v of slot s onto its grid g = 2^-14 of its rms' binade (the slots' 1 / rms of the phase, w_.inv: the same on
 // every column) - (v + M) - M, M = 1.5 2^23 g: a multiple of g for any v - into pa's lanes lo .. hi - 1 (fp32; st0: stored,
 // else added; the other lanes written back as they were). Sums of the grid's values are exact below 2^24 g (~2^10 of the
@@ -107,6 +116,7 @@ template <unsigned N>
                                          : aie::shuffle_up_fill(y, aie::zeros<float, 32>(), sh), st0, w ? 0 : sh, sh + nv - 32 * w);
 }
 {% endif %}
+{% endif %}
 
 {% endif %}
 {% if LS == 8 %}
@@ -132,7 +142,82 @@ template <unsigned N>
 
 {% if moe %}
 
-{% if xacc %}
+// (``dacc``'s loop) A down tile's blocks of R rows from y on, 2 slots a round (rows 0 .. 15 of both: [g 2][slot 8][r 8]'s),
+// 2 rounds a block{{ " (the helper's blocks from h on, dy floats further)" if RES8 }}, times the slots' weights w ([slot][8]) onto their grids (iv: ``grid``) into acc
+// from row q on: R rows, rem valid ones left, rotated onto two windows of 16 at their first row's 16-aligned base, whose
+// other lanes are written back as they were (st0: stores). The weights and grids made in the loop: held across it, they
+// spill; prepared before it, they take 200 B more. One block of code: too long to pipeline (II 42 .. 68 with 200 .. 350 B
+// more)
+template <int R>
+[[clang::always_inline]] inline void {{ p }}_drun(const float *__restrict y{{ ", int h, int dy" if RES8 }}, float *__restrict acc,
+                                                  const float *__restrict w, const float *__restrict iv, int q, int rem,
+                                                  aie::mask<32> st0)
+{
+    int p = 0;
+    AIE_LOOP_NO_UNROLL
+    do {
+        const float *__restrict pw = w + 16 * p, *__restrict pi = iv + 16 * p;
+        aie::vector<bfloat16, 32> yh, yl, wh, wl;
+        al::split2(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }}), aie::load_v<8>(y + 8), aie::load_v<8>(y + {{ 8 * SLOTS + 8 }})), yh, yl);
+        al::split2(aie::concat(aie::load_v<8>(pw), aie::load_v<8>(pw), aie::load_v<8>(pw + 8), aie::load_v<8>(pw + 8)), wh, wl);
+        const aie::vector<float, 32> m = aie::select(aie::broadcast<int32, 32>({{ p }}_gridw(pi)), aie::broadcast<int32, 32>({{ p }}_gridw(pi + 8)),
+                                                     aie::mask<32>::from_uint32(0xFFFF0000u)).template cast_to<float>();
+        const aie::vector<float, 32> v = aie::mac(aie::mac(aie::mul(yh, wh), yh, wl), yl, wh).template to_vector<float>();
+        const aie::vector<float, 32> vg = aie::sub(aie::add(v, m), m);
+        const int sh = q & 15, k = rem < R ? rem : R;
+        const uint32_t in = ((1u << k) - 1) << sh;
+        const aie::mask<16> m0 = aie::mask<16>::from_uint32(in & 0xFFFFu), m1 = aie::mask<16>::from_uint32(in >> 16);
+        const aie::vector<float, 16> v0 = vg.template extract<16>(0), v1 = vg.template extract<16>(1);
+        const aie::vector<float, 32> r = aie::concat(aie::shuffle_up_rotate(v0, sh), aie::shuffle_up_rotate(v1, sh));
+        float *__restrict pa = acc + {{ 2 * H }} * p + (q & ~15);
+        const aie::vector<float, 32> a = aie::concat(aie::load_v<16>(pa), aie::load_v<16>(pa + {{ H }}));
+        const aie::vector<float, 32> b = aie::concat(aie::load_v<16>(pa + 16), aie::load_v<16>(pa + {{ H + 16 }}));
+        const aie::vector<float, 32> na = aie::select(aie::add(a, r), r, st0), nb = aie::select(aie::add(b, r), r, st0);
+        aie::store_v(pa, aie::select(a.template extract<16>(0), na.template extract<16>(0), m0));
+        aie::store_v(pa + {{ H }}, aie::select(a.template extract<16>(1), na.template extract<16>(1), m0));
+        aie::store_v(pa + 16, aie::select(b.template extract<16>(0), nb.template extract<16>(0), m1));
+        aie::store_v(pa + {{ H + 16 }}, aie::select(b.template extract<16>(1), nb.template extract<16>(1), m1));
+        y += p ? {{ YB - 16 }} : 16;
+        q += p ? R : 0;
+        rem -= p ? R : 0;
+{% if RES8 %}
+        h -= p;
+        y += p && !h ? dy : 0;
+{% endif %}
+        p ^= 1;
+    } while (rem > 0);
+}
+
+// (8 slots, an expert's down: F_ACCUM; in the format's pages, ``pga`` and ``pha``) A down tile (w: its valid rows nv | its
+// blocks nb << 16 | F_ACC0 << 24; block j's R rows at row q + R j) of slots S0 .. S0 + 3 times the slots' weights (F_WS:
+// the item's, wsc) onto the slots' grids (``grid``: (v + M) - M) into acc ([slot - S0][H] fp32; F_ACC0 stores): ``drun``;
+// their lanes of yt's blocks zeroed. The main core's slots 0 .. 3 into the attention core's acc (``acc4``), the helper's
+// 4 .. 7 into the GDN core's (K_HACC8, at once); in a step of 4 slots at most, the main core zeroes every slot's lanes.
+// (Slots past the step's: rows that no one reads)
+template <int S0, int R>
+[[clang::always_inline]] inline void {{ p }}_dacc({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict yt = ws->yt;
+{% if RES8 %}
+    const int h = (((w >> 16) & 15) + 1) >> 1;  // (the helper's blocks, the tile's second half: in its RES object)
+    {{ p }}_drun<R>(yt + 8 * S0, h, al::addr<float>(S0 ? {{ RES8[1] }} : {{ RES8[0] }}) - yt - {{ YB }} * h, acc,
+                 ws->wsc + 8 * S0, ws->inv + 8 * S0, q, w & 255, aie::mask<32>::from_uint32((w >> 24) & 1 ? ~0u : 0u));
+{% else %}
+    {{ p }}_drun<R>(yt + 8 * S0, acc, ws->wsc + 8 * S0, ws->inv + 8 * S0, q, w & 255,
+                 aie::mask<32>::from_uint32((w >> 24) & 1 ? ~0u : 0u));
+{% endif %}
+    float *__restrict z = yt + 8 * S0;
+    const int o = S0 == 0 && S <= 4 ? 32 : 0;
+    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (one block, 96 B less, 24 cycles more)
+    for (int i = 0; i < 8; i++, z += {{ 8 * SLOTS }}) {
+        aie::store_v(z, aie::zeros<float, 32>());
+        aie::store_v(z + o, aie::zeros<float, 32>());
+    }
+}
+
+{% if dpages | selectattr(2) | list %}
 // (``xacc``'s loop) n >= 2 halves of a down tile from y on ([slot 4][r 8] of each [slot 8][r 8], walked by wy; zeroed
 // after their loads) times the slots' weights (ws's bf16 halves, as mulff's) onto their grids m into acc (read
 // from pl on, written from ps on; st0: stores; keep: our slots in the step). Distinct pointers and the trip count's
@@ -164,11 +249,8 @@ template <unsigned N>
     }
 }
 
-// (8 slots, ``xacc``: a down tile of ``xdn``, 16-row blocks at a 16-aligned row, rows valid in whole blocks) Its acc of
-// slots S0 .. S0 + 3, as ``accs``: each block's rows 0 .. 7 and 8 .. 15 of the 4 slots ([slot 4][r 8] of yt's halves)
-// at once times the slots' weights (F_WS: the item's, wsc [slot][8], as ``rows``' F_WS, which runs over every slot on the
-// main core) onto the slots' grids into acc ([slot - S0][H] fp32: ``gacc``; F_ACC0 stores; slots from S on keep theirs),
-// the halves' lanes zeroed (S0 0 in a step of 4 slots at most: every slot's): ``xrun``
+// ``dacc`` of 16-row blocks at a 16-aligned row, rows valid in whole blocks: each block's rows 0 .. 7 and 8 .. 15 of the 4
+// slots ([slot 4][r 8] of yt's halves) at once (``xrun``: half the cycles, 300 B more; slots from S on keep theirs)
 template <int S0>
 [[clang::always_inline]] inline void {{ p }}_xacc({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
 {
@@ -192,14 +274,14 @@ template <int S0>
     }
     float *__restrict y = yt + 8 * S0;
 {% if RES8 %}
-    // (our blocks from yt, the helper's from block (nb + 1) / 2 on from its RES object (``xdn``): a 2-D walk. Their
-    // lanes zeroed too, harmlessly: its next tile overwrites them)
+    // (our blocks from yt, the helper's from block (nb + 1) / 2 on from its RES object: a 2-D walk. Their lanes zeroed
+    // too, harmlessly: its next tile overwrites them)
     const dims_2d_t wy = dims_2d_from_steps(2 * ((nb + 1) >> 1), {{ 8 * SLOTS }},
                                             al::addr<float>(S0 ? {{ RES8[1] }} : {{ RES8[0] }}) - yt);
 {% else %}
     const dims_2d_t wy = dims_2d_from_steps(2 * n, {{ 8 * SLOTS }}, {{ 16 * SLOTS }} * n);  // (no jump within 2 n)
 {% endif %}
-    // (n >= 1: a down tile's valid rows fill a block at least, ``xnext``)
+    // (n >= 1: a down tile's valid rows fill a block at least)
     {{ p }}_xrun(y, wy, acc + q, acc + q, 2 * n, wsp, m, st0, keep);
     // (the halves of blocks without valid rows; S0 0 in a step of 4 slots at most: every half's lanes of the helper's
     // slots too, which has no command)
@@ -210,39 +292,6 @@ template <int S0>
         aie::store_v(z, aie::zeros<float, 32>());
         aie::store_v(z + (all ? 32 : 0), aie::zeros<float, 32>());
     }
-}
-{% else %}
-// (8 slots, an expert's down: F_ACCUM) A down tile's rows after ``rows``' F_WS (w: its valid rows nv | its rows per block
-// R << 8 | its blocks nb << 16 | F_ACC0 << 24; block j's R rows at row q + R j, in yt's block j) of slots S0 .. s1 - 1
-// onto each slot's grid into acc ([slot - S0][H] fp32: ``gacc``; F_ACC0 stores), their lanes of yt's blocks zeroed. The
-// main core's slots 0 .. 3 into the attention core's acc (``acc4``), the helper's 4 .. 7 into the GDN core's (``hacc8``,
-// at once); in a step of 4 slots at most, the main core zeroes every slot's lanes
-template <int S0>
-__attribute__((noinline)) void {{ p }}_accs({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict yt = ws->yt;
-    const int nv = w & 255, R = (w >> 8) & 255, nb = (w >> 16) & 15;
-    const bool st0 = (w >> 24) & 1;
-    const int s1 = S0 == 0 && S > 4 ? 4 : S;
-    AIE_LOOP_NO_UNROLL
-    for (int s = S0; s < s1; s++) {
-        float *__restrict as = acc + {{ H }} * (s - S0);
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < nb && R * j < nv; j++) {
-            const int k = nv - R * j > R ? R : nv - R * j, r = q + R * j, sh = r & 15;
-            const float *__restrict y = yt + 128 * j + 8 * s;
-            aie::vector<float, 32> v = aie::zeros<float, 32>();
-            v.insert(0, aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + 64)));
-            {{ p }}_gacc(ws, s, as + (r & ~15), aie::shuffle_up_fill(v, aie::zeros<float, 32>(), sh), st0, sh, sh + k);
-        }
-    }
-    const int zw = S0 == 0 && S <= 4 ? 64 : 32;  // (the floats of a row's lanes to zero: 4 slots', or all 8)
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < 2 * nb; i++)
-        AIE_LOOP_NO_UNROLL
-        for (int z = 0; z < zw; z += 32)
-            aie::store_v(yt + 64 * i + 8 * S0 + z, aie::zeros<float, 32>());
 }
 {% endif %}
 {% endif %}

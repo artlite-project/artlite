@@ -628,7 +628,7 @@ __attribute__((minsize)) void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
     }
 }
 
-// (hc, 8 slots) The main core, an hcu tile's rows [q0, q1) (``cbody``: collected into yt, the helper's row groups
+// (hc, 8 slots) The main core, an hcu tile's rows [q0, q1) (``cend``: collected into yt, the helper's row groups
 // after ours) into the hold buffer's ring ([slot 8][128] fp32, row d at d mod 128; zero where no row is: ``htmix``
 // zeroes the rows it mixes, which are all but fewer than 32 + a tile's), yt zeroed: row group g's rows q0 + R g .. (rg:
 // R | G << 8, the tile's rows a group and its groups)
@@ -647,7 +647,7 @@ __attribute__((minsize)) void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 
 {% for g in pgh_pages %}
 
-// (hc, 8 slots: the main core's page of {{ g | join(", ") }}: an entry, an hcu tile's placement, ``cbody``;
+// (hc, 8 slots: the main core's page of {{ g | join(", ") }}: an entry, an hcu tile's placement, ``cend``;
 // external, as ``pgr_route``)
 void {{ p }}_pgh_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, int q0, int q1, int rg)
 {

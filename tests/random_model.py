@@ -20,7 +20,7 @@ EXPERTS = re.compile(r"\.(ffn_\w+_exps|ffn_gate_inp|exp_probs_b)\.")  # (the ten
 def random_gguf(model: str, *, types: dict[str, str], fill: str, experts: tuple[int, int] | None = None) -> str:
     """A GGUF file with the header of ``model`` (a models dir path that has a skeleton), written once into the cache:
     ``types``: a pattern of tensor names -> the type of those it matches; ``fill``: the pattern of the tensors with
-    random values (the others read as zeros); ``experts``: (the experts a layer, how many of them have values), default
+    random values (the others read as zeros); of a split model its first file alone; ``experts``: (the experts a layer, how many of them have values), default
     the model's, all."""
     rel = os.path.relpath(model, MODELS_DIR)
     with open(skeletons.file_of(rel), encoding="utf-8") as f:
@@ -32,6 +32,7 @@ def random_gguf(model: str, *, types: dict[str, str], fill: str, experts: tuple[
 
     def write(directory: str) -> None:
         skel, end = json.loads(text), 0
+        skel["meta"] = [kv for kv in skel["meta"] if not kv[0].startswith("split.")]
         for kv in skel["meta"] if experts else ():
             if kv[0].endswith((".expert_count", ".expert_used_count")):
                 kv[2] = min(kv[2], experts[0])

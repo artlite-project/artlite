@@ -35,7 +35,10 @@ slots: single bfp16), the k groups' sums rounded to bf16; fp32 outputs; the rest
 - the attention's pieces (``attn256.AttnShape.pieces``: a chain core's range a segment at a time, past 64K positions)
   with segments of ``PIECE_SEG`` groups over the long run: the gather's words of each piece, steps of several slots
   bit-identical to steps of one, and within ``PIECE_TOL`` of the run without pieces (the cores' partials merge over
-  other ranges).
+  other ranges);
+- an MoE layer whose experts' downs have fewer than 16 rows a tile (the design of 8 slots: ``dacc``, blocks of any rows
+  at any row), on random weights within ``MOE_TOL`` of fp32 on the NPU's block input; tiles of 16 rows added so the bits
+  of ``xacc``'s sums (blocks at 16-aligned rows).
 
 Each in steps of one slot, of 3 and of 4 (after one of 2) on the design of 4 slots, and in steps of 5 .. 8 and of 1 .. 4
 and 6 on the design of 8 (``SIZES``): the Engram a pass per slot (the last slot of a step of 4 reads its first's history
@@ -62,8 +65,10 @@ from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
+from artlite.moe.image import expert_downs
 from artlite.operators.bfp16 import block_bytes, values
 from artlite.operators.design import COLS
+from models.qwen35 import overlay as overlay_module
 from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
 
@@ -72,8 +77,10 @@ from ..decode.kv_ref import kv_groups
 from ..decode.mmv import ref_tile
 from ..llama_cpp import QWEN4, require_name
 from ..model_files import require
+from ..moe import ref as moe_ref
 from ..moe.late import Late
 from ..np_ops import f32, rms_norm, sigmoid, silu
+from ..random_model import random_gguf
 from .qwen4_ref import Qwen4Ref
 from .ref import rope_partial
 from .test_qwen4_ref import chat
@@ -84,6 +91,7 @@ T = 36  # (tokens of the chat prompt, a step each: the Engram's history of 9 pos
 XG_TOL, LO_TOL, INJ_TOL, IN_TOL, RES_TOL, ENG_TOL = 1e-5, 3e-4, 1e-4, 3e-4, 1e-5, 3e-5
 ENG_F32 = {4: 1.2e-3, 8: 1.7e-3}  # (by the design's slots)
 QSA, QSA_TOL, QSA_F32 = 3, 1e-3, 1.2e-2  # (the slice's attention layer: QSA's pooled index keys)
+DOWNS, MOE_TOL = {0: "Q5_K", 2: "Q6_K", 3: "Q8_0"}, 2.5e-2  # (layers: their experts' downs of 13, 11, 8 rows a tile)
 QSA_TOP, IQ_TOL, KEY_OFF = 4, 3e-4, 8  # (QSA's selection: the top blocks, the index queries, keys apart at most)
 # (the steps' slots over the T tokens: one each; 3 each, a block's last position in a step's first slot; 4 each after
 # one of 2, steps across two blocks and the Engram's tap of its first slot in its last; on the design of 8 slots, steps
@@ -181,10 +189,10 @@ def slice_run(sizes: str) -> dict | Exception:
         return e
 
 
-def _slice_run(sizes: str) -> dict:
+def _slice_run(sizes: str, *, rows: bool = False) -> dict:
     """The slice's ops over T tokens in steps of ``SIZES[sizes]`` slots (layer 0 reads llama.cpp's input streams; the
     Engram the chat's rows): per combine i its streams and their x gamma, per mixer m its rank rows, inject rows and
-    block input (``HcTransfers.KEEP``)."""
+    block input (``HcTransfers.KEEP``). ``rows``: the experts' downs added as tiles of any rows are (``dacc``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -192,7 +200,10 @@ def _slice_run(sizes: str) -> dict:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HcTransfers, "KEEP", True)
         mp.setattr(qsa_module, "TOP", QSA_TOP)
+        if rows:
+            mp.setattr(overlay_module, "expert_downs", lambda img: tuple((f, False) for f, _ in expert_downs(img)))
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=2304, slots=design_slots(sizes))
+    assert not rows or [k[2] for k in ov.op.dpages] == [False], ov.op.dpages
     assert ov.cfg.engram.layer == ENGRAM
     emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
     ov.load()
@@ -273,6 +284,51 @@ def test_combine(sizes: str, m: int, i: int, prefix: str) -> None:
     o = (after - x)[np.arange(T), s] / w[np.arange(T), s][:, None]
     e = token_rel(after, x + w[..., None] * o[:, None])
     assert e <= RES_TOL, f"residual {e:.2e}"
+
+
+@pytest.mark.parametrize("sizes", ["s8", "s8s"])
+def test_down_rows(sizes: str) -> None:
+    """Experts' downs of 16 rows a tile added by ``dacc`` and by ``xacc``: the same bits (module docstring)."""
+    want, got = run(sizes)["x"], _slice_run(sizes, rows=True)["x"]
+    assert len(got) == len(want) and all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+@pytest.mark.parametrize("gate_up", ["IQ4_XS", "Q4_K"])
+def test_down_tiles(gate_up: str) -> None:
+    """The MoE layers of ``DOWNS`` (module docstring); gate and up of a format with a table (the helper's half of a tile
+    in its RES object) and of one without."""
+    layers = "|".join(map(str, DOWNS))
+    g = GGUFFile(random_gguf(MODEL, experts=(256, 32), fill=rf"^blk\.({layers})\.(hc_ffn_norm|ffn_)", types={
+        r"\.ffn_(gate|up)_exps\.": gate_up, **{rf"^blk\.{L}\.ffn_down_exps\.": q for L, q in DOWNS.items()}}))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HcTransfers, "KEEP", True)
+        ov = QwenOverlay(g, layers=list(DOWNS), vocab=512, max_positions=2304, slots=8)
+    assert {k[1] for k in ov.op.dpages} == {13, 11, 8}, ov.op.dpages
+    ov.load()
+    x = 0.3 * np.random.default_rng(1).standard_normal((T, ov.cfg.hc, ov.H)).astype(np.float32)
+    xs, outs, t = [], [], 0
+    for S in SIZES["s8"]:  # (the other weights are zeros: streams of equal weights 1)
+        ov.step(x[t:t + S], t, logits=False)
+        at = [ov.hc.streams(S, 2 * i + 1 + d) for i in range(len(DOWNS)) for d in (0, 1)]
+        outs.append([after[:, 0] - before[:, 0] for before, after in zip(at[::2], at[1::2], strict=True)])
+        rows = [ov.phase_rows((L, "moe_in"), ov.sp(S, (L, "moe_in")), slice(0, S))[:, :ov.H] for L in DOWNS]
+        xs.append([np.ascontiguousarray(r).view(bfloat16).astype(np.float32) for r in rows])
+        t += S
+    for i, L in enumerate(DOWNS):
+        v, got = (np.concatenate([step[i] for step in s]) for s in (xs, outs))
+        def w(name: str, L: int = L) -> np.ndarray:
+            return f32(g.tensor(f"blk.{L}.ffn_{name}.weight").dequantize())
+        router, k = w("gate_inp"), ov.cfg.n_experts_used
+        logits = v @ router.T
+        ids, weights = moe_ref.moe_route(logits, k)
+        want = moe_ref.moe_ffn(v, ids, weights, moe_ref.experts(g, L)) + moe_ref.shared_expert(
+            v, w("gate_shexp"), w("up_shexp"), w("down_shexp"), w("gate_inp_shexp"))
+        # (the tokens whose last expert no rounding of the router's input swaps for the next one)
+        top = np.sort(logits, 1)[:, ::-1]
+        clear = top[:, k - 1] - top[:, k] > 1e-3 * np.linalg.norm(v, axis=1) * np.linalg.norm(router, axis=1).max()
+        e = [token_rel(a[None], b[None]) for a, b in zip(got[clear], want[clear], strict=True)]
+        print(f"{DOWNS[L]} downs, layer {L}: median {np.median(e):.2e}, max {max(e):.2e} of {len(e)} tokens")
+        assert len(e) >= 10 and max(e) <= MOE_TOL, (L, e)
 
 
 def test_engram(emu: Emulation, sizes: str) -> None:

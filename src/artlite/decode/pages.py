@@ -46,7 +46,9 @@ PG_ONE_CHANNEL, PG_SPLIT = 10, 14
 HELPER_BDS = 20  # (``pg_split``) the helpers' pages' BDs, the formats' and the others' (``helper_pages``): 28 .. 47, past an
 # MoE design's memtile channels' BDs 24 .. 27 (4 and 8 slots; ``paging``'s store check refuses a BD the design configures)
 QSA_STORE_PAGES = 3  # (``pg_store``) the helpers' page store's room for QSA's five pages, in pages of PG_ROOM
-PG_ROOM = 3968  # (bytes) a page's code at most: a design of 8 slots leaves its main core ~3920 B past the resident code
+DOWN_STORE = 2048  # (``pg_store``) the page stores' room for the entries ``pga`` and ``pha`` of a down format's ``dacc``
+PG_ROOM = 3968  # (bytes) a page's code as the store is sized for (``DOWN_STORE``: the pages that may hold more); an MoE design
+# of 8 slots leaves its main core 3.9 .. 4.7 KB past the resident code
 QSA_PAGES = ("IDX", "SCORE", "SEL", "GTH", "GUN")  # (QSA's pooled keys, scores, selection, the gather's outputs and units)
 
 
@@ -113,16 +115,16 @@ class OverlayPages:
     def tile_entries(self) -> tuple[dict[str, dict[tuple[str, ...], str]], ...]:
         """Per core half the format pages' entries past the GEMV's: kind -> page (its formats) -> its kernel. The main
         core's: "pgx" an expert down tile's collect (``xpages``; optional), "pga" a down tile's acc of slots 0 .. 3
-        (``xacc``), "pgh" an hcu tile's placement (``pgh_pages``), "pgp" the B_PAIR blocks (``pg_pairs``); the helper's:
+        (``dpages``), "pgh" an hcu tile's placement (``pgh_pages``), "pgp" the B_PAIR blocks (``pg_pairs``); the helper's:
         "pgm" an hcu's mix (``pgm_pages``), "pha" a down tile's acc of slots 4 .. 7, "pgq" a gate / up group's epilogue
         (every format's: ``hqgu``)."""
         def of(kind: str, pages: Iterable[tuple[str, ...]]) -> dict[tuple[str, ...], str]:
             return {g: f"{self.pfx}_{kind}_{'_'.join(g).lower()}" for g in pages}
 
-        xacc = [(f,) for f in self.xacc]
-        return ({"pgx": of("pgx", [(f,) for f in self.xpages]), "pga": of("pga", xacc), "pgh": of("pgh", self.pgh_pages),
+        downs = [g for g, _, _ in self.dpages]
+        return ({"pgx": of("pgx", [(f,) for f in self.xpages]), "pga": of("pga", downs), "pgh": of("pgh", self.pgh_pages),
                  "pgp": {g: f"{self.pfx}_pgp_bfp16" for g in self.pages if self.pg_pairs and "BFP16" in g}},
-                {"pgm": of("pgm", self.pgm_pages), "pha": of("pha", xacc),
+                {"pgm": of("pgm", self.pgm_pages), "pha": of("pha", downs),
                  "pgq": of("pgq", self.pages if self.qtails and self.moe else ())})
 
     @functools.cached_property
@@ -162,7 +164,7 @@ class OverlayPages:
     @property
     def pgh_pages(self) -> tuple[tuple[str, ...], ...]:
         """(hc, 8 slots) The main core's format pages with an entry that places an hcu tile's rows into the hold
-        buffer's ring (``pgh``, ``cbody``): those of the hcu phases' formats (``hcu``)."""
+        buffer's ring (``pgh``, ``cend``): those of the hcu phases' formats (``hcu``)."""
         if not (self.hc and self.slots == 8 and self.paged):
             return ()
         hcu = set(self.hcu or self.paged)
@@ -203,9 +205,10 @@ class OverlayPages:
         """(first BD, store address, bytes) of the page store: PG_BD, PG_STORE, PG_STORE_BYTES for up to 4 paged
         formats; of more, a BD per format and core half up to the channel's last (``pg_channels``' parity: 47 or 23), and
         per format and core half its page's stream (control packets: 1.5 B per byte of code and data, the code at most
-        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), and the helpers' pages past
-        those (``helper_store_pages``, ``pg_halves``), the store ending at the memtile's end
-        (``pg_split``: the first BD of the main cores' pages; the helpers' end at BD 47, their bytes the second half)."""
+        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), the entries of an expert
+        down's tiles (``DOWN_STORE``) and the helpers' pages past those (``helper_store_pages``, ``pg_halves``), the store
+        ending at the memtile's end (``pg_split``: the first BD of the main cores' pages; the helpers' end at BD 47, their
+        bytes the second half)."""
         n = len(self.pages)
         if n <= 4 and not self.tables and not self.pg_split:
             return PG_BD, PG_STORE, PG_STORE_BYTES
@@ -214,7 +217,7 @@ class OverlayPages:
                              f"channel's BDs; a design of 8 slots, a channel per core half: {PG_SPLIT})")
         page, m = self.pg_store_page, int(bool(self.att_page))  # (m: the main cores' pages past the formats')
         size = max(0xC000, 2 * page * (len(self.paged) + m)) + 0x3000 * len([f for f in self.tables if f in self.paged])
-        size += self.helper_store_pages * page
+        size += self.helper_store_pages * page + DOWN_STORE * sum(not whole for _, _, whole in self.dpages)
         ch = self.pg_channels[0]
         assert self.pg_split or not m
         return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n + self.helper_pages), 0x80000 - size, size
@@ -275,7 +278,7 @@ class OverlayPages:
             for g, more in at.items():
                 pages[gemv.page_name(g)] += tuple(more.get(i, "") for i in range(1, max(more, default=0) + 1))
             for kind, entries in kinds.items():  # (each entry's callers, while the page of the tile's format is in)
-                for caller in {"pgx": ("collect",), "pga": ("acc4",), "pgh": ("cbody" if self.xpages else "collect",),
+                for caller in {"pgx": ("collect",), "pga": ("acc4",), "pgh": ("cend",),
                                "pgp": ("slots",), "pgm": ("hmix", "hbegin"), "pha": ("htask",), "pgq": ("htask",)}[kind]:
                     if entries:
                         called(caller, entries.values())
@@ -289,7 +292,7 @@ class OverlayPages:
             roots = [f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * bool(self.hcs_page),
                      *dict.fromkeys(c for _, _, c in self.model_pages)] if h == 1 else \
                 [f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(self.xpages or self.pgh_pages),
-                 *[f"{self.pfx}_acc4"] * bool(self.xacc),
+                 *[f"{self.pfx}_acc4"] * bool(self.dpages),
                  *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)]
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls, roots=tuple(roots), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,

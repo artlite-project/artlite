@@ -1,5 +1,5 @@
 {# The decode overlay's MoE layers (``moe``: ``decode.design``'s "MoE"), included twice: part "collect" (before
-``collect``: an expert down's rows into acc, ``qacc``; the expert pages' tiles, ``xpages``) and part "entries" (the
+``collect``: an expert down's rows into acc, ``qacc``; the expert pages' tiles, ``xpages``, ``dpages``) and part "entries" (the
 main core's sub-phase and strip commands, the routing, the expert object's plan, ``hexpert``; the helper's gate / up
 epilogue of a B_QT group, ``hqgu``, its sub-phases, ``hsub``, the combine, ``hacc``; the helper's pages of the
 routing and the epilogues). Part of ``design.cc.jinja``. #}
@@ -36,8 +36,8 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 }
 {% endif %}
 {% if xpages %}
-// (moe, ``xpages``: the tiles of an expert down's sub-phase in a format of 16-row tiles, collected by its page, ``pgx``; its
-// template's one block, ``downs``) A row tile through: ``cend``'s bookkeeping; returns the row tile's first output
+// (4 slots, ``xpages``: the tiles of an expert down's sub-phase in a format of 16-row tiles, collected by its page, ``pgx``;
+// its template's one block, ``downs``) A row tile through: ``cend``'s bookkeeping; returns the row tile's first output
 // row and sets G (its row groups) and nv (its valid rows)
 [[clang::always_inline]] inline int {{ p }}_xnext({{ p }}_st *__restrict st, int &G, int &nv)
 {
@@ -53,42 +53,6 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
     return r0;
 }
 
-{% if SLOTS == 8 %}
-{% set rin = xacc and RES8 %}{# (both cores' xacc read the helper's blocks in its RES object) #}
-{% if rin %}
-// (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
-// in r's; its blocks' rows multiples of 16: ``downs``) through: the state words of the program's ``hacc8c`` and
-// ``acc4`` (slots 4 .. 7 onto their grids into acc by the helper, 0 .. 3 by us, both reading the helper's blocks in r:
-// S_NHA8, S_AQ, S_AW as ``collect``'s; the rows times the item's weights: ``xacc``'s)
-{% else %}
-// (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
-// in r's; its blocks' rows multiples of 16: ``downs``) through: the helper's blocks after ours (both cores' ``accs``
-// read yt), the state words of the program's ``hacc8c`` and ``acc4`` (slots 4 .. 7 onto their grids into acc by the
-// helper, 0 .. 3 by us: S_NHA8, S_AQ, S_AW as ``collect``'s), the rows times the item's weights
-// ({{ "``xacc``'s" if xacc else "``rows``' F_WS" }})
-{% endif %}
-__attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const float *__restrict r)
-{
-    {{ p }}_st *__restrict st = ws->st;
-    int G, nv;
-{% if rin %}
-    const int q = {{ p }}_xnext(st, G, nv);
-{% else %}
-    float *__restrict yt = ws->yt;
-    const int q = {{ p }}_xnext(st, G, nv), h = (G + 1) >> 1;
-    AIE_LOOP_NO_UNROLL
-    for (int j = h; j < G; j++)
-        al::copy<{{ YB }}, 32>(yt + {{ YB }} * j, r + {{ YB }} * (j - h));
-{% endif %}
-    const int flags = st->flags;
-    st->nha8 = 1;
-    st->aq = q;
-    st->aw = nv | 16 << 8 | G << 16 | ((flags & {{ F_ACC0 }}) ? 1 << 24 : 0);
-{% if not xacc %}
-    {{ p }}_rows(ws, flags, {{ YB }} * G);
-{% endif %}
-}
-{% else %}
 // (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
 // in r's; its blocks' rows multiples of 16: ``downs``) through: each slot's rows times the item's weight (F_WS, as
 // ``rows``) onto the slot's grid into acc at its 16-aligned row (as ``gacc``; F_ACC0 stores), yt's blocks zeroed; tl the
@@ -121,7 +85,6 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
     if (tl == 0)
         {{ p }}_fin(st);
 }
-{% endif %}
 {% for f in xpages %}
 
 // (the main core's page of {{ f }}: an entry, ``collect`` of an expert down's tile, as ``collect``'s;
@@ -138,9 +101,6 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
             aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
     st->ne = 0;
     st->nm = 0;
-{% if SLOTS == 8 %}
-    st->nha8 = 0;
-{% endif %}
     const int tl = st->tl - 1;
     st->tl = tl;
     const int kc = st->kc;
@@ -148,36 +108,27 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
         st->kc = kc + 1;
         return;
     }
-{% if SLOTS == 8 %}
-    if (tl == 0)  // (the phase's last tile: its outputs' counts, F_EMITA's acc; the row tile's work below sets none)
-        {{ p }}_fin(st);
-    {{ p }}_xdn(ws, r);
-{% else %}
     {{ p }}_xdn(ws, r, aw + {{ ACC_AT // 4 }}, tl);
-{% endif %}
 }
 {% endfor %}
-{% if xacc %}
+{% endif %}
+{% for g, R, whole in dpages %}
+{% set f, k = g | join("_") | lower, "%s_%s" % (p, "xacc<%d>" if whole else "dacc<%%d, %d>" % R) %}
 
-{% for f in xacc %}
-
-// (the main core's page of {{ f }}: an entry, a down tile's acc of slots 0 .. 3 after ``hacc8c``, ``acc4``'s;
+// (the main core's page of {{ g | join(", ") }}: an entry, a down tile's acc of slots 0 .. 3 after ``hacc8c``, ``acc4``'s;
 // external, as ``pgr_route``)
-void {{ p }}_pga_{{ f | lower }}({{ p }}_mw *__restrict ws, float *__restrict aw)
+void {{ p }}_pga_{{ f }}({{ p }}_mw *__restrict ws, float *__restrict aw)
 {
     {{ p }}_st *__restrict st = ws->st;
-    {{ p }}_xacc<0>(ws, aw + {{ ACC_AT // 4 }}, st->ns, st->aq, st->aw);
+    {{ k % 0 }}(ws, aw + {{ ACC_AT // 4 }}, st->ns, st->aq, st->aw);
 }
 
-// (the helper's page of {{ f }}: an entry, a down tile's acc of slots 4 .. 7: K_HACC8's command, ``hacc8c``'s)
-void {{ p }}_pha_{{ f | lower }}(const int32_t *__restrict cmd)
+// (the helper's page of {{ g | join(", ") }}: an entry, a down tile's acc of slots 4 .. 7: K_HACC8's command, ``hacc8c``'s)
+void {{ p }}_pha_{{ f }}(const int32_t *__restrict cmd)
 {
-    {{ p }}_xacc<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
+    {{ k % 4 }}(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
 }
 {% endfor %}
-{% endif %}
-
-{% endif %}
 {% elif part == "entries" %}
 // The helper's command for the next sub-phase of an expert object (its state: ``hsub``)
 __attribute__((minsize)) void {{ p }}_sub({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
@@ -246,12 +197,8 @@ __attribute__((minsize)) void {{ p }}_hacc8c({{ p }}_mw *__restrict ws, int32_t 
 
 __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__restrict aw)
 {
-{% if xacc %}
     if (ws->st->aw)  // (the down format's page, ``pga``; 0: hc, an hcu's tile, ``hacc8c``: no down's, a page without it)
         {{ mp }}_pg_entry<void({{ p }}_mw *, float *), {{ entry.pga }}>()(ws, aw);
-{% else %}
-    {{ p }}_accs<0>(ws, aw + {{ ACC_AT // 4 }}, ws->st->ns, ws->st->aq, ws->st->aw);
-{% endif %}
 }
 
 {% endif %}

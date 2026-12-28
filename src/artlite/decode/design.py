@@ -47,8 +47,8 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   last "tile", on which the helper rotates h in place, ``hrot``), down on two strips of the hold buffer in the side
   chunk (G 4 row groups: a tile's 4 blocks of R rows are separate rows; F_WS: the item's weights; F_ACCUM: into acc,
   fp32 [slot][hidden] in a model core's scratch, ``_acc``; F_ACC0 stores; F_EMITA: acc out, per 128 rows and slot);
-  the page of a down's format of 16-row tiles collects its tiles where it has room (an entry of it, ``pgx``:
-  ``downs``);
+  at 4 slots the page of a down's format of 16-row tiles collects its tiles where it has room (an entry of it, ``pgx``:
+  ``downs``); at 8 the pages of every down's format hold its tiles' work past the collect (``dpages``);
 - the combine (F_COMB): its input objects are, per slot and half of the column's residual slice, the 8 columns'
   partials of it, which the helper sums and adds into the residual (K_ACC); the residual then goes out (rotated
   inputs: as the next layer's copies, F_ROTE). A rotated design's routing is a page of the helper (``route_page``).
@@ -421,12 +421,12 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
         rows makes the design wide (the downs' row groups of 32, ``acc32``);
         downs: (moe) the formats of the experts' downs and whether their sub-phases' templates hold one block of 16 k rows
-        (``moe.image.expert_downs``): where all of them are paged, the pages of such formats of 16-row tiles collect a
-        down's tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if there is
-        room for it (``paging.link``'s ``optional``); where the pages collect every format's, a design of 8 slots adds a
-        down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
-        hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
-        given: every format)."""
+        (``moe.image.expert_downs``): 4 slots, where all of them are paged: the pages of such formats of 16-row tiles
+        collect a down's tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if
+        there is room for it (``paging.link``'s ``optional``); 8 slots: the pages of these formats (none given: every
+        format's) add a down tile into acc (``dpages``); hcu: (hc, 8 slots) the formats of the hcu phases' tiles
+        (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none given: every
+        format)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert not (moe and slots == 8) or hc, "MoE designs of 8 slots: hyper-connections (Qwen4's)"
         self.split = any(up for _, up in gate_up)  # (gate / up blocks of two formats)
@@ -525,16 +525,23 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert not tall or (moe and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
-        # (the downs' formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each;
-        # none beside a resident down format, at whose tiles the slot still holds another format's page)
+        # (4 slots: the downs' formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a
+        # page each; none beside a resident down format, at whose tiles the slot still holds another format's page)
         self.xpages = tuple(sorted(f for f, whole in downs if whole
-                                   and moe and slots in (4, 8) and not (self.wide or qtails or rot)
+                                   and moe and slots == 4 and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages
                                    and all(x in self.paged for x, _ in downs)))
-        # (8 slots: the down formats whose pages add a down tile into acc, ``xacc``: the entries ``pga`` and, the
-        # helper's, ``pha``; every down format's page collects its tiles, so the resident cores hold no acc code)
-        xdowns = set(self.xpages)
-        self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and {f for f, _ in downs} <= xdowns else ()
+        # (an MoE design of 8 slots) The pages with a down's format, whose entries add a down tile into acc (``pga`` and, the
+        # helper's, ``pha``: no code of it is resident): (the page, its down tiles' rows, whether they are blocks of 16
+        # rows at 16-aligned rows: ``xacc``, else ``dacc``)
+        self.dpages: tuple[tuple[tuple[str, ...], int, bool], ...] = ()
+        if moe and slots == 8:
+            whole = dict(downs) or dict.fromkeys(self.paged, False)
+            assert set(whole) <= set(self.paged), (downs, self.paged)
+            for g in self.pages:
+                kinds = {(rows[f], whole[f] and rows[f] == 16) for f in g if f in whole and f not in self.tall}
+                assert len(kinds) <= 1, (g, kinds)
+                self.dpages += tuple((g, *k) for k in kinds)
         assert set(hcu) <= set(paged), (hcu, paged)
         self.hcu = tuple(sorted(hcu))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
@@ -575,8 +582,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             # kernels are compiled apart and keep their schedules))
             self.AIECC_FLAGS = (*self.AIECC_FLAGS, "--Xopt=--rotation-max-header-size=0")
         if hc and slots == 8:  # (Q6_K's compact kernels, 544 B less of its page, ~7% more cycles on the few Q6_K tiles
-            # (the streams' ups); Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call)
-            self.COMPACT = (*self.COMPACT, "Q6_K", "Q5_K.qh")
+            # (the streams' ups); Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call, and its tables, 240 B
+            # less, ~100 cycles more a half tile: its step waits for the tiles' DMA either way)
+            self.COMPACT = (*self.COMPACT, "Q6_K", "Q5_K.qh", "Q5_K.tab")
         super().__init__()
 
     @property
@@ -677,7 +685,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     def res8_addresses(self) -> list[int]:
         """(8 slots with gather tables) The helper's partial rows (its one RES object, ``l1_8``) as the main core and the
-        helper read them (the xacc pages read a down tile's blocks there, ``xacc``); else none."""
+        helper read them (a down tile's blocks: ``xacc``, ``dacc``); else none."""
         if self.slots != 8 or not self.tables:
             return []
         return [0x40000 + self.l1_8()["h_res"], 0x70000 + self.l1_8()["h_res"]]
@@ -805,7 +813,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  IN_LPER=counts.input_lper(packed=self.packed, slots=self.slots, moe=self.moe,
                                                            sp=counts.local("sp")).c(),
                                  RES_SLOTS=self.res_slots, wide=self.wide, tall=self.tall, gv=Attr(gv),
-                                 rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages, xacc=self.xacc,
+                                 rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages, dpages=self.dpages,
                                  rtab=[{FORMATS[f].fid: r for f, r in self.rows.items()}.get(i, 0)
                                        for i in range(max(FORMATS[f].fid for f in self.rows) + 1)],
                                  rowsplit=bool(self.rowsplit), rows_split=self.rowsplit,

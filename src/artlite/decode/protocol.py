@@ -336,7 +336,7 @@ S_NSUB, S_NLS, S_XC0, S_SUB = MOE_STATE.words("S_NSUB S_NLS S_XC0 S_SUB", at=44)
 S_SG = MOE_STATE.block("S_SG", SLOTS, at=48)
 S_NSUBC = MOE_STATE.word("S_NSUBC", at=S_WORDS + 8)
 # (moe, 8 slots: past S_WORDS_HC) an expert down tile's acc of slots 0 .. 3 by the main core, 4 .. 7 by the helper at
-# once (a trip count: ``acc4``, ``hacc8``), the down tile's first row and its rows' words (``accs``), the staging's
+# once (a trip count: ``acc4``, ``hacc8``), the down tile's first row and its rows' words (``xacc``, ``dacc``), the staging's
 # address (E_XACC); the shared gate's logits of the 8 slots
 MOE8_STATE = STATE.kind("moe8", extends=(MOE_STATE,))
 S_NHA8, S_AQ, S_AW, S_XP8 = MOE8_STATE.words("S_NHA8 S_AQ S_AW S_XP8", at=S_WORDS_HC)
