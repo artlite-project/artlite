@@ -27,7 +27,7 @@ class FileReads {
   };
 
   /// The files of `paths`, read by `threads` threads (the caller among them). `direct`: past the system's file cache
-  /// (Linux O_DIRECT; Windows FILE_FLAG_NO_BUFFERING, written after llama.cpp's MoE cache and untested) where the file
+  /// (Linux O_DIRECT; Windows FILE_FLAG_NO_BUFFERING, written after llama.cpp's MoE cache) where the file
   /// system allows it (`direct()` says whether every file opened so), else buffered. Throws std::system_error for a
   /// file that does not open (Windows: or a buffered file that cannot be mapped, read_rows' view of it).
   FileReads(const std::vector<std::string>& paths, bool direct, unsigned threads);

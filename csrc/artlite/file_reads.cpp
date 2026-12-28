@@ -23,12 +23,31 @@ namespace artlite {
 
 namespace {
 
-constexpr size_t kPiece = size_t(1) << 20;  // (a read's pieces: an expert's tensor of 0.56 MB is one; a run of several
-                                            // experts spreads over the threads)
-constexpr size_t kRowItem = 256;            // (n-gram rows a thread reads at a time)
+// The threads take a read in pieces of the first size, halved down to the second while a thread would get none (one
+// expert's three tensors of 0.56 MB on 8 threads: 0.05 ms from the file cache instead of 0.08, 0.95 ms through it from an
+// SSD instead of 1.1; finer pieces of a batch's reads take longer).
+constexpr size_t kPiece = size_t(1) << 20, kLeastPiece = size_t(256) << 10;
+constexpr size_t kRowItem = 256;  // (n-gram rows a thread reads at a time)
 
 #ifdef _WIN32
 using Native = HANDLE;
+
+[[noreturn]] void fail(const std::string& what) {
+  throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), what);
+}
+
+// The event a thread's overlapped reads wait on, one read at a time, kept for its next ones (ReadFile resets it).
+HANDLE read_event() {
+  struct Event {
+    HANDLE h = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Event() {
+      if (!h) fail("CreateEvent");
+    }
+    ~Event() { ::CloseHandle(h); }
+  };
+  thread_local Event event;
+  return event.h;
+}
 #else
 using Native = int;
 #endif
@@ -87,15 +106,12 @@ struct FileReads::Impl {
       const uint64_t at = offset + got;
       ov.Offset = static_cast<DWORD>(at);
       ov.OffsetHigh = static_cast<DWORD>(at >> 32);
-      ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-      if (!ov.hEvent) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "CreateEvent");
+      ov.hEvent = read_event();
       DWORD r = 0;
-      const BOOL ok = (::ReadFile(f.h, dst + got, static_cast<DWORD>(bytes - got), nullptr, &ov) ||
+      const bool ok = (::ReadFile(f.h, dst + got, static_cast<DWORD>(bytes - got), nullptr, &ov) ||
                        ::GetLastError() == ERROR_IO_PENDING) &&
                       ::GetOverlappedResult(f.h, &ov, &r, TRUE);
-      const DWORD err = ok ? 0 : ::GetLastError();
-      ::CloseHandle(ov.hEvent);
-      if (!ok && err != ERROR_HANDLE_EOF) throw std::system_error(static_cast<int>(err), std::system_category(), "read");
+      if (!ok && ::GetLastError() != ERROR_HANDLE_EOF) fail("read");
 #else
       const ssize_t r = ::pread(f.h, dst + got, bytes - got, static_cast<off_t>(offset + got));
       if (r < 0) {
@@ -128,12 +144,10 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                           FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, nullptr);
     }
-    if (f.h == INVALID_HANDLE_VALUE)
-      throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "cannot open '" + path + "'");
+    if (f.h == INVALID_HANDLE_VALUE) fail("cannot open '" + path + "'");
     Impl::File& kept = im.files.emplace_back(f);
     LARGE_INTEGER size;
-    if (!::GetFileSizeEx(f.h, &size))
-      throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "GetFileSizeEx");
+    if (!::GetFileSizeEx(f.h, &size)) fail("GetFileSizeEx");
     kept.size = static_cast<uint64_t>(size.QuadPart);
     if (!kept.direct && kept.size)  // (the view outlives the File's handles)
       kept.view = static_cast<const uint8_t*>(platform::File(path, true).map(0, kept.size));
@@ -167,6 +181,13 @@ void FileReads::read(std::span<const Read> reads) {
     size_t bytes, need;
     uint8_t* dst;
   };
+  size_t piece = kPiece;
+  const auto count = [&] {
+    size_t n = 0;
+    for (const Read& r : reads) n += (r.bytes + piece - 1) / piece;
+    return n;
+  };
+  while (piece > kLeastPiece && count() < im.threads) piece /= 2;
   std::vector<Piece> pieces;
   for (const Read& r : reads) {
     if (r.file >= im.files.size()) throw Error(std::format("FileReads: file {} of {}", r.file, im.files.size()));
@@ -175,8 +196,8 @@ void FileReads::read(std::span<const Read> reads) {
       throw Error("FileReads: a direct read's offset, length and buffer are multiples of 4096");
     if (r.offset > f.size || (r.bytes > f.size - r.offset && r.bytes - (f.size - r.offset) >= kAlign))
       throw Error(std::format("FileReads: {} bytes at {} past the end of a file of {}", r.bytes, r.offset, f.size));
-    for (size_t d = 0; d < r.bytes; d += kPiece) {
-      const size_t b = std::min(kPiece, r.bytes - d);
+    for (size_t d = 0; d < r.bytes; d += piece) {
+      const size_t b = std::min(piece, r.bytes - d);
       pieces.push_back({&f, r.offset + d, b, static_cast<size_t>(std::min<uint64_t>(b, f.size - (r.offset + d))),
                         r.dst + d});
     }
