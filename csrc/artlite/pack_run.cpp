@@ -107,6 +107,7 @@ void run_items(const Items& items, Views& views, unsigned threads,
         for (const uint32_t* t = t0; t < t1; t++)  // (read by the readers: no page fault reads it in 128 KB)
           while (state[*t].pending > 0 && !failed) std::this_thread::sleep_for(std::chrono::microseconds(100));
         body(k);
+        if (t0 == t1) continue;  // (no lock for tensors in memory: it cost 12 threads a third of an expert's pack)
         done_bytes += items.bytes[k];
         std::vector<uint32_t> last;  // (the tensors this was the last item of: their pages stay in the page cache)
         {

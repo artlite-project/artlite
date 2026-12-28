@@ -33,8 +33,9 @@ struct MappedFile {
   size_t size;
 };
 
-/// The items of a packing: item k reads tensors ``tensors_of[begin[k] .. begin[k + 1])`` (indices into ``tensors``,
-/// numbered in order of their first use) and ``bytes[k]`` bytes of them (the read-ahead window).
+/// The items of a packing: item k reads the file tensors ``tensors_of[begin[k] .. begin[k + 1])`` (indices into
+/// ``tensors``, numbered in order of their first use; none for an item of tensors in memory) and ``bytes[k]`` bytes of
+/// them (the read-ahead window).
 struct Items {
   std::vector<Tensor> tensors;
   std::vector<size_t> begin{0};
@@ -43,7 +44,8 @@ struct Items {
 
   size_t size() const { return bytes.size(); }
   void add(const std::vector<uint32_t>& ts, size_t nbytes) {
-    tensors_of.insert(tensors_of.end(), ts.begin(), ts.end());
+    for (const uint32_t t : ts)
+      if (tensors[t].file >= 0) tensors_of.push_back(t);
     begin.push_back(tensors_of.size());
     bytes.push_back(nbytes);
   }
