@@ -6,8 +6,8 @@ inputs, the 27B's also with its base model's DFlash2 drafter; Qwen3.6-35B-A3B (a
 MTP drafter file, the app's default: the design runs the drafter's formats too; Qwen3.8 27B on its design of 8 slots
 with its MTP block and with its DFlash2 drafter (also unsloth's UD-IQ4_XS: gate and up in two formats); the dense
 Qwen3.5 / 3.6 files' models of several sequences (-np8); Qwen4's decode overlay (hyper-connections, the Engram) with its
-MTP block, and without a drafter; Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and Q4_K_M
-images; the readout models' (no LM head, the prefill's packed chunks): Qwen3-Embedding-4B, MOSS-Image's text encoder
+MTP block, without a drafter, and with its DFlash2 drafter (also UD-Q4_K_XL's: down tiles of fewer than 16 rows at 8
+slots); Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and Q4_K_M images; the readout models' (no LM head, the prefill's packed chunks): Qwen3-Embedding-4B, MOSS-Image's text encoder
 (Qwen3.5-9B's checkpoint), the decision models d3-lite (non-causal), Kev-4B and d1-2B (LFM3, non-causal);
 Spark-X2.6-4B with its DSpark drafter; Flint with its DFlash2 drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M,
 and of 8 sequences without its drafter; MiniCPM5's decode overlay), the vision overlay (the Stable Diffusion UNet's and
@@ -387,6 +387,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "qwen4-35B-A3B-UD-IQ4_XS": (qwen4_gguf(), _qwen4),
     "qwen4-35B-A3B-UD-IQ4_XS-none": (qwen4_gguf(), lambda path: _qwen4(path, mtp=False)),
     "qwen4-35B-A3B-UD-IQ4_XS-dflash": (qwen4_gguf(), _qwen4_dflash),
+    "qwen4-35B-A3B-UD-Q4_K_XL-dflash": (qwen4_gguf("UD-Q4_K_XL"), _qwen4_dflash),
     **{f"qwen4-35B-A3B-GSQ-{q}": (qwen4_gsq_gguf(q), _qwen4) for q in ("IQ2_S", "IQ3_S", "Q3_K_XXS", "Q3_K")},
     "occamy-1.0-APEX": (occamy_gguf(), _qwen),
     "swift-1.5-APEX": (swift_gguf(), _qwen),

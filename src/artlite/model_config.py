@@ -175,15 +175,9 @@ QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def qwen4_gguf(quant: str = "UD-IQ4_XS") -> str:
-    """unsloth's Qwen4-35B-A3B (GGUF architecture ``qwen4exp``) in a quantization: the first file of a split one (a
-    folder of the quantization's name: UD-IQ4_XS's 2 files, the second the n-gram table ``per_layer_token_embd``),
-    else the file of that name."""
-    folder = os.path.join(MODELS_DIR, QWEN4_REPO, quant)
-    if os.path.isdir(folder):
-        first = sorted(n for n in os.listdir(folder) if re.search(r"-00001-of-\d{5}\.gguf$", n))
-        if first:
-            return os.path.join(folder, first[0])
-    return os.path.join(MODELS_DIR, QWEN4_REPO, f"Qwen4-35B-A3B-{quant}.gguf")
+    """unsloth's Qwen4-35B-A3B (GGUF architecture ``qwen4exp``) in a quantization: the first of its folder's 2 files, the
+    second the n-gram table ``per_layer_token_embd``."""
+    return os.path.join(MODELS_DIR, QWEN4_REPO, quant, f"Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
 
 
 QWEN4_GSQ_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"

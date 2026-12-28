@@ -1,0 +1,9 @@
+{"version": 3, "data": 11520258048,
+"meta": [
+["split.no", "UINT16", 1],
+["split.count", "UINT16", 2],
+["split.tensors.count", "INT32", 912]
+],
+"tensors": [
+["per_layer_token_embd.weight", "IQ4_NL", [128, 160003584], 0]
+]}
