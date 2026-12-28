@@ -175,8 +175,9 @@ disk reads, so the memory DFlash2 holds (1.1 GB at 64K, 16 slots) and its design
 than its drafts give. A prompt of 8K tokens takes 6.0 s, 32K 26.7 s and 64K 61.0 s without a drafter (1.06-1.1x as long
 as with all experts in memory; with a drafter 27.2-27.5 s and 62.3-62.4 s), 1K 2.1 s (4.3-4.6 s as the first prompt,
 which also fills the slots). The process holds 15.6-16.1 GB loaded. Where the file cache can keep the experts that no
-slot holds (a machine of 32 GB running the pool of a 16 GB one: 28 GB available), a decode step's misses go through it
-and the decode gains as a session goes on (32K: 15.6 tokens/s over a 584-token reply; 64K: 14.95).
+slot holds (a machine of 32 GB running the pool of a 16 GB one: 28 GB available), a decode step's misses and a prompt
+of fewer than 320 tokens go through it and the decode gains as a session goes on (32K: 15.6 tokens/s over a 584-token
+reply; 64K: 14.95).
 
 ## Speed and accuracy (Strix Halo)
 

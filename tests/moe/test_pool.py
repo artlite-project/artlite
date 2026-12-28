@@ -170,13 +170,31 @@ def test_ring_short() -> None:
     assert [pool.slot[0][e] for e in (1, 15, 5, 9)] == [0, 1, 2, 3] and pool.expert[3][2] == -1
 
 
-@pytest.mark.parametrize("reads", ["mapped", "direct", "steps"])
-def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_short_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short chunk's experts are read as a decode step's misses (``read_modes``' second way), a long one's are not."""
+    pool = Recorded(C=4, E=16)
+    ways: list[bool] = []
+    monkeypatch.setattr(pool, "pack", lambda L, experts, *, step=False, **kw: ways.append(step) or 0.0)
+    counts = np.ones(16, np.int64)
+    for tokens, want in ((P.AHEAD_TOKENS - 1, True), (P.AHEAD_TOKENS, False)):
+        ways.clear()
+        pool.chunk([0, 3], tokens)
+        for L in (0, 3):
+            pool.route(L, counts)
+            pool.ready()
+        pool.finish()
+        pool.settle()
+        assert set(ways) == {want}
+
+
+@pytest.mark.parametrize("prompt, step", [(P.MAPPED, P.MAPPED), (P.DIRECT, P.DIRECT), (P.CACHED, P.CACHED),
+                                          (P.DIRECT, P.CACHED)])
+def test_place(prompt: str, step: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Qwen4's experts packed into slots and into the ring of a pooled image (``ExpertPool.pack``) are the resident
-    image's runs of them, byte for byte, and touch nothing around, read through the file's mapping or past the page
-    cache (``_Reads``: a batch of more than ``BATCH`` experts, adjacent ones in one read, the next batch's read ahead;
-    steps: a decode step's misses read through the page cache, ``_Reads.steps``); the pooled image is the resident one
-    less E - C experts' runs a layer, plus the ring of 2 (E - C) runs."""
+    image's runs of them, byte for byte, and touch nothing around, in every way of reading them (``read_modes``: a
+    prompt's, a decode step's; ``_Reads``: a batch of more than ``BATCH`` experts, adjacent ones in one read, the next
+    batch's read ahead, used or not); the pooled image is the resident one less E - C experts' runs a layer, plus the ring
+    of 2 (E - C) runs."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
@@ -187,11 +205,8 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert pooled.run_bytes == max(runs) and pooled.staging == 2 * (E - C)
     assert full.nbytes - pooled.nbytes == (E - C) * sum(runs) - 2 * (E - C) * pooled.run_bytes
     out = np.zeros(pooled.nbytes, np.uint8)  # (lazily allocated: the packs touch a few MB)
-    monkeypatch.setenv("ARTLITE_DIRECT_IO", "0" if reads == "mapped" else "1")
+    monkeypatch.setattr(P, "read_modes", lambda image, gguf: (prompt, step))
     pool = P.ExpertPool(pooled, g, out, 0)
-    assert (pool.reads is not None) == (reads != "mapped")
-    if reads == "steps":
-        pool.reads.steps = _native.FileReads([p for p, _ in g.files], False, P.READ_THREADS)
     for L in (pool.layers[0], pool.layers[-1]):
         first = next(r for r in full.slabs if r.layer == L)
         lo = first.offset
@@ -203,11 +218,14 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
         n = 2 * first.col_stride
         staging = pooled.staging_at + 5 * pooled.run_bytes
         places = [(17, pool.slot_at(L, 3)), (200, pool.slot_at(L, C - 1)), (9, staging)]
-        batch = [(e, staging + (2 + 2 * k) * pooled.run_bytes) for k, e in enumerate([*range(30, 47), 60, 62, 255])]
+        at = [staging + (2 + 2 * k) * pooled.run_bytes for k in range(22)]
+        batch = list(zip([*range(30, 47), 60, 62, 255], at, strict=False))
         pool.pack(L, places[:1], step=True)
         pool.pack(L, places[1:], few=False, ahead=(L, [e for e, _ in batch[:P._Reads.BATCH]]))
-        pool.pack(L, batch, few=False)
-        places += batch
+        pool.pack(L, batch, few=False, ahead=(L, [70, 71]))
+        misses = list(zip((100, 99), at[-2:], strict=True))  # (not the experts read ahead)
+        pool.pack(L, misses, step=True)
+        places += batch + misses
         for e, at in places:
             assert np.array_equal(out[at:at + n], resident[e * n:(e + 1) * n]), (L, e)
             assert out[at:at + n].any()
@@ -282,22 +300,25 @@ def test_fit_slots() -> None:
         P.fit_slots(full, need, QwenImage(g, cfg, mtp=False, pool=32).nbytes + need - 1, 32)
 
 
-def test_direct_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``direct_reads`` (auto): the page cache where the free memory holds 1.2 times the file's experts; direct reads
-    for a prompt's staging where it does not, a decode step's misses through the page cache while it holds 1.2 times
-    those that no slot holds, direct ones below; ``ARTLITE_DIRECT_IO`` 1 and 0 set both."""
+def test_read_modes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``read_modes`` (auto): the file's mapping where the free memory holds 1.2 times the file's experts; direct reads
+    for a prompt's experts where it does not, a decode step's misses through the cache while it holds 1.2 times those
+    that no slot holds, direct ones below; on Windows through the cache whatever the memory; ``ARTLITE_DIRECT_IO`` 1 and 0
+    set both on either system."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
     pooled, E, C = QwenImage(g, cfg, mtp=False, pool=128), cfg.n_experts, 128
     experts = sum(g.tensor_info[t][3] for t in {t for r in pooled.slabs for b in r.blocks for t in b.tensors})
-    monkeypatch.delenv("ARTLITE_DIRECT_IO", raising=False)
     whole, rest = experts / P.DIRECT_ROOM, experts * (E - C) / E / P.DIRECT_ROOM  # (the bounds: a byte each side)
-    for free, want in ((whole + 1, (False, False)), (whole - 1, (True, False)), (rest + 1, (True, False)),
-                       (rest - 1, (True, True))):
-        monkeypatch.setattr(P.portable, "available_memory", lambda free=int(free): free)
-        assert P.direct_reads(pooled, g) == want, (free, experts)
-    for mode, want in (("1", (True, True)), ("0", (False, False))):
-        monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
-        assert P.direct_reads(pooled, g) == want
+    for windows in (False, True):
+        monkeypatch.setattr(P.portable, "WINDOWS", windows)
+        monkeypatch.delenv("ARTLITE_DIRECT_IO", raising=False)
+        for free, want in ((whole + 1, (P.MAPPED, P.MAPPED)), (whole - 1, (P.DIRECT, P.CACHED)),
+                           (rest + 1, (P.DIRECT, P.CACHED)), (rest - 1, (P.DIRECT, P.DIRECT))):
+            monkeypatch.setattr(P.portable, "available_memory", lambda free=int(free): free)
+            assert P.read_modes(pooled, g) == ((P.CACHED, P.CACHED) if windows else want), (free, experts)
+        for mode, want in (("1", (P.DIRECT, P.DIRECT)), ("0", (P.MAPPED, P.MAPPED))):
+            monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
+            assert P.read_modes(pooled, g) == want

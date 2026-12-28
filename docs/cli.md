@@ -109,11 +109,12 @@ of their own. Qwen4 35B-A3B's speeds and memory with a pool, also in 16 GiB: [qw
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
 the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots
-that fit; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
-could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which leaves
-the cache to other files and makes a decode step 5% faster on Strix Halo. Where the file cache can keep the experts that
-no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still go through it, which
-then serves the misses that recur, more as a session goes on.
+that fit; the load line says so. On Linux, where the file's experts exceed 1.2 times the free memory, the system's file
+cache could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which
+leaves the cache to other files and makes a decode step 5% faster on Strix Halo. Where the file cache can keep the
+experts that no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses and a prompt of
+fewer than 320 tokens still go through it, which then serves the experts that recur, more as a session goes on. On
+Windows every expert is read through the file cache, whose reads are the faster ones there even from the disk.
 
 ## Images
 
