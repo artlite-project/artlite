@@ -104,6 +104,36 @@ def test_ring() -> None:
     assert pool.done == [(0, [(11, run[C]), (12, run[C + 1]), (13, run[1])])]
 
 
+def test_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read of the file that fails in a batch of a visit's packs, not its last: the batches after it do not run, the host
+    gets its error before the experts' GEMMs and no slot claims an expert; the next chunk packs them all."""
+    E = 16
+    monkeypatch.setattr(P, "STAGE_BATCH", 4)
+    pool = Recorded(C=4, E=E)
+    pack, counts = pool.pack, np.ones(E, np.int64)
+
+    def fail(L: int, experts: list[tuple[int, int]], **kw: object) -> float:
+        if len(pool.done) == 1:
+            raise OSError("a failed read")
+        return pack(L, experts, **kw)
+
+    monkeypatch.setattr(pool, "pack", fail)
+    pool.chunk([0, 3], 4096)
+    pool.route(0, counts)
+    with pytest.raises(OSError, match="a failed read"):
+        pool.ready()
+    assert len(pool.done) == 1 and held(pool, 0) == held(pool, 3) == {}
+    monkeypatch.setattr(pool, "pack", pack)
+    pool.done.clear()
+    pool.chunk([0, 3], 4096)
+    for L in (0, 3):
+        pool.route(L, counts)
+        pool.ready()
+    pool.finish()
+    pool.settle()
+    assert all(sorted(e for M, experts in pool.done if M == L for e, _ in experts) == list(range(E)) for L in (0, 3))
+
+
 def test_share() -> None:
     """Layers that the decode left more slots than C give those of their lowest scores back before a long chunk, whose
     visits fill up the others to C; a short chunk leaves every layer what it holds, and takes slots from the others only

@@ -351,7 +351,8 @@ class ExpertPool:
     def ready(self) -> None:
         """Before the experts' GEMMs of the visit routed last: its packs done (the host waits for them)."""
         t0 = time.perf_counter()
-        self._pending[self._cur].job.result()
+        if self._pending[self._cur].job.exception() is not None:
+            self.settle()  # (raises it)
         self.wait_s += time.perf_counter() - t0
 
     def finish(self) -> None:
@@ -361,10 +362,14 @@ class ExpertPool:
         self._visits = []
 
     def settle(self) -> None:
-        """Wait for the worker's jobs (before the decode's first step)."""
-        if self._last is not None:
-            self._last.result()
-            self._last = None
+        """Wait for the worker's jobs (before the decode's first step). Where one failed (a read of the file), those after
+        it did not run: its error, and every slot is empty."""
+        last, self._last = self._last, None
+        if last is not None and last.exception() is not None:
+            for g in self.groups:
+                g.expert[:] = g.slot[:] = -1
+            self._visits, self._pending = [], {}
+            last.result()
 
     def _level(self) -> None:
         """Every layer in C slots at most, its experts of the lowest scores out of the others: a long chunk's visits stage
@@ -462,11 +467,16 @@ class ExpertPool:
 
     def _submit(self, fn: Any, *args: Any, **kw: Any) -> Future:
         """A job of the worker (one thread: the jobs run in order; started on the process's CPUs, as the first job may
-        come from a hook on the CPU of the NPU's interrupts); its seconds into ``prefill_s``."""
+        come from a hook on the CPU of the NPU's interrupts); its seconds into ``prefill_s``. A job after one that failed
+        fails with its error (``settle``)."""
         if self._worker is None:
             self._worker = ThreadPoolExecutor(1, thread_name_prefix="expert-pool", initializer=portable.start_cpus)
 
+        before = self._last
+
         def job() -> None:
+            if before is not None:
+                before.result()
             self.prefill_s += fn(*args, **kw)
 
         self._last = self._worker.submit(job)
