@@ -1,7 +1,7 @@
 # What every backend shares (dequantization, executables, a model file's scattered reads, GGUF strings, host memory
 # operations, the parameter scratchpad, weight packing, the MoE prefill's host step, an expert pool's slots and waits,
 # sampling, byte-level BPE, torch's normal noise, the DiT's activation panels, Qwen4's n-gram embeddings, a drafter's
-# mixes of a prompt chunk's taps)
+# mixes of a prompt chunk's taps, the threads kept for short runs)
 add_library(artlite_core OBJECT
   artlite/awq_rows.cpp
   artlite/bpe.cpp
@@ -23,6 +23,7 @@ add_library(artlite_core OBJECT
   artlite/tap_mix.cpp
   artlite/tile_pack.cpp
   artlite/torch_randn.cpp
+  artlite/workers.cpp
 )
 target_include_directories(artlite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)

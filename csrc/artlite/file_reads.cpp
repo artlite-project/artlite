@@ -3,17 +3,17 @@
 #include "artlite/file_reads.h"
 
 #include <algorithm>
-#include <condition_variable>
+#include <atomic>
 #include <cstring>
 #include <exception>
 #include <format>
 #include <functional>
 #include <mutex>
 #include <system_error>
-#include <thread>
 
 #include "artlite/error.h"
 #include "artlite/platform.h"
+#include "artlite/workers.h"
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -45,24 +45,11 @@ struct FileReads::Impl {
 #endif
   };
   std::vector<File> files;
-  bool direct = true;  // (every file's reads past the file cache)
-
-  // the threads: a run's items taken by them and its caller, one run at a time
-  std::mutex run_m, m;
-  std::condition_variable cv, done_cv;
-  std::vector<std::thread> threads;
-  const std::function<void(size_t)>* job = nullptr;
-  size_t n = 0, next = 0, done = 0;
-  bool stop = false;
-  std::exception_ptr error;
+  bool direct = true;    // (every file's reads past the file cache)
+  unsigned threads = 1;  // (of a run, its caller's among them)
+  Workers workers;
 
   ~Impl() {
-    {
-      std::lock_guard lock(m);
-      stop = true;
-    }
-    cv.notify_all();
-    for (auto& t : threads) t.join();
     for (File& f : files) {
 #ifdef _WIN32
       if (f.view) platform::File::unmap(const_cast<uint8_t*>(f.view), f.size);
@@ -73,50 +60,22 @@ struct FileReads::Impl {
     }
   }
 
+  /// f(0) .. f(count - 1), each on the first thread that is free, no more threads woken than there are items. Rethrows
+  /// the first exception (the items not started by then are left out).
   void run(size_t count, const std::function<void(size_t)>& f) {
-    if (count == 0) return;
-    std::lock_guard one(run_m);
-    {
-      std::lock_guard lock(m);
-      job = &f, n = count, next = 0, done = 0, error = nullptr;
-    }
-    cv.notify_all();
-    work();
-    std::unique_lock lock(m);
-    done_cv.wait(lock, [&] { return done == n; });
-    job = nullptr;
-    if (error) std::rethrow_exception(error);
-  }
-
-  void work() {
-    for (;;) {
-      size_t i;
-      {
-        std::lock_guard lock(m);
-        if (!job || next >= n) return;
-        i = next++;
-      }
+    std::atomic<size_t> next{0};
+    std::mutex m;
+    std::exception_ptr error;
+    workers.run(static_cast<unsigned>(std::min<size_t>(threads, count)), [&] {
       try {
-        (*job)(i);
+        for (size_t i; (i = next++) < count;) f(i);
       } catch (...) {
+        next = count;
         std::lock_guard lock(m);
         if (!error) error = std::current_exception();
       }
-      std::lock_guard lock(m);
-      if (++done == n) done_cv.notify_all();
-    }
-  }
-
-  void loop() {
-    platform::start_cpus();
-    for (;;) {
-      {
-        std::unique_lock lock(m);
-        cv.wait(lock, [&] { return stop || (job && next < n); });
-        if (stop) return;
-      }
-      work();
-    }
+    });
+    if (error) std::rethrow_exception(error);
   }
 
   /// Up to `bytes` at `offset` into dst; returns what was read (less at the end of the file).
@@ -193,7 +152,7 @@ FileReads::FileReads(const std::vector<std::string>& paths, bool direct, unsigne
 #endif
     im.direct = im.direct && f.direct;
   }
-  for (unsigned i = 1; i < std::max(1u, threads); i++) im.threads.emplace_back([&im] { im.loop(); });
+  im.threads = std::max(1u, threads);
 }
 
 FileReads::~FileReads() = default;
