@@ -163,6 +163,28 @@ def test_resolve(probe: tuple) -> None:
     assert f"core (1, 2) pgt_st1_0 at {0x70000 + pg.state:#x} (tile (1, 2) {pg.state:#x}): 00000001" in lines, lines
 
 
+def test_running_core(probe: tuple) -> None:
+    """A dump holds zeros for the 8 KB bank of program memory that a running core fetches from: they are no difference
+    from the ELF and no other page. A stalled core's zeros are."""
+    op, pg = probe
+    wd = os.path.dirname(op.program.insts_path)
+    design = coredump.Design(wd, pages=(coredump.Pages.of(pg),))
+    code = read_object(os.path.join(wd, "design.mlir.prj", "elfs_main_core_0_2", "elfs_main_core_0_2.elf"))
+    text = np.frombuffer(code.section(".text").data, np.uint32)
+    page = pg.pages["b"].code
+    at = (2 * coredump.TILE_BYTES + npu_regs.CORE_TILE.program[0]) // 4
+    for status, bank, noted in ((_ENABLE, 0, False), (_ENABLE, 1, False), (_ENABLE | _STALL_E, pg.slot >> 13, True)):
+        dump = _dense([*((c, r, a, status if (c, r, a) == (0, 2, npu_regs.CORE_STATUS) else v)
+                         for c, r, a, v in _rows()), (0, 2, pg.state, pg.page_id("b"))], 2)
+        dump[at:at + text.size] = text
+        dump[at + pg.slot // 4:at + pg.slot // 4 + page.size] = page
+        dump[at + 2048 * bank:at + 2048 * (bank + 1)] = 0
+        lines = coredump.report(coredump.State(dump=dump), [design], note="t").splitlines()
+        core = next(ln for ln in lines if ln.startswith("core (0, 2)"))
+        assert ("the slot holds" in core or "program memory differs" in core) == noted, (status, bank, core)
+        assert noted or "page b" in core, core
+
+
 @pytest.mark.slow  # (a hang detection: ~6 s, dmesg's "TDR timeout detected")
 def test_hang(probe: tuple) -> None:
     """A deliberate hang on the NPU (a shim S2MM task that no stream feeds, after a run that loaded page b): the

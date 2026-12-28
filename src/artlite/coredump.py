@@ -13,8 +13,9 @@ Where the state comes from (``DispatchError.dump`` / ``.registers``; ``.dump_not
 ``report`` says, per tile that is not idle: a core's status (its stalls, done, halts), its PC and LR as functions of
 its ELF or of the code page it runs, its SP against its stack (outside it: an overflow or a miscompiled frame); a DMA
 channel's state, stalls and errors, and the lock its current BD acquires with the lock's value; the locks that hold a
-value. With a dump besides: program memory against the ELF (a code page: which one is loaded) and the instructions
-around a stalled core's PC. ``annotate`` adds the report to a DispatchError and keeps the state in the cache
+value. With a dump besides: program memory against the ELF (a code page: which one is loaded; the 8 KB bank that a
+running core fetches from reads as zeros, which say nothing: ``_differs``) and the instructions around a stalled core's
+PC. ``annotate`` adds the report to a DispatchError and keeps the state in the cache
 (``save``: ``hangs/`` of the toolchain's directory, the last ``KEEP``), which ``python -m artlite.coredump FILE``
 reports again (``--words``, ``--buffer``: a dump's words). ``read`` takes the same registers from a context at any
 time: a design's rest state to compare a hang's with.
@@ -388,8 +389,9 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
     if not images:
         return False
     if len(images) > 1 and state.dense:
-        scored = sorted((_differs(state, col, row, img, end)[0], k) for k, (_, img) in enumerate(images))
-        images = [images[scored[0][1]]]
+        scored = sorted((_differs(state, core, img, end)[0], k) for k, (_, img) in enumerate(images))
+        best = [images[k] for n, k in scored if n == scored[0][0]]
+        images = best if core.state == "running" else best[:1]  # (a running core's dump may fit several)
     if len(images) > 1:
         names = sorted({f"{d}: PC {img.symbol(core.pc) if core.pc is not None else None}" for d, img in images})
         core.where.append(f"one of {len(images)} configurations ({'; '.join(names[:4])}"
@@ -399,7 +401,7 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
     if len(devs) > 1 or design.devices:
         core.where.append(f"configuration {core.device}")
     if state.dense:
-        n, first = _differs(state, col, row, core.image, end)
+        n, first = _differs(state, core, core.image, end)
         if n:
             core.notes.append(f"program memory differs from {os.path.basename(core.image.path)} in {n} words from "
                               f"{first:#x}")
@@ -413,14 +415,17 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
     return True
 
 
-def _differs(state: State, col: int, row: int, img: Image, end: int | None) -> tuple[int, int]:
-    """(words of program memory that differ from the image's code below ``end``, the first one's address)."""
+def _differs(state: State, core: Core, img: Image, end: int | None) -> tuple[int, int]:
+    """(words of ``core``'s program memory that differ from the image's code below ``end``, the first one's address).
+    A dump's read that meets an instruction fetch of its bank (8 KB) gives 0, so a running core's zeros do not count: its
+    whole bank reads so, in a hardware loop too. A core that waits or is done does not fetch."""
     code = img.code[:None if end is None else max(0, end - img.code_at)]
     n = len(code) // 4
-    pm = state.words(col, row, _PM + img.code_at, n)
+    pm = state.words(core.col, core.row, _PM + img.code_at, n)
     if pm is None or n == 0:
         return 0, 0
-    diff = np.flatnonzero(pm[:n] != np.frombuffer(code[:4 * n], np.uint32))
+    wrong = pm[:n] != np.frombuffer(code[:4 * n], np.uint32)
+    diff = np.flatnonzero(wrong & (pm[:n] != 0) if core.state == "running" else wrong)
     return len(diff), (img.code_at + 4 * int(diff[0])) if len(diff) else 0
 
 
@@ -433,7 +438,7 @@ def _page(state: State, design: Design, pages: Pages, core: Core) -> None:
         core.where.append(f"page {name}" if name else "no page" if w == 0 else f"page state {w:#x}: NOT a page")
     if state.dense:
         held = [n for n in pages.names if (img := page_image(design, pages, n)) is not None
-                and not _differs(state, core.col, core.row, img, None)[0]]
+                and not _differs(state, core, img, None)[0]]
         if name is not None and name not in held:
             core.notes.append(f"the slot holds {f'page {held[0]}' if held else 'none of the pages'}, not page {name}")
             name = held[0] if held else None

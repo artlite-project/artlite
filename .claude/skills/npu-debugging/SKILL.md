@@ -27,9 +27,19 @@ of a dispatch), **aie2p-coding** (section 9: toolchain traps and miscompiles, se
   programs and tried again (`shim_xdna/device.h`, `allocate`). A `HeapFullError` after it is one.
 - Read only registers that `xaie2pgbl_params.h` names (`artlite.npu_regs`, whose constants `tests/test_npu_regs.py`
   checks against it). A read of an address with no register (AM029's Versal Core_Status 0x38004; a memtile counter past
-  0x9102C) wedged the NPU beyond a driver reload. A core's data memory (0 .. 0xFFFF) reads safely
-  (`OverlayDevice.read_word`). Register reads beside a running dispatch are harmless (measured: 896 reads in ~52 ms,
-  outputs bit-identical).
+  0x9102C) is answered with a bus error, and so is a read of the 8 KB bank of program memory that a running core fetches
+  from. What it does [measured]:
+  - in columns 0 to 3 the driver's register read (`read_aie_reg`, `OverlayDevice.read_word`) halts the firmware: only a
+    reboot recovers. A transaction's read (maskpoll, maskwrite) loses its dispatch, and the next one works; the report
+    has fatal error type 0xc, exception type 0xd, and its `txn_op_idx` is the operation with the bad address;
+  - in columns 4 to 7 the read returns 0, with no sign.
+
+  A write to an address with no register does nothing. A core's data memory (0 .. 0xFFFF) reads safely, and so does the
+  program memory of a core that is done or that nothing can wake. Register reads beside a running dispatch are harmless
+  (measured: 896 reads in ~52 ms, outputs bit-identical).
+- The firmware's own log names the address of such a read: write 4 to `fw_log_level` and 1 to `fw_log_dump_to_dmesg` (in
+  `/sys/kernel/debug/accel/<PCI address>/`, xdna-driver's module). In `Type: 12, Arg: 0xd2221000` the argument is
+  0xD0000000 + (column << 25 | row << 20 | offset).
 - Never call `HwContext.coredump()` yourself: the firmware stops a running context to dump it (measured: a 132 ms
   dispatch dumped at 1 ms ended in a TDR), and a dump after a TDR that kept none shows the array after its reset and
   hangs the context's next command. The driver's own dump at its hang detection is safe (section 2).
@@ -93,7 +103,8 @@ Reading it:
    host raises after the dispatch with the core, the page and its entries (`paging.traps`).
 5. Program memory (a dump): "program memory differs from the ELF" is code overwritten or stale; "the slot holds page
    X, not page Y" means the state word and the code disagree (a page written while the core fetched, or a stale page
-   after a configuration: `docs/paging.md`).
+   after a configuration: `docs/paging.md`). The 8 KB bank that a running core fetches from reads as zeros: the report
+   does not compare it, so a core in an endless loop can hide such a fault.
 6. The stack: "SP OUTSIDE its stack" is an overflow (aie2p-coding section 10: the parity signature in a neighbour's
    buffer) or a miscompiled frame or call.
 7. Bisect the dispatch: each command alone, then pairs (npu-overlay section 5).
