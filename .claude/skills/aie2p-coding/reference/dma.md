@@ -128,8 +128,11 @@ BDs:
   linearizing the inner `r x s` tile into one dimension. [GEMM-gen]
 
 Transfers the array chooses (control packets into a shim) [measured]:
-- Packets that a shim's own MM2S channel streams reach its TileControl and can write its BDs, locks and task queues;
-  packets from the array do not reach a shim's TileControl. So a core writes the packets (constant words from the
+- Packets that reach a shim's TileControl can write its BDs, locks and task queues. They come from the array (slave
+  North n in packet mode, a slot for their id; a memtile joins North n only with South n, so they leave the core tile on
+  the channel they arrive on) or from the shim's own MM2S channels. Slot 0 of the TileControl's slave port (0x3F200)
+  routes the task-complete tokens: overwritten, every later sync waits until the hang detection.
+- `moe.ctl`'s packets take the way through DDR: a core writes them (constant words from the
   host, plus addresses it computes) into its output stream, and they come back from DDR on the shim's MM2S. Route: the
   channel's slave port (MM2S0 = South 3, MM2S1 = South 7) in packet mode, a slot for the packets' id on an arbiter and
   an msel that no flow uses, and master Tile_Ctrl (0x3F000) in packet mode enabling that msel, with the header kept.
