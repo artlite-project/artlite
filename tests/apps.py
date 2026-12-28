@@ -91,7 +91,7 @@ def unbuilt(app: str) -> Iterator[AppBuild]:
             init = QwenImage.__init__
             stack.enter_context(mock.patch.object(QwenImage, "__init__",
                                                   lambda self, *a, **kw: init(self, *a, **kw | {"pool": 128})))
-            stack.enter_context(mock.patch.object(Mailbox, "_run", lambda self, tr: self.dev.submit(tr) or True))
+            stack.enter_context(mock.patch.object(Mailbox, "_run", lambda self, tr, S: self.dev.submit(tr) or True))
         yield build(skeletons.path(path) if path else path)
 
 

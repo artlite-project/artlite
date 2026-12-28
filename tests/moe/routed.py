@@ -109,7 +109,7 @@ class Routed:
 
     def serve(self, L: int, experts: list[int]) -> list[int]:
         """The slots of ``experts`` after a step that routes to them in layer L alone."""
-        self.mailbox.box.begin()
+        self.mailbox.box.begin(1)
         self.write(L, [[(e, 0, 1) for e in experts[c::COLS] or [experts[c % len(experts)]]] for c in range(COLS)])
         assert self.mailbox._answer(self.pool.layers.index(L), L)
         return [int(self.pool.slot[L][e]) for e in experts]

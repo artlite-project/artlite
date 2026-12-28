@@ -137,6 +137,14 @@ inline bool needs_reading([[maybe_unused]] void* addr, [[maybe_unused]] size_t n
 #endif
 }
 
+// How much later than asked a nap may end on Windows (its high-resolution timer has ticks of 0.5 ms: 0.54 ms late in
+// the median, up to ~0.85); on Linux little enough for its callers' margins.
+#ifdef _WIN32
+inline constexpr int64_t kNapLateUs = 650;
+#else
+inline constexpr int64_t kNapLateUs = 0;
+#endif
+
 // Sleep about `d`. On Windows on a high-resolution waitable timer: Sleep() and std::this_thread::sleep_for wait for
 // the system timer's ticks, 15.6 ms unless a process asked for finer ones.
 inline void nap(std::chrono::microseconds d) {

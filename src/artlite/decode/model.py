@@ -970,7 +970,7 @@ class ModelOverlay:
                     again()
                 patch(st, position)
 
-            self.mailbox.run(st.tr, rerun)
+            self.mailbox.run(st.tr, S, rerun)
         try:
             if parts is None:
                 self._ran(position, S)

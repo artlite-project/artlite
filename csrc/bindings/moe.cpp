@@ -243,7 +243,8 @@ void bind_moe(nb::module_& m) {
           "item count, its items and their BDs' addresses (low, then high); layers: (column 0's objects, the line's "
           "word, slot 0's device address, an expert half's bytes) each; wait, go: what a line says; bound_us: the "
           "waits of a step that counts, at most; timeout_us: a routing that has not come by then does not come.")
-      .def("begin", &Mailbox::begin, "Before a step's dispatch: every routing unwritten, every line says wait.")
+      .def("begin", &Mailbox::begin, "S"_a,
+           "Before the dispatch of a step of S tokens: every routing unwritten, every line says wait.")
       .def(
           "serve",
           [](Mailbox& self, size_t k, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,

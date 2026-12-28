@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -49,15 +50,15 @@ class PoolMailbox {
   PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait, uint32_t go,
               int64_t bound_us, int64_t timeout_us);
 
-  /// Before a step is dispatched, with none running: every layer's routing unwritten, every line says wait.
-  void begin();
+  /// Before a step of S tokens is dispatched, with none running: every layer's routing unwritten, every line says wait.
+  void begin(int64_t S);
   /// Layer k's experts (the layers in turn) in slots, once its routing is in memory: naps until shortly before it came
-  /// in the last steps, then polls. A resident expert keeps its slot; the others take, in the order of their ids, the
-  /// least recently used slots that hold none of the layer's (empty ones first, ties to the lower slot); every one's
-  /// last use becomes ``clock`` (larger than every clock in ``s.last``). Without a miss the go follows at once; else the
-  /// caller packs the missed experts (``miss``: (expert, slot) pairs, 2 C words) and calls ``go``. Nothing: the step
-  /// does not count (nor where no routing came in time). Throws where the words are no routing's, or it names more than
-  /// C experts.
+  /// in the last steps of as many tokens, then polls. A resident expert keeps its slot; the others take, in the order of
+  /// their ids, the least recently used slots that hold none of the layer's (empty ones first, ties to the lower slot);
+  /// every one's last use becomes ``clock`` (larger than every clock in ``s.last``). Without a miss the go follows at
+  /// once; else the caller packs the missed experts (``miss``: (expert, slot) pairs, 2 C words) and calls ``go``.
+  /// Nothing: the step does not count (nor where no routing came in time). Throws where the words are no routing's, or
+  /// it names more than C experts.
   std::optional<Served> serve(size_t k, const PoolSlots& s, int64_t clock, int64_t* miss);
   /// Layer k's experts are in their slots. False: the step does not count.
   bool go(size_t k);
@@ -75,8 +76,14 @@ class PoolMailbox {
   int64_t bound_, timeout_;  // (ns, as the times below)
   // of a layer's routing objects: the columns' counts, all words the host reads or rewrites, their lines (byte offsets)
   std::vector<int64_t> counts_, marks_, lines_;
-  std::vector<std::array<int64_t, 8>> came_;  // (per layer, in the last steps: from the go before it to its routing)
-  size_t steps_ = 0;
+  // the last steps of one size: per layer the time from the go before its routing to the last poll that did not find it
+  // (a nap may end long after it came: no later than it, the next steps' naps end in time again)
+  struct Arrivals {
+    std::vector<std::array<int64_t, 8>> came;
+    size_t steps = 0;
+  };
+  std::map<int64_t, Arrivals> arrivals_of_;  // (by a step's tokens: the layers of more tokens take longer)
+  Arrivals* arrivals_ = nullptr;             // (the running step's)
   int64_t went_ = 0, unwritten_ = 0, waited_ = 0;  // (the last go; the last poll before a layer's routing; the sum)
   bool clean_ = false;  // (every layer but the last one is reset: ``go``)
 };

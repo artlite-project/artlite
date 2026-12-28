@@ -55,7 +55,7 @@ def test_answer(slots: int) -> None:
     pool = Recorded(C=C, E=E)
     r = Routed(pool, slots=slots)
     items = routing(slots)
-    r.mailbox.box.begin()
+    r.mailbox.box.begin(1)
     assert [r.says(L) for L in (0, 3)] == [MB.T, MB.T]
     for k, L in enumerate((0, 3)):
         r.write(L, items)
@@ -72,7 +72,7 @@ def test_answer(slots: int) -> None:
 def test_bad_routing(at: str, word: int, match: str) -> None:
     """Words that are no routing's: more items than a column has, an expert past the layer's, other bits in an item."""
     r = Routed(Recorded(C=C, E=E))
-    r.mailbox.box.begin()
+    r.mailbox.box.begin(1)
     r.write(0, routing(4))
     r.words(0, 5)[MR.rbuf_meta(1) + (M_NITEM if at == "count" else M_ITEM)] = word
     with pytest.raises(_native.Error, match=match):
@@ -95,11 +95,11 @@ def test_late(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pool, "pack", slow)
     again: list[int] = []
-    r.mailbox.run(None, lambda: again.append(r.runs))
+    r.mailbox.run(None, 1, lambda: again.append(r.runs))
     assert (r.runs, r.waits, again, pool.void) == (2, 1, [1], 1) and r.dev.stale  # (layers 0 and 1, then 2 alone)
     assert [L for L, _ in pool.done] == [0, 1, 2] and r.says(2) == MB.P
     r.dev.stale = False
-    r.mailbox.run(None, unused)
+    r.mailbox.run(None, 1, unused)
     assert (r.runs, r.waits, pool.void, len(pool.done)) == (3, 1, 1, 3) and not r.dev.stale  # (all resident)
 
 
@@ -109,7 +109,7 @@ def test_never(monkeypatch: pytest.MonkeyPatch) -> None:
     r = Routed(Recorded(C=C, E=E))
     r.step = dict.fromkeys(r.pool.layers, routing(4))
     with pytest.raises(RuntimeError, match=f"in {2 + MB.RUNS} runs"):
-        r.mailbox.run(None, lambda: None)
+        r.mailbox.run(None, 1, lambda: None)
     assert r.runs == r.waits == r.pool.void == 2 + MB.RUNS
 
 
@@ -125,7 +125,7 @@ def test_hang(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(r.dev, "wait", failed)
     with pytest.raises(ConnectionError):
-        r.mailbox.run(None, unused)
+        r.mailbox.run(None, 1, unused)
     assert (r.runs, r.pool.void, len(r.pool.done)) == (1, 0, 1) and [r.says(L) for L in (0, 3)] == [MB.P, MB.P]
 
 
@@ -142,13 +142,45 @@ def test_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(r.mailbox, "_answer", lambda k, L: go(k, L) and (log.append(("go", L)) or True))
     gate = threading.Event()
     pool._submit(lambda: gate.wait(10) and 0.0)
-    step = threading.Thread(target=r.mailbox.run, args=(None, unused))
+    step = threading.Thread(target=r.mailbox.run, args=(None, 1, unused))
     step.start()
     step.join(0.1)
     assert step.is_alive() and not r.runs
     gate.set()
     step.join()
     assert r.runs == 1 and log == ["release", ("pack", 0), ("go", 0), "release", ("pack", 3), ("go", 3)]
+
+
+def test_naps() -> None:
+    """The host naps until shortly before a routing came in the last steps of as many tokens: once 8 steps of 4 tokens
+    had theirs after 20 ms, the next one's wait takes little of a CPU, the first step of one token polls all along. A
+    routing that comes earlier than in the last steps is answered within a nap, and the next steps' naps end before it."""
+    r = Routed(Recorded(C=C, E=E, layers=(0,)))
+    items = routing(4)
+
+    def step(S: int, after: float) -> tuple[float, float]:
+        """The host's CPU time for a step of S tokens whose routing comes after ``after`` s, and its answer's delay."""
+        came: list[float] = []
+
+        def array() -> None:
+            time.sleep(after)
+            came.append(time.perf_counter())
+            r.write(0, items)
+
+        r.mailbox.box.begin(S)
+        writer = threading.Thread(target=array)
+        writer.start()
+        t0 = time.thread_time()
+        assert r.mailbox._answer(0, 0)
+        cpu, now = time.thread_time() - t0, time.perf_counter()
+        writer.join()
+        return cpu, now - came[0]
+
+    for _ in range(8):
+        step(4, 0.02)
+    assert min(step(4, 0.02)[0] for _ in range(3)) < 0.004
+    assert step(1, 0.02)[0] > 0.01
+    assert min(step(4, 0.005)[1] for _ in range(3)) < 0.002
 
 
 def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,12 +200,12 @@ def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pool, "pack", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        r.mailbox.run(None, unused)
+        r.mailbox.run(None, 1, unused)
     assert (r.runs, r.waits, pool.void) == (1, 1, 0) and r.dev.stale and [r.says(L) for L in (0, 3)] == [MB.P, MB.P]
     held = {int(e) for e in pool.expert[3] if e >= 0}
     assert held == {9} and [int(pool.slot[3][e]) for e in (3, 9, 40)] == [-1, 1, -1]  # (3: the step's too)
     monkeypatch.setattr(pool, "pack", pack)
-    r.mailbox.run(None, unused)
+    r.mailbox.run(None, 1, unused)
     assert pool.done[-1] == (3, [(e, pool.slot_at(3, int(pool.slot[3][e]))) for e in used(routing(4))])
 
     def last(L: int, n: int, m: int) -> None:  # (no layer misses: after its go)
@@ -182,9 +214,9 @@ def test_forget(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pool, "served", last)
     with pytest.raises(KeyboardInterrupt):
-        r.mailbox.run(None, unused)
+        r.mailbox.run(None, 1, unused)
     assert [r.says(L) for L in (0, 3)] == [MB.P, MB.P]
-    r.mailbox.box.begin()
+    r.mailbox.box.begin(1)
     assert [r.says(L) for L in (0, 3)] == [MB.T, MB.T]
 
 
@@ -299,7 +331,7 @@ def test_waits(slots: int, tasks: int, monkeypatch: pytest.MonkeyPatch) -> None:
     want = [[ACT + r.cp[L] + 4 * at for at in (0, MR.TASK2_AT)[:tasks]] for L in r.pool.layers]
     for reads in ((1, 1, 1, 1), (5, 64, 65, 200), (1, 300, 3, 1)):  # (the read that finds the go)
         for col in range(COLS):
-            r.mailbox.box.begin()
+            r.mailbox.box.begin(1)
 
             def host(sh: _Shim, k: int, reads: tuple[int, ...] = reads) -> None:
                 if sh.turns[k] == reads[k]:
@@ -307,7 +339,7 @@ def test_waits(slots: int, tasks: int, monkeypatch: pytest.MonkeyPatch) -> None:
 
             sh = _walk(r, words, col=col, read=host)
             assert sh.turns == list(reads) and sh.ran == [[a + col * r.pitch for a in w] for w in want], (reads, col)
-    r.mailbox.box.begin()
+    r.mailbox.box.begin(1)
     sh = _walk(r, words, col=3, read=lambda sh, k: None)
     assert sh.turns == [MB.INNER * MB.OUTER, *[MB.INNER] * 3] and [len(x) for x in sh.ran] == [len(w) for w in want]
 
