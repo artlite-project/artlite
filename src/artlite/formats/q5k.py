@@ -33,21 +33,20 @@ _MMV = templating.source("artlite/formats/q5k.mmv.cc.jinja")
 
 
 def dq_table() -> np.ndarray:
-    """``_dq``'s constants (int32 words), 768 bytes for steps 0, 1, then for steps 2, 3: per step s the mask of bit s of
-    a qh nibble; 134 and 128 (their product: 0x4300, the bf16 bits of 128.0); bf16 -128 and 1; per step and 8-row half h
-    the 4x16x16 MMUL's x [r 4][16 bytes], which takes nibble row 4 h + r (16 nibbles: two rows of 8 k) of the codes with
-    weight 1 and of the masked qh (nibble rows 8 on) with 16 >> s."""
+    """``_dq``'s constants (int32 words), 640 bytes for steps 0, 1, then for steps 2, 3: per step s the mask of bit s of
+    a qh nibble; 134 and 128 (their product: 0x4300, the bf16 bits of 128.0); bf16 -128 and 1; per step the 4x8x16
+    MMUL's x [r 4][8 bytes] (the operand's lower half), which takes nibble row r (16 nibbles: two rows of 8 k) of a
+    panel's codes with weight 1 and of its masked qh (rows 4 on) with 16 >> s."""
     out = []
     for steps in ((0, 1), (2, 3)):
         out += [np.full(64, 0x11 << s, np.uint8) for s in steps]
         out += [np.full(64, v, np.uint8) for v in (134, 128)]
         out += [np.full(64, v, bfloat16).view(np.uint8) for v in (-128.0, 1.0)]
         for s in steps:
-            for h in range(2):
-                x = np.zeros((4, 2, 8), np.uint8)  # [r][codes | qh][nibble row]
-                x[range(4), 0, range(4 * h, 4 * h + 4)] = 1
-                x[range(4), 1, range(4 * h, 4 * h + 4)] = 16 >> s
-                out.append(x.reshape(-1))
+            x = np.zeros((8, 2, 4), np.uint8)  # [r][codes | qh][nibble row]
+            x[range(4), 0, range(4)] = 1
+            x[range(4), 1, range(4)] = 16 >> s
+            out.append(x.reshape(-1))
     return np.concatenate(out).view(np.int32)
 
 

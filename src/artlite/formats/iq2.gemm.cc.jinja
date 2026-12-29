@@ -155,17 +155,17 @@ __attribute__((noinline)) void {{ p }}_scales(const uint8_t *__restrict sc, cons
 
 // The values g of a call's panels (u [16-row block][i'' 2][l 4][rh 2][64]): per iteration two lists' 16 rows, 4 panels of
 // 8 rows x 8 k. A table entry holds its 8 values as nibbles c: g = 25 - 17 c modulo 256 (the conversion to 8 bits wraps:
-// no saturation), an integer MMUL per panel. A lane of a 4x32 gather returns its entry and the next one: the even words of
-// four gathers are 16 rows' entries; nibble j of row r -> lane 8 r + j of its panel (X0, X1: -17 where a row q of 16 output
-// lanes meets row q or q + 4 of the operand). The lists load upshifted (8 B an entry) into an accumulator, + the copies'
-// bases (lanes 0, 1: tab_ab, 2, 3: tab_cd)
+// no saturation), a 4x8x16 MMUL of bytes per panel. A lane of a 4x32 gather returns its entry and the next one: the even
+// words of four gathers are 16 rows' entries; nibble j of row r -> lane 8 r + j of its panel (X0, X1: -17 where a row q of
+// 16 output lanes meets row q or q + 4 of the operand). The lists load upshifted (8 B an entry) into an accumulator, + the
+// copies' bases (lanes 0, 1: tab_ab, 2, 3: tab_cd)
 __attribute__((noinline)) void {{ p }}_iq2g(const int16_t *__restrict li, const uint32_t *__restrict tab_ab,
                                             const uint32_t *__restrict tab_cd, uint8_t *__restrict u)
 {
     const v16int32 b16 = al::table_b16(tab_ab, tab_cd);
     const v64int8 z = broadcast_zero_to_v64int8(), k17 = broadcast_to_v64int8(-17);
-    const v64uint8 X0 = (v64uint8)__builtin_aie2p_vsel8(z, k17, (v2int32){1 << 0 | 1 << 17, 1 << 2 | 1 << 19});
-    const v64uint8 X1 = (v64uint8)__builtin_aie2p_vsel8(z, k17, (v2int32){1 << 4 | 1 << 21, 1 << 6 | 1 << 23});
+    const v64uint8 X0 = (v64uint8)__builtin_aie2p_vsel8(z, k17, (v2int32){1 << 0 | 1 << 9 | 1 << 18 | 1 << 27, 0});
+    const v64uint8 X1 = (v64uint8)__builtin_aie2p_vsel8(z, k17, (v2int32){1 << 4 | 1 << 13 | 1 << 22 | 1 << 31, 0});
     const aie::vector<int32, 32> k25 = aie::broadcast<int32, 32>(25);
     const v64acc32 c25 = (v64acc32)aie::accum<acc32, 64>(aie::concat(k25, k25));
     const v16int16 __aie_dm_resource_a *__restrict pi = (const v16int16 __aie_dm_resource_a *)li;
@@ -180,9 +180,9 @@ __attribute__((noinline)) void {{ p }}_iq2g(const int16_t *__restrict li, const 
         const v8int32 al{{ l }} = extract_v8int32(a{{ l }}, 0), ah{{ l }} = extract_v8int32(a{{ l }}, 1);
         const v16int32 g{{ l }} = ::shuffle(concat(load_4x32_lo(al{{ l }}), load_4x32_hi(al{{ l }})),
                                       concat(load_4x32_lo(ah{{ l }}), load_4x32_hi(ah{{ l }})), T32_16x2_lo);
-        const v128uint8 y{{ l }} = concat((v64uint8)g{{ l }}, undef_v64uint8());
+        const v128uint8 y{{ l }} = ::unpack((v128uint4)g{{ l }});
 {% for h in range(2) %}
-        const aie::accum<acc32, 64> q{{ l }}{{ h }}(al::mac_4x16x16(c25, X{{ h }}, y{{ l }}));
+        const aie::accum<acc32, 64> q{{ l }}{{ h }}(::mac_4x8_8x16(X{{ h }}, y{{ l }}, c25));
         aie::store_v(pu + {{ 128 * l + 64 * h }}, q{{ l }}{{ h }}.template to_vector<uint8>(0));
 {% endfor %}
 {% endfor %}

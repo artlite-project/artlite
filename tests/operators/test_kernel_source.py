@@ -1,9 +1,12 @@
-"""Kernel sources named by their content (``operators/kernel_source.py``): host only."""
+"""Kernel sources named by their content (``operators/kernel_source.py``), and what the kernels may not use: host only."""
 
 import re
+from pathlib import Path
 
 import pytest
 
+import artlite
+from artlite.operators import toolchain
 from artlite.operators.kernel_source import KernelSource, KernelSourceError, kernel_prefix, split, translation_unit
 
 P = kernel_prefix("op")
@@ -120,3 +123,30 @@ def test_fixed_names() -> None:
     src = 'extern "C" {\nvoid add_bf16(int *a) { a[0] = 1; }\n}  // extern "C"\n'
     tu = translation_unit([KernelSource(src), KernelSource(src)])
     assert tu.count("void add_bf16") == 1
+
+
+def _configurations(text: str) -> list[tuple[str, set[tuple[int, ...]]]]:
+    """Per builtin that takes a configuration word (``__builtin_aie2p_.._conf``): its name's end (``mac_conf``) and the
+    modes (amode, bmode, variant) of the ``aie2p_compute_control`` calls with constant ones from its function's start to
+    its end."""
+    digit = r"\s*\(?(\d+)\)?\s*,"
+    control = rf"aie2p_compute_control\([^,()]+,[^,()]+,{digit}{digit}{digit}"
+    return [(name, {tuple(map(int, m)) for m in re.findall(control, body)})
+            for body in re.split(r"\n\}", text) for name in re.findall(r"__builtin_aie2p_\w+?_([a-z]+_conf)\(", body)]
+
+
+def test_multiplier_modes() -> None:
+    """A kernel's own configuration words have modes that Peano's header passes to the same kind of builtin: others compute
+    something else on another chip (a 4x16x16 MMUL of bytes and nibbles, configuration 0: right on Strix Halo, wrong on
+    Krackan Point)."""
+    header, = Path(toolchain.peano_dir()).glob("lib/clang/*/include/aie2p/aie2p_vmult.h")
+    known: dict[str, set[tuple[int, ...]]] = {}
+    for name, modes in _configurations(header.read_text()):
+        known.setdefault(name, set()).update(modes)
+    assert (0, 1, 6) in known["mac_conf"] and (0, 0, 0) not in known["mac_conf"] | known["mul_conf"]
+    assert _configurations("v64acc32 f() {\n    return __builtin_aie2p_I512_I1024_ACC2048_mac_conf(x, y, acc, 0);\n}\n") == \
+        [("mac_conf", set())]
+    src = Path(artlite.__file__).parents[1]
+    used = [(path.name, name, modes) for path in src.rglob("*") if path.suffix in (".h", ".jinja", ".cc", ".py")
+            for name, modes in _configurations(path.read_text(encoding="utf-8"))]
+    assert used and not [u for u in used if not u[2] or not u[2] <= known.get(u[1], set())]

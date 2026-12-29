@@ -110,9 +110,9 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
   `km.p_pass1`, `km.p_pass2`), `fp32.h` (`inv_rms`; an fp32 value's bf16 hi / lo parts: `al::split2`, its product with
   another: `al::mulff`; fp32 compares, max / min and powers of two from the bits, which aie_api emulates: `al::fmax`,
-  `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`), `intmac.h` (a MMUL of bytes and nibbles: `al::mac_4x16x16`;
-  exact products in an fp32's low bits: `al::mac_up16`, `al::sub_up16`), `panels.h` (bfp16 panels: `al::panel` arrays,
-  `al::copy_panels`, the panel streams `al::BIn` / `al::BInR` / `al::BOut`, and `al::BInP`, whose pops name their bank
+  `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`), `intmac.h` (exact products in an fp32's low bits:
+  `al::mac_up16`, `al::sub_up16`), `panels.h` (bfp16 panels: `al::panel` arrays, `al::copy_panels`, the panel streams
+  `al::BIn` / `al::BInR` / `al::BOut`, and `al::BInP`, whose pops name their bank
   one by one; two products on a loop's accumulator in one instruction: `al::mac2`, `al::addmac`), `attn.h` (the attention preps'
   stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`; V records), `mem.h` (copies, banks and
   addresses: `al::copy`, `al::bank`, `al::step`), `shuffles.h` (lane permutations, named by what the lanes become:
@@ -187,6 +187,9 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - No kernel statics in fused or overlay designs (rewritten on every reconfiguration; they also collide with pinned
   L1 buffers): scratch and tables are worker `Buffer`s. Every kernel entry that rounds sets
   `aie::set_rounding(conv_even)` before it rounds (the default is floor, and the mode is per-core state).
+- Multiplier configurations: only the modes of Peano's header (`aie2p_vmult.h`), through its intrinsics or
+  `aie2p_compute_control`. Others compute what they seem to on one chip and something else on another (configuration 0,
+  bytes times nibbles: right on Strix Halo, wrong on Krackan Point); `tests/operators/test_kernel_source.py` checks it.
 - 128-byte vector loads need 64-byte alignment: an unaligned `load_v<64>` of bf16 silently rounds the address down.
 - Shim BDs: innermost dimension <= 1023 words (a longer one can make aiecc run for very long instead of failing);
   at most 4 queued tasks per shim channel.

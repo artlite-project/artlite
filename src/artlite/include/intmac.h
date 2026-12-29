@@ -1,5 +1,4 @@
-// The integer multiplier where aie_api has no form for it (namespace al): a MMUL of bytes and nibbles, and products put
-// into the low bits of an fp32.
+// The integer multiplier where aie_api has no form for it (namespace al): products put into the low bits of an fp32.
 //
 // A scale S = +- m 2^e (m: 8 bits, a bf16's significand) times a small integer v needs no conversion of v: with M =
 // +- 1.5 2^(e + s) the bits of M plus the integer m v are the bits of M + S v 2^(s - 23), as long as m v leaves M's
@@ -10,13 +9,6 @@
 #include <aie_api/aie.hpp>
 
 namespace al {
-
-// acc + the 4x16x16 MMUL of bytes and nibbles (configuration 0): lane 16 r + t += sum over j < 16 of x[16 r + j]
-// y[16 j + t]
-[[clang::always_inline]] inline v64acc32 mac_4x16x16(v64acc32 acc, v64uint8 x, v128uint8 y)
-{
-    return __builtin_aie2p_I512_I1024_ACC2048_mac_conf(x, y, acc, 0);
-}
 
 // (m << 16) + x y per lane
 template <typename X, typename Y>

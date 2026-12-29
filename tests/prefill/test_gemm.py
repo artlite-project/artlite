@@ -393,22 +393,26 @@ def _ratio(img: object, region: object) -> torch.Tensor:
 
 
 # (format, tiles per pass): super-block unit formats in passes no test file holds (IQ3_S and IQ4 outside gate / up, IQ2;
-# NVFP4: random blocks, every scale byte; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only)
+# NVFP4: random blocks, every scale byte; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only), and Q5_K's and
+# P5_128's dequant at 64 and at 96 rows of the MMUL
 UNIT = [("IQ3_S", 6), ("IQ4_NL", 8), ("IQ4_XS", 4), ("IQ2_XXS", 6), ("IQ2_XS", 3), ("IQ2_S", 6), ("IQ1_S", 4),
-        ("IQ1_M", 3), ("NVFP4", 8), ("NVFP4", 3), ("Q2_0", 3)]
+        ("IQ1_M", 3), ("NVFP4", 8), ("NVFP4", 3), ("Q2_0", 3), ("Q5_K", 4), ("Q5_K", 7), ("P5_128", 4)]
 
 
 @pytest.mark.parametrize(("fmt", "tiles"), UNIT, ids=[f"{f}-t{t}" for f, t in UNIT])
 def test_unit_gemm(fmt: str, tiles: int) -> None:
-    """GemmQd on super-block unit tiles of random GGUF blocks (packed C of two passes per column, K of two chunks; 3 and 2
-    MAC rows) against the product of the dequantized weights."""
+    """GemmQd on tiles of random GGUF blocks (super-block units, Q5_K's planes; P5_128: a random PARO linear), packed C of
+    two passes per column, K of two chunks, 3 and 2 MAC rows, against the product of the dequantized weights."""
     from ..tensors import random_tensor
+    from ..test_paro import random_paro
 
     S, kc, K, T, passes = 9280, 1024, 2048, 192, 2
     R = FORMATS[fmt].rows(S, kc // 256)
     n_rt, w = passes * tiles, tiles * R + tiles * R % 2
-    t = random_tensor(fmt, COLS * n_rt * R, K, 7)
-    W = np.concatenate([pack_rows([t], np.arange(c * n_rt * R, (c + 1) * n_rt * R), fmt, R, S, K // kc, kc=kc).reshape(-1)
+    paro = fmt == "P5_128"
+    t = random_paro(K, COLS * n_rt * R, bits=5, seed=7)[0] if paro else random_tensor(fmt, COLS * n_rt * R, K, 7)
+    src = t.blocks() if paro else t
+    W = np.concatenate([pack_rows([src], np.arange(c * n_rt * R, (c + 1) * n_rt * R), fmt, R, S, K // kc, kc=kc).reshape(-1)
                         for c in range(COLS)])
     pitch = passes * w
 

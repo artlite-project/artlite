@@ -25,6 +25,11 @@ or spills.
   aie-kernel-perf-optimization R7). Then look for a loop-carried value, a pointer used at both ends of the iteration,
   or an unprovable memory dependence. Only then blame the register file (`machine-model.md` "Worked example": II
   42 -> 32).
+- **Move a pointer once per iteration, after its last load.** A 512-bit load's immediate offset ends at + 448: for the
+  next plane at + 512, Peano folds the step between two groups of loads into a post-increment, which puts all of them in a
+  chain. GemmQd's Q5_K dequant stopped pipelining at 64 rows only (69 cycles an iteration), with II 24 in the other
+  sizes, whose steps go to a `dj` register; with the pointer inside the iteration's range it takes II 25-26 in all of
+  them. Compile a loop in every size that the designs use.
 - **A store that may alias the next iteration's load makes the whole body a recurrence**, and neither pipeliner takes
   the loop. It hides in accumulators read and written through one workspace pointer, or in a temporary and an input
   that derive from the same one. Local `__restrict` pointers and different bank qualifiers do not separate them;

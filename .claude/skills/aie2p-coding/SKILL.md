@@ -205,6 +205,11 @@ Code generation:
   expm1, whose polynomial runs before its call, grew by 16-32 B.
 
 Silent wrong results:
+- **A multiplier mode that Peano's header does not use can differ between the NPUs**: the `..._mac_conf` / `..._mul_conf`
+  builtins take any configuration word. Word 0 (amode, bmode, variant 0,0,0) is a 4x16x16 MMUL of bytes and nibbles on
+  Strix Halo, twice the products of bytes times bytes, and gives other values on Krackan Point (half of a panel's rows
+  get no product, the others wrong ones). `mac_4x16_16x16` is the header's form: two 4x8x16 MMULs of bytes. Take
+  configurations from `aie2p_vmult.h` alone; a kernel test on one machine does not show the difference.
 - **A load followed by a store to the same address can be reordered** (`yv = load(y); store(y, zeros); ... use(yv)`:
   the store issued one cycle after the load, and the load saw it). Store after the last use.
 - **A rolled `extract<8>(h)` loop stored the wrong lanes** (in addition to compiling to a switch): unroll lane loops.

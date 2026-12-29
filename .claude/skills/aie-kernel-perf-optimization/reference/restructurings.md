@@ -152,11 +152,13 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   on packed nibbles before `vunpack` (one `vband` per 128 codes) GemmQd's Q6_K dequant went from II 40 (bound 33, mv)
   to 24 (bound 17, st) per 4 panels, bit-exact. The operands must be computed late: scales expanded before the codes'
   loads and unpacks hold their registers too long (II 34).
-  Codes of several bit planes need no unpack at all: a 4x16x16 MMUL of bytes and nibbles (`..._mac_conf` with
-  configuration 0; aie_api has none) takes packed nibbles, and its byte operand picks each panel's nibble rows and weighs
-  the planes (1 and 16 >> s for Q5_K's `lo` and high bit). GemmQd's Q5_K dequant went from II 52 per 8 panels, with the
-  scales expanded in a pass of its own, to II 23 per 4 with them expanded in the loop (565 -> 413 cycles per 64 rows),
-  its constants loaded each iteration through a walking pointer, so that they hold no registers.
+  Codes of several bit planes: one 4x8x16 MMUL of bytes a panel, whose left operand weighs the planes' rows (1 and
+  16 >> s for Q5_K's `lo` and high bit). Shuffle a panel's packed rows of both planes into one register first, so that
+  one unpack makes the whole right operand: GemmQd's Q5_K dequant takes II 25 per 4 panels that way with the scales
+  expanded in the loop (52 per 8 with byte shifts and zips and the scales in a pass of its own). The same product as
+  `mac_4x16_16x16` (two MMULs a panel, both unpacked operands live) does not pipeline: 102 cycles an iteration. The
+  constants are loaded each iteration through a walking pointer, so that they hold no registers. The multiplier's own
+  mode for bytes times packed nibbles (configuration 0) is not usable: aie2p-coding section 9.
 - **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, v, v)`,
   which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this
@@ -545,10 +547,10 @@ the lookup formats there or near it (scheduled cycles: IQ4_XS 748 -> 459, IQ3_XX
 - **The entry's values in the table in their final format**: IQ3_XXS's 4 values as the bits of bf16(g) - 0x4000 (8 B an
   entry, 4 KB with both copies' halves): `vaddsub16` against 0x4000 applies the sign and restores the exponent in one op.
 - **An entry's 8 values as nibbles, expanded by one integer MMUL** (IQ2): a 4x32 gather brings a panel row's 8 codes
-  c, and the 4x16x16 MMUL (R7) with one-hot rows of -17 on an accumulator of 25 gives g = 25 - 17 c per lane: one MMUL
-  a panel in place of a byte transpose, two selects and their mask moves. IQ1_M's 8 values fit 2-bit codes, an entry 2
-  bytes: a 4x16 gather returns them at a lane's start, and an 8x8x8 MMUL by the powers 4^(3 - k), modulo 256, brings
-  value k to the upper two bits of its lane.
+  c, unpacked to bytes, and a 4x8x16 MMUL (R7) with one-hot rows of -17 on an accumulator of 25 gives g = 25 - 17 c per
+  lane: one MMUL a panel in place of a byte transpose, two selects and their mask moves. IQ1_M's 8 values fit 2-bit
+  codes, an entry 2 bytes: a 4x16 gather returns them at a lane's start, and an 8x8x8 MMUL by the powers 4^(3 - k),
+  modulo 256, brings value k to the upper two bits of its lane.
 - **A product of two signs as one select** (IQ1_S): w = S (8 g + delta) with g in {-1, 0, 1} is (S delta)(1 + 8 g delta),
   whose second factor is 1, 9 or -7: two selects by scalar words, the sign's word xor the delta's, and one bf16 product.
 - **Compacted rows from load FIFOs with constant pops**: tiles of 20 or 23 rows packed into MMUL rows leave each window
