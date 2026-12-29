@@ -173,12 +173,38 @@ writes per layer: they are listed, not run. No root; about a minute per model.
 $ artlite-probe --kinds -m lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf
 ```
 
+## Checksums: `--checksums`
+
+For a model whose answers are wrong on one machine and right on another: `artlite-probe --checksums -m FILE -p N` runs a
+prompt of N tokens and writes the checksums of what every step of its prefill reads and computes to
+`artlite-checksums-<model>-<N>.txt`: attach that file to the report. The NPU computes the same bits on every machine,
+whatever its clock, page size, backend and pace, so with the same model file, N and commit the first line that differs
+from a good machine's file is the step that went wrong: a kernel's result, or what the host prepared for it (the packed
+weights, an MoE layer's routing). It takes about half a minute for a prompt of 36 tokens. No root.
+
+```console
+$ artlite-probe --checksums -m unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf -p 36
+```
+
+It prints a summary, which the file starts with:
+
+- the model file's size and a checksum of its header (its tensors' names, types and shapes), and checksums of the
+  prefill's build: which file and which design this machine ran;
+- whether the steps' results repeat when the same prompt runs again;
+- whether the prompt's logits are the same with one step per dispatch, unpaced, and as prompts normally run (many steps
+  per dispatch);
+- the longest step: one of about two seconds is a reset of the NPU;
+- up to 128 tokens: how far the prefill's logits are from those of the same prompt run token by token, as with
+  `artlite-cli --no-prefill` (KL divergence, near 0), and each one's three likeliest next tokens.
+
 | option | |
 |---|---|
 | `--seconds S` | seconds of dispatches per measurement (default 1; `--kinds`: 1.5 times it per kind) |
 | `--pages` | the page table instead of the hardware numbers |
 | `--kinds` | a model's prompt chunk by operator kind instead: time and PROCHOT share of each (`-m`) |
+| `--checksums` | checksums of every step of a prompt's prefill instead, in a file to compare between machines (`-m`) |
 | `--diagnose` | the diagnosis instead (root on Linux) |
-| `-m FILE`, `--model` | `--kinds`: the GGUF file (a relative path: in the models directory); `--diagnose`: Llama 3.2 1B Q4_K_M's file (default: the one in the models directory) |
-| `-p N`, `--n-prompt` | `--kinds`: the chunk's tokens (default 1024) |
-| `--out-dir DIR` | `--diagnose`: where the JSON file goes (default: the current directory) |
+| `-m FILE`, `--model` | `--kinds`, `--checksums`: the GGUF file (a relative path: in the models directory); `--diagnose`: Llama 3.2 1B Q4_K_M's file (default: the one in the models directory) |
+| `-p N`, `--n-prompt` | `--kinds`, `--checksums`: the prompt's tokens (default 1024) |
+| `--moe-slots N` | `--checksums`: `artlite-cli`'s option of that name |
+| `--out-dir DIR` | `--diagnose`, `--checksums`: where the file goes (default: the current directory) |

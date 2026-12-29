@@ -10,7 +10,10 @@ rate of translations with one to 16 channels; page-table locality; rows that sha
 
 ``--kinds -m FILE``: a model's prompt chunk by operator kind instead (``kinds``): each kind's items alone, their time
 and the share of it the platform held PROCHOT, at the paces the model calibrated and unpaced: which kinds a laptop's
-throttle follows (the dense GEMMs are paced where that is faster, ``artlite.prefill.pace``; the others are not)."""
+throttle follows (the dense GEMMs are paced where that is faster, ``artlite.prefill.pace``; the others are not).
+
+``--checksums -m FILE``: checksums of what every item of a prompt's prefill reads and writes, in a file to compare with
+another machine's (``diagnose.checksums``): for prompts that go wrong on one machine only."""
 
 import argparse
 import glob
@@ -464,11 +467,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--kinds", action="store_true",
                    help="instead: a model's prompt chunk by operator kind (-m FILE): each kind's time alone and the "
                         "share of it the platform held PROCHOT (which kinds a laptop throttles; ~1 minute a model)")
+    p.add_argument("--checksums", action="store_true",
+                   help="instead: checksums of what every step of a prompt's prefill computes (-m FILE), in a file to "
+                        "compare with another machine's: for prompts whose answers are wrong on one machine only")
     p.add_argument("-m", "--model", default="",
-                   help="--kinds: the GGUF file (a relative path: in the models directory); --diagnose: Llama 3.2 1B "
-                        "Q4_K_M's file (default: the issue #5 file in the models directory)")
-    p.add_argument("-p", "--n-prompt", type=int, default=1024, help="--kinds: tokens of the chunk (default 1024)")
-    p.add_argument("--out-dir", default=".", help="--diagnose: where the JSON file goes (default: here)")
+                   help="--kinds, --checksums: the GGUF file (a relative path: in the models directory); --diagnose: "
+                        "Llama 3.2 1B Q4_K_M's file (default: the issue #5 file in the models directory)")
+    p.add_argument("-p", "--n-prompt", type=int, default=1024,
+                   help="--kinds, --checksums: tokens of the prompt (default 1024)")
+    p.add_argument("--moe-slots", type=int, metavar="N", help="--checksums: as artlite-cli's")
+    p.add_argument("--out-dir", default=".", help="--diagnose, --checksums: where the file goes (default: here)")
     args = p.parse_args(argv)
     if args.diagnose:
         from . import diagnose
@@ -496,6 +504,25 @@ def main(argv: list[str] | None = None) -> None:
         for row in rows:
             print("| " + " | ".join(str(v) for v in row) + " |")
         _print_build()
+        return
+    if args.checksums:
+        from artlite.model_config import model_path
+
+        from .diagnose import checksums
+
+        if not args.model:
+            raise SystemExit("artlite-probe --checksums: -m FILE (a GGUF file)")
+        path = model_path(args.model)
+        more, items = checksums.run(path, tokens=args.n_prompt, moe_slots=args.moe_slots)
+        env = environment()
+        text = "\n".join(["artlite-probe --checksums", *lines, *more,
+                          f"build: {env['build_commit']} ({env['build_number']})"])
+        print(text)
+        model = os.path.splitext(os.path.basename(path))[0]
+        out = os.path.join(args.out_dir, f"artlite-checksums-{model}-{args.n_prompt}.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join([text, "", *items, ""]))
+        print(f"\nevery item's checksums: {os.path.abspath(out)}")
         return
     p0, t0 = telemetry.prochot_ms(), time.perf_counter()
     if args.pages:

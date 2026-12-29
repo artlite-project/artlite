@@ -1,12 +1,15 @@
 """artlite-probe (models.probe) on the NPU: its table, the array clock and the DDR rates in their ranges; the rows of
-``--pages`` on the host; ``--kinds`` on the 1B's prompt chunk."""
+``--pages`` on the host; ``--kinds`` and ``--checksums`` on the 1B's prompt chunk."""
 
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from artlite.model_config import llama_gguf
 from models import probe
+from models.diagnose import checksums
 
 from .dma_model import channel_rows
 from .model_files import require
@@ -94,3 +97,40 @@ def test_probe_kinds(capsys: pytest.CaptureFixture[str]) -> None:
     assert sum(int(r[1]) for r in rows[1:]) == int(rows[0][1]), out
     assert all(float(r[2]) > 0 for r in rows), out
     assert any(r[0].startswith("GemmQOperator gu Q4_K") for r in rows) and any("Attn" in r[0] for r in rows), out
+
+
+@pytest.mark.slow
+def test_probe_checksums(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """``--checksums``: the 1B's items repeat, the prompt's logits are the same an item a dispatch, and close to the decode
+    steps'; every item of the three traced runs has a line with its output's checksum, the same in all three; one bit of
+    an item's output changed (``fault``): the file's first line that differs is that item's."""
+    path = llama_gguf("Q4_K_M", "1B")
+    require(path)
+
+    def lines(folder: str) -> tuple[str, list[list[str]]]:
+        (tmp_path / folder).mkdir()
+        probe.main(["--checksums", "-m", path, "-p", "36", "--out-dir", str(tmp_path / folder)])
+        text = next((tmp_path / folder).glob("artlite-checksums-*-36.txt")).read_text()
+        runs = text.split("\nrun ")[1:]
+        return capsys.readouterr().out, [r.split("\nms per item")[0].splitlines()[1:] for r in runs]
+
+    out, runs = lines("good")
+    assert "the items' results repeat" in out and ": the same; as prompts run" in out, out
+    assert float(out.split(": KL ")[1].split(";")[0]) < 0.05, out
+    assert len(runs) == 3 and len(runs[0]) > 20 and runs[0] == runs[1] == runs[2]
+    assert all(" -> " in line and "=" in line.split(" -> ")[1] for line in runs[0]), runs[0]
+
+    arguments, item = checksums.Trace._arguments, len(runs[0]) // 2
+
+    def fault(self: checksums.Trace, *args: Any, clear: bool = False) -> str:
+        if args[1] == "out" and not clear and len(self.lines) == item:
+            _, b, at = self._place(args[0][1][-1])
+            b.sync_from_device(64, at)
+            b.map()[at] ^= 1
+            b.sync_to_device(64, at)
+        return arguments(self, *args, clear=clear)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(checksums.Trace, "_arguments", fault)
+        _, bad = lines("bad")
+    assert [a == b for a, b in zip(runs[0], bad[0], strict=True)].index(False) == item
