@@ -177,10 +177,11 @@ $ artlite-probe --kinds -m lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_
 
 For a model whose answers are wrong on one machine and right on another: `artlite-probe --checksums -m FILE -p N` runs a
 prompt of N tokens and writes the checksums of what every step of its prefill reads and computes to
-`artlite-checksums-<model>-<N>.txt`: attach that file to the report. The NPU computes the same bits on every machine,
-whatever its clock, page size, backend and pace, so with the same model file, N and commit the first line that differs
-from a good machine's file is the step that went wrong: a kernel's result, or what the host prepared for it (the packed
-weights, an MoE layer's routing). It takes about half a minute for a prompt of 36 tokens. No root.
+`artlite-checksums-<model>-<N>.txt`: attach that file to the report. The results do not depend on the clock, the page
+size, the backend or the pace, so with the same model file, N and commit the first line that differs from a good
+machine's file is the step that went wrong: a kernel's result (one that this machine's NPU computes in another way, for
+example), or what the host prepared for it (the packed weights, an MoE layer's routing). It takes about half a minute
+for a prompt of 36 tokens. No root.
 
 ```console
 $ artlite-probe --checksums -m unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf -p 36

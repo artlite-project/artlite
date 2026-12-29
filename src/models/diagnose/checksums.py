@@ -80,7 +80,7 @@ class Trace:
         self.seconds: dict[int, float] = {}
         moe = getattr(pf, "moe", None)
         self.moe = moe if isinstance(moe, MoEPrefill) else None
-        self._host: list[str] = []
+        self._host: list[str | Callable[[], str]] = []  # (a function: a sum of what the hook has ready at its end)
         self._ctx = pf.lib.load()._ctx  # (on XRT: open, its addresses)
         unique = {id(b): (name, b) for name, b in reversed(pf._buffers().items())}
         self._buffers = sorted(((txn.device_address(b, 0, self._ctx), name, b) for name, b in unique.values()),
@@ -183,7 +183,7 @@ class Trace:
         op.streams(work, out=out, at=0, **kw | fixed | ({"runs": None} if "runs" in kw else {}))
         self._host.append(f"{name}={_crc(out)}")
         if isinstance(op, ExpertGemmOperator):
-            self._host.append(f"experts={self._experts(op, work, **kw)}")
+            self._host.append(self._experts(op, work, **kw))
 
     @staticmethod
     def _plan(plan: Plan) -> str:
@@ -191,15 +191,21 @@ class Trace:
         return _crc(plan.counts, plan.shared, *chunks, plan.pos)
 
     def _experts(self, op: ExpertGemmOperator, plan: Plan, *, slab: int, half_bytes: int, runs: np.ndarray | None,
-                 **_: object) -> str:
-        """The plan's experts' weights at the addresses the streams have them."""
+                 **_: object) -> Callable[[], str]:
+        """The plan's experts' weights at the addresses the streams have them, to be summed once the hook has returned: an
+        expert pool packs them meanwhile (``ExpertPool.ready``)."""
         assert self.moe is not None
         region = self.moe.img.region(self.moe._routed[0], "exp_gu" if op.kind == "gu" else "exp_down")
         experts = np.unique(np.concatenate([plan.experts[c, :n] for c, n in enumerate(plan.counts)]))
         at = [slab + (int(runs[e]) if runs is not None else int(e) * 2 * half_bytes) for e in experts]
-        sums = self._pool.map(lambda a: zlib.crc32(self._bytes(a, region.col_bytes)),
-                              [a + half * half_bytes for a in at for half in range(2)])
-        return _crc(np.fromiter(sums, np.uint32))
+        halves = [a + half * half_bytes for a in at for half in range(2)]
+
+        def line() -> str:
+            assert self._pool is not None
+            sums = self._pool.map(lambda a: zlib.crc32(self._bytes(a, region.col_bytes)), halves)
+            return f"experts={_crc(np.fromiter(sums, np.uint32))}"
+
+        return line
 
     def _run(self, items: Sequence[Item], *, splits: Iterable[int] = (), bufs: Sequence[Any],
              hooks: Mapping[int, Callable[[], None]] | None = None, synced: Collection[int] = (),
@@ -216,7 +222,8 @@ class Trace:
             if hooks and i in hooks:
                 hooks[i]()
                 if self._host and self.moe is not None:
-                    self.lines.append(f"host layer {self.moe._routed[0]} {' '.join(self._host)}")
+                    host = " ".join(x if isinstance(x, str) else x() for x in self._host)
+                    self.lines.append(f"host layer {self.moe._routed[0]} {host}")
                     self._host.clear()
             if i < len(items):
                 read = self._arguments(items[i], "in")
