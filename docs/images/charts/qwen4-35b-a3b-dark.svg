@@ -11,49 +11,49 @@
 <text x="0" y="68" class="b" xml:space="preserve"><tspan class="t">UD-IQ4_XS</tspan></text>
 <path d="M160.8,58.0h179.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-179.8z" class="f0"><title>Artlite UD-IQ4_XS: 21.3</title></path>
 <text x="350.59" y="68" class="v" xml:space="preserve"><tspan class="v">21.3</tspan></text>
-<path d="M534.4,58.0h171.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-171.2z" class="f0"><title>Artlite UD-IQ4_XS: 20.3</title></path>
-<text x="715.577" y="68" class="v" xml:space="preserve"><tspan class="v">20.3</tspan></text>
+<path d="M534.4,58.0h170.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-170.3z" class="f0"><title>Artlite UD-IQ4_XS: 20.2</title></path>
+<text x="714.714" y="68" class="v" xml:space="preserve"><tspan class="v">20.2</tspan></text>
 <text x="12" y="84" class="b" xml:space="preserve">FastFlowLM</text>
 <path d="M160.8,74.0h122.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-122.0z" class="f1"><title>FastFlowLM: 14.6</title></path>
 <text x="292.768" y="84" class="v" xml:space="preserve"><tspan class="v">14.6</tspan><tspan class="vb">  Artlite 1.5× faster</tspan></text>
 <path d="M534.4,74.0h113.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-113.3z" class="f1"><title>FastFlowLM: 13.59</title></path>
 <text x="657.668" y="84" class="v" xml:space="preserve"><tspan class="v">13.6</tspan><tspan class="vb">  Artlite 1.5× faster</tspan></text>
 <text x="12" y="105" class="b" xml:space="preserve"><tspan class="v">+ DFlash2</tspan></text>
-<path d="M160.8,95.0h235.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-235.1z" class="t0"><title>Artlite UD-IQ4_XS + DFlash2: 27.7</title></path>
-<path d="M160.8,95.0h183.8v13h-183.8z" class="f0"><title>Artlite UD-IQ4_XS + DFlash2: 27.7</title></path>
+<path d="M160.8,95.0h230.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-230.7z" class="t0"><title>Artlite UD-IQ4_XS + DFlash2: 27.2</title></path>
+<path d="M160.8,95.0h183.8v13h-183.8z" class="f0"><title>Artlite UD-IQ4_XS + DFlash2: 27.2</title></path>
 <path d="M344.6,95.0v13" class="gap"/>
-<text x="405.824" y="105" class="v" xml:space="preserve"><tspan class="v">27.7</tspan></text>
-<path d="M534.4,95.0h229.0a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-229.0z" class="t0"><title>Artlite UD-IQ4_XS + DFlash2: 27</title></path>
-<path d="M534.4,95.0h175.2v13h-175.2z" class="f0"><title>Artlite UD-IQ4_XS + DFlash2: 27</title></path>
-<path d="M709.6,95.0v13" class="gap"/>
-<text x="773.399" y="105" class="v" xml:space="preserve"><tspan class="v">27.0</tspan></text>
+<text x="401.509" y="105" class="v" xml:space="preserve"><tspan class="v">27.2</tspan></text>
+<path d="M534.4,95.0h242.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-242.8z" class="t0"><title>Artlite UD-IQ4_XS + DFlash2: 28.6</title></path>
+<path d="M534.4,95.0h174.3v13h-174.3z" class="f0"><title>Artlite UD-IQ4_XS + DFlash2: 28.6</title></path>
+<path d="M708.7,95.0v13" class="gap"/>
+<text x="787.207" y="105" class="v" xml:space="preserve"><tspan class="v">28.6</tspan></text>
 <text x="12" y="121" class="b" xml:space="preserve">FastFlowLM + DFlash2</text>
 <path d="M160.8,111.0h203.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-203.3z" class="t1"><title>FastFlowLM + DFlash2: 24.02</title></path>
 <path d="M160.8,111.0h126.0v13h-126.0z" class="f1"><title>FastFlowLM + DFlash2: 24.02</title></path>
 <path d="M286.8,111.0v13" class="gap"/>
-<text x="374.065" y="121" class="v" xml:space="preserve"><tspan class="v">24.0</tspan><tspan class="vb">  Artlite 1.2× faster</tspan></text>
+<text x="374.065" y="121" class="v" xml:space="preserve"><tspan class="v">24.0</tspan><tspan class="vb">  Artlite 1.1× faster</tspan></text>
 <path d="M534.4,111.0h192.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-192.9z" class="t1"><title>FastFlowLM + DFlash2: 22.82</title></path>
 <path d="M534.4,111.0h117.3v13h-117.3z" class="f1"><title>FastFlowLM + DFlash2: 22.82</title></path>
 <path d="M651.7,111.0v13" class="gap"/>
-<text x="737.325" y="121" class="v" xml:space="preserve"><tspan class="v">22.8</tspan><tspan class="vb">  Artlite 1.2× faster</tspan></text>
+<text x="737.325" y="121" class="v" xml:space="preserve"><tspan class="v">22.8</tspan><tspan class="vb">  Artlite 1.3× faster</tspan></text>
 <text x="12" y="142" class="b" xml:space="preserve"><tspan class="v">+ MTP</tspan></text>
-<path d="M160.8,132.0h273.9a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-273.9z" class="t0"><title>Artlite UD-IQ4_XS + MTP: 32.2</title></path>
-<path d="M160.8,132.0h183.8v13h-183.8z" class="f0"><title>Artlite UD-IQ4_XS + MTP: 32.2</title></path>
+<path d="M160.8,132.0h262.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-262.7z" class="t0"><title>Artlite UD-IQ4_XS + MTP: 30.9</title></path>
+<path d="M160.8,132.0h183.8v13h-183.8z" class="f0"><title>Artlite UD-IQ4_XS + MTP: 30.9</title></path>
 <path d="M344.6,132.0v13" class="gap"/>
-<text x="444.66" y="142" class="v" xml:space="preserve"><tspan class="v">32.2</tspan></text>
-<path d="M534.4,132.0h223.8a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-223.8z" class="t0"><title>Artlite UD-IQ4_XS + MTP: 26.4</title></path>
-<path d="M534.4,132.0h175.2v13h-175.2z" class="f0"><title>Artlite UD-IQ4_XS + MTP: 26.4</title></path>
-<path d="M709.6,132.0v13" class="gap"/>
-<text x="768.221" y="142" class="v" xml:space="preserve"><tspan class="v">26.4</tspan></text>
+<text x="433.44" y="142" class="v" xml:space="preserve"><tspan class="v">30.9</tspan></text>
+<path d="M534.4,132.0h240.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-240.2z" class="t0"><title>Artlite UD-IQ4_XS + MTP: 28.3</title></path>
+<path d="M534.4,132.0h174.3v13h-174.3z" class="f0"><title>Artlite UD-IQ4_XS + MTP: 28.3</title></path>
+<path d="M708.7,132.0v13" class="gap"/>
+<text x="784.618" y="142" class="v" xml:space="preserve"><tspan class="v">28.3</tspan></text>
 <text x="0" y="171" class="h" xml:space="preserve">Prefill, tokens/s</text>
 <text x="0" y="191" class="b" xml:space="preserve"><tspan class="t">UD-IQ4_XS</tspan></text>
-<path d="M160.8,181.0h265.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-265.3z" class="f0"><title>Artlite UD-IQ4_XS: 1189</title></path>
-<text x="436.081" y="191" class="v" xml:space="preserve"><tspan class="v">1189</tspan></text>
-<path d="M534.4,181.0h307.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-307.2z" class="f0"><title>Artlite UD-IQ4_XS: 1374</title></path>
-<text x="851.6" y="191" class="v" xml:space="preserve"><tspan class="v">1374</tspan></text>
+<path d="M160.8,181.0h265.7a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-265.7z" class="f0"><title>Artlite UD-IQ4_XS: 1285</title></path>
+<text x="436.432" y="191" class="v" xml:space="preserve"><tspan class="v">1285</tspan></text>
+<path d="M534.4,181.0h307.2a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-307.2z" class="f0"><title>Artlite UD-IQ4_XS: 1483</title></path>
+<text x="851.6" y="191" class="v" xml:space="preserve"><tspan class="v">1483</tspan></text>
 <text x="12" y="207" class="b" xml:space="preserve">FastFlowLM</text>
-<path d="M160.8,197.0h153.6a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-153.6z" class="f1"><title>FastFlowLM: 696</title></path>
-<text x="324.414" y="207" class="v" xml:space="preserve"><tspan class="v">696</tspan><tspan class="vb">  Artlite 1.7× faster</tspan></text>
-<path d="M534.4,197.0h157.3a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-157.3z" class="f1"><title>FastFlowLM: 712</title></path>
-<text x="701.655" y="207" class="v" xml:space="preserve"><tspan class="v">712</tspan><tspan class="vb">  Artlite 1.9× faster</tspan></text>
+<path d="M160.8,197.0h142.1a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-142.1z" class="f1"><title>FastFlowLM: 696</title></path>
+<text x="312.827" y="207" class="v" xml:space="preserve"><tspan class="v">696</tspan><tspan class="vb">  Artlite 1.8× faster</tspan></text>
+<path d="M534.4,197.0h145.4a4,4 0 0 1 4,4v5.0a4,4 0 0 1 -4,4h-145.4z" class="f1"><title>FastFlowLM: 712</title></path>
+<text x="689.801" y="207" class="v" xml:space="preserve"><tspan class="v">712</tspan><tspan class="vb">  Artlite 2.1× faster</tspan></text>
 </svg>

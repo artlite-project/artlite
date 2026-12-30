@@ -234,12 +234,12 @@
     {
       "model": "Qwen4 35B-A3B",
       "quant": "UD-IQ4_XS",
-      "ttft_s": {"1024": 0.861, "8192": 5.12, "32768": 23.8, "65536": 56.4},
-      "prefill_tps": {"1024": 1189, "32768": 1374},
-      "decode_tps": {"1024": 21.3, "32768": 20.3},
+      "ttft_s": {"1024": 0.797, "8192": 4.83, "32768": 22.1, "65536": 52.6},
+      "prefill_tps": {"1024": 1285, "32768": 1483},
+      "decode_tps": {"1024": 21.3, "32768": 20.2},
       "mtp": [
-        {"drafter": "DFlash2", "decode_tps": {"1024": 27.7, "32768": 27.0}, "tokens_per_step": {"1024": 8, "32768": 8}},
-        {"drafter": "MTP", "decode_tps": {"1024": 32.2, "32768": 26.4}, "tokens_per_step": {"1024": 4, "32768": 3}}
+        {"drafter": "DFlash2", "decode_tps": {"1024": 27.2, "32768": 28.6}, "tokens_per_step": {"1024": 8, "32768": 8}},
+        {"drafter": "MTP", "decode_tps": {"1024": 30.9, "32768": 28.3}, "tokens_per_step": {"1024": 4, "32768": 4}}
       ],
       "image_ttft_s": {
         "own size": {"airplane-720p.jpg": 1.34, "airplane-1080p.jpg": 2.80, "airplane-2k.jpg": 5.58, "airplane-4k.jpg": 19.0}

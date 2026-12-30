@@ -103,7 +103,7 @@ The MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): it
 residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and around an MoE
 layer, and the head's mixer before the model's head plane. Its row at a position takes that position's token and the
 model's streams before the head's mixer at the position before; a prompt chunk writes its records too
-(`qwen35/prefill_hc.py`). A draft takes 4.2 ms at 1K, 4.5 ms at 32K. Qwen4's steps of several tokens give the numbers
+(`qwen35/prefill_hc.py`). A draft takes 3.5 ms at 1K, 4.2 ms at 32K. Qwen4's steps of several tokens give the numbers
 of steps of one (its mixers sum their columns in a fixed order, QSA's gather reads whole cache groups of each core's
 range), so its greedy text is the same with drafts or without.
 
@@ -112,14 +112,28 @@ heads; its cache takes the attention mixers' outputs (the attention blocks' inpu
 the last 2048 positions, from each step and prompt chunk, and its head is the first rows of the model's screened
 head's plane, as Qwen3.8's ([qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10)).
 The model then runs its design of 8 slots, whose attention and QSA run each step in sub-steps of up to 4 tokens (so no
-sibling branches, which need a branch slot computed as a step of one): a step of 1 .. 8 tokens takes 55.9 / 66.5 / 73.2
-/ 78.8 / 88.8 / 92.9 / 100.4 / 104.6 ms at 1K (the design of 4's step of one: 47.2), and the block 8.5 - 10 ms, of
-which the two context switches (to the drafter's design and back) take 3.8. A round verifies as many of the 7 drafts
-as pay at those times. On 256 greedy tokens after short prompts it is ahead of the MTP block wherever the text is
-predictable: 61.6 against 42.7 tokens/s on a math question (5.95 tokens a round), 58.6 against 42.0 on a word problem,
-51.8 against 41.1 on JSON from a table; on prose it is behind (an essay's continuation 25.0 against 30.4, a summary of a
-1K essay 27.4 against 31.5) and about even at 32K (26.3 against 25.9). On prose both drafters keep about as many tokens
-a round (the sampler held to the same texts); the 8-slot design's step of one token and the block cost the difference.
+sibling branches, which need a branch slot computed as a step of one): a step of 1 .. 8 tokens takes 48.3 / 56.8 / 61.7
+/ 67.3 / 76.0 / 80.4 / 85.4 / 89.0 ms at up to 1K (the design of 4's step of one: 46.7). The block takes 6.2 ms, and 6.8
+at 32K: its design and the model's take turns in one hardware context (`artlite/swap.py`), at ~0.3 ms a round. A round
+verifies as many of the 7 drafts as pay at those times.
+
+Which drafter is faster depends on the text. On 21 answers of 128 tokens (chats, code, SQL, JSON, a translation,
+summaries, both drafters on the same tokens) DFlash2 decodes 41.1 tokens/s in the geometric mean, the MTP block 36.6:
+
+| text | DFlash2 | MTP block | tokens a round, DFlash2 / MTP |
+|---|---|---|---|
+| a math question | 71.8 tokens/s | 46.9 | 6.3 / 3.6 |
+| planets as JSON | 68.2 | 47.5 | 6.0 / 3.7 |
+| a word problem | 58.7 | 42.1 | 5.1 / 3.2 |
+| a Python class with tests | 55.1 | 42.7 | 4.7 / 3.3 |
+| summaries of five essays (geometric mean) | 33.6 | 32.4 | 2.5 / 2.3 |
+| a letter | 33.9 | 36.4 | 2.4 / 2.5 |
+| an essay's continuation | 27.1 | 31.8 | 1.8 / 2.0 |
+| a story | 25.8 | 27.7 | 1.8 / 1.8 |
+
+On free prose both keep about as many tokens a round, and the 8-slot design's step of one token and the block cost the
+difference. After 32K tokens they are level on the chart's summary (28.6 against 28.3).
+
 A load builds the step programs of 1 .. 8 tokens that its positions ask for (154, against 129 of the model and its MTP
 block) in 3 s; `artlite-server` builds them after it is ready, while no request runs: with `--moe-slots 128` and the
 model's files in the file cache it answers 8 - 9 s after its start. A prompt cache's checkpoints hold its records (a
@@ -155,13 +169,13 @@ Strix Halo, decode 15.1 tokens/s at 1K and 14.2 at 32K, prefill 389-414 tokens/s
 files above, with either drafter: in a cgroup of 16 GiB (below) it decodes as fast without a drafter and prefills 8K to
 64K prompts 2.6-3.4x as fast.
 
-UD-IQ4_XS at 128 of 256 slots: 11.5 GB of weights instead of 20.1; loaded, the process holds 14.5 GB instead of 22.8
-for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 20.3
-tokens/s at 1K instead of 21.2 and 19.3 at 32K instead of 19.9. A prompt of 8K tokens or more takes about as long as
-with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones 1.1-1.25x as long (1K: 1.15 s
-instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). With a drafter: 29.9 tokens/s at 1K
-with the MTP block instead of 31.9 (15.3 GB instead of 24.2), 26.5 with the DFlash2 drafter instead of 27.5 (15.9 GB);
-on chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 37-39 with MTP.
+UD-IQ4_XS at 128 of 256 slots: 11.5 GB of weights instead of 20.1; loaded, the process holds 14.5 GB instead of 22.8 for
+a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 20.7
+tokens/s at 1K instead of 21.3 and 19.9 at 32K instead of 20.2. Prompts take about as long as with all experts in memory
+(1K: 0.80 s; 8K: 5.0 s instead of 4.8; 32K: 22.4 s instead of 22.1); the first prompt after loading also fills the slots
+(1K: 1.0 s). With a drafter: 29.5 tokens/s at 1K with the MTP block instead of 30.9, 26.4 with the DFlash2 drafter
+instead of 27.2 (either: 15.3 to 15.6 GB instead of 23.8 to 24.5). Over the 21 answers of [drafting](#drafting) the
+slots cost 8% with either: 37.9 tokens/s with DFlash2, 33.8 with MTP.
 
 In a cgroup of 16 GiB with the model file not cached (the slots fitted, essay prompts, 256 greedy tokens):
 
@@ -187,10 +201,10 @@ Against FastFlowLM 1.0.16 on the same NPU, with its own package of the model (`q
 
 | | Artlite, UD-IQ4_XS | FastFlowLM, q4nx |
 |---|---|---|
-| first token after 1K / 8K / 32K / 64K tokens | 0.86 / 5.12 / 23.8 / 56.4 s | 1.47 / 10.6 / 46.0 / 96.4 s |
-| generation after 1K / 32K tokens, no drafter | 21.3 / 20.3 tokens/s | 14.6 / 13.6 |
-| with the DFlash2 drafter | 27.7 / 27.0 | 24.0 / 22.8 |
-| with the MTP block | 32.2 / 26.4 | (no MTP head) |
+| first token after 1K / 8K / 32K / 64K tokens | 0.80 / 4.83 / 22.1 / 52.6 s | 1.47 / 10.6 / 46.0 / 96.4 s |
+| generation after 1K / 32K tokens, no drafter | 21.3 / 20.2 tokens/s | 14.6 / 13.6 |
+| with the DFlash2 drafter | 27.2 / 28.6 | 24.0 / 22.8 |
+| with the MTP block | 30.9 / 28.3 | (no MTP head) |
 | first token with a 720p / 1080p / 2K / 4K photo at its own size | 1.34 / 2.80 / 5.58 / 19.0 s | 2.90 / 6.24 / 13.0 / 41.9 s |
 
 A drafter's gain depends on the text: each runtime generated its own requests' replies on the same essays (Artlite's a

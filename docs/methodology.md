@@ -42,10 +42,11 @@ One NPU job at a time, with no other heavy CPU load.
 
 `artlite-bench`'s prompts are random tokens. The decode prompts are Paul Graham's essays
 (`tests/datasets/paul_graham_essays` in file-name order, fetched by `tests/datasets/fetch_datasets.py`) followed by a
-request to summarize them, cut to the length with the model's chat template. Decode is greedy, so the text, and with
-it the drafts' acceptance, is the same on every run; it does not come from `artlite-bench`'s `tg` tests, whose random
-tokens a drafter never guesses. The model file is read into the page cache first, and the designs are compiled before
-the timed runs.
+request to summarize them, cut to the length with the model's chat template. Decode is greedy, so the text, and with it
+the drafts' acceptance, is the same on every run; it does not come from `artlite-bench`'s `tg` tests, whose random
+tokens a drafter never guesses. A drafter's row is that of this one text, a summary: a build whose rounding differs
+writes another one, with other drafts kept (Qwen4's [21 answers](models/qwen4.md#drafting) show how much texts differ).
+The model file is read into the page cache first, and the designs are compiled before the timed runs.
 
 The image prompts' images: `docs/images/sd15-astronaut.jpg` (512 x 512), OpenBMB/MiniCPM-V's `assets/airplane.jpeg`
 (1920 x 1440) and `assets/hk_OCR.jpg` (1300 x 858), and llama.cpp's `tools/mtmd/test-1.jpeg` (640 x 488). Each is cut
@@ -98,7 +99,7 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | MiniCPM5 2B | Q4_K_M | [openbmb/MiniCPM5-2B-GGUF](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF/blob/main/MiniCPM5-2B-Q4_K_M.gguf) `MiniCPM5-2B-Q4_K_M.gguf` | `ec2d58016400` | 2026-12-23 |
 | MiniCPM5 1B | Q4_K_M | [openbmb/MiniCPM5-1B-GGUF](https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/blob/main/MiniCPM5-1B-Q4_K_M.gguf) `MiniCPM5-1B-Q4_K_M.gguf` | `81b64d05a23b` | 2026-12-23 |
 | Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`), its drafter [`dspark-Inkling-2-Mini-Q8_0.gguf`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/dspark-Inkling-2-Mini-Q8_0.gguf) | `e64276656f07`, `3da00cf7c31b` | 2026-12-25 |
-| Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-21 |
+| Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-31 |
 
 sha256: the first 12 hex digits of the file's, the same as Hugging Face's LFS object id (a checkpoint directory: its
 repository's commit). Recorded: the date of the runs, with the toolchain pinned then:
@@ -122,13 +123,14 @@ repository's commit). Recorded: the date of the runs, with the toolchain pinned 
 | 2026-12-21 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
 | 2026-12-23 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
 | 2026-12-25 | 1.5.1.dev82+g242d498 | 23.0.0.2026122301+a4c2bbf4 |
+| 2026-12-31 | (none: Artlite's array builder) | 23.0.0.2026122301+a4c2bbf4 |
 
 The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama files but the BF16 ones and 3B Q3_K_M,
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and
 the drafters' of Qwen3.6 35B-A3B, Occamy 1.0 and Gemma 4 E4B, runs of 2026-11-17 (the same toolchain). Qwen3.8 27B's decode
 (its head screened since: with its MTP layer or without a drafter, and with its DFlash2 drafter, whose head is the
 plane's rows) and its drafters', runs of 2026-11-29. The prompt speeds (TTFT, prefill) of Qwen3 0.6B, the Llama files,
-LFM3 1.7B and Flint are runs of 2026-12-23.
+LFM3 1.7B and Flint are runs of 2026-12-23. Qwen4 35B-A3B's image prompts are runs of 2026-12-21.
 
 ## FastFlowLM and OpenFlowLM
 
