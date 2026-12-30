@@ -86,6 +86,8 @@ from artlite.model_config import (
     unsloth_qwen_gguf,
 )
 from artlite.operators import cdo
+from artlite.overlay import OverlayDevice
+from artlite.runtime import ContextArray
 
 BASE = 1 << 40  # the first buffer's device address (then STRIDE apart: every buffer fits, addresses stay < 2^48)
 STRIDE = 1 << 38
@@ -172,7 +174,7 @@ class _NoBuild:
 class _Program:
     def __init__(self, device: _Device, log: _Log, build: Build | _NoBuild):
         self.device, self.context, self.build = device, None, build
-        self.overlay_stale = False
+        self.array = ContextArray()
         self._k = _Kernel(log)
 
     def ensure_loaded(self) -> None:
@@ -189,12 +191,14 @@ class _Program:
 def fake_npu(*, digests: bool = True) -> Iterator[Callable[[object], _Log]]:
     """Within: ``attach(op)`` gives a decode design's operator a fake program (on one fake device) and returns the log
     of its dispatches (``digests``: with its buffers' digests). The NPU's turn is a no-op, the weight image is not
-    packed, the checks that read the compiled design (its endpoints, the MoE routes) do not run."""
+    packed, what reads the compiled design (the checks of its endpoints and of the MoE routes, a drafter's turns in its
+    model's hardware context) does not run."""
     with mock.patch.object(_native, "turn_enter", lambda: None), \
             mock.patch.object(_native, "turn_leave", lambda: None), \
             mock.patch.object(_native, "turn_foreign", lambda: 0), \
             mock.patch.object(TileImage, "pack", lambda self, out, **kw: False), \
             mock.patch.object(cdo, "values", lambda pdi: {}), \
+            mock.patch.object(OverlayDevice, "_join", lambda self, host: None), \
             mock.patch.object(moe_route, "check_route", lambda values, cols: None):  # (the compiled design's)
         dev, log = _Device(), _Log(digests)
 

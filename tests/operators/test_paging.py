@@ -314,8 +314,8 @@ def test_link_refuses(variant: str, message: str) -> None:
 class _Bench:
     """The probe on the NPU: row streams of slots from one host buffer, the cores' results."""
 
-    def __init__(self, op: PagingProbe):
-        self.op, self.dev = op, OverlayDevice(op)
+    def __init__(self, op: PagingProbe, beside: OverlayDevice | None = None):
+        self.op, self.dev = op, OverlayDevice(op, beside=beside)
         self.dev.alloc("src", 8 << 20)
         self.tiles = [(c, r + 2) for c in range(op.cols) for r in range(ROWS)]
 
@@ -343,6 +343,10 @@ class _Bench:
 
     def res(self, k: int) -> list[int]:
         return [self.reg(c, r, RES + 4 * k) for c, r in self.tiles]
+
+    def ended(self, n: int) -> bool:
+        """Whether every core has run n commands since its configuration (waits for them: a run ends with its streams)."""
+        return any(self.res(1) == [n] * len(self.tiles) for _ in range(100))
 
     def cycles(self) -> np.ndarray:
         return np.array([self.reg(c, r, CORE.address(0)) for c, r in self.tiles], np.int64)
@@ -441,6 +445,37 @@ def test_memtile(mprobe: PagingProbe) -> None:
     per_big = float(np.median((bench.cycles() - c0) % (1 << 32)))
     print(f"\nstore {store.nbytes} B per column; a 32-B page {per:.0f} cycles from the request, the a and big pages "
           f"({pg.pages['big'].nbytes} B) {per_big:.0f}")
+
+
+def test_turns(probe: PagingProbe) -> None:
+    """The two transports' designs in one hardware context (``artlite.swap``), a dispatch of each in turn, and where the
+    context may have come back with the first one's configuration (``stale``): the results of each, its store's pages (the
+    prologue's, in the swap's packets) and its cores' state words as if it ran alone."""
+    import dataclasses
+    op = _compiled(PagingProbe(transport="memtile", chain=CHAIN - 1))  # (no other test's program)
+    one = _Bench(probe)
+    two = _Bench(op, beside=one.dev)
+    assert two.dev.open() is not one.dev.open() and op.program.context is probe.program.context
+    pages, pg = _link(probe), _link(op)
+    store = paging.Store(base=STORE, size=STORE_BYTES, channel=PCH, bd0=PBD0,
+                         pagers=tuple(dataclasses.replace(pg, stream_id=i) for i in PAGE_ID))
+    t = txn.Txn()
+    store.load(t, range(op.cols))
+    for c, r in two.tiles:
+        t.write32(txn.tile_address(c, r, ST), 0)
+    two.dev.set_prologue(t.words())
+    ring = {n: pages.slots(n, words=SW, n=NS) for n in pages.pages}
+    for i in range(24):
+        name = "ab"[i % 2]
+        if i % 5 == 4:
+            one.dev.stale = True
+        one.run([ring[name], *_cmds(i, i + 1)])
+        assert one.ended(2), i  # (the count starts over with the configuration)
+        assert one.res(0) == [3 * i + 4 if name == "a" else 5 * i + 12] * 32 and one.res(2) == [1] * 32, i
+        for _ in range(1 + i % 2):  # (once more without a swap)
+            two.run([_cmd(i, 2, pg.page_id("big")), _cmd(i, 2, pg.page_id(name))] + [_cmd(0, 0)] * (NS - 2))
+        assert two.ended(2 * (1 + i % 2)), i
+        assert two.res(0) == [3 * i + 1 if name == "a" else 5 * i + 7] * 32 and two.res(4) == [pg.page_id(name)] * 32, i
 
 
 def test_memtile_check() -> None:

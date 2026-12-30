@@ -1,6 +1,6 @@
 """Inkling 2's DSpark drafter (``artlite.model_config.InklingDSparkConfig``; unsloth's ``dspark-*.gguf``, vLLM's
 ``models/inkling2/nvidia/dspark.py``; the reference: ``tests/inkling2/dspark_ref.py``) on the NPU. It has a separate
-design and hardware context (``dspark_image.DSparkDecodeOperator``: 4 slots on fp32 states, the model's tile size) and
+design, beside the model's (``dspark_image.DSparkDecodeOperator``: 4 slots on fp32 states, the model's tile size), and
 keeps its weights in a separate buffer (``dspark_image.DSparkImage``). Its head is the model's LM head plane, read in
 place from the model's weight buffer (adopted as "MW"), of which it reads the rows of the ``LISTED`` tokens alone
 (``listed_tokens``: a model loaded for it lays their rows out first in every column, ``InklingImage(listed=)``), and it
@@ -240,10 +240,10 @@ class DSparkOverlay(AttentionOverlay):
     # ------------------------------------------------------------------
 
     def load(self) -> None:  # ty: ignore[incompatible-method-override]  # (no ``also``: none of others')
-        """The design in a separate hardware context on the model's device, the image packed, the model's weight buffer
-        adopted ("MW"), the static objects written."""
+        """The design beside the model's (``OverlayDevice``), the image packed, the model's weight buffer adopted ("MW"),
+        the static objects written."""
         img, tgt = self.image, self.target
-        self.dev = dev = OverlayDevice(self.op, device=tgt.dev.device)
+        self.dev = dev = OverlayDevice(self.op, beside=tgt.dev)
         dev.alloc_all({"W": img.nbytes, **self.sizes,
                        **{self.seq_name(b, s): self.sizes[b] for b in self.SEQ for s in range(1, self.sequences)}})
         dev.alias = self._alias()

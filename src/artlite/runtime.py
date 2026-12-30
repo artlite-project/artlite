@@ -6,6 +6,8 @@ import math
 import os
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import ml_dtypes
 import numpy as np
@@ -15,6 +17,9 @@ from . import planning, profiling, txn
 from .argspec import ArgDirection, ArgSpec
 from .backend import _native
 from .build_dir import Build
+
+if TYPE_CHECKING:
+    from .swap import Design
 
 Kernel = _native.Kernel
 DispatchError = _native.DispatchError
@@ -76,6 +81,16 @@ def from_numpy(a: np.ndarray, dev: Device) -> Tensor:
     return tensor
 
 
+@dataclass(eq=False)
+class ContextArray:
+    """What the host knows of the array in a hardware context, shared by the programs that run in it
+    (``Program.share``; ``overlay.OverlayDevice``'s)."""
+
+    stale: bool = False  # (whether it may have lost what the design on it keeps beyond its configuration)
+    held: str | None = None  # (the build whose design it holds: None, the context's own, or not known)
+    designs: "dict[str, Design]" = field(default_factory=dict)  # (build -> design, where several take turns)
+
+
 class Program:
     """A compiled AIE program ready for dispatch on the NPU.
 
@@ -114,8 +129,8 @@ class Program:
         self.context = None
         self._insts_buf = None
         self._watched: list[tuple[int, int, int]] = []  # (``watch``)
-        # (``overlay.OverlayDevice.stale``: the context's, so every device on it shares it)
-        self.overlay_stale = False
+        self.array = ContextArray()
+        self._host: Program | None = None  # (``share``)
         # Profiling state (set by profiling_attach when ARTLITE_PROFILE on)
         self._prof_cfg = None
         self._prof_name = None
@@ -158,6 +173,12 @@ class Program:
         self._insts_buf.map()[:] = insts.view(np.uint8)
         self._insts_buf.sync_to_device()
 
+    def share(self, host: "Program") -> None:
+        """Run in ``host``'s hardware context, whose PDI is ``host``'s design: a dispatch of this program needs its own
+        put on the array first (``swap``)."""
+        assert self._kern is None and self.device is host.device
+        self._host, self.array = host, host.array
+
     def kernel(self) -> Kernel:
         """The hardware context and its Kernel, created at the first dispatch: until then
         nothing in the firmware depends on this program (runtime resumes re-create every open
@@ -166,14 +187,18 @@ class Program:
             return self._kern
         self.ensure_loaded()
         dev = self.device
-        pdi = np.frombuffer(self.build.pdi(), np.uint8)
-        try:
-            self.context = dev.create_context(pdi)
-        except RuntimeError:
-            # (the device has 16 hardware contexts for all processes, and a dropped program keeps its context until
-            # the cycle collector runs, because its operator's design objects are reference cycles)
-            gc.collect()
-            self.context = dev.create_context(pdi)
+        if self._host is not None:
+            self._host.kernel()
+            self.context = self._host.context
+        else:
+            pdi = np.frombuffer(self.build.pdi(), np.uint8)
+            try:
+                self.context = dev.create_context(pdi)
+            except RuntimeError:
+                # (the device has 16 hardware contexts for all processes, and a dropped program keeps its context until
+                # the cycle collector runs, because its operator's design objects are reference cycles)
+                gc.collect()
+                self.context = dev.create_context(pdi)
         self._kern = _native.Kernel(dev, self.context)
         if self._watched:
             self._kern.watch([v for w in self._watched for v in w])

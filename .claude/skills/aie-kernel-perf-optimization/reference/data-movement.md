@@ -442,8 +442,11 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   program that runs again reuses its assembled control code.
 - **Two cores on one object through shared memory**: post the other core's command and release it before computing your
   own half, or the halves run one after the other (a GEMV phase: 29 -> 47 GB/s).
-- **Separate hardware contexts** (e.g. decode + prefill designs) cost ~0.8-2.5 ms per switch. Share device buffers
-  instead of copying: `FusedOperator(external_buffers=...)`, or one weight image read by both designs (gemma).
+- **Separate hardware contexts** (e.g. decode + prefill designs) cost ~0.8-2.5 ms per switch (the PDI's load, then the
+  code pages' prologue). Overlay designs that alternate every few ms (a model's and its drafter's) share one context:
+  `OverlayDevice(op, beside=...)` puts one in place of the other by control packets in 0.1-0.2 ms (`artlite.swap`).
+  Share device buffers instead of copying: `FusedOperator(external_buffers=...)`, or one weight image read by both
+  designs (gemma).
 - **Phase boundaries** cost ~5% in a DMA-bound overlay, because the cores wait for the next broadcast (in the Gemma
   decode, ~11 us pass from a phase's last tile to the next phase's input, ~8 us of them the sync's round trip, followed
   by ~5-10 us of input strips, with 295 boundaries per step). Queue the weights that follow a sync before the sync (they

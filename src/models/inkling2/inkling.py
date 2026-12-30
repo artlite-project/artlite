@@ -173,12 +173,9 @@ class NpuInkling(OverlayModel):
         """(the step's taps wait for the drafter: ``_pend``)"""
         p = self.position
         out = super().steps(tokens, logits=logits, **step)
-        if self.dspark is not None:
-            # (another hardware context ran: the drafter's code pages again)
-            self.dspark.dev.stale = True  # ty: ignore[invalid-assignment]  # (dev: set by ``load``)
-            if self.DRAFTS > 0:
-                for i, row in enumerate(self._rows_of(len(tokens), out)):
-                    self._pend[p + i] = row
+        if self.dspark is not None and self.DRAFTS > 0:
+            for i, row in enumerate(self._rows_of(len(tokens), out)):
+                self._pend[p + i] = row
         return out
 
     def _kept(self, p: int, tokens: list[int], m: int, mtp: bool, won: int = 0) -> None:
@@ -232,7 +229,6 @@ class NpuInkling(OverlayModel):
             for i in range(n):
                 if q + i != end - 1:
                     del self._pend[q + i]
-        self.stale()
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         """A round's drafts after ``token`` (the next position's): one dispatch of the drafter (the waiting rows of the
@@ -264,7 +260,6 @@ class NpuInkling(OverlayModel):
                 del self._pend[i]
         else:
             self._dispatch(lambda: d.block(anchor, P, meanwhile=meanwhile))
-        self.stale()
         out, chains = self.chain.walk(d.screened(), d.h(), d.jh_rows(), ctx[0], token, min(k, SLOTS - 1),
                                       set(self.eos_token_ids))
         # (the drafts that pay at the model's step times: ``SpeculativeMixin._keep``; an MoE's slots each route to

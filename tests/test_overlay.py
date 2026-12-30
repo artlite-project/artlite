@@ -10,6 +10,7 @@ import pytest
 from artlite import overlay, txn
 from artlite.operators.design import COLS
 from artlite.overlay import IDLE_S, OverlayDevice, PatchRows, Sequence, Transactions
+from artlite.runtime import ContextArray
 
 
 def test_txn_encoding() -> None:
@@ -241,7 +242,8 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     kernel = types.SimpleNamespace(dispatch=dispatch, dispatch_async=lambda buf, bufs, **n: ran.append(("queue", buf)),
                                    dispatch_wait=lambda **spin: ran.append(("wait", "")))
     dev = object.__new__(OverlayDevice)
-    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, overlay_stale=False)  # (its hardware context's)
+    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, array=ContextArray(),  # (its hardware context's)
+                                      build=types.SimpleNamespace(path="model"))
     dev.buffers = {"W": object()}
     dev._prologue = types.SimpleNamespace(buffer="prologue", words=np.zeros(4, np.uint32))
     dev._submitted = None
@@ -273,6 +275,21 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     other._prog = dev._prog
     other.stale = True
     assert go(0.1) == pro + run and not other.stale
+
+    # designs that take turns in the context (``beside``): a design's prologue (its swap) after another's dispatch
+    other._prog = types.SimpleNamespace(kernel=lambda: kernel, array=dev._prog.array,
+                                        build=types.SimpleNamespace(path="drafter"))
+    other.buffers, other._submitted, other._turns, other._last = {}, None, turns[0], now[0]
+    other._prologue = types.SimpleNamespace(buffer="swap", words=np.zeros(4, np.uint32))
+    dev._prog.array.designs = dict.fromkeys(("model", "drafter"))
+    dev._turned = other._turned = 2
+    assert go(0.1) == run  # (it holds the model's)
+    ran.clear()
+    other.dispatch(step)
+    other.dispatch(step)
+    assert ran == [("queue", "swap"), *run, *run]
+    assert go(0.1) == pro + run and go(0.1) == run
+    dev._prog.array.designs, dev._turned = {}, 0
     monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", True)  # (Windows)
     assert go(0.1) == pro + run and go(0.1) == pro + run
     ran.clear()

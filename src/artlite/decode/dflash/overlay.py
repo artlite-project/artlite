@@ -1,8 +1,8 @@
 """The DFlash2 block drafter of a model (GGUF architecture ``dflash``, llama.cpp's ``src/models/dflash.cpp`` and
-``common/speculative.cpp``'s draft-dflash; Qwen3.8 27B's, Flint's) on a dedicated decode overlay (``decode.dflash.core``): one
-dispatch per round, in its own hardware context, the model's verify between two of them (the model's overlay: ``DFlashTarget``).
-A dispatch after another hardware context costs ~1.9 ms, a verify too: ~3.7 ms a round, against 10 ms of each of Qwen3.8 27B's
-MTP drafts.
+``common/speculative.cpp``'s draft-dflash; Qwen3.8 27B's, Flint's, Qwen4's) on a dedicated decode overlay
+(``decode.dflash.core``): one dispatch per round, the model's verify between two of them (the model's overlay:
+``DFlashTarget``). The two designs take turns in the model's hardware context (``artlite.swap``: ~0.3 ms a round; in
+contexts of their own each dispatch would wait for its design's configuration, 4 to 5 ms a round).
 
 A dispatch holds up to two parts:
 
@@ -365,10 +365,10 @@ class DFlashOverlay(ModelOverlay):
     # ------------------------------------------------------------------
 
     def load(self) -> None:  # ty: ignore[incompatible-method-override]  # (no buffers of others: no ``also``)
-        """The design in its own hardware context on the target's device, the image packed, the target's buffers adopted, the static
+        """The design beside the target's (``OverlayDevice``), the image packed, the target's buffers adopted, the static
         objects written; then the file's pages given back and the selector's tables read ahead."""
         img, dev0 = self.image, self.target.dev
-        self.dev = dev = OverlayDevice(self.op, device=dev0.device)
+        self.dev = dev = OverlayDevice(self.op, beside=dev0)
         dev.alloc_all({"W": img.nbytes, **self.sizes})
         img.pack(dev.view("W"))
         dev.adopt("MW", dev0.buffers["W"])

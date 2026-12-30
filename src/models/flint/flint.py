@@ -13,9 +13,9 @@ which leaves the caches the decode continues from. The host reads the tokens' em
 samples from the logits.
 
 With the DFlash2 drafter (incoai's Flint-DFlash2, ``model_config.flint_dflash_of``; ``artlite.decode.dflash``) a
-round's drafts come from one dispatch of the drafter's design in a separate hardware context: it takes the rows of the
-model's last step from the taps at layers 6, 16, 27, 37, 47 and guesses a block, whose first 3 drafts the model's next
-step verifies with the token. Steps have 4 slots, and each slot routes to different experts, adding ~33% to a step per
+round's drafts come from one dispatch of the drafter's design, which takes turns with the model's: it takes the rows of
+the model's last step from the taps at layers 6, 16, 27, 37, 47 and guesses a block, whose first 3 drafts the model's
+next step verifies with the token. Steps have 4 slots, and each slot routes to different experts, adding ~33% to a step per
 slot: a round verifies only the drafts that pay for their slots (``models.dflash``), and rounds run while they beat steps
 of one (``models.drafts.Planner``).
 Its head is the first 33280 rows of the model's LM head (the LM rows laid out with it: ``FlintImage(head=)``).

@@ -109,7 +109,7 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
   the experts' work lists on `artlite.moe`). The prompt's last token's logits come from its chunk's final states (the
   output's mix and the LM head, one dispatch). The experts stream their weights once per chunk: long prompts run in
   chunks of 8192.
-- The DSpark drafter (`dspark.py`, `dspark_image.py`) runs in a separate design and hardware context, with 4 token slots
+- The DSpark drafter (`dspark.py`, `dspark_image.py`) runs in a separate design beside the model's, with 4 token slots
   of the same decode overlay, the attention cores with q / k norms, RoPE and a non-causal block. Each step leaves the
   model's taps of its positions (the residual entering visits 5, 23, 41 and the final normed state), which the drafter's
   injections turn into the K / V of its 3 layers (layer 1 attends to every position, the other two to the last 1024); a

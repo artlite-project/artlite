@@ -512,21 +512,29 @@ class Sequence:
 class OverlayDevice:
     """The compiled decode design on the NPU and its host buffers."""
 
-    _last_prog: ClassVar[object] = None  # (the hardware context of this process's last overlay dispatch: ``set_prologue``)
+    _last_array: ClassVar[object] = None  # (the hardware context's of this process's last dispatch: ``set_prologue``)
     after: Callable[[], None] | None = None  # (run after each dispatch that ended: ``decode.pages``' ARTLITE_PAGE_CHECK)
     _prog: Program  # (the op's)
+    _packets: Buffer | None = None  # (what the prologue streams, where it is a swap: ``_swap``)
+    _turned = 0  # (between how many designs)
 
-    def __init__(self, op: OverlayOperator, *, device: object = None):
-        """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). An op that
-        another OverlayDevice attached keeps its program: the devices' dispatches share its hardware context (a
-        second context of the same design would make every switch between them a reconfiguration)."""
+    def __init__(self, op: OverlayOperator, *, device: object = None, beside: OverlayDevice | None = None):
+        """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). beside: a device
+        whose dispatches alternate with this one's (a drafter's: its model's): one ``artlite.Device``, and one hardware
+        context if the designs can take turns in it (``swap``). An op that another OverlayDevice attached keeps its
+        program: the devices' dispatches share its hardware context (a second context of the same design would make every
+        switch between them a reconfiguration)."""
         self.op = op
+        device = device if beside is None else beside.device
         if op.program is None or device is not None and op.program.device is not device:
             op.compile(device=device)
         prog = op.program
         prog.ensure_loaded()
         op.check_endpoints(prog.build.insts())
         self.device, self._prog = prog.device, prog  # ty: ignore[invalid-assignment]  # (``compile`` set it)
+        self._pages: np.ndarray | None = None  # (``set_prologue``'s transaction)
+        if beside is not None:
+            self._join(beside._prog)
         if backend.ADDRESSES_NEED_CONTEXT:
             prog.kernel()
         self.buffers: dict[str, Buffer] = {}
@@ -543,13 +551,14 @@ class OverlayDevice:
     @property
     def stale(self) -> bool:
         """Whether the array may have lost the design's state since its prologue last ran (``set_prologue``): of the
-        hardware context, so of every device on it (a model's overlay and its drafter's: either one's prologue brings
-        the state back for both, and whoever ran another context marks one of them)."""
-        return self._prog.overlay_stale
+        hardware context, so of every device on it (whoever ran another context marks one of them). Devices of one
+        design: either one's prologue brings the state back for both. Designs that take turns (``beside``): a prologue
+        brings back only its own design's, and ``ContextArray.held`` says whose the array holds."""
+        return self._prog.array.stale
 
     @stale.setter
     def stale(self, value: bool) -> None:
-        self._prog.overlay_stale = value
+        self._prog.array.stale = value
 
     @property
     def build(self) -> Build:
@@ -559,13 +568,42 @@ class OverlayDevice:
     def set_prologue(self, words: np.ndarray) -> None:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
         beyond its configuration (code pages' stores: ``paging.Store``): another hardware context ran on the device, of
-        this process (another overlay device's: noticed, ``_last_prog``; any other's: its owner then sets ``stale``) or
+        this process (another overlay device's: noticed, ``_last_array``; any other's: its owner then sets ``stale``) or
         of another (the NPU's turn says so: ``npu_turn``; another program's: ``portable.FOREIGN_CONTEXTS``), one was
         created (counted with the turns), a dispatch failed (the driver's recovery resets the context), or the device's
         last dispatch ended ``IDLE_S`` ago (the NPU powered down since: the context comes back with its configuration
-        alone). It is queued ahead of the dispatch, with no wait between them. Stale from here on."""
-        self._prologue = Transaction(self, words)
+        alone). It is queued ahead of the dispatch, with no wait between them. Where designs take turns in the context
+        (``beside``), the prologue is the design's swap, which holds this state, and also runs after another's
+        dispatch. Stale from here on."""
+        self._pages = words
+        if self._prog.array.designs:
+            self._swap()
+        else:
+            self._prologue = Transaction(self, words)
         self.stale = True
+
+    def _join(self, host: Program) -> None:
+        """Take turns with the designs of ``host``'s hardware context, if this one can (``swap.Design.turns``)."""
+        from . import swap  # (its ``operators.fused`` imports this module)
+
+        prog, designs = self._prog, host.array.designs
+        if prog.context is not None or prog.array is host.array:  # (another device's too: its context stays)
+            return
+        new = {p.build.path: swap.Design.of(p.build) for p in ([prog] if designs else [host, prog])}
+        if all(d.turns for d in new.values()):
+            prog.share(host)
+            designs.update(new)
+
+    def _swap(self) -> None:
+        """The prologue where designs take turns: the swap to this one from any of them."""
+        from . import swap
+
+        designs = self._prog.array.designs
+        s = swap.swap(designs[self._prog.build.path], designs.values(), self._pages)
+        self._packets = self.device.alloc_host_buffer(s.nbytes)
+        address = txn.device_address(self._packets, 0, self._prog.context)
+        self._prologue, self._turned = Transaction(self, s.place(self._packets.map(), address)), len(designs)
+        self._packets.sync_to_device(s.nbytes, 0)
 
     def watch_pages(self, pagers: Iterable[Any]) -> None:
         """The code pages the design's cores load (``paging.Pager``s): a hang's report names the page each core runs
@@ -584,27 +622,36 @@ class OverlayDevice:
 
     def _fresh(self, kernel: Any, bufs: list[Buffer]) -> bool:
         """Queue the prologue (in the NPU's turn, before a dispatch) when the array may have lost the design's state
-        (``set_prologue``); returns whether it did. After an idle gap, all of its wake dispatches but the last run
-        first, blocking (``portable.WAKE_DISPATCHES``)."""
-        turns, seen = _native.turn_foreign(), self._turns
-        other = OverlayDevice._last_prog not in (None, self._prog)
-        OverlayDevice._last_prog, self._turns = self._prog, turns
+        or holds another design (``set_prologue``); returns whether it did. After an idle gap, all of its wake
+        dispatches but the last run first, blocking (``portable.WAKE_DISPATCHES``)."""
+        array, turns, seen = self._prog.array, _native.turn_foreign(), self._turns
+        other = OverlayDevice._last_array not in (None, array)
+        OverlayDevice._last_array, self._turns = array, turns
+        if self._turned != len(array.designs):  # (another design joined the context since)
+            self._swap()
         if self._prologue is None:
             return False
         idle = portable.uptime() - self._last >= IDLE_S
-        if not (self.stale or idle or turns != seen or other or portable.FOREIGN_CONTEXTS):
+        turned = bool(array.designs) and array.held != self._prog.build.path
+        if not (array.stale or idle or turns != seen or other or turned or portable.FOREIGN_CONTEXTS):
             return False
-        self.stale = True  # (until it is queued)
+        array.stale, array.held = True, None  # (until it is queued)
+        bufs = bufs if self._packets is None else [self._packets]
         try:
             for _ in range(portable.WAKE_DISPATCHES - 1 if idle else 0):
                 kernel.dispatch(self._prologue.buffer, bufs)
         except DispatchError as e:
-            self._note(e, self._prologue, what="the prologue's transaction (code pages)")
+            self._note(e, self._prologue, what=f"the prologue's transaction ({self._prologue_of})")
             coredump.annotate(e, self.designs)
             raise
         kernel.dispatch_async(self._prologue.buffer, bufs)
-        self.stale = False
+        array.stale, array.held = False, self._prog.build.path
         return True
+
+    @property
+    def _prologue_of(self) -> str:
+        """What the prologue brings (an error's note)."""
+        return "code pages" if self._packets is None else "the design and its code pages"
 
     def alloc(self, name: str, nbytes: int) -> np.ndarray:
         """A zeroed host buffer the NPU can read and write; returns its uint8 view. The NPU's DMA
@@ -762,7 +809,7 @@ class OverlayDevice:
         a hang's array state (``coredump``)."""
         self.stale = True
         if queued:
-            self._note(e, self._prologue, what="the prologue's transaction (code pages), queued ahead of it")
+            self._note(e, self._prologue, what=f"the prologue's transaction ({self._prologue_of}), queued ahead of it")
         self._note(e, transaction)
         coredump.annotate(e, self.designs)
 

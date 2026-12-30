@@ -146,7 +146,8 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   records, logits) against the plain step's from the same inputs before timing it.
 - **State across dispatches**: the cores' positions in their streams persist across dispatches (`vision.seq`'s NOP
   parity), and what a design keeps on the array beyond its configuration (pages, memtile stores) is gone after another
-  context has run or was created or the device has suspended (`OverlayDevice.set_prologue`).
+  context has run or was created or the device has suspended (`OverlayDevice.set_prologue`), or after the dispatch of a
+  design that shares the context (`OverlayDevice(op, beside=...)`: a drafter's; `artlite.swap`).
 
 ## 3. Checks on the host
 

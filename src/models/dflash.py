@@ -53,8 +53,6 @@ class DraftingHost(Protocol):
     _drafting: bool
     _mask: np.ndarray  # the drafter's mask token's embedding row
 
-    def stale(self) -> None: ...
-
     def _embed(self, tokens: list[int]) -> np.ndarray: ...
 
     def _dispatch(self, run: Callable[[], R]) -> R: ...
@@ -170,7 +168,6 @@ class DFlashDrafting:
         if x is not None:
             m._dispatch(lambda: d.step(len(rows), len(rows), q, x, p, rows=np.stack(rows) if rows else None, anchor=token))
         self.rows_from = d.next
-        m.stale()
 
     def _block(self, token: int, k: int) -> list[int]:
         """``block`` of a lane: with the device for it (``OverlayModel._before``; none where it is not to be had, or
@@ -217,7 +214,6 @@ class DFlashDrafting:
             self.move_taps()
             m._dispatch(lambda: m.dflash.step(inj.S, inj.keep, inj.q, None, 0))
             self.inj = None
-            m.stale()
 
     def move_taps(self) -> None:
         """A pending injection's rows from other slots than its first ones (a won sibling's, the slots past a carry): their taps
@@ -259,7 +255,6 @@ class DFlashDrafting:
                 m._dflash_ahead(c + n + 1, p)
 
         m._dispatch(lambda: d.step(inj.S, inj.keep, inj.q, x, p + c, meanwhile=ahead, anchor=token))
-        m.stale()
         L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)
                             and p % 8 + c + self.BRANCH <= 7) else 0  # (a branch inside its parent's 8 positions: ``QwenOverlay.step``)

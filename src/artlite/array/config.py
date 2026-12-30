@@ -27,7 +27,7 @@ from . import model as M
 from .ops import Block, Mask, Op, Write, address
 from .route import keeps_header
 
-__all__ = ["bd_words", "channel_control", "configure", "expanded"]
+__all__ = ["bd_words", "channel_control", "configure", "expanded", "merged"]
 
 _MEMTILE_ROW = 1  # row 0: the shim tile; rows 2 and up: core tiles
 
@@ -116,6 +116,11 @@ def configure(device: M.Device, elfs: dict[M.Tile, bytes]) -> list[Op]:
 def expanded(device: M.Device, elfs: dict[M.Tile, bytes]) -> list[Op]:
     """The operations that follow the ``LoadPdi`` in a library's main program: ``configure``'s in transaction form.
     The load itself (of an empty device) is the array's reset; the entry's sequence follows the last of these."""
+    return merged(configure(device, elfs))
+
+
+def merged(ops: list[Op]) -> list[Op]:
+    """A CDO's operations (``configure``'s) in transaction form (the module docstring's ``expanded``)."""
     out: list[Op] = []
     words: list[np.ndarray] = []  # of the block write that may still grow
     start = end = 0
@@ -125,7 +130,7 @@ def expanded(device: M.Device, elfs: dict[M.Tile, bytes]) -> list[Op]:
             out.append(Block(start, words[0] if len(words) == 1 else np.concatenate(words)))
             words.clear()
 
-    for op in configure(device, elfs):
+    for op in ops:
         if isinstance(op, Block):
             if not words or op.address != end:
                 flush()

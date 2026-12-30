@@ -302,6 +302,10 @@ naming the old page. The prologue takes about 0.3 ms. On Windows, the system's o
 and may run between any two dispatches, so the prologue goes before every dispatch there (about 1 ms on Krackan
 Point). The self-DMA overlays need no prologue, since their pages travel with every dispatch.
 
+A block drafter's design takes turns with its model's in one hardware context (`artlite/swap.py`). There the prologue
+puts the whole design in place of the other one, the stores included, by control packets (0.1 to 0.2 ms), and it also
+runs after each dispatch of the other.
+
 ## How a page is built
 
 <picture>

@@ -361,7 +361,8 @@ Measured and rejected:
 
 - Weights in place in the file's page cache (no copy, 2 GB loaded in 70 ms instead of 430 ms): decode 0.6% slower.
 - One hardware context for the prefill and decode ELFs: no gain. The ~1.8 ms of the first
-  decode step after a prefill is the decode design's reconfiguration, not the context switch.
+  decode step after a prefill is the decode design's reconfiguration, not the context switch. (Overlay designs that
+  alternate every few ms do share one: control packets reconfigure the array in 0.1 to 0.2 ms, `artlite.swap`.)
 - Command chains, queues, fences: every dispatch depends on host results of the previous one;
   the driver rejects fences.
 - CLFLUSHOPT instead of CLFLUSH: same speed on Zen 5 (~92 GB/s dirty, ~120 GB/s clean).

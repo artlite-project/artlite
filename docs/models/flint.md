@@ -61,7 +61,7 @@ conversation goes back only to a checkpoint (artlite-server takes them: the ring
 ## Drafting
 
 Generation drafts with incoai's DFlash2 block drafter where its file is in the models directory (`--spec-type none`:
-without it; `artlite/decode/dflash/`). One dispatch of the drafter's design, in a separate hardware context,
+without it; `artlite/decode/dflash/`). One dispatch of the drafter's design, which takes turns with the model's,
 guesses a block of tokens after the next one from the model's rows at five layers of its last step (the drafter's
 taps); the model's next step checks the first 3 of them with the token (steps of up to 4 slots) and keeps the ones it
 agrees with, so the text is the one the model writes alone. The drafter's head is the first 33280 rows of the model's

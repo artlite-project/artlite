@@ -11,6 +11,7 @@ from artlite import _native, overlay, portable, txn
 from artlite.operators import l1_layout
 from artlite.operators.design import COLS
 from artlite.overlay import OverlayDevice, Sequence
+from artlite.runtime import ContextArray
 from artlite.txn import HardwareLimitError
 
 OP = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
@@ -251,7 +252,8 @@ def _fake_device(monkeypatch: pytest.MonkeyPatch, kernel: object, *, prologue: b
     monkeypatch.setattr(overlay, "npu_turn", nullcontext)
     monkeypatch.setattr(_native, "turn_foreign", lambda: 0, raising=False)
     dev = object.__new__(OverlayDevice)
-    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, overlay_stale=False)  # (its hardware context's)
+    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, array=ContextArray(),  # (its hardware context's)
+                                      build=types.SimpleNamespace(path=""))
     dev.buffers, dev._turns, dev._submitted = {}, 0, None
     dev._prologue = types.SimpleNamespace(buffer=None, words=_transaction_words(3)) if prologue else None
     dev.stale = prologue
