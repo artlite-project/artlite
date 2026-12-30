@@ -752,7 +752,7 @@ def test_patch_rejects_unknown_relocations():
         patch_control_code,
     )
 
-    text = ElfSection(name=".ctrltext.0", index=1, offset=0, size=16, addr=0, data=bytes(16), flags=0, type=0, link=0,
+    text = ElfSection(name=".ctrltext.0", index=1, offset=0, size=16, addr=0, file=bytes(16), flags=0, type=0, link=0,
                       info=0)
     elf = ParsedElf(groups={0: ElfGroup(0, text)}, section_to_group={1: 0},
                     sections=[ElfSection("", 0, 0, 0, 0, b"", 0, 0, 0, 0), text],

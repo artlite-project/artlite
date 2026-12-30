@@ -1,6 +1,7 @@
 """The render manifest (operators/render_cache.py): keys from constructor arguments, a compile that finds its build
 without rendering, its own or one a planning process rendered (no NPU)."""
 
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 from artlite import cache, planning, precompile
-from artlite.build_dir import Build, BuildKind
+from artlite.build_dir import Build, BuildKind, Temps
 from artlite.operators import FusedOperator
 from artlite.operators import render_cache as rc
 
@@ -95,12 +96,15 @@ def test_precompiled() -> None:
 def entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SiluOperator, Build]:
     """An operator and a complete build, in a cache of their own."""
     monkeypatch.setattr(cache, "toolchain_dir", lambda *parts: str(tmp_path.joinpath(*parts)))
-    build = tmp_path / "rtc_x"
-    build.mkdir()
-    for name in ("main.pdi", "insts.bin"):
-        (build / name).write_bytes(b"x")
-    cache.write_entry(str(build), BuildKind.RTC, "SiluOperator")
-    return SiluOperator(size=3072), Build(str(build))
+    build = Build(str(tmp_path / "rtc_x"))
+    with _making(build) as temps:
+        for name in build.outputs:
+            Path(temps.path, name).write_bytes(b"x")
+    return SiluOperator(size=3072), build
+
+
+def _making(build: Build) -> contextlib.AbstractContextManager[Temps]:
+    return build.making(kind=BuildKind.RTC, label="SiluOperator", clang_flags=[], aiecc_flags=[])
 
 
 def test_entry_of_other_sources(entries: tuple[SiluOperator, Build]) -> None:
@@ -119,8 +123,10 @@ def test_entry_of_unfinished_build(entries: tuple[SiluOperator, Build]) -> None:
     """A build directory that is being rebuilt in place, or whose rebuild was killed, is no hit."""
     op, build = entries
     rc.store(rc.entry_of(op), build)
-    with build.making():
+    with _making(build) as temps:
         assert rc.lookup(op) is None
+        for name in build.outputs:
+            Path(temps.path, name).write_bytes(b"x")
     assert rc.lookup(op) == build
 
 

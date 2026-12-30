@@ -112,7 +112,8 @@ class FusedElf:
                          source=translation_unit(sources.values()) if sources else None, mlir=mlir,
                          clang_flags=flags.pop() if flags else (), expand_load_pdis=self.expand_load_pdis,
                          aiecc_flags=tuple(sorted({f for op in ops for f in op.AIECC_FLAGS})),
-                         indirect_calls=tuple(sorted({c for op in ops for c in op.INDIRECT_CALLS})))
+                         indirect_calls=tuple(sorted({c for op in ops for c in op.INDIRECT_CALLS})),
+                         neighbour_locks=self.LIBRARY)
 
     def _arg(self, name: str) -> design.Arg:
         """Where a buffer (or slice) lies in main's arguments."""
@@ -164,13 +165,13 @@ class FusedElf:
         if elf.partition_columns not in (None, COLS):
             raise ValueError(f"{self.build.path}: built for a partition of {elf.partition_columns} columns")
         dev = self._device = artlite.Device()
-        self._first_pdi = np.frombuffer(elf.pdi_map[min(elf.pdi_map)].data, np.uint8)  # (configures the context)
+        self._first_pdi = np.frombuffer(elf.pdi_map[min(elf.pdi_map)].view, np.uint8)  # (configures the context)
         if backend.ADDRESSES_NEED_CONTEXT:
             self._open_context()
         self._pdis = {}
         for sym, section in pdi_sections(elf).items():
             bo = self._pdis[sym] = dev.alloc_insts_buffer(section.size)
-            bo.write(np.frombuffer(section.data, np.uint8).copy())
+            bo.write(np.frombuffer(section.view, np.uint8))
             bo.sync_to_device()
         size = next((s.size for s in elf.symbols if s.name == CTRL_SCRATCHPAD), 0)
         self._scratchpad = dev.alloc_insts_buffer(size) if size else None

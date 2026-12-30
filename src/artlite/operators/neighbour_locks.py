@@ -20,6 +20,7 @@ import json
 import os
 from collections import defaultdict
 
+from .. import cache
 from ..build_dir import CORES, Build, Core, Temps
 from . import objdump
 
@@ -29,20 +30,22 @@ Census = dict[int, list[tuple[tuple[int, int], tuple[int, int], int]]]  # (entry
 
 
 def load(build: Build) -> Census | None:
-    """The ``census`` of a library's build, kept with it (``Build.neighbour_locks``)."""
+    """The ``census`` of a library's build, which the build keeps (``keep``; a design first built as no library: now)."""
     try:
         with open(build.neighbour_locks) as f:
             return {int(e): [((c, r), (lc, lr), k) for c, r, lc, lr, k in v] for e, v in json.load(f).items()}
     except (OSError, ValueError):
         pass
     with build.files(CORES) as temps:
-        out = census(temps)
-    if out is None:
-        return None
-    tmp = f"{build.neighbour_locks}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump({e: [[*t, *lt, k] for t, lt, k in v] for e, v in out.items()}, f)
-    os.replace(tmp, build.neighbour_locks)
+        return keep(build, temps)
+
+
+def keep(build: Build, temps: Temps) -> Census | None:
+    """The ``census`` of ``temps``, written into the build (``Build.neighbour_locks``)."""
+    out = census(temps)
+    if out is not None:
+        cache.write_text(build.neighbour_locks,
+                         json.dumps({e: [[*t, *lt, k] for t, lt, k in v] for e, v in out.items()}))
     return out
 
 

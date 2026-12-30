@@ -131,7 +131,7 @@ def test_resolve(probe: tuple) -> None:
     op, pg = probe
     build = op.program.build
     design = coredump.Design(build, pages=(coredump.Pages.of(pg),))
-    elf = read_object(build.page_elf((0, 2), "b"))
+    elf = read_object(build.read(build.page_elf((0, 2), "b")))
     entry = next(s for s in elf.symbols if s.is_function and s.value == pg.pages["b"].entries[0])
     with build.files(CORES) as temps:
         resident = read_object(temps.elf(Core("main", 0, 2)))

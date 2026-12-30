@@ -3,15 +3,16 @@ cleaning removes, and what it never touches (files that are not Artlite's, links
 build holds); packing. No NPU, no toolchain run: every cache is a temporary root."""
 
 import errno
+import io
 import os
-import tarfile
+import shutil
 import threading
 import time
 
 import pytest
 
-from artlite import build_dir, cache, cache_gc, portable
-from artlite.build_dir import Build
+from artlite import archive, build_dir, cache, cache_gc, portable
+from artlite.build_dir import CORES, DESIGN, KERNEL, Build, BuildKind, State
 from models import cache as cli
 
 HEX16 = "0123456789abcdef"
@@ -39,14 +40,32 @@ def _file(path: str, text: str = "x", age: float = 0.0) -> str:
     return path
 
 
-def _build(name: str, age: float = 0.0, label: str = "L") -> str:
-    """A build directory of this toolchain, last used ``age`` seconds ago."""
-    path = cache.toolchain_dir(name)
-    for output in ("main.pdi", "insts.bin") if name.startswith("rtc") else (f"{label}.elf",):
-        _file(os.path.join(path, output))
-    cache.write_entry(path, name.split("_")[0], label)
-    _age(os.path.join(path, cache.ENTRY_JSON), age)
-    return path
+def _build(name: str, age: float = 0.0, label: str = "L", state: State = State.DONE, tc: str | None = None) -> str:
+    """A build of this toolchain (or of the directory ``tc``), its files packed, last used ``age`` seconds ago."""
+    built = _plain_build(name, age, label, tc)
+    built.pack()
+    if state != State.DONE:
+        cache.write_json(os.path.join(built.path, cache.ENTRY_JSON), {**built.info(), "state": state})
+    _age(os.path.join(built.path, cache.ENTRY_JSON), age)
+    return built.path
+
+
+FILES = {"kernel.cc": "src", "kernel.o": "obj", "design.mlir": "module {}", "build.log": "log",
+         "design.mlir.prj/elfs_main_core_0_2/elfs_main_core_0_2.elf": "elf",
+         "design.mlir.prj/ldScripts_main_core_0_2.ld.script": "ld",
+         "design.mlir.prj/cdo_main/main_aie_cdo_init.bin": "init"}
+
+
+def _plain_build(name: str, age: float = 0.0, label: str = "L", tc: str | None = None) -> Build:
+    """A build as ``operators.build`` makes it, its files plain since ``age`` seconds."""
+    built = Build(os.path.join(tc, name) if tc else cache.toolchain_dir(name))
+    kind = BuildKind(name.split("_")[0])
+    with built.making(kind=kind, label=label, clang_flags=[], aiecc_flags=[]) as temps:
+        for rel, text in {**FILES, **dict.fromkeys(built.outputs, "output")}.items():
+            _file(os.path.join(temps.path, rel), text)
+    _age(built.temps, age)
+    _age(os.path.join(built.path, cache.ENTRY_JSON), age)
+    return built
 
 
 def _sentinels(tmp_path: object) -> str:
@@ -123,16 +142,20 @@ def test_clean_spares_what_is_not_artlite(root: str, tmp_path: object) -> None:
 
 
 def test_rules(root: str) -> None:
-    """What each rule removes: unused entries, leftovers and failed builds after an hour, the trash at once; state only
-    with ``all``; the size rule least recently used first, never what was used in the last hour."""
+    """What each rule removes: unused entries, leftovers and interrupted builds after an hour, failed ones after a week, the
+    trash at once; state only with ``all``; the size rule least recently used first, never what was used in the last
+    hour."""
     old = _build("rtc_" + "1" * 16, age=OLD)
     recent = _build("rtc_" + "2" * 16, age=cache_gc.DAY)
-    failed = _build("fused_" + "3" * 16, age=2 * cache_gc.TEMP_S)
-    _file(os.path.join(failed, build_dir.IN_PROGRESS))
-    _age(os.path.join(failed, cache.ENTRY_JSON), 2 * cache_gc.TEMP_S)
-    building = _build("fused_" + "4" * 16)
-    _file(os.path.join(building, build_dir.IN_PROGRESS))
+    failed = _build("fused_" + "3" * 16, age=8 * cache_gc.DAY, state=State.FAILED)
+    to_report = _build("fused_" + "7" * 16, age=6 * cache_gc.DAY, state=State.FAILED)
+    killed = _build("fused_" + "8" * 16, age=2 * cache_gc.TEMP_S, state=State.BUILDING)
+    building = _build("fused_" + "4" * 16, state=State.BUILDING)
+    broken = _build("fused_" + "9" * 16, age=2 * cache_gc.TEMP_S)
+    os.remove(os.path.join(broken, "L.elf.zst"))  # (an output lost)
     leftover = _file(cache.toolchain_dir("pch", f"{HEX16}.tmp.pch"), age=2 * cache_gc.TEMP_S)
+    read = os.path.dirname(_file(cache.toolchain_dir("tmp", f"rtc_{HEX16}.ab_c1d2e", "kernel.cc")))
+    _age(read, 2 * cache_gc.TEMP_S)  # (a killed reader's: ``Build.scratch``)
     work = os.path.dirname(_file(cache.toolchain_dir("ledger", "work", f"{HEX16}.ab_c1d2e", "kernel.cc")))
     _age(work, 2 * cache_gc.TEMP_S)  # (a killed ledger's measurement)
     young_leftover = _file(cache.toolchain_dir("render", f"{HEX16 * 2}.json.1.2.tmp"))
@@ -140,10 +163,11 @@ def test_rules(root: str) -> None:
     pace = _file(cache.common("pace.json"), "{}", age=OLD)
     fit = _file(cache.common("kmath", f"silu_{HEX16}.npy"), age=OLD)
     report = cache_gc.clean(cache_gc.Policy())
-    assert not any(os.path.exists(p) for p in (old, failed, leftover, work, trash, fit))
-    assert all(os.path.exists(p) for p in (recent, building, young_leftover, pace))
-    assert report.removed.keys() == {"unused", "failed build", "leftover", "trash"}
+    assert not any(os.path.exists(p) for p in (old, failed, killed, broken, leftover, read, work, trash, fit))
+    assert all(os.path.exists(p) for p in (recent, to_report, building, young_leftover, pace))
+    assert report.removed.keys() == {"unused", "failed build", "interrupted build", "leftover", "trash"}
 
+    shutil.rmtree(to_report)
     lru = [_build(f"rtc_{i}" + "5" * 15, age=(3 - i) * cache_gc.DAY) for i in range(3)]
     now = _build("rtc_" + "6" * 16)
     size = sum(e.size for e in cache_gc.scan().entries)
@@ -162,16 +186,39 @@ def test_other_toolchains(root: str) -> None:
     other = os.path.join(root, "tc-fedcba987654")
     for name in (cache.MARKER, cache.TOOLCHAIN_JSON):
         _file(os.path.join(other, name), cache.TAG if name == cache.MARKER else "{}", age=2 * cache_gc.TEMP_S)
-    entry = os.path.join(other, "rtc_" + "2" * 16)
-    _file(os.path.join(entry, cache.ENTRY_JSON), '{"kind": "rtc", "label": "L"}', age=cache_gc.DAY)
-    for output in ("main.pdi", "insts.bin"):
-        _file(os.path.join(entry, output))
+    entry = _build("rtc_" + "2" * 16, age=cache_gc.DAY, tc=other)
     cache_gc.clean(cache_gc.Policy())
     assert os.path.exists(entry)
     cache_gc.clean(cache_gc.Policy(other_toolchains=True))
     assert not os.path.exists(other) and os.path.exists(mine)
     cache_gc.clean(cache_gc.Policy(all=True))
     assert not os.listdir(root)
+
+
+def test_old_format(root: str) -> None:
+    """A directory of builds in another format goes a day after its last use, whatever their own last uses; one that a
+    process still uses (an older Artlite in another venv) stays."""
+    mine = _build("rtc_" + "1" * 16, age=2 * cache_gc.DAY)
+    olds = {age: os.path.join(root, f"tc-{i}edcba987654") for i, age in enumerate((2 * cache_gc.DAY, cache_gc.TEMP_S))}
+    for age, tc in olds.items():
+        _file(os.path.join(tc, cache.MARKER), cache.TAG)
+        _file(os.path.join(tc, "rtc_" + "2" * 16, "main.pdi"))
+        _file(os.path.join(tc, "rtc_" + "2" * 16, cache.ENTRY_JSON), '{"kind": "rtc", "label": "L"}')
+        _file(os.path.join(tc, cache.TOOLCHAIN_JSON), '{"llvm_aie": "1"}', age=age)
+    report = cache_gc.clean(cache_gc.Policy())
+    assert report.removed == {"old format": [1, report.bytes]}
+    assert [os.path.exists(tc) for tc in olds.values()] == [False, True] and os.path.exists(mine)
+
+
+def test_assembly(root: str) -> None:
+    """What ``ARTLITE_MEASURE_II`` and ``ARTLITE_GENERATE_ASM`` wrote goes after a day; the build stays."""
+    old, young = _build("rtc_" + "1" * 16), _build("rtc_" + "2" * 16)
+    for path, age in ((old, 2 * cache_gc.DAY), (young, 0)):
+        _file(os.path.join(Build(path).asm, "kernel.cc.s"))
+        _age(Build(path).asm, age)
+    assert cache_gc.clean(cache_gc.Policy(), dry_run=True).removed.keys() == {"assembly"}
+    assert os.path.exists(Build(old).asm) and cache_gc.clean(cache_gc.Policy()).entries == 1
+    assert not os.path.exists(Build(old).asm) and os.path.exists(Build(young).asm) and Build(old).done
 
 
 def test_entry_a_build_holds_is_left(root: str) -> None:
@@ -305,12 +352,10 @@ def test_superseded(root: str) -> None:
     other = os.path.join(root, "tc-fedcba987654")
     _file(os.path.join(other, cache.MARKER), cache.TAG)
     _file(os.path.join(other, cache.TOOLCHAIN_JSON), "{}")
-    other_build = _file(os.path.join(other, "fused_" + "6" * 16, cache.ENTRY_JSON), '{"kind": "fused", "label": "L"}',
-                        age=2 * cache_gc.DAY)
-    _file(os.path.join(os.path.dirname(other_build), "L.elf"))
+    other_build = _build("fused_" + "6" * 16, age=2 * cache_gc.DAY, tc=other)
     _manifest(other, "6", identity="A", work="fused_" + "6" * 16, age=2 * cache_gc.DAY)
     report = cache_gc.clean(cache_gc.Policy())
-    gone = (old, m_old, dangling, pch, os.path.dirname(other_build))
+    gone = (old, m_old, dangling, pch, other_build)
     assert not any(os.path.exists(p) for p in gone), [p for p in gone if os.path.exists(p)]
     assert all(os.path.exists(p) for p in (new, m_new, alone, m_alone, shared, today, m_today))
     assert report.removed.keys() == {"superseded", "dangling"}
@@ -331,7 +376,7 @@ def test_policy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_automatic_cleaning(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A process that built something starts the cleaning at its exit, at most once per interval; the cleaning records
+    """A process that used the cache starts the cleaning at its exit, at most once per interval; the cleaning records
     its run in ``common/gc.json``; ``off`` never starts it."""
     started = []
     monkeypatch.setattr(cache_gc.subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw["env"])))
@@ -342,7 +387,7 @@ def test_automatic_cleaning(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
     report = cache_gc.auto()
     assert report.entries == 1 and not os.path.exists(old)
     assert cache_gc.last_auto()["removed"] == {"unused": [1, report.bytes]}
-    assert cache_gc.auto() is None  # (not due for a day)
+    assert cache_gc.auto() is None  # (not due for an hour)
     cache_gc._start_auto()
     assert len(started) == 1
     monkeypatch.setenv("ARTLITE_CACHE_GC", "interval=0")
@@ -353,97 +398,94 @@ def test_automatic_cleaning(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert cache_gc.auto() is None and len(started) == 1
 
 
-COLD = {"design.mlir": "module {}",
-        "design.mlir.prj/peano-compat_op1_X_core_0_2.ll": "ll",
-        "design.mlir.prj/probeElfs_op1_X_core_0_2/probeElfs_op1_X_core_0_2.elf": "probe",
-        "design.mlir.prj/canonical_0A1B/x.ll": "canonical",
-        "design.mlir.prj/cdo_op1_X/aie_cdo.bin": "cdo",
-        "design.mlir.prj/cdo_main/main_aie_cdo_init.bin": "init",
-        "design.mlir.prj/ldScripts_op1_X_core_0_2.ld.script": "ld"}
-PLAIN = {"kernel.cc": "src", "kernel.o": "obj",
-         "design.mlir.prj/elfs_main_core_0_2/elfs_main_core_0_2.elf": "elf",  # (paging)
-         "design.mlir.prj/ldScripts_main_core_0_2.ld.script": "ld main",  # (paging)
-         "design.mlir.prj/objects_main_core_0_2/a.o": "o",  # (the census, the frames)
-         "pages/ab.npz": "npz",
-         "design.mlir.prj/input_with_addresses.mlir": "m",  # (profiling)
-         "design.mlir.prj/notes.txt": "unknown"}  # (a name packing does not know stays)
-
-
-def _prj_build(name: str, age: float) -> str:
-    path = _build(name, age=age)
-    for rel, text in {**COLD, **PLAIN}.items():
-        _file(os.path.join(path, rel), text)
-    _age(os.path.join(path, cache.ENTRY_JSON), age)
-    return path
-
-
-def _contents(path: str) -> dict[str, str]:
+def _contents(top: str) -> dict[str, str]:
     out = {}
-    for top, _, files in os.walk(path):
+    for where, _, files in os.walk(top):
         for n in files:
-            rel = os.path.relpath(os.path.join(top, n), path).replace(os.sep, "/")
-            if rel not in (cache.ENTRY_JSON, build_dir.ARCHIVE, "main.pdi", "insts.bin", "L.elf"):
-                with open(os.path.join(top, n)) as f:
-                    out[rel] = f.read()
+            with open(os.path.join(where, n)) as f:
+                out[os.path.relpath(os.path.join(where, n), top).replace(os.sep, "/")] = f.read()
     return out
 
 
 def test_pack(root: str) -> None:
-    """A build unused for a day keeps only what the runtime reads plain; its intermediates are restored as they were.
-    A recent build, and one whose build lock is held, stay plain."""
-    path = _prj_build("fused_" + "1" * 16, 2 * cache_gc.DAY)
-    recent = _prj_build("rtc_" + "2" * 16, 0)
-    held = _prj_build("rtc_" + "3" * 16, 2 * cache_gc.DAY)
-    with cache.lock(os.path.basename(held)):
+    """The files a compile left plain an hour ago are packed, whatever their names; ``unpack`` restores all of them, the
+    outputs too. Younger ones, and those of a build whose lock is held, stay plain."""
+    old = _plain_build("fused_" + "1" * 16, 2 * cache_gc.TEMP_S)
+    young, held = _plain_build("rtc_" + "2" * 16), _plain_build("rtc_" + "3" * 16, 2 * cache_gc.TEMP_S)
+    with held.lock():
         report = cache_gc.clean(cache_gc.Policy())
-    assert report.packed[0] == 1 and _contents(path) == PLAIN and os.path.exists(os.path.join(path, build_dir.ARCHIVE))
-    assert _contents(recent) == _contents(held) == {**COLD, **PLAIN}
-    assert Build(path).unpack() and _contents(path) == {**COLD, **PLAIN}
-    assert not os.path.exists(os.path.join(path, build_dir.ARCHIVE)) and not Build(path).unpack()
+    assert report.packed[0] == 1 and sorted(os.listdir(old.path)) == ["L.elf.zst", "entry.json", build_dir.ARCHIVE]
+    assert old.done and old.elf() == b"output"
+    assert _contents(young.temps) == _contents(held.temps) == {**FILES, "main.pdi": "output", "insts.bin": "output"}
+    assert old.unpack() and _contents(old.temps) == {**FILES, "L.elf": "output"}
+    assert not old.packed and not old.unpack()
+    assert cache_gc.clean(cache_gc.Policy()).packed[0] == 1  # (the held one's; an unpacked build stays plain an hour)
     assert cache_gc.clean(cache_gc.Policy(pack=None)).packed == [0, 0]
 
 
+def test_files(root: str) -> None:
+    """A packed build's files are read from a copy of those asked for, gone afterwards; a plain one's in place."""
+    built = _plain_build("fused_" + "1" * 16)
+    with built.files(KERNEL) as temps:
+        assert temps.path == built.temps
+    built.pack()
+    names = {KERNEL: {"kernel.cc", "kernel.o"}, DESIGN: {"design.mlir"},
+             CORES: {n for n in FILES if "elfs_" in n or "ldScripts_" in n}}
+    for parts in ((KERNEL,), (KERNEL, DESIGN), (CORES,), (DESIGN, CORES), ()):
+        with built.files(*parts) as temps:
+            assert _contents(temps.path).keys() == set().union(*(names[p] for p in parts)) if parts else FILES.keys()
+        assert not os.path.exists(temps.path) and not os.path.exists(built.temps)
+
+
 def test_pack_after_a_crash(root: str) -> None:
-    """A killed packing leaves the plain files (and a partial archive), or the archive and some plain files: the next
-    packing finishes either."""
-    path = _prj_build("fused_" + "1" * 16, 0)
-    errors: list[str] = []
-    assert Build(path).pack(errors) > 0 and not errors
-    archive = os.path.join(path, build_dir.ARCHIVE)
-    with open(archive, "rb") as f:
-        data = f.read()
-    _file(os.path.join(path, "design.mlir"), "module {}")
-    _file(os.path.join(path, f"{build_dir.ARCHIVE}.123.tmp"), "partial")
-    Build(path).pack(errors)
-    with open(archive, "rb") as f:
-        assert f.read() == data
-    assert _contents(path) == PLAIN and os.listdir(path).count(f"{build_dir.ARCHIVE}.123.tmp") == 0
-    Build(path).unpack()
-    assert _contents(path) == {**COLD, **PLAIN}
+    """A killed packing leaves the plain files and part of an archive, or the archive and some plain files; a killed
+    unpacking the archive and part of a directory. The next one finishes either, and readers take the archive."""
+    built = _plain_build("fused_" + "1" * 16)
+    _file(built.packed_temps + ".tmp", "partial")
+    assert built.pack() and not os.path.exists(built.packed_temps + ".tmp")
+    _file(os.path.join(built.temps, "kernel.cc"), "partial")
+    with built.files() as temps:
+        assert _contents(temps.path) == FILES
+    assert built.pack() and not os.path.exists(built.temps) and not built.pack()
+    for left in (built.temps, built.temps + ".tmp"):
+        _file(os.path.join(left, "kernel.cc"), "partial")
+    assert built.unpack() and _contents(built.temps) == {**FILES, "L.elf": "output"}
+    assert not os.path.exists(built.temps + ".tmp")
 
 
 def test_pack_on_a_full_disk(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A packing whose archive does not fit leaves the plain files and no part of the archive."""
-    path = _prj_build("fused_" + "1" * 16, 2 * cache_gc.DAY)
-    add, left = tarfile.TarFile.add, [2]
+    """A packing whose archive does not fit leaves the plain files; the build stays usable."""
+    built = _plain_build("fused_" + "1" * 16, 2 * cache_gc.TEMP_S)
 
-    def full(t: tarfile.TarFile, *args: object, **kwargs: object) -> None:
-        left[0] -= 1
-        if left[0] < 0:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-        add(t, *args, **kwargs)
+    def full(self: io.BufferedWriter, *args: object) -> int:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
-    monkeypatch.setattr(tarfile.TarFile, "add", full)
+    monkeypatch.setattr(archive.io, "BufferedWriter", type("Full", (io.BufferedWriter,), {"write": full}))
     report = cache_gc.clean(cache_gc.Policy())
-    assert report.packed == [0, 0] and len(report.errors) == 1 and _contents(path) == {**COLD, **PLAIN}
-    assert not [n for n in os.listdir(path) if n.startswith(build_dir.ARCHIVE)]
+    assert report.packed == [0, 0] and len(report.errors) == 1 and _contents(built.temps).keys() > FILES.keys()
+    assert not built.packed and built.done
+
+
+def test_damaged_output(root: str) -> None:
+    """An output that changed on the disk raises instead of loading."""
+    built = _plain_build("fused_" + "1" * 16)
+    path = os.path.join(built.path, "L.elf.zst")
+    with open(path, "r+b") as f:
+        f.seek(-1, os.SEEK_END)
+        last = f.read(1)
+        f.seek(-1, os.SEEK_END)
+        f.write(bytes([last[0] ^ 1]))
+    with pytest.raises(archive.zstd.ZstdError):
+        built.elf()
 
 
 def test_pack_command(root: str, capsys: pytest.CaptureFixture) -> None:
-    path = _prj_build("fused_" + "1" * 16, 0)
+    built = _plain_build("fused_" + "1" * 16)
+    assert cli.main(["list"]) == 0 and "(plain)" in capsys.readouterr().out
     assert cli.main(["pack", "-n"]) == 0 and "of 0 builds" in capsys.readouterr().out
-    assert cli.main(["pack", "--unused-for", "0"]) == 0 and "of 1 builds" in capsys.readouterr().out
-    assert cli.main(["list"]) == 0 and "(packed)" in capsys.readouterr().out
-    assert cli.main(["unpack", os.path.join(path, "design.mlir.prj")]) == 0
-    assert _contents(path) == {**COLD, **PLAIN}
+    assert cli.main(["pack", "--plain-for", "0"]) == 0 and "of 1 builds" in capsys.readouterr().out
+    assert cli.main(["list"]) == 0 and "(plain)" not in capsys.readouterr().out
+    for where in (built.name, os.path.join(built.path, build_dir.ARCHIVE)):
+        assert cli.main(["unpack", where]) == 0 and capsys.readouterr().out.strip() == built.temps
+        assert _contents(built.temps).keys() > FILES.keys()
     assert cli.main(["unpack", root]) == 2

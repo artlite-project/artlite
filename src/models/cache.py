@@ -6,12 +6,14 @@ It opens no NPU context, so it is safe to run while models run. Only ``clean --a
 
 import argparse
 import dataclasses
+import io
 import os
 import sys
+import tarfile
 import time
 
 from artlite import cache, cache_gc
-from artlite.build_dir import Build
+from artlite.build_dir import DESIGN, KERNEL, LOG, Build
 
 
 def human_size(n: int) -> str:
@@ -69,7 +71,7 @@ def status(args: argparse.Namespace) -> int:
         print(f"last automatic cleaning: {ago(last.get('when', 0.0), now)}, removed {n} entries ({human_size(size)})"
               f"{errors}")
     else:
-        print("automatic cleaning: not run yet (it runs after a process that built something, once a day)")
+        print("automatic cleaning: not run yet (a process that used the cache starts it at its exit, once an hour)")
     return 0
 
 
@@ -81,7 +83,7 @@ def list_entries(args: argparse.Namespace) -> int:
     entries.sort(key=(lambda e: -e.size) if args.sort == "size" else (lambda e: -e.used))
     print(f"{'LAST USE':12} {'SIZE':>10}  {'KIND':14} {'LABEL':24} PATH")
     for e in entries:
-        label = e.kind.name + (" (packed)" if e.is_build and Build(e.path).packed else "")
+        label = e.kind.name + (" (plain)" if e.is_build and os.path.isdir(Build(e.path).temps) else "")
         print(f"{ago(e.used, now):12} {human_size(e.size):>10}  {label:14} {e.info().get('label', '')!s:24} "
               f"{_rel(e.path)}")
     return 0
@@ -108,7 +110,7 @@ def clean(args: argparse.Namespace) -> int:
     reasons = ", ".join(f"{reason} {n}" for reason, (n, _) in sorted(report.removed.items()))
     print(f"{verb} {report.entries} entries ({human_size(report.bytes)}){': ' + reasons if reasons else ''}")
     if report.packed[0]:
-        print(f"{'would pack' if args.dry_run else 'packed'} the intermediate files of {report.packed[0]} builds "
+        print(f"{'would pack' if args.dry_run else 'packed'} the compile files of {report.packed[0]} builds "
               f"({human_size(report.packed[1])} {'to free' if args.dry_run else 'freed'})")
     for path, why in report.left:
         print(f"left: {_rel(path)} ({why})")
@@ -121,15 +123,15 @@ def clean(args: argparse.Namespace) -> int:
 
 def pack(args: argparse.Namespace) -> int:
     try:
-        after = cache_gc.parse_duration(args.unused_for) if args.unused_for is not None else cache_gc.policy().pack
+        after = cache_gc.parse_duration(args.plain_for) if args.plain_for is not None else cache_gc.policy().pack
     except ValueError as e:
         print(f"artlite-cache: {e}", file=sys.stderr)
         return 2
     if after is None:
-        print("packing is off (ARTLITE_CACHE_GC pack=off); --unused-for D packs anyway", file=sys.stderr)
+        print("packing is off (ARTLITE_CACHE_GC pack=off); --plain-for D packs anyway", file=sys.stderr)
         return 0
     report = cache_gc.pack_all(after, dry_run=args.dry_run)
-    print(f"{'would pack' if args.dry_run else 'packed'} the intermediate files of {report.packed[0]} builds "
+    print(f"{'would pack' if args.dry_run else 'packed'} the compile files of {report.packed[0]} builds "
           f"({human_size(report.packed[1])} {'to free' if args.dry_run else 'freed'})")
     for err in report.errors:
         print(f"error: {err}", file=sys.stderr)
@@ -144,8 +146,35 @@ def unpack(args: argparse.Namespace) -> int:
             print(f"artlite-cache: {where}: no build", file=sys.stderr)
             status = 2
         else:
-            print(f"unpacked {_rel(build.path)}" if build.unpack() else f"{_rel(build.path)}: nothing packed")
+            build.unpack()
+            print(build.temps)
     return status
+
+
+BUNDLED = (LOG, KERNEL, DESIGN)  # what repeats a build, with its entry.json
+
+
+def bundle(args: argparse.Namespace) -> int:
+    """A build's log, kernels, design and entry in a .tgz (a type GitHub takes) for a report, the user's home directory
+    in them as ``~``."""
+    build = Build.at(args.build)
+    if build is None:
+        print(f"artlite-cache: {args.build}: no build", file=sys.stderr)
+        return 2
+    out = args.output or f"{build.name}.tgz"
+    home = os.path.expanduser("~")
+    with build.files(*BUNDLED) as temps, tarfile.open(out, "w:gz") as tar:
+        for file in (os.path.join(build.path, cache.ENTRY_JSON), temps.log, temps.source, temps.design):
+            if not os.path.exists(file):  # (a design without kernels, a build that stopped before)
+                continue
+            with open(file, encoding="utf-8", errors="replace") as f:
+                data = f.read().replace(home, "~").encode()
+            member = tarfile.TarInfo(f"{build.name}/{os.path.basename(file)}")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+            print(f"  {os.path.basename(file):12} {human_size(len(data)):>10}")
+    print(f"{out} ({human_size(os.path.getsize(out))}): the files above, your home directory in them as ~")
+    return 0
 
 
 def path(args: argparse.Namespace) -> int:
@@ -175,17 +204,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true",
                    help="every entry Artlite owns, also state (pace calibrations, the server's model index) and "
                         "designs a running process uses")
-    p = sub.add_parser("pack", help="pack the intermediate files of builds not used for a day (ARTLITE_CACHE_GC "
-                                    "pack=); the automatic cleaning does it too")
+    p = sub.add_parser("pack", help="pack the files of compiles that are plain for an hour (ARTLITE_CACHE_GC pack=); "
+                                    "the automatic cleaning does it too")
     p.add_argument("-n", "--dry-run", action="store_true", help="only print what would be packed")
-    p.add_argument("--unused-for", metavar="D", help="builds not used during the last D (0: every build)")
-    p = sub.add_parser("unpack", help="restore a build's packed intermediate files (kernel sources stay plain)")
+    p.add_argument("--plain-for", metavar="D", help="those plain since D ago (0: all)")
+    p = sub.add_parser("unpack", help="restore the files of a build's compile (kernels, MLIR, core ELFs, log) and print "
+                                      "their directory")
     p.add_argument("builds", nargs="+", metavar="BUILD", help="a build: its name, or a path in its directory")
+    p = sub.add_parser("bundle", help="a build's log, kernels, design and flags in a .tgz, to attach to a report")
+    p.add_argument("build", metavar="BUILD", help="a build: its name, or a path in its directory")
+    p.add_argument("-o", "--output", metavar="FILE", help="the file to write (default: BUILD.tgz here)")
     p = sub.add_parser("path", help="print this toolchain's cache directory")
     p.add_argument("--common", action="store_true", help="print the directory of what no toolchain builds")
     args = parser.parse_args(argv)
-    return {"list": list_entries, "clean": clean, "pack": pack, "unpack": unpack, "path": path}.get(
-        args.command, status)(args)
+    return {"list": list_entries, "clean": clean, "pack": pack, "unpack": unpack, "bundle": bundle,
+            "path": path}.get(args.command, status)(args)
 
 
 if __name__ == "__main__":

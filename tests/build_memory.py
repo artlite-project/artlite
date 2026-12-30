@@ -1,5 +1,5 @@
 """The build memory model's calibration (``artlite.admission.build_memory``): aiecc on designs of the build
-cache of several sizes, each in a scratch copy of its directory (its design.mlir and kernel.o), at ``-j`` 1 and at
+cache of several sizes, each in a scratch directory with its design.mlir and kernel.o, at ``-j`` 1 and at
 the CPU count, the peak memory of aiecc's process tree (its RSS summed, sampled every 50 ms), and the model's
 estimate beside it. Run it after a toolchain bump (the update-deps skill) on a quiet machine and refit the constants
 where the estimates fall below the peaks.
@@ -11,14 +11,13 @@ import argparse
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 
 from artlite import cache
 from artlite.admission import build_memory
+from artlite.build_dir import DESIGN, KERNEL, NAME, Build
 from artlite.operators import toolchain
-from artlite.operators.build import CORE_LLC_FLAGS
 
 
 def tree_rss(pid: int) -> int:
@@ -38,15 +37,9 @@ def tree_rss(pid: int) -> int:
     return total
 
 
-def run(work: str, *, fused: bool, jobs: int) -> tuple[int, float]:
-    """aiecc on ``work``'s design.mlir with ``jobs`` threads: (its tree's peak RSS, seconds). A cache directory keeps
-    no build command: every fused build expands its PDI loads, and --allow-deadlock-prone-routing (the decode
-    overlays' packet flows) only lifts a refusal."""
-    cmd = [toolchain.aiecc(), f"-j{jobs}", "--unified", f"--peano={toolchain.peano_dir()}",
-           *(f"-Xllc={flag}" for flag in CORE_LLC_FLAGS), "--allow-deadlock-prone-routing"]
-    cmd += (["--expand-load-pdis", "--get-full-elf", "--get-scratchpad-parameters", "--full-elf-name",
-             os.path.join(work, "out.elf")]
-            if fused else ["--get-pdi", "--get-npu-insts", "--pdi-name=main.pdi", "--npu-insts-name=insts.bin"])
+def run(work: str, *, flags: list[str], jobs: int) -> tuple[int, float]:
+    """aiecc on ``work``'s design.mlir with the build's ``flags`` and ``jobs`` threads: (its tree's peak RSS, seconds)."""
+    cmd = [toolchain.aiecc(), f"-j{jobs}", f"--peano={toolchain.peano_dir()}", *flags]
     t0 = time.perf_counter()
     proc = subprocess.Popen([*cmd, os.path.join(work, "design.mlir")], cwd=work, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True)
@@ -66,18 +59,17 @@ def run(work: str, *, fused: bool, jobs: int) -> tuple[int, float]:
     return peak[0], time.perf_counter() - t0
 
 
-def designs(n: int) -> list[str]:
-    """n cached design directories spread over the sizes of their design.mlir (the largest included)."""
-    root = cache.toolchain_dir("")
+def designs(n: int) -> list[Build]:
+    """n cached builds spread over the sizes of their design.mlir (the largest included)."""
     found = []
-    for name in os.listdir(root):
-        d = os.path.join(root, name)
-        if name.startswith(("rtc_", "fused_")) and all(os.path.exists(os.path.join(d, f)) for f in ("design.mlir",
-                                                                                                  "kernel.o")):
-            found.append((os.path.getsize(os.path.join(d, "design.mlir")), d))
-    found.sort()
+    for name in sorted(filter(NAME.fullmatch, os.listdir(cache.toolchain_dir()))):
+        build = Build(cache.toolchain_dir(name))
+        if build.done:
+            with build.files(DESIGN) as temps:
+                found.append((os.path.getsize(temps.design), build))
+    found.sort(key=lambda x: x[0])
     if len(found) <= n:
-        return [d for _, d in found]
+        return [b for _, b in found]
     return [found[round(i * (len(found) - 1) / (n - 1))][1] for i in range(n)]
 
 
@@ -87,15 +79,16 @@ def main() -> None:
     p.add_argument("--jobs", type=int, nargs="+", default=[1, os.cpu_count() or 1], help="aiecc -j values")
     args = p.parse_args()
     print(f"{'design':<24} {'mlir MB':>8} {'-j':>3} {'peak GiB':>9} {'model GiB':>10} {'s':>7}")
-    for d in designs(args.designs):
-        fused = os.path.basename(d).startswith("fused_")
-        mlir = os.path.getsize(os.path.join(d, "design.mlir"))
+    for build in designs(args.designs):
+        flags = build.info()["aiecc_flags"]
         for j in args.jobs:
-            with tempfile.TemporaryDirectory(dir=os.path.dirname(d)) as work:
-                for f in ("design.mlir", "kernel.o"):
-                    shutil.copy(os.path.join(d, f), work)
-                peak, secs = run(work, fused=fused, jobs=j)
-            print(f"{os.path.basename(d):<24} {mlir / 1e6:8.2f} {j:3d} {peak / 2**30:9.2f} "
+            with build.scratch() as work:
+                with build.files(KERNEL, DESIGN) as temps:
+                    for f in (temps.design, temps.object):
+                        shutil.copy(f, work)
+                mlir = os.path.getsize(os.path.join(work, "design.mlir"))
+                peak, secs = run(work, flags=flags, jobs=j)
+            print(f"{build.name:<24} {mlir / 1e6:8.2f} {j:3d} {peak / 2**30:9.2f} "
                   f"{build_memory(mlir, j) / 2**30:10.2f} {secs:7.1f}", flush=True)
 
 

@@ -250,6 +250,8 @@ artifacts that Artlite loads directly, cached per content hash in
 - **PDI binary** (`main.pdi`) - the device image (CDOs wrapped by bootgen)
 - **NPU instructions** (`insts.bin`) - shim DMA programming (uint32 arrays)
 
+They lie there compressed (`main.pdi.zst`), beside an archive of the compile's other files (`artlite-cache unpack`).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/design/compilation-dark.svg">
   <img alt="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.mlir; aiecc lowers the design and links the kernel into main.pdi and insts.bin, or a fused program's designs into one ELF" src="images/design/compilation.svg">

@@ -42,8 +42,9 @@ Use `trace` instead when you need per-call waveforms or DMA-stream timing detail
 This mode uses mlir-aie's trace flow (`aie.iron.Program.enable_trace`): every traced core streams timestamped events
 over the stream switches into a DDR buffer, which is appended as an extra runtime-sequence argument. The C++ side
 (`_native.dump_buffer`) dumps the buffer per dispatch to `.ttbin`, and at process exit
-`aie.utils.trace.parse.parse_trace` converts it to Chromium JSON using `design.mlir.prj/input_with_addresses.mlir`
-(profiling builds add aiecc `--dump-intermediates` automatically).
+`aie.utils.trace.parse.parse_trace` converts it to Chromium JSON using the build's
+`temps/design.mlir.prj/input_with_addresses.mlir` (profiling builds add aiecc `--dump-intermediates` and keep their
+files plain).
 
 Limitations (validated on hardware):
 - **Routing**: each traced core needs a trace packet flow to a shim DMA, and an inter-tile link carries at most 4
@@ -76,7 +77,8 @@ Limitations (validated on hardware):
 | `ARTLITE_PROFILE_DISTRIBUTE` | `0` | `1`: split traces across the shim's 2 S2MM channels (halves the bandwidth per channel; the trace buffer must hold 2x) |
 | `ARTLITE_PROFILE_CONVERT` | `1` | `0`: skip the automatic .ttbin→.json conversion at exit |
 
-Manual conversion: `python -m artlite.profiling dump.ttbin <rtc_dir>/design.mlir.prj/input_with_addresses.mlir`
+Manual conversion: `python -m artlite.profiling dump.ttbin <temps>/design.mlir.prj/input_with_addresses.mlir`
+(`<temps>`: what `artlite-cache unpack BUILD` prints)
 
 Counter limits come from aie-codegen's AIE2P map (mlir-aie's
 `third_party/aie-codegen/aie-regdb/globalparams/xaie2pgbl_params.h`): memtiles have 4 counters and shims 2 (AM029's

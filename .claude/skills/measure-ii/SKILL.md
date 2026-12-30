@@ -25,8 +25,8 @@ headers).
 
 ## Running it
 
-- **An operator**: `ARTLITE_MEASURE_II=1` prints the report of every kernel compiled (`ARTLITE_IGNORE_CACHE=1` to
-  compile one that is cached).
+- **An operator**: `ARTLITE_MEASURE_II=1` prints the report of every kernel the process uses, cached designs too (they
+  are not built again), and leaves the source and the assembly it read in the build's `asm/`, the path printed.
 - **A `.cc` file** (a rendered `kernel.cc`, or one that starts with `#include "operators.h"`):
 
   ```bash

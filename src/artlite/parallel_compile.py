@@ -20,6 +20,8 @@ aiecc core compiles and the render processes take the machine's CPUs, which ever
   not rendered (``operators.render_cache``).
 - ``parallel_map(fn, items)``: other compile-like work (kernel-only compiles, variant builds).
 - ``render_mlir(operators)``: render many operators' MLIR at once in processes (a library's designs).
+- ``pack_later(build)``: pack the files of a finished compile on the pool, ahead of the builds that wait there (their
+  plain files, hundreds of MB for a prefill's library, do not pile up), while the caller goes on.
 
 Background builds and building ahead of a run: ``precompile``. In planning mode (``planning``) ``compile_all`` hands
 its specs over instead of building.
@@ -41,9 +43,10 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 
-from . import portable, settings
+from . import cache_gc, portable, settings
 from .admission import MEMORY_LEFT, RENDER_PROCESS, cpus
-from .operators.build import build
+from .build_dir import Build
+from .operators.build import build, keeps_temps
 from .planning import no_device, planned, planning_active  # noqa: F401 (no_device: for ``fused/elf.py``)
 
 if TYPE_CHECKING:
@@ -51,7 +54,7 @@ if TYPE_CHECKING:
     from .operators.base import ArtcOperator
     from .operators.fused.elf import FusedElf
 
-FOREGROUND, BACKGROUND = 0, 1  # pool priorities
+PACKING, FOREGROUND, BACKGROUND = 0, 1, 2  # pool priorities
 
 
 def jobs() -> int:
@@ -144,6 +147,33 @@ def parallel_map[T, R](fn: Callable[[T], R], items: Iterable[T], *, limit: int |
         raise first
     return [f.result() for f in futs]
 
+
+_packing: list[Future] = []
+
+
+def pack_later(build: Build) -> None:
+    """``Build.pack`` on the pool, unless the files are to stay plain (``keeps_temps``). A process that ends first leaves
+    them to the cache's cleaning."""
+    if not keeps_temps():
+        _packing.append(get_pool().submit(build.pack, priority=PACKING))
+
+
+def finish_packing() -> None:
+    """Wait for what ``pack_later`` started."""
+    while _packing:
+        _packing.pop().exception()
+
+
+def _show_temps(builds: Iterable[Build]) -> None:
+    """``ARTLITE_SAVE_TEMPS``: the builds' files plain, each directory printed once in a process."""
+    for b in builds:
+        if b.path not in _shown:
+            _shown.add(b.path)
+            b.unpack()
+            print(f"{b.info().get('label')}: the files of its compile: {b.temps}", file=sys.stderr)
+
+
+_shown: set[str] = set()
 
 RENDER_PROCESSES_FROM = 16  # operators to render, at least, for render_mlir to start processes (~1 s to start them)
 _RENDERED = ("_mlir_text", "_kernel_source")  # what ArtcOperator.mlir_text caches, and the kernel_source it names
@@ -249,10 +279,15 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
         # hardware context, and the device has 16 for all processes (CREATE_HWCTX fails with EINVAL)
         gc.collect()
     width = min(jobs(), len(specs))
+    cache_gc.note_use()
     built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs)
     for i, b in zip(todo, built):
         render_cache.store(render_cache.entry_of(ops[i]), b)
         builds[i] = b
-    for op, b in zip(ops, builds):
-        assert b is not None
+    done = [b for b in builds if b is not None]
+    if keeps_temps():
+        _show_temps(done)
+    for op, b in zip(ops, done, strict=True):
         op._attach(b, device)
+    for b in dict.fromkeys(built):
+        pack_later(b)

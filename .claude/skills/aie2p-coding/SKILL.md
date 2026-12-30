@@ -309,7 +309,8 @@ Debugging a hang or wrong output on the NPU: the npu-debugging skill.
 - The compile cache key (`docs/development.md`, Operators) covers the rendered sources, flags, design MLIR,
   `operators.h` and the toolchain versions; in-place edits of installed toolchain headers are not detected, so set
   `ARTLITE_IGNORE_CACHE=1`.
-- `ARTLITE_LOG_COMMANDS=1` with `ARTLITE_IGNORE_CACHE=1` shows the exact `clang++` / `aiecc` invocations.
+- A build's `build.log` holds the exact `clang++` / `aiecc` invocations and their output (`artlite-cache unpack BUILD`,
+  or `ARTLITE_SAVE_TEMPS=1` on a run); `ARTLITE_LOG_COMMANDS=1` prints them as they run.
 - Bring designs up incrementally: one block / layer at a time, then the host handoff between dispatches, then the
   whole chain. [mlir-aie `skills/aie-hw-bringup`]
 - Before blaming the compiler, rule out the stack (section 10), the layout (`tests/dma_model.py`) and the DMA

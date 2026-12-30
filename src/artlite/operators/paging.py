@@ -59,6 +59,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -443,7 +444,7 @@ def link(build: Build, *, pages: dict[str, tuple[str, ...]], pager: str, calls: 
                                                         roots=roots, stack=stack, cores=cores, wake=wake, optional=optional,
                                                         words=words)
             meta = {"names": [p.names for p in linked.values()], "dropped": dropped, "calls": linked_calls}
-            tmp = f"{kept}.{os.getpid()}.npz"
+            tmp = f"{kept}.{os.getpid()}.npz"  # (the build's lock is held: one writer)
             np.savez(tmp, slot=slot, meta=json.dumps(meta), **{f"code_{i}": p.code for i, p in enumerate(linked.values())},
                      **{f"entries_{i}": np.array(p.entries, np.int64) for i, p in enumerate(linked.values())})
             os.replace(tmp, kept)
@@ -519,12 +520,13 @@ def _link(build: Build, temps: Temps, *, pages: dict[str, tuple[str, ...]], page
         if bad:
             raise PagingError(f"page {name} needs data the resident code does not have: {', '.join(sorted(bad))}")
         try:
-            elf = _link_page(build, temps, first, name, obj=obj, own=own, script=script, slot=slot)
+            elf = _link_page(temps, first, name, obj=obj, own=own, script=script, slot=slot)
         except _Overflow as e:
             sizes = sorted(((len(obj.sections[s].data), obj.sections[s].name[len(".text."):]) for s in own), reverse=True)
             raise _Overflow(f"{e} (the slot {slot:#x}: {PM_BYTES - slot} B; the page's functions: "
                             + ", ".join(f"{n} {b}" for b, n in sizes) + ")") from None
         e = read_object(elf)
+        build.store(build.page_elf((first.col, first.row), name), elf)
         if _without_start(e, slot) != _without_start(ref, slot):
             raise PagingError(f"page {name}: its link moved the resident code")
         for s in ref.sections:
@@ -576,45 +578,37 @@ def _size(e: ObjectFile, name: str) -> int:
     return next(s.size for s in e.symbols if s.name == name and s.section_index)
 
 
-def _link_page(build: Build, temps: Temps, core: Core, name: str, *, obj: ObjectFile, own: set[int], script: str,
-               slot: int) -> str:
-    """Link page ``name`` of the cores like ``core`` (``Build.page_elf``): kernel.o with its sections ``own`` renamed
-    .text. -> .ptxt., placed at ``slot`` (the crt's startup code after it, outside program memory: it ran before any
-    page)."""
-    path = build.page_elf((core.col, core.row), name)
+def _link_page(temps: Temps, core: Core, name: str, *, obj: ObjectFile, own: set[int], script: str, slot: int) -> bytes:
+    """The ELF of page ``name`` of the cores like ``core``: kernel.o with its sections ``own`` renamed .text. -> .ptxt.,
+    placed at ``slot`` (the crt's startup code after it, outside program memory: it ran before any page)."""
     raw = bytearray(obj.raw)
     for s in own:
         at = obj.sections[s].name_offset
         assert raw[at:at + 6] == b".text.", obj.sections[s].name
         raw[at:at + 6] = b".ptxt."
-    tmp = f"{path}.{os.getpid()}"
-    with open(tmp + ".o", "wb") as f:
-        f.write(raw)
     m = re.search(r"INPUT\((\S*kernel\.o)\)", script)
     old = "     *(.text*)\n  } > program\n"
     if m is None or old not in script:
         raise PagingError("aiecc's linker script is not the form paging edits")
-    s = script.replace(m.group(0), f"INPUT({tmp}.o)")
+    s = script.replace(m.group(0), "INPUT(page.o)")
     s = s.replace("MEMORY\n{\n", "MEMORY\n{\n   startup (RX) : ORIGIN = 0x8000, LENGTH = 0x1000\n")
     s = s.replace(old, "     *(EXCLUDE_FILE(*crt1.o) .text*)\n  } > program\n"
                   f"  .ptxt {slot:#x} : {{ KEEP(*(.ptxt.*)) }} > program\n"
                   "  .startup : { *crt1.o(.text*) } > startup\n")
     if "startup (RX)" not in s:
         raise PagingError("aiecc's linker script is not the form paging edits")
-    with open(tmp + ".ld", "w") as f:
-        f.write(s)
-    try:
-        subprocess.run([toolchain.peano_tool("clang"), "-O2", "--target=aie2p-none-unknown-elf", "-fuse-ld=lld",
-                        temps.core_object(core),
-                        "-Wl,--gc-sections", "-Wl,--orphan-handling=error", f"-Wl,-T,{tmp}.ld", "-o", tmp],
-                       check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as e:
-        err = _Overflow if "will not fit in region 'program'" in e.stderr else PagingError
-        raise err(f"page {name} of core ({core.col}, {core.row}): link failed: {e.stderr.strip()}") from None
-    finally:
-        for x in (tmp + ".o", tmp + ".ld"):
-            if os.path.exists(x):
-                os.remove(x)
-    os.replace(tmp, path)
-    return path
+    with tempfile.TemporaryDirectory() as work:
+        with open(os.path.join(work, "page.o"), "wb") as f:
+            f.write(raw)
+        with open(os.path.join(work, "page.ld"), "w") as f:
+            f.write(s)
+        try:
+            subprocess.run([toolchain.peano_tool("clang"), "-O2", "--target=aie2p-none-unknown-elf", "-fuse-ld=lld",
+                            temps.core_object(core), "-Wl,--gc-sections", "-Wl,--orphan-handling=error",
+                            "-Wl,-T,page.ld", "-o", "page.elf"], cwd=work, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            err = _Overflow if "will not fit in region 'program'" in e.stderr else PagingError
+            raise err(f"page {name} of core ({core.col}, {core.row}): link failed: {e.stderr.strip()}") from None
+        with open(os.path.join(work, "page.elf"), "rb") as f:
+            return f.read()
 

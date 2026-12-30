@@ -2,14 +2,17 @@
 replaced by fakes), a precompiled header that outlives a touch of its files (clang)."""
 
 import dataclasses
-import json
+import io
 import os
+import sys
 import time
+from collections.abc import Callable
+from typing import TextIO
 
 import pytest
 
 from artlite import cache, portable
-from artlite.build_dir import ARCHIVE, IN_PROGRESS, BuildKind, Temps
+from artlite.build_dir import Build, BuildKind, State, Temps
 from artlite.operators import build, toolchain
 from artlite.operators.build import BuildSpec
 
@@ -88,7 +91,7 @@ def test_toolchain_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cache.metadata, "distribution", lambda name: dists[name])
 
     def tc_id() -> str:
-        cache._toolchain.cache_clear()
+        cache.toolchain.cache_clear()
         return cache.toolchain_id()
 
     try:
@@ -100,41 +103,47 @@ def test_toolchain_id(monkeypatch: pytest.MonkeyPatch) -> None:
         dists["mlir_aie"] = _Dist("1.5", record)
         assert tc_id() != base
     finally:
-        cache._toolchain.cache_clear()
+        cache.toolchain.cache_clear()
     assert cache.record_files(record) == ["llvm-aie/bin/clang++,sha256=AAA,221704"]
 
 
 class FakeTools:
-    """The build tools: clang writes its ``-o`` file (and its ``.su`` next to it), aiecc the pdi and the insts, after
-    ``link_files``; ``kill`` names a step at which the tool dies, leaving what it had written."""
+    """The build tools: clang writes its ``-o`` file (and its ``.su`` next to it), aiecc the outputs its flags name, after
+    ``link_files``; ``kill`` names a step at which the tool dies, ``fail`` one at which it fails, each leaving what it had
+    written."""
 
     def __init__(self) -> None:
         self.kill: str | None = None
+        self.fail: str | None = None
         self.aiecc_runs = 0
         self.clang_runs = 0
 
-    def run(self, cmd: list[str], cwd: str | None = None, capture: bool = True) -> None:
+    def _write(self, path: str, text: str, tool: str) -> None:
+        with open(path, "w") as f:
+            f.write("partial" if tool in (self.kill, self.fail) else text)
+        if self.kill == tool:
+            raise KeyboardInterrupt
+        if self.fail == tool:
+            raise RuntimeError(f"{tool} failed")
+
+    def run(self, cmd: list[str], *, log: TextIO | None = None) -> None:
         if "-o" not in cmd:
             return
         out = cmd[cmd.index("-o") + 1]
         self.clang_runs += 1
-        with open(out, "w") as f:
-            f.write("partial" if self.kill == "clang" else "object")
-        if self.kill == "clang":
-            raise KeyboardInterrupt
+        self._write(out, "object", "clang" if out.endswith(".o") else "pch")
         if "-fstack-usage" in cmd:
-            with open(out[: -len(".o")] + ".su", "w") as f:
-                f.write("")
+            open(out[: -len(".o")] + ".su", "w").close()
 
-    def run_aiecc(self, cmd: list[str], *, cwd: str, link_files: object) -> None:
+    def run_aiecc(self, cmd: list[str], *, cwd: str, link_files: Callable[[], None], log: TextIO | None = None) -> None:
         self.aiecc_runs += 1
         link_files()
-        with open(os.path.join(cwd, "main.pdi"), "w") as f:
-            f.write("partial" if self.kill == "aiecc" else "pdi")
-        if self.kill == "aiecc":
-            raise KeyboardInterrupt
-        with open(os.path.join(cwd, "insts.bin"), "w") as f:
-            f.write("insts")
+        full = [c.split("=")[1] for c in cmd if c.startswith("--full-elf-name=")]
+        os.makedirs(os.path.join(cwd, "design.mlir.prj", "elfs_main_core_0_2"))
+        for name in full or ("main.pdi", "insts.bin"):
+            self._write(os.path.join(cwd, name), name, "aiecc")
+        for name in full:
+            self._write(os.path.join(cwd, "design.mlir.prj", f"{name}.unstamped"), name, "")
 
 
 @pytest.fixture
@@ -151,105 +160,103 @@ def tools(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> FakeTools:
     return fake
 
 
+def _only_build() -> Build:
+    (name,) = [d for d in os.listdir(cache.toolchain_dir()) if d.startswith(("rtc_", "fused_"))]
+    return Build(cache.toolchain_dir(name))
+
+
 def test_build_caches(tools: FakeTools) -> None:
     for spec, outputs in ((RTC, ("main.pdi", "insts.bin")), (FUSED, ("F.elf",))):
         tools.aiecc_runs = 0
-        work = build.build(spec).path
-        if spec is FUSED:  # (the fake aiecc writes the rtc outputs: the fused one's ELF)
-            open(os.path.join(work, "F.elf"), "w").close()
-        assert os.path.exists(os.path.join(work, "kernel.o")) and os.path.exists(os.path.join(work, "kernel.su"))
-        assert not os.path.exists(os.path.join(work, IN_PROGRESS)), spec.kind
-        assert build.build(spec).path == work and tools.aiecc_runs == 1
-        assert all(os.path.exists(os.path.join(work, f)) for f in outputs)
-        assert os.path.dirname(work) == cache.toolchain_dir().rstrip(os.sep)
+        built = build.build(spec)
+        assert built.done and built.outputs == outputs and [built.read(n).decode() for n in outputs] == list(outputs)
+        with built.files() as temps:
+            assert os.path.exists(temps.object) and os.path.exists(temps.frames) and os.path.exists(temps.log)
+        assert build.build(spec) == built and tools.aiecc_runs == 1
+        assert os.path.dirname(built.path) == cache.toolchain_dir().rstrip(os.sep)
 
 
-def test_build_entry(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A build directory says what it holds (``entry.json``), a hit records its use, and aiecc's unstamped copy of a
-    full ELF is not kept."""
-    def run_aiecc(cmd: list[str], *, cwd: str, link_files: object) -> None:
-        FakeTools.run_aiecc(tools, cmd, cwd=cwd, link_files=link_files)
-        os.makedirs(os.path.join(cwd, "design.mlir.prj"), exist_ok=True)
-        for name in ("F.elf", "design.mlir.prj/F.elf.unstamped"):
-            open(os.path.join(cwd, name), "w").close()
-
-    monkeypatch.setattr(toolchain, "run_aiecc", run_aiecc)
-    work = build.build(FUSED).path
-    entry = os.path.join(work, cache.ENTRY_JSON)
-    with open(entry) as f:
-        assert {k: v for k, v in json.load(f).items() if k != "created"} == {"kind": "fused", "label": "F"}
-    assert not os.path.exists(os.path.join(work, "design.mlir.prj", "F.elf.unstamped"))
+def test_build_entry(tools: FakeTools) -> None:
+    """A build says what it holds and how it was compiled, without paths of this machine (``entry.json``), a hit records
+    its use, and aiecc's unstamped copy of a full ELF is not kept."""
+    built = build.build(FUSED)
+    info = built.info()
+    assert (info["kind"], info["label"], info["state"]) == ("fused", "F", "done")
+    assert "--full-elf-name=F.elf" in info["aiecc_flags"] and f"--target={toolchain.AIE_TARGET}" in info["clang_flags"]
+    assert not [a for a in info["aiecc_flags"] + info["clang_flags"] if os.sep in a.removeprefix("-Xllc=")]
+    with built.files() as temps:
+        assert not os.path.exists(temps.project("F.elf.unstamped")) and os.path.isdir(temps.project())
+    entry = os.path.join(built.path, cache.ENTRY_JSON)
     old = time.time() - 2 * cache.TOUCH_S
     os.utime(entry, (old, old))
     build.build(FUSED)
     assert os.path.getmtime(entry) > old + cache.TOUCH_S
 
 
-def test_rebuild_drops_packed_temps(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A directory built again loses the archive of its earlier build's intermediates (``Build.pack``)."""
-    work = build.build(RTC).path
-    open(os.path.join(work, ARCHIVE), "w").close()
+def test_rebuild_starts_empty(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A design built again keeps nothing of its earlier build: neither the archive of its files nor what others derived
+    from them."""
+    built = build.build(RTC)
+    built.pack()
+    os.makedirs(built.pages)
+    assert built.packed
     monkeypatch.setenv("ARTLITE_IGNORE_CACHE", "1")
     build.build(RTC)
-    assert not os.path.exists(os.path.join(work, ARCHIVE))
+    assert built.done and not built.packed and not os.path.exists(built.pages) and tools.aiecc_runs == 2
 
 
-def test_killed_clang_leaves_no_object(tools: FakeTools, tmp_path: object) -> None:
-    """A clang that dies mid-write leaves nothing the next build takes for the object."""
-    build.compile_pch(clang_cmd=RTC.clang_cmd)
-    tools.kill = "clang"
+@pytest.mark.parametrize("tool", ["pch", "clang", "aiecc"])
+def test_killed_build_is_built_again(tools: FakeTools, tool: str) -> None:
+    """What a killed tool wrote is never taken for cached: the build stays ``building`` until one succeeded."""
+    tools.kill = tool
     with pytest.raises(KeyboardInterrupt):
         build.build(RTC)
-    (work,) = [d for d in os.listdir(cache.toolchain_dir()) if d.startswith("rtc_")]
-    files = os.listdir(cache.toolchain_dir(work))
-    assert "kernel.o" not in files and not [f for f in files if f.endswith((".tmp.o", ".tmp.su"))], files
+    built = _only_build()
+    assert built.info()["state"] == State.BUILDING and not built.done
     tools.kill = None
-    assert os.path.exists(Temps(build.build(RTC).path).object)
-
-
-def test_killed_aiecc_is_built_again(tools: FakeTools) -> None:
-    """The outputs of an aiecc that died are not cached: the directory has the in-progress mark until a build of it
-    succeeded (the partial main.pdi is no cache hit)."""
-    tools.kill = "aiecc"
-    with pytest.raises(KeyboardInterrupt):
-        build.build(RTC)
-    tools.kill = None
-    work = build.build(RTC).path
-    with open(os.path.join(work, "main.pdi")) as f:
-        assert tools.aiecc_runs == 2 and f.read() == "pdi"
-    assert not os.path.exists(os.path.join(work, IN_PROGRESS))
+    assert build.build(RTC) == built and built.done and built.pdi() == b"main.pdi"
+    with built.files() as temps, open(temps.object) as f:
+        assert f.read() == "object"
+    runs = tools.aiecc_runs
     build.build(RTC)
-    assert tools.aiecc_runs == 2
+    assert tools.aiecc_runs == runs
+    pchs = os.listdir(cache.toolchain_dir("pch"))
+    assert len(pchs) == 1 and not pchs[0].endswith(".tmp.pch"), pchs
+
+
+@pytest.mark.parametrize("tool", ["clang", "aiecc"])
+def test_failed_build_keeps_its_files(tools: FakeTools, tool: str) -> None:
+    """A build that failed is no cache hit; its files stay plain, the error in its log."""
+    tools.fail = tool
+    with pytest.raises(RuntimeError, match=f"{tool} failed"):
+        build.build(RTC)
+    built = _only_build()
+    assert built.info()["state"] == State.FAILED and not built.done and not built.packed
+    temps = Temps(built.temps)
+    with open(temps.log) as f:
+        assert f.read().endswith(f"RuntimeError: {tool} failed\n")
+    assert os.path.exists(temps.source) and os.path.exists(temps.design)
+    tools.fail = None
+    assert build.build(RTC).done
 
 
 def test_published_files_reach_the_disk_first(tools: FakeTools, tmp_path: object,
                                                monkeypatch: pytest.MonkeyPatch) -> None:
-    """What a rename or the in-progress mark's removal publishes is flushed before (a crash can leave an unsynced file
-    empty under its name): the precompiled header and the object under their temporary names, the build directory's
-    files while the mark is there."""
+    """What a rename or the state ``done`` publishes is flushed before (a crash can leave an unsynced file empty under its
+    name): the precompiled header under its temporary name, the outputs while the build is ``building``."""
     probe = tmp_path / "probe"
     probe.write_text("x")
     portable.flush_files(str(probe))
-    flushed: list[tuple[str, bool]] = []
+    flushed: dict[str, str | None] = {}
 
     def flush(*paths: str) -> None:
-        flushed.extend((os.path.basename(p), os.path.exists(os.path.join(os.path.dirname(p), IN_PROGRESS))) for p in paths)
+        flushed.update({os.path.basename(p).split(".tmp")[0].removesuffix(f".{os.getpid()}"):
+                        Build(os.path.dirname(p)).info().get("state") for p in paths})
 
     monkeypatch.setattr(portable, "flush_files", flush)
-    build.build(RTC)
-    names = [n for n, _ in flushed]
-    assert names[0].endswith(".tmp.pch") and names.index("kernel.tmp.o") < names.index("kernel.o"), names
-    assert {"main.pdi", "insts.bin", "kernel.o", "design.mlir"} <= {n for n, mark in flushed if mark}, flushed
-
-
-def test_killed_pch_is_built_again(tools: FakeTools, tmp_path: object) -> None:
-    tools.kill = "clang"
-    with pytest.raises(KeyboardInterrupt):
-        build.compile_pch(clang_cmd=["clang++"])
-    pchs = os.listdir(cache.toolchain_dir("pch"))
-    assert not [f for f in pchs if f.endswith(".pch") and not f.endswith(".tmp.pch")], pchs
-    tools.kill = None
-    assert os.path.exists(build.compile_pch(clang_cmd=["clang++"]))
+    built = build.build(RTC)
+    assert {k: v for k, v in flushed.items() if v} == {"main.pdi.zst": "building", "insts.bin.zst": "building"}, flushed
+    assert len(flushed) == 3 and built.done  # (the header)
 
 
 def test_pch_of_touched_headers(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,5 +275,21 @@ def test_pch_of_touched_headers(tmp_path: object, monkeypatch: pytest.MonkeyPatc
     assert build.compile_pch(clang_cmd=clang_cmd) == pch
     monkeypatch.setattr(toolchain, "clang_cmd_common", lambda: [arg for arg in clang_cmd if "--target" not in arg])
     spec = dataclasses.replace(RTC, source='#include "operators.h"\n#include "lib.h"\nint f(int x) { return twice(x); }\n')
-    build.compile_kernel(spec, Temps(str(tmp_path)), pch_path=pch, measure=False)
+    written = os.stat(pch).st_mtime_ns
+    build.compile_kernel(spec, Temps(str(tmp_path)))  # (clang fails on a header it does not take)
+    assert build.compile_pch(clang_cmd=spec.clang_cmd) == pch and os.stat(pch).st_mtime_ns == written
     assert (tmp_path / "kernel.o").exists()
+
+
+def test_failed_tool_shows_its_errors() -> None:
+    """A failed tool's error has its whole output when that is short; else the error lines and the end, what is left out
+    counted, and the log has all of it."""
+    log = io.StringIO()
+    with pytest.raises(RuntimeError, match=r"rc=3.*\none\ntwo$"):
+        toolchain.run([sys.executable, "-c", "print('one'); print('two'); raise SystemExit(3)"], log=log)
+    assert log.getvalue().endswith("\none\ntwo\n[exit code 3]\n\n")
+    lines = [f"warning {i}" for i in range(5000)]
+    lines[2000] = "x.mlir:1:2: error: boom"
+    text = toolchain._excerpt("\n".join(lines))
+    assert text.splitlines()[:6] == ["... (2000 lines)", lines[2000], *lines[2001:2004], f"... ({5000 - 40 - 2004} lines)"]
+    assert text.endswith("\n".join(lines[-40:])) and len(text.splitlines()) == 46

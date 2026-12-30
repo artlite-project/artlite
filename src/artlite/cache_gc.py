@@ -2,11 +2,13 @@
 files.
 
 A cleaning removes entries by the rules of a ``Policy`` (``select``): superseded (an older version of a design whose
-identity was built again since, ``_superseded``) or unused for a while, of other toolchains, the least recently used
-above a size; always the trash, and leftovers of killed writers and failed builds an hour old. It also packs the
-intermediates of builds unused for a while (``Build.pack``). A process that built something starts the automatic
-cleaning at its exit, once a day per cache (``note_build``: a detached child at the lowest priority,
-``ARTLITE_CACHE_GC`` its policy, ``common/gc.json`` its last run). What a cleaning may touch is the table ``KINDS``,
+identity was built again since, ``_superseded``; a directory of another ``cache.FORMAT``) or unused for a while, builds
+that failed a week ago, of other toolchains, the least recently used above a size; always the trash, and what killed
+writers and builds left an hour ago. It also packs what a build's compile left plain an hour ago (``Build.pack``) and
+drops the assembly a switch wrote a day ago (``Build.asm``). A process that used the cache starts the automatic
+cleaning at its exit, at most once an hour per cache (``note_use``: a detached child at the lowest priority,
+``ARTLITE_CACHE_GC`` its policy, ``common/gc.json`` its last run): not only one that built something, or the plain files
+of the last build before a long pause would stay. What a cleaning may touch is the table ``KINDS``,
 and nothing else:
 
 - at the root, only ``tc-<id>`` and ``common`` directories with Artlite's tag;
@@ -21,6 +23,7 @@ and nothing else:
 import atexit
 import contextlib
 import errno
+import functools
 import itertools
 import json
 import os
@@ -28,13 +31,12 @@ import re
 import stat
 import subprocess
 import sys
-import tarfile
 import time
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from dataclasses import dataclass, field
 
 from . import cache, portable, settings
-from .build_dir import Build, BuildKind
+from .build_dir import Build, BuildKind, State
 from .cache import (
     COMMON,
     ENTRY_JSON,
@@ -50,7 +52,9 @@ from .cache import (
 
 _H = "[0-9a-f]"
 DAY = 86400.0
-TEMP_S = 3600.0  # a leftover of a killed writer (or a failed build, a free lock) older than this is removed
+HOUR = 3600.0
+TEMP_S = HOUR  # a leftover of a killed writer (or build, a free lock) older than this is removed
+ASM_S = DAY  # a build's ``asm/`` older than this is removed
 RECENT_S = 3600.0  # the size rule never removes an entry used this recently
 
 
@@ -83,6 +87,7 @@ KINDS = (
     Kind("ledger", "tc", ("ledger", rf"(tu|cores_rtc|cores_fused)_{_H}{{16}}\.json")),
     Kind("variant_search", "tc", ("variant_search", rf"{_H}{{12}}"), True),
     Kind("hangs", "tc", ("hangs", r"\d{8}-\d{6}-\d+\.npz")),
+    Kind("temp", "tc", ("tmp", rf"(rtc|fused)_{_H}{{16}}\.\w+"), True, role="temp"),
     Kind("temp", "tc", ("pch", rf"{_H}{{16}}\.tmp\.pch"), role="temp"),
     Kind("temp", "tc", ("render", rf"{_H}{{32}}\.json\.\d+\.\d+\.tmp"), role="temp"),
     Kind("temp", "tc", ("vision", r"[a-z0-9_]+", rf"{_H}{{12}}", rf"{_H}{{16}}\.\d+"), True, role="temp"),
@@ -110,7 +115,7 @@ KINDS = (
 _STRUCTURE = {"tc": (MARKER, TOOLCHAIN_JSON), "common": (MARKER, "gc.json", "gc.lock")}
 # (directories below an owned one that a cleaning removes once empty, deepest first)
 _DIRS = {"tc": ("pch", "render", "vision/*/*", "vision/*", "vision", "ledger/work", "ledger", "variant_search",
-                "hangs", "locks", "trash"),
+                "hangs", "locks", "tmp", "trash"),
          "common": ("kmath", "goldens", "ui", "skeletons", "server", "trash")}
 
 
@@ -155,10 +160,12 @@ class Entry:
     def is_build(self) -> bool:
         return self.kind.name in tuple(BuildKind)
 
-    @property
-    def failed(self) -> bool:
-        """A build that did not finish."""
-        return self.is_build and not Build(self.path).done
+    @functools.cached_property
+    def unfinished(self) -> State | None:
+        """What a build that is not usable is: ``failed``, or ``building`` (running, killed, or without its outputs)."""
+        if not self.is_build or Build(self.path).done:
+            return None
+        return State.FAILED if Build(self.path).info().get("state") == State.FAILED else State.BUILDING
 
     def info(self) -> dict:
         """What a directory entry's ``entry.json`` or a manifest says about it ({}: nothing)."""
@@ -301,17 +308,19 @@ def parse_size(text: str) -> int | None:
 
 @dataclass(frozen=True)
 class Policy:
-    """What a cleaning removes besides trash and leftovers: superseded entries not used for ``superseded`` seconds
-    (``superseded``), entries unused for ``unused`` seconds, the other toolchains' directories (``other_toolchains``),
-    the least recently used entries while the cache is above ``size`` bytes, or everything Artlite owns (``all``).
-    Builds not used for ``pack`` seconds get their intermediate files packed (``pack``). A None rule is off.
-    ``interval``: how often a process that built something starts the automatic cleaning (None: never)."""
+    """What a cleaning removes besides trash and leftovers: superseded entries, and directories of another format, not
+    used for ``superseded`` seconds, builds that ``failed`` that long ago, entries unused for ``unused`` seconds, the other
+    toolchains' directories (``other_toolchains``), the least recently used entries while the cache is above ``size``
+    bytes, or everything Artlite owns (``all``).
+    Files of a compile that are plain for ``pack`` seconds are packed (``pack``). A None rule is off.
+    ``interval``: how often a process that used the cache starts the automatic cleaning (None: never)."""
 
     superseded: float | None = DAY
     unused: float | None = 30 * DAY
-    pack: float | None = DAY
+    failed: float | None = 7 * DAY
+    pack: float | None = HOUR
     size: int | None = None
-    interval: float | None = DAY
+    interval: float | None = HOUR
     other_toolchains: bool = False
     all: bool = False
 
@@ -319,17 +328,17 @@ class Policy:
         def d(x: float | None) -> str:
             if x is None:
                 return "off"
-            for unit, n in (("w", 7 * DAY), ("d", DAY), ("h", 3600), ("m", 60)):
+            for unit, n in (("w", 7 * DAY), ("d", DAY), ("h", HOUR), ("m", 60)):
                 if x >= n and x % n == 0:
                     return f"{int(x // n)}{unit}"
             return f"{x:g}s"
-        parts = [f"superseded={d(self.superseded)}", f"unused={d(self.unused)}", f"pack={d(self.pack)}"]
+        parts = [f"{name}={d(getattr(self, name))}" for name in ("superseded", "unused", "failed", "pack")]
         if self.size is not None:
             parts.append(f"size={self.size >> 20}M")
         return ",".join(parts)
 
 
-_RULES = ("superseded", "unused", "pack", "interval")
+_RULES = ("superseded", "unused", "failed", "pack", "interval")
 
 
 def parse_policy(text: str) -> Policy | None:
@@ -394,6 +403,8 @@ def select(found: Scan, policy: Policy, *, now: float | None = None) -> list[tup
     now = time.time() if now is None else now
     current = TC_PREFIX + toolchain_id()
     superseded = _superseded(found, policy.superseded, now) if policy.superseded is not None else {}
+    old = {o.path for o in found.owned if o.where == "tc" and o.versions.get("format") != cache.FORMAT
+           and policy.superseded is not None and o.used < now - policy.superseded}
     out: dict[str, tuple[Entry, str]] = {}
     keep: list[Entry] = []
     for e in found.entries:
@@ -405,7 +416,11 @@ def select(found: Scan, policy: Policy, *, now: float | None = None) -> list[tup
             out[e.path] = (e, "trash")
         elif role == "temp" and e.used < now - TEMP_S:
             out[e.path] = (e, "leftover")
-        elif e.failed and e.used < now - TEMP_S:
+        elif e.base in old:
+            out[e.path] = (e, "old format")
+        elif e.unfinished is State.BUILDING and e.used < now - TEMP_S:
+            out[e.path] = (e, "interrupted build")
+        elif e.unfinished is State.FAILED and policy.failed is not None and e.used < now - policy.failed:
             out[e.path] = (e, "failed build")
         elif role in ("state", "temp"):
             continue
@@ -556,42 +571,51 @@ def _clean(policy: Policy, *, dry_run: bool) -> Report:
             n = report.removed.setdefault(reason, [0, 0])
             n[0] += 1
             n[1] += size
+    _drop_assembly(found, report, dry_run=dry_run, skip=gone)
     if policy.pack is not None:
-        _pack_cold(found, policy.pack, report, dry_run=dry_run, skip=gone)
+        _pack(found, policy.pack, report, dry_run=dry_run, skip=gone)
     if not dry_run:
         _tidy(found, policy)
     return report
 
 
-def _pack_entry(e: Entry, report: Report) -> int:
-    """``pack`` a scanned build entry under its build lock (taken without waiting: a build runs, nothing packed)."""
-    lock = e.lock_path
-    os.makedirs(os.path.dirname(lock), exist_ok=True)
-    with portable.file_lock(lock, wait=False) as held:
-        if not held or os.path.islink(e.path) or not os.path.isdir(e.path):
-            return 0
-        try:
-            return Build(e.path).pack(report.errors)
-        except (OSError, tarfile.TarError) as exc:
-            report.errors.append(f"{e.path}: {exc}")
-            return 0
-
-
-def _pack_cold(found: Scan, after: float, report: Report, *, dry_run: bool, skip: set[str] | None = None) -> None:
-    """Pack the builds not used for ``after`` seconds (not those in ``skip``, nor failed ones)."""
+def _drop_assembly(found: Scan, report: Report, *, dry_run: bool, skip: Collection[str]) -> None:
+    """Remove the builds' ``asm/`` of a day ago: a report somebody has read, which the switch writes again."""
     for e in found.entries:
-        if (e.is_build and e.used <= report.when - after
-                and not e.failed and e.path not in (skip or ())):
-            freed = Build(e.path).cold_size() if dry_run else _pack_entry(e, report)
-            if freed:
-                report.packed[0] += 1
-                report.packed[1] += freed
+        build = Build(e.path)
+        written = _mtime(build.asm) if e.is_build and e.path not in skip else None
+        if written is None or written >= report.when - ASM_S:
+            continue
+        n = report.removed.setdefault("assembly", [0, 0])
+        n[0] += 1
+        n[1] += cache.disk_usage(build.asm)
+        if not dry_run:
+            delete(build.asm, report.errors)
+
+
+def _pack(found: Scan, after: float, report: Report, *, dry_run: bool, skip: Collection[str] = ()) -> None:
+    """Pack the files that a compile, or an ``unpack``, left plain ``after`` seconds ago (not those of ``skip``, nor of a
+    build whose lock is held)."""
+    for e in found.entries:
+        build = Build(e.path)
+        plain = _mtime(build.temps) if e.is_build and e.path not in skip else None
+        if plain is None or plain > report.when - after:
+            continue
+        size = cache.disk_usage(build.temps)
+        try:
+            packed = dry_run or build.pack(wait=False)
+        except OSError as exc:
+            report.errors.append(f"{e.path}: {exc}")
+            continue
+        if packed:
+            report.packed[0] += 1
+            report.packed[1] += size if dry_run else size - cache.disk_usage(build.packed_temps)
 
 
 def pack_all(after: float, *, dry_run: bool = False) -> Report:
-    """Pack the intermediate files of the builds not used for ``after`` seconds (``dry_run``: only count them)."""
+    """Pack the files of compiles that are plain for ``after`` seconds (``dry_run``: only count them)."""
     report = Report(when=time.time())
-    _pack_cold(scan(), after, report, dry_run=dry_run)
+    _pack(scan(), after, report, dry_run=dry_run)
     return report
 
 
@@ -608,7 +632,7 @@ def clean(policy: Policy, *, dry_run: bool = False, wait: bool = True) -> Report
 # The automatic cleaning
 # ---------------------------------------------------------------------------
 
-_grew = False
+_noted = False
 
 
 def last_auto() -> dict:
@@ -626,12 +650,11 @@ def _due(p: Policy, now: float) -> bool:
     return p.interval is not None and (not isinstance(when, (int, float)) or now - when >= p.interval)
 
 
-def note_build() -> None:
-    """A build added an entry: at its exit this process starts the automatic cleaning when it is due (only builds grow
-    the cache, so a process that only loads never needs one)."""
-    global _grew
-    if not _grew:
-        _grew = True
+def note_use() -> None:
+    """This process used the cache: at its exit it starts the automatic cleaning when it is due."""
+    global _noted
+    if not _noted:
+        _noted = True
         atexit.register(_start_auto)
 
 

@@ -17,6 +17,7 @@ its own frame and the startup's (``checks.CORE_FRAME``, ``MAIN_INIT_FRAME``).
 """
 
 import argparse
+import contextlib
 import functools
 import os
 import re
@@ -113,9 +114,9 @@ def rows(b: AppBuild) -> list[Row]:
                       _functions(elfs[core], 0, PM_BYTES), pg, build=built, device=core.device, detail=detail)
             if pg is not None:
                 for n in pg.pages:
-                    path = built.page_elf(pg.cores[0], n)
-                    if os.path.exists(path):
-                        row.page_functions[n] = _functions(read_object(path), pg.slot, PM_BYTES)
+                    with contextlib.suppress(FileNotFoundError):  # (a page no user of the design linked)
+                        page = read_object(built.read(built.page_elf(pg.cores[0], n)))
+                        row.page_functions[n] = _functions(page, pg.slot, PM_BYTES)
             out.append(row)
     return sorted(out, key=lambda x: (x.design, x.room))
 

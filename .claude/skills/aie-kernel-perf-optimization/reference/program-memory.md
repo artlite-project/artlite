@@ -65,7 +65,7 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   (`gemv.render(compact=)`: for each format, the unpipelined loops with the fewest cycles per byte; Q5_K takes 608 B for
   ~20% of its half tile, still under the tile's DMA time). Put a rarely used epilogue in the page of the role that runs
   before it (sd15's GEGLU in the LayerNorm page took 1.7 KB off the resident code). The vision overlay's pages hold 7296
-  B (16 KB minus its 9088-B resident code; read sizes with `llvm-readelf -S design.mlir.prj/page_0_2_<role>.elf`,
+  B (16 KB minus its 9088-B resident code; read sizes with `llvm-readelf -S` on `pages/page_0_2_<role>.elf`, after `zstd -d`,
   `.ptxt`). Each overlay's room follows from its own resident code and page slots (the DiT overlay's pages, two B slots
   of its stream, hold ~12 KB: `dit.core`), so count a planned command kind's code against it before writing the kind
   (`paging.link` refuses a page that does not fit). A feature for a full role goes into a separate role (a template

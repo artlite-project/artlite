@@ -10,10 +10,10 @@
 ## measure_ii: the fast path
 
 - **An operator**: run `ARTLITE_MEASURE_II=1 python -c "from artlite.operators import X; X(...).compile()"`, or the
-  operator's pytest with the variable set; `ARTLITE_IGNORE_CACHE=1` forces a rebuild. The report gives, per function,
+  operator's pytest with the variable set (a cached design is reported too). The report gives, per function,
   stack and code size; per loop, the scheduler, II, NS, resource bound, trip count, cost with calls, and spills, or why
   it is not pipelined; and at the end the loops with the most cycles above their bounds. The `.s`, annotated `.s` and
-  remarks YAML lie beside the `.cc` in `rtc_<hash>/` of the cache (`artlite-cache path`).
+  remarks YAML lie beside the `.cc` in the build's `asm/` (the path is printed).
 - **A standalone `.cc`** starting with `#include "operators.h"`: call `artlite.measure_ii.measure(path)` (pass
   `clang_cmd` when the operator adds flags).
 - The fields, the printed lines, and which II numbers are real are described in the **measure-ii** skill. In short:

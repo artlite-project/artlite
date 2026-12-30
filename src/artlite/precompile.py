@@ -19,11 +19,11 @@ from concurrent.futures import Future
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Connection, Listener
 
-from . import portable, settings
+from . import cache_gc, portable, settings
 from .build_dir import Build
 from .operators import render_cache
 from .operators.build import BuildSpec, build, buildable
-from .parallel_compile import BACKGROUND, aiecc_jobs, get_pool, jobs
+from .parallel_compile import BACKGROUND, aiecc_jobs, finish_packing, get_pool, jobs, pack_later
 
 
 class BuildQueue:
@@ -42,6 +42,7 @@ class BuildQueue:
         """(a spec this process does not build as rendered is left to the process that rendered it: ``buildable``)"""
         if not buildable(spec):
             return
+        cache_gc.note_use()
         with self._lock:
             new, built = spec not in self._entries, self._built.get(spec)
             entries = self._entries.setdefault(spec, [])
@@ -64,6 +65,7 @@ class BuildQueue:
                 self._built[spec] = built
             for e in entries:  # (complete: a later one finds the build)
                 render_cache.store(e, built)
+            pack_later(built)
 
         fut = pool.submit(run, priority=BACKGROUND)
         with self._lock:
@@ -79,6 +81,7 @@ class BuildQueue:
             futs = list(self._futs)
         for fut in futs:
             fut.exception()
+        finish_packing()
 
     def close(self) -> None:
         """Cancel the builds that have not started and wait for the running ones (a killed build

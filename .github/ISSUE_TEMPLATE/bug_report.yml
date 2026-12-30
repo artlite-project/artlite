@@ -5,7 +5,9 @@ body:
     id: what
     attributes:
       label: What happened
-      description: What you ran, what it printed (the error or traceback), and what you expected instead.
+      description: |
+        What you ran, what it printed (the error or traceback), and what you expected instead.
+        If a design failed to build, attach the .tgz that the `artlite-cache bundle` command in the error writes.
     validations:
       required: true
   - type: input

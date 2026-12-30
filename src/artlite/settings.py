@@ -183,8 +183,8 @@ CACHE_DIR = _declare(
     why="the cache's root is a module constant (``cache.ROOT``)")
 CACHE_GC = _declare(
     "CACHE_GC", "string", "auto",
-    "the build cache's automatic cleaning, after a process that built something, once a day: ``auto`` "
-    "(``superseded=1d,unused=30d,pack=1d``), ``off``, or rules that replace some of these "
+    "the build cache's automatic cleaning, at the exit of a process that used the cache, once an hour: ``auto`` "
+    "(``superseded=1d,unused=30d,failed=1w,pack=1h``), ``off``, or rules that replace some of these "
     "(``superseded=4h,pack=off,size=30G``; also ``interval``); ``artlite-cache clean`` applies them too",
     _text_or("auto"))
 BACKEND = _declare(
@@ -203,11 +203,17 @@ IGNORE_CACHE = _declare(
     "IGNORE_CACHE", "flag", OFF, "rebuild every design instead of loading it from the cache",
     _on_when_one, affects_build=True)
 LOG_COMMANDS = _declare("LOG_COMMANDS", "flag", OFF, "print every Peano and aiecc command line", _on_when_one)
+SAVE_TEMPS = _declare(
+    "SAVE_TEMPS", "flag", OFF, "the files of the compile of every design the process uses, cached ones too, plain in "
+    "its build's ``temps/`` (the kernels, the MLIR, the core ELFs, ``build.log``), the directory printed; without it "
+    "they are packed (``artlite-cache unpack``). ``ARTLITE_LOG_COMMANDS`` and ``ARTLITE_PROFILE`` turn it on",
+    _on_when_one)
 GENERATE_ASM = _declare(
-    "GENERATE_ASM", "flag", OFF, "also write each built kernel's assembly (``kernel.cc.s`` in its cache directory)",
-    _on_when_one, affects_build=True)
+    "GENERATE_ASM", "flag", OFF, "write the assembly of every kernel the process uses, cached ones too, into its build's "
+    "``asm/``, the path printed", _on_when_one, affects_build=True)
 MEASURE_II = _declare(
-    "MEASURE_II", "flag", OFF, "print the per-loop schedule report of every kernel compiled (measure-ii skill)",
+    "MEASURE_II", "flag", OFF, "print the per-loop schedule report of every kernel the process uses, cached ones too, and "
+    "keep the assembly it read (``ARTLITE_GENERATE_ASM``; measure-ii skill)",
     _on_when_one, affects_build=True)
 SKIP_CHECKS = _declare(
     "SKIP_CHECKS", "flag", OFF, "skip the build-time design checks (stack depth, kernel signatures, rounding mode)",

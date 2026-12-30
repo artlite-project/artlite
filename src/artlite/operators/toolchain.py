@@ -9,6 +9,7 @@ import sweep of the tests) runs without it.
 import functools
 import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import sysconfig
 import tempfile
 from collections.abc import Callable
 from importlib.util import find_spec
+from typing import TextIO
 
 from .. import backend, portable, settings
 
@@ -31,6 +33,7 @@ AIE_TARGET = "aie2p-none-unknown-elf"
 # zero-overhead loop padded with full NOP bundles (~32 instead of ~180 B each: the Gemma decode overlay's attention
 # cores' loop 1840 -> 1408 B, the main cores' 2400 -> 2192). aiecc passes them on (-Xllc).
 CORE_LLC_FLAGS = ("--enable-aie-zol-without-minitercount=false",)
+_SHOWN = 80  # lines of a failed tool's output in its error, about
 
 
 class ToolchainError(RuntimeError):
@@ -103,29 +106,53 @@ def _tool_env() -> dict[str, str] | None:
     return {**os.environ, "PATH": os.path.dirname(tool) + os.pathsep + os.environ.get("PATH", "")}
 
 
-def run(cmd: list[str], cwd: str | None = None, capture: bool = True) -> subprocess.CompletedProcess:
-    """Run a build tool; a nonzero exit raises with its stderr."""
+def _begin(cmd: list[str], log: TextIO | None) -> None:
+    text = shlex.join(cmd)
     if settings.LOG_COMMANDS.get():
-        print(f"  $ {' '.join(cmd)}", file=sys.stderr)
-    r = subprocess.run(cmd, cwd=cwd, capture_output=capture, text=capture, check=False, env=_tool_env())
-    if r.returncode != 0:
-        stderr = r.stderr if capture else ""
-        raise RuntimeError(
-            f"Command failed (rc={r.returncode}): {' '.join(cmd)}\n{stderr}"
-        )
-    return r
+        print(f"  $ {text}", file=sys.stderr)
+    if log is not None:
+        log.write(f"$ {text}\n")
 
 
-def run_aiecc(cmd: list[str], *, cwd: str, link_files: Callable[[], None]) -> None:
-    """Run aiecc while ``link_files`` builds what its cores link (kernel.o, then its checks): with --await-link-files
-    aiecc lowers the design meanwhile and reads no linked file until a line arrives on its stdin (the Llama prefill
-    library builds in 26 s, 37 s with kernel.o built first). Its output goes to a file: a pipe nobody reads
+def _end(cmd: list[str], returncode: int, output: str, log: TextIO | None) -> None:
+    if log is not None:
+        log.write(f"{output.rstrip()}\n[exit code {returncode}]\n\n".lstrip("\n"))
+    if returncode:
+        raise RuntimeError(f"Command failed (rc={returncode}): {shlex.join(cmd)}\n{_excerpt(output)}")
+
+
+def _excerpt(output: str) -> str:
+    """What an error shows of a failed tool's output: its first errors, each with the lines below it, and its end (a
+    library's aiecc prints 350,000 lines, 46 MB of warnings: they are in the build's log)."""
+    lines = output.rstrip().splitlines()
+    if len(lines) <= _SHOWN:
+        return "\n".join(lines)
+    errors = [i for i, line in enumerate(lines) if "error:" in line]
+    shown = {j for i in errors[:_SHOWN // 8] for j in range(i, i + 4)} | set(range(len(lines) - _SHOWN // 2, len(lines)))
+    out, last = [], -1
+    for i in sorted(j for j in shown if j < len(lines)):
+        out += [f"... ({i - last - 1} lines)"] * (i > last + 1) + [lines[i]]
+        last = i
+    return "\n".join(out)
+
+
+def run(cmd: list[str], *, log: TextIO | None = None) -> None:
+    """Run a build tool, its command and output into ``log`` (a build's: ``Temps.log``); a nonzero exit raises with its
+    output."""
+    _begin(cmd, log)
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", check=False,
+                       env=_tool_env())
+    _end(cmd, r.returncode, r.stdout, log)
+
+
+def run_aiecc(cmd: list[str], *, cwd: str, link_files: Callable[[], None], log: TextIO | None = None) -> None:
+    """Run aiecc (``run``) while ``link_files`` builds what its cores link (kernel.o, then its checks): with
+    --await-link-files aiecc lowers the design meanwhile and reads no linked file until a line arrives on its stdin (the
+    Llama prefill library builds in 26 s, 37 s with kernel.o built first). Its output goes to a file: a pipe nobody reads
     meanwhile would stall it."""
     cmd = [*cmd, "--await-link-files"]
-    if settings.LOG_COMMANDS.get():
-        print(f"  $ {' '.join(cmd)}", file=sys.stderr)
-    with tempfile.TemporaryFile("w+") as log:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=log, stderr=log, text=True, env=_tool_env())
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=out, text=True, env=_tool_env())
         try:
             link_files()
         except BaseException:
@@ -133,9 +160,9 @@ def run_aiecc(cmd: list[str], *, cwd: str, link_files: Callable[[], None]) -> No
             proc.wait()
             raise
         proc.communicate("\n")
-        if proc.returncode != 0:
-            log.seek(0)
-            raise RuntimeError(f"Command failed (rc={proc.returncode}): {' '.join(cmd)}\n{log.read()}")
+        out.seek(0)
+        _begin(cmd, log)
+        _end(cmd, proc.returncode, out.read(), log)
 
 
 def cache_key(*args: object) -> str:

@@ -176,38 +176,44 @@ Which files run: [Models](models/README.md).
 
 The first run of a model compiles its NPU designs into the build cache, `~/.cache/artlite` (`ARTLITE_CACHE_DIR` moves
 it); later runs load them. Stable Diffusion's UNet and VAE decoder and the vision encoders (MiniCPM-V's, Qwen3-VL's) also
-keep their built dispatches there (15-60 MB per model, the latest build only). No weights are cached: every load converts
+keep their built dispatches there (a few MB per model, the latest build only). No weights are cached: every load converts
 them from the model's files.
 
 The cache holds a directory per toolchain, `tc-<id>/`, named by the contents of the installed llvm-aie and mlir-aie
 wheels, and `common/` for what no toolchain builds (math tables, the server's model index and web UI, the prefill's
 pace calibration). A design's build is keyed by its content only, so reinstalling the same wheels or moving the cache
-keeps every build. Each build directory also keeps its intermediate files (`kernel.cc`, `design.mlir`, aiecc's
-`design.mlir.prj/`) for debugging; once a build has not been used for a day, the intermediates the runtime never reads
-are packed into its `temps.tar.xz` (a prefill program's 65x smaller), and `artlite-cache unpack DIR` restores them.
+keeps every build. A build directory holds the design's compressed outputs and, packed in one archive (`temps.tar.zst`),
+every file of its compile: the kernels, the MLIR, the cores' ELFs and `build.log`. The largest, a prefill program's,
+takes 5 MB. `artlite-cache unpack BUILD` restores the files; `ARTLITE_SAVE_TEMPS=1` keeps those of every design a
+command uses plain and prints where they are.
+
+When a build fails, its files stay for a week, and the error names their directory. `artlite-cache bundle BUILD` writes
+the ones that repeat it (the log, the kernels, the design and the flags, your home directory in them as `~`) into a
+`.tgz` to attach to an issue.
 
 `artlite-cache` shows and cleans the cache:
 
 | command | what it does |
 |---|---|
 | `artlite-cache` | each toolchain directory (wheel versions, size, last use) and what a cleaning would remove |
-| `artlite-cache list [--kind K] [--sort size]` | one line per entry: last use, size, kind, label (an ELF's or operator's name), path |
+| `artlite-cache list [--kind K] [--sort size]` | one line per entry: last use, size, kind (`plain`: a build whose files are not packed), label (an ELF's or operator's name), path |
 | `artlite-cache clean [-n]` | runs the automatic cleaning's rules now (below); `-n` only prints what would go |
 | `artlite-cache clean --unused-for 2d` | also entries not used during the last two days (`30m`, `12h`, `1d`, `2w`) |
 | `artlite-cache clean --superseded-for 2h` | superseded entries once unused for two hours |
 | `artlite-cache clean --other-toolchains` | every toolchain directory except the current venv's |
 | `artlite-cache clean --max-size 20G` | then the least recently used entries until the cache fits (never one used in the last hour) |
 | `artlite-cache clean --all` | everything Artlite owns, the pace calibration and the server's model index included |
-| `artlite-cache pack [--unused-for 0]` | packs the intermediate files of builds not used for a day (`0`: of every build) |
-| `artlite-cache unpack DIR` | restores a build directory's packed intermediate files |
+| `artlite-cache pack [--plain-for 0]` | packs the files of compiles that are plain for an hour (`0`: all) |
+| `artlite-cache unpack BUILD` | restores the files of a build's compile and prints their directory (`BUILD`: a name such as `rtc_<key>`, or a path in its directory) |
+| `artlite-cache bundle BUILD [-o FILE]` | a build's log, kernels, design and flags in a `.tgz`, for a report |
 | `artlite-cache path` | the current toolchain's directory |
 
-A process that built a design cleans the cache when it exits, at most once a day, in a separate low-priority process.
-It removes superseded entries (an older version of a design that was built again since, after an Artlite update, an
-edit or a new toolchain) once they have not been used for a day, and every entry not used for 30 days, and packs the
-intermediates of builds not used for a day. `ARTLITE_CACHE_GC` changes the rules: `off`, or the rules to replace
-(`superseded=4h,unused=2w,pack=off,size=30G`; `size` also removes the least recently used entries while the cache is
-larger). `artlite-cache` shows the last automatic cleaning.
+A process that used the cache cleans it when it exits, at most once an hour, in a separate low-priority process. It
+removes superseded entries (an older version of a design that was built again since, after an Artlite update, an
+edit or a new toolchain) once they have not been used for a day, failed builds after a week, and every entry not used
+for 30 days, and packs compile files that are plain for an hour. `ARTLITE_CACHE_GC` changes the rules: `off`, or the
+rules to replace (`superseded=4h,unused=2w,failed=1d,pack=off,size=30G`; `size` also removes the least recently used
+entries while the cache is larger). `artlite-cache` shows the last automatic cleaning.
 
 A cleaning removes only Artlite's own entries, so the cache may share its directory with other files. It touches only
 directories named `tc-<id>` or `common` that hold Artlite's `CACHEDIR.TAG` (which also makes backup tools skip them),
@@ -223,6 +229,7 @@ build is running. `artlite-cache` opens no NPU context; only `--all`, `--unused-
 | `Permission denied` on `/dev/accel/accel0` | your user is not in the `render` group (above) |
 | `Cannot allocate memory` / `Operation not permitted` from a user BO, "as ulimit -l is 8192 KB" | the locked-memory limit (above) |
 | `artlite.DispatchError` with state `TIMEOUT` | the driver's hang detection stopped a command; its notes say where the firmware and the array's cores and DMA channels stopped (attach them to an issue; [Development: hangs](development.md#hangs-and-wrong-output)) |
+| `Command failed` with "the build's files" in its notes | a design did not compile: a defect of Artlite or its toolchain; attach what the `artlite-cache bundle` command in the message writes to an issue ([Build cache](#build-cache)) |
 | Strix Halo: the machine resets during NPU work while the iGPU is busy too (a browser, a video call, llama.cpp); the next boot's kernel log says `Previous system reset reason [0x08000800]: an uncorrected error caused a data fabric sync flood event` | an AMD bug in Strix Halo's data fabric under GPU and NPU load at once, not Artlite's ([ROCm/TheRock#8709](https://github.com/ROCm/TheRock/issues/8709)); holding FCLK avoided it in Artlite's tests, though not on every board ([below](#strix-halo-resets-under-npu-and-igpu-load)) |
 | opening `/dev/accel/accel0` fails; `dmesg` says `SVA bind device failed` | the IOMMU is off (`amd_iommu=off` on the kernel command line, a common iGPU tuning tip): the NPU needs it. Remove the parameter; `iommu=pt` keeps the NPU working |
 | `uv sync` stops with `Could NOT find Python (missing: Development.Module)` | the venv has a distribution's Python without its headers: `uv venv --clear --managed-python`, then `uv sync` again |

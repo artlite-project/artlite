@@ -238,9 +238,11 @@ class Programs:
         their own buffers)."""
         key = pages.cores[0], name
         if key not in self._images:
-            path = self.design.build.page_elf(*key)
-            elf = _read(path)
-            self._images[key] = _image(os.path.basename(path), elf, section=".ptxt") if elf is not None else None
+            file = self.design.build.page_elf(*key)
+            try:
+                self._images[key] = _image(os.path.basename(file), self.design.build.read(file), section=".ptxt")
+            except FileNotFoundError:
+                self._images[key] = None
         return self._images[key]
 
 

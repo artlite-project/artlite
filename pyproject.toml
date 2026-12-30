@@ -18,6 +18,7 @@ dependencies = [
     "llvm_aie==23.0.0.2026122301+a4c2bbf4",
     "numpy>=2",  # NEP 50 promotion: the host's float32 arithmetic stays float32
     "ml-dtypes>=0.4",  # (the first built for numpy 2)
+    "backports-zstd>=1.0; python_version < '3.14'",  # the build cache's compression (Python 3.14: compression.zstd)
     "pyyaml>=6.0.3",
     "gguf>=0.19.0",
     "jinja2>=3.1.6",
@@ -138,6 +139,10 @@ not-subscriptable = "ignore"
 unsupported-operator = "ignore"
 invalid-type-form = "ignore"  # aie.iron's array types: np.ndarray[(n,), np.dtype[bf16]]
 incompatible-mutable-override = "ignore"  # a narrower type of a base's attribute (an encoder's class, `_npu`)
+
+[[tool.ty.overrides]]
+include = ["src/artlite/archive.py"]
+rules = { import-not-found = "ignore" }  # (backports.zstd, which only Python before 3.14 has)
 
 [[tool.ty.overrides]]
 # The NPU designs' packages: mixins that read the attributes of the class they are mixed into, operators whose geometry's

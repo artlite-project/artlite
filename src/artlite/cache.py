@@ -6,10 +6,11 @@ two kinds of directories there, and marks each with a ``CACHEDIR.TAG`` that carr
 
 - ``tc-<id>/`` holds what one toolchain built: builds (``rtc_<key>/``, ``fused_<key>/``), precompiled headers
   (``pch/``), the render manifest (``render/``), the vision networks' states (``vision/``), the build locks (``locks/``),
-  the tools' caches (``ledger/``, ``variant_search/``) and the array states of the last hangs (``hangs/``:
-  ``coredump.save``, read with the builds they name). ``<id>`` is a hash of the llvm-aie and mlir-aie wheels'
-  contents (their ``RECORD`` files, ``toolchain_id``): a reinstall of the same wheels, or another venv with them, finds
-  the same directory, and a locally built wheel with the same version string gets another one. The keys inside are
+  the tools' caches (``ledger/``, ``variant_search/``), the array states of the last hangs (``hangs/``:
+  ``coredump.save``, read with the builds they name) and temporary directories (``tmp/``: ``Build.scratch``). ``<id>``
+  is a hash of the llvm-aie and mlir-aie wheels' contents (their ``RECORD`` files, ``toolchain_id``) and of the
+  builds' ``FORMAT``: a reinstall of the same wheels, or another venv with them, finds the same directory, and a
+  locally built wheel with the same version string gets another one. The keys inside are
   content-only (no tool modification times, no absolute paths: ``operators.build``), so a moved cache keeps them.
 - ``common/`` holds what no toolchain builds: math fits (``kmath/``), the goldens' tools, the server's model index and
   web UI, the pace calibration, the tests' model skeletons as model files (``skeletons/``), the locks of the machine's
@@ -48,6 +49,7 @@ ENTRY_JSON = "entry.json"
 COMMON = "common"
 TC_PREFIX = "tc-"
 WHEELS = ("llvm_aie", "mlir_aie")  # (the toolchain: Peano and aiecc)
+FORMAT = 2  # of what a toolchain's directory holds (``build_dir``): another one's builds are not read, but cleaned away
 TOUCH_S = 600  # a last use is recorded at most this often per entry
 
 
@@ -59,10 +61,18 @@ def record_files(record: str) -> list[str]:
                   if ",sha256=" in line and not line.startswith("..") and ".dist-info/" not in line.split(",", 1)[0])
 
 
+def version(name: str) -> str | None:
+    """The version of an installed distribution (None: not installed)."""
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
 @functools.cache
-def _toolchain() -> tuple[str, dict[str, str | None]]:
-    """The toolchain's id and the wheels' versions."""
-    h = hashlib.sha256()
+def toolchain() -> tuple[str, dict[str, str | None]]:
+    """The id of the toolchain's directory (the wheels, and the builds' ``FORMAT``) and the wheels' versions."""
+    h = hashlib.sha256(f"format {FORMAT}\n".encode())
     versions: dict[str, str | None] = {}
     for name in WHEELS:
         try:
@@ -84,7 +94,7 @@ def _toolchain() -> tuple[str, dict[str, str | None]]:
 
 def toolchain_id() -> str:
     """The id of this process's toolchain: a hash of the llvm-aie and mlir-aie wheels' versions and files."""
-    return _toolchain()[0]
+    return toolchain()[0]
 
 
 def is_tag(path: str) -> bool:
@@ -112,9 +122,9 @@ def _own(path: str, info: dict | None = None) -> None:
 
 def toolchain_dir(*parts: str) -> str:
     """The path ``parts`` in this toolchain's directory (created, with its tag, on first use)."""
-    tc_id, versions = _toolchain()
+    tc_id, versions = toolchain()
     path = os.path.join(ROOT, TC_PREFIX + tc_id)
-    _own(path, {**versions, "created": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    _own(path, {**versions, "format": FORMAT, "created": time.strftime("%Y-%m-%dT%H:%M:%S")})
     touch(os.path.join(path, TOOLCHAIN_JSON))
     return os.path.join(path, *parts)
 
@@ -136,8 +146,8 @@ def touch(path: str) -> None:
 
 
 def write_entry(directory: str, kind: str, label: str) -> None:
-    """The ``entry.json`` of a directory entry: what it is (kind, label: an ELF's or operator's name) and, by its
-    modification time, its last use."""
+    """The ``entry.json`` of a directory entry that is no build: what it is (kind, label) and, by its modification time,
+    its last use."""
     write_json(os.path.join(directory, ENTRY_JSON),
                 {"kind": kind, "label": label, "created": time.strftime("%Y-%m-%dT%H:%M:%S")})
 

@@ -57,6 +57,8 @@ uv pip install --no-build-isolation --no-deps -ve .          # rebuild after csr
 artlite-cli -m <org>/<repo>/<file>.gguf -p "..." -n 100      # run a model (NPU)
 artlite-bench -m <org>/<repo>/<file>.gguf -p 512,4096 -n 128 # its speeds, as llama-bench (NPU)
 artlite-server -m <org>/<repo>/<file>.gguf                   # OpenAI API + web chat on :8080 (NPU)
+ARTLITE_SAVE_TEMPS=1 CMD                                     # keep the kernels, MLIR, ELFs, logs of CMD's designs plain
+artlite-cache unpack BUILD                                   # the same for one build of the cache (rtc_<key>, fused_<key>)
 pytest tests/<package>/test_<module>.py -k <config-id>       # needs the NPU; whole-model tests need --run-slow
 pytest tests -m smoke                                        # after a change: ~1 min with cached designs (NPU)
 ARTLITE_BACKEND=xrt pytest tests -m smoke                    # the same on the XRT backend (Windows' code path)

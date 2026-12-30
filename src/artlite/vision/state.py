@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .. import archive
 from ..cache import discard, toolchain_dir, touch_entry, write_entry
 from .device import VisionDevice
 from .sources import SRC, source_files
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from .builder import Built
 
 FORMAT = 1  # (the entry's layout: in its key and in its state's dict)
+STATE = "state.pkl" + archive.SUFFIX  # (MiniCPM-V's: 17 MB, compressed 1.0)
 
 
 def root() -> str:
@@ -52,9 +54,9 @@ def load_state(cache: str, sources: Mapping[str, Source], *,
     ``VisionDevice.pack_behind``) and the saved state; None: no entry, one whose state ``accept`` refuses, or one whose
     weights' sources the model lacks."""
     try:
-        with open(os.path.join(cache, "state.pkl"), "rb") as f:
-            st = pickle.load(f)
-    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, IndexError):
+        with open(os.path.join(cache, STATE), "rb") as f:
+            st = pickle.loads(archive.decompress(f.read()))
+    except (OSError, EOFError, archive.zstd.ZstdError, pickle.UnpicklingError, AttributeError, ImportError, IndexError):
         return None  # (no entry, or one of another code's classes)
     if not isinstance(st, dict) or st.get("format") != FORMAT or not {"layout", "writes", "slots", "state"} <= st.keys() \
             or (accept is not None and not accept(st["state"])):
@@ -86,8 +88,8 @@ def save_state(cache: str, npu: VisionDevice, built: list[Built], state: dict) -
                     writes.append((name, off, v[off:off + nz[-1] + 1].tobytes()))
     st = {"format": FORMAT, "layout": npu.layout(), "writes": writes, "slots": [b.slots.table(npu) for b in built], "state": state}
     os.makedirs(tmp)
-    with open(os.path.join(tmp, "state.pkl"), "wb") as f:
-        pickle.dump(st, f, protocol=pickle.HIGHEST_PROTOCOL)
+    with open(os.path.join(tmp, STATE), "wb") as f:
+        f.write(archive.compress(pickle.dumps(st, protocol=pickle.HIGHEST_PROTOCOL)))
     write_entry(tmp, "vision", os.path.basename(os.path.dirname(root)))
     for e in os.listdir(root):
         if e != os.path.basename(tmp):

@@ -1,37 +1,35 @@
-"""Builds: a rendered design (``BuildSpec``) into its cache directory, its artifacts published whole.
+"""Builds: a rendered design (``BuildSpec``) into its cache directory.
 
 ``build`` compiles the kernels (Peano: ``kernel.cc`` -> ``kernel.o``) and the design (``aiecc``: ``design.mlir`` ->
-``main.pdi`` + ``insts.bin``, or a fused design's full ELF) into ``<kind>_<key>/`` of the toolchain's cache directory
-(``artlite.cache``; its files: ``artlite.build_dir``), ``BuildSpec.cache_key`` the only key. The key holds only contents: the source, the design, the
-compile flags without paths and the headers' contents (``compile_key``), so a reinstalled toolchain, another checkout
-with the same headers or a moved cache finds the same builds (the toolchain itself is the directory's). Builds of one
-key serialize on a lock file (the later ones find the cache); distinct keys run in parallel. A build directory's
-``entry.json`` says what it holds and, by its modification time, when it was last used.
+``main.pdi`` + ``insts.bin``, or a fused design's full ELF) in ``<kind>_<key>/temps/`` of the toolchain's cache directory
+(``artlite.cache``; its files: ``artlite.build_dir``), ``BuildSpec.cache_key`` the only key. The key holds only contents:
+the source, the design, the compile flags without paths and the headers' contents (``compile_key``), so a reinstalled
+toolchain, another checkout with the same headers or a moved cache finds the same builds (the toolchain itself is the
+directory's). Builds of one key serialize on a lock file (the later ones find the cache); distinct keys run in parallel.
 
-An artifact a later build takes for cached is never a partial one:
+A build is used only once it is done, and starts from an empty directory: what a failed or a killed one left is never
+taken for cached (``Build.making``). The precompiled header, which many builds share, is written under a temporary name
+and renamed whole.
 
-- a single file a tool writes (``kernel.o`` with its ``kernel.su``, the precompiled header) is written under a temporary
-  name and renamed whole once the tool succeeded;
-- aiecc writes its outputs and its project directory in place: ``Build.making`` marks the directory from before it runs
-  until it and its checks succeeded, and a marked directory is built again (a build that failed, or one killed, leaves
-  the mark);
-- a crash or a power loss can leave a file that was not synced empty under its final name: a renamed file reaches the
-  disk before its rename, the build directory's own files (not the project directory's) before the mark's removal
-  (``portable.flush_files``).
+The files of the compile stay plain only where somebody reads them (``keeps_temps``); otherwise
+``parallel_compile`` packs them once the build is done.
 """
 
 import contextlib
 import functools
 import glob
 import os
+import platform
 import shutil
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TextIO
 
-from .. import cache, cache_gc, portable, profiling, settings
+from .. import cache, portable, profiling, settings
 from ..admission import admit
 from ..build_dir import Build, BuildKind, Temps
-from . import checks, toolchain
+from . import checks, neighbour_locks, toolchain
 from .toolchain import AIE_TARGET, CORE_LLC_FLAGS, INCLUDE_DIR, OPERATORS_H
 
 
@@ -59,16 +57,31 @@ class BuildSpec:
     profile_key: tuple | None = None  # rtc: the profiling configuration the design was rendered with
     expand_load_pdis: bool = False  # fused
     aiecc_flags: tuple[str, ...] = ()  # ``ArtcOperator.AIECC_FLAGS``
-    indirect_calls: tuple[tuple[str, str], ...] = ()  # ``ArtcOperator.INDIRECT_CALLS`` (a check's: not in the key)
+    # (not in the key: they change nothing the tools make)
+    indirect_calls: tuple[tuple[str, str], ...] = ()  # ``ArtcOperator.INDIRECT_CALLS`` (a check's)
+    neighbour_locks: bool = False  # fused: keep the locks the cores take in a neighbour tile (``neighbour_locks``)
 
     @property
     def clang_cmd(self) -> list[str]:
         return [*toolchain.clang_cmd_common(), f"--target={AIE_TARGET}", *self.clang_flags]
 
     @property
-    def outputs(self) -> tuple[str, ...]:
-        """The files of the build directory the build makes."""
-        return ("main.pdi", "insts.bin") if self.kind is BuildKind.RTC else (f"{self.label}.elf",)
+    def portable_flags(self) -> list[str]:
+        """The compile's flags without the paths of the toolchain and the kernels' headers (``_covered``)."""
+        return [a for a in self.clang_cmd[1:] if not (a.startswith("-I") and _covered(a))]
+
+    @property
+    def aiecc_args(self) -> list[str]:
+        """aiecc's flags without paths and thread count."""
+        # --unified: every core of a device lowered once (default: a clone of the design per core); the same outputs,
+        # aiecc -55% (the Llama prefill library 52 -> 21 s, the SD 1.5 UNet program 22 -> 8 s)
+        cmd = ["--unified", *(f"-Xllc={flag}" for flag in CORE_LLC_FLAGS), *self.aiecc_flags]
+        if self.kind is BuildKind.FUSED:
+            return [*cmd, *(["--expand-load-pdis"] if self.expand_load_pdis else []), "--get-full-elf",
+                    "--get-scratchpad-parameters", f"--full-elf-name={self.label}.elf"]
+        cmd += ["--get-pdi", "--get-npu-insts", "--pdi-name=main.pdi", "--npu-insts-name=insts.bin"]
+        # (input_with_addresses.mlir, which a trace's conversion reads: ``build_dir.LOWERED``)
+        return [*cmd, "--dump-intermediates"] if self.profile_key is not None else cmd
 
     def cache_key(self) -> str:
         """The build's key: everything its artifacts depend on besides the toolchain (its cache directory's)."""
@@ -118,7 +131,7 @@ def buildable(spec: BuildSpec) -> bool:
 PCH_FLAGS = ("-Xclang", "-fno-pch-timestamp")
 
 
-def compile_pch(*, clang_cmd: list[str]) -> str:
+def compile_pch(*, clang_cmd: list[str], log: TextIO | None = None) -> str:
     """The precompiled header of ``operators.h`` for ``clang_cmd``, built once per command and contents: the kernels'
     headers' in its key, the toolchain's the cache directory's. Its input files' times do not count (``PCH_FLAGS``)."""
     pch_dir = cache.toolchain_dir("pch")
@@ -144,7 +157,7 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
         else:
             tmp = os.path.join(pch_dir, f"{pch_hash}.tmp.pch")
             try:
-                toolchain.run([*pch_cmd, *PCH_FLAGS, "-x", "c++-header", OPERATORS_H, "-o", tmp])
+                toolchain.run([*pch_cmd, *PCH_FLAGS, "-x", "c++-header", OPERATORS_H, "-o", tmp], log=log)
                 portable.flush_files(tmp)
                 os.replace(tmp, pch_path)
             finally:
@@ -154,119 +167,113 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
     return pch_path
 
 
-def compile_kernel(spec: BuildSpec, temps: Temps, *, pch_path: str, measure: bool = True) -> None:
-    """Compile ``spec``'s kernels to ``temps.object``, with their stack frames (``temps.frames``: the stack check,
-    ``checks``); ``measure``: the ARTLITE_MEASURE_II report."""
-    with open(temps.source, "w") as f:
-        f.write(spec.source or "")
+def keeps_temps() -> bool:
+    """Whether the files of the compiles stay plain: asked for, or read later (the commands printed, a profile's
+    conversion)."""
+    return settings.SAVE_TEMPS.get() or settings.LOG_COMMANDS.get() or profiling.get_config() is not None
 
-    if measure and settings.MEASURE_II.get():
+
+def inspect_kernels(spec: BuildSpec, built: Build) -> None:
+    """What ``ARTLITE_MEASURE_II`` (the schedule report, on the assembly) and ``ARTLITE_GENERATE_ASM`` (the assembly) ask
+    of ``spec``'s kernels, built now or cached: in the build's ``asm/``, its path printed."""
+    if not spec.source or not (settings.MEASURE_II.get() or settings.GENERATE_ASM.get()):
+        return
+    os.makedirs(built.asm, exist_ok=True)
+    source = os.path.join(built.asm, "kernel.cc")
+    assembly = f"{source}.s"
+    with open(source, "w") as f:
+        f.write(spec.source)
+    if settings.MEASURE_II.get():
         from artlite import measure_ii
 
-        measure_ii.measure(temps.source, clang_cmd=spec.clang_cmd, verbose=True)
-
-    if not settings.IGNORE_CACHE.get() and os.path.exists(temps.object):
-        return
-
-    # kernel.su is named after the object: both under one temporary name, the .su first (kernel.o is what makes the
-    # compile cached). The key's lock serializes the builds, so a killed one's leftovers are overwritten by the next.
-    stem = os.path.join(temps.path, "kernel.tmp")
-    try:
-        toolchain.run([*spec.clang_cmd, "-fstack-usage", "-include-pch", pch_path, "-c", temps.source, "-o", stem + ".o"])
-        if os.path.exists(stem + ".su"):
-            portable.flush_files(stem + ".su")
-            os.replace(stem + ".su", temps.frames)
-        portable.flush_files(stem + ".o")
-        os.replace(stem + ".o", temps.object)
-    finally:
-        for ext in (".o", ".su"):
-            if os.path.exists(stem + ext):
-                os.remove(stem + ext)
-
-    if settings.GENERATE_ASM.get():
-        toolchain.run([*spec.clang_cmd, "-S", temps.source, "-o", f"{temps.source}.s"])
+        measure_ii.measure(source, clang_cmd=spec.clang_cmd, verbose=True)
+    else:
+        toolchain.run([*spec.clang_cmd, "-S", source, "-o", assembly])
+    os.utime(built.asm)  # (its age: ``cache_gc``)
+    if os.path.exists(assembly):  # (no: a kernel that does not compile, or that this process has reported before)
+        print(f"{spec.label}: the kernels' assembly: {assembly}", file=sys.stderr)
 
 
-def _kernel_and_checks(spec: BuildSpec, temps: Temps, *, pch_path: str, measure: bool) -> None:
-    """kernel.o of ``spec`` (when it has kernels), then the checks of ``operators/checks.py``."""
-    if spec.source:
-        compile_kernel(spec, temps, pch_path=pch_path, measure=measure)
-    checks.check(source=spec.source, mlir_text=spec.mlir, label=spec.label, temps=temps, indirect=spec.indirect_calls)
+def compile_kernel(spec: BuildSpec, temps: Temps, *, log: TextIO | None = None) -> None:
+    """Compile ``spec``'s kernels to ``temps.object``, with their stack frames (``temps.frames``: the stack check,
+    ``checks``)."""
+    with open(temps.source, "w") as f:
+        f.write(spec.source or "")
+    pch_path = compile_pch(clang_cmd=spec.clang_cmd, log=log)
+    toolchain.run([*spec.clang_cmd, "-fstack-usage", "-include-pch", pch_path, "-c", temps.source, "-o", temps.object],
+                  log=log)
 
 
 def _drop_copies(spec: BuildSpec, temps: Temps) -> None:
-    """Remove aiecc's copies of the outputs from the project directory: a full ELF's ``<name>.elf.unstamped`` is the
-    ELF before its stamp (the same bytes but 3, without the 38 KB stamp at its end), 16% of a cache of prefill ELFs."""
-    for name in spec.outputs:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(temps.project(f"{name}.unstamped"))
+    """Remove aiecc's copy of a full ELF from the project directory: ``<name>.elf.unstamped`` is the ELF before its stamp
+    (the same bytes but 3, without the 38 KB stamp at its end)."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(temps.project(f"{spec.label}.elf.unstamped"))
 
 
 def _write_design(spec: BuildSpec, temps: Temps) -> None:
     """The build's design (an rtc one's with the profiling transforms applied)."""
-    if spec.kind is BuildKind.FUSED:
-        with open(temps.design, "w") as f:
-            f.write(spec.mlir)
-        return
-    profiling_cfg = profiling.get_config()
-    final_text = spec.mlir
+    profiling_cfg = profiling.get_config() if spec.kind is BuildKind.RTC else None
+    text = spec.mlir
     if profiling_cfg is not None and profiling_cfg.mode == "counters":
-        final_text, _ = profiling.inject_perf_counters(spec.mlir, profiling_cfg.counter_specs, temps.path)
+        text, _ = profiling.inject_perf_counters(spec.mlir, profiling_cfg.counter_specs, temps.path)
     with open(temps.design, "w") as f:
-        f.write(final_text)
+        f.write(text)
     if profiling_cfg is not None and profiling_cfg.mode == "trace":
         pre_lowered = profiling.pre_lower_trace(temps.design, profiling_cfg, temps.path)
         if pre_lowered != temps.design:
             shutil.copy(pre_lowered, temps.design)
 
 
-def _aiecc_cmd(spec: BuildSpec, temps: Temps, *, aiecc_jobs: int | None) -> list[str]:
-    # --unified: every core of a device lowered once (default: a clone of the design per core); the same outputs, aiecc
-    # -55% (the Llama prefill library 52 -> 21 s, the SD 1.5 UNet program 22 -> 8 s)
-    cmd = [toolchain.aiecc(), *([f"-j{aiecc_jobs}"] if aiecc_jobs else []), "--unified",
-           f"--peano={toolchain.peano_dir()}", *(f"-Xllc={flag}" for flag in CORE_LLC_FLAGS), *spec.aiecc_flags]
-    if spec.kind is BuildKind.FUSED:
-        return [*cmd, *(["--expand-load-pdis"] if spec.expand_load_pdis else []), "--get-full-elf",
-                "--get-scratchpad-parameters", "--full-elf-name", os.path.join(temps.path, spec.outputs[0]), temps.design]
-    cmd += ["--get-pdi", "--get-npu-insts", "--pdi-name=main.pdi", "--npu-insts-name=insts.bin"]
-    if profiling.get_config() is not None:
-        # Persist design.mlir.prj intermediates (notably input_with_addresses.mlir) for trace parsing.
-        cmd.append("--dump-intermediates")
-    return [*cmd, temps.design]
-
-
 def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = True) -> Build:
     """Build ``spec`` in the cache (skipped when cached).
     aiecc_jobs: aiecc's compile threads (default: the CPU count; fewer where the free memory holds fewer core
     compiles, ``admission.admit``);
-    measure: print the ARTLITE_MEASURE_II report."""
-    pch_path = compile_pch(clang_cmd=spec.clang_cmd)
+    measure: ``inspect_kernels``."""
     if not buildable(spec):
         raise RuntimeError(f"{spec.label}: rendered with profiling {spec.profile_key}, this process has "
                            f"{profile_key(profiling.get_config())}")
     built = Build(cache.toolchain_dir(f"{spec.kind.value}_{spec.cache_key()}"))
-    temps = Temps(built.path)
     with built.lock():  # (concurrent builds of one design; its directory is made under it: a cleaning takes it too)
         if settings.IGNORE_CACHE.get() or not built.done:
-            _make(spec, built, temps, pch_path=pch_path, aiecc_jobs=aiecc_jobs, measure=measure)
-            cache_gc.note_build()
+            _make(spec, built, aiecc_jobs=aiecc_jobs, measure=measure)
         else:
             built.touch()
-            if spec.kind is BuildKind.FUSED or not os.path.exists(temps.design):
-                _write_design(spec, temps)
-            if spec.source:
-                compile_kernel(spec, temps, pch_path=pch_path, measure=measure)
+            if measure:
+                inspect_kernels(spec, built)
     return built
 
 
-def _make(spec: BuildSpec, built: Build, temps: Temps, *, pch_path: str, aiecc_jobs: int | None, measure: bool) -> None:
+def _make(spec: BuildSpec, built: Build, *, aiecc_jobs: int | None, measure: bool) -> None:
     """Build ``spec`` into ``built`` (its lock held)."""
-    os.makedirs(built.path, exist_ok=True)
-    built.forget_archive()  # (a packed earlier build's intermediates)
-    with built.making():
-        _write_design(spec, temps)
-        with admit(os.path.getsize(temps.design), aiecc_jobs) as jobs:  # (once the free memory holds it)
-            toolchain.run_aiecc(_aiecc_cmd(spec, temps, aiecc_jobs=jobs), cwd=temps.path, link_files=lambda:
-                                _kernel_and_checks(spec, temps, pch_path=pch_path, measure=measure))
-        _drop_copies(spec, temps)
-        cache.write_entry(built.path, spec.kind.value, spec.label)
+    def kernels() -> None:
+        if spec.source:
+            if measure:
+                inspect_kernels(spec, built)
+            compile_kernel(spec, temps, log=log)
+        checks.check(source=spec.source, mlir_text=spec.mlir, label=spec.label, temps=temps, indirect=spec.indirect_calls)
+
+    with built.making(kind=spec.kind, label=spec.label, clang_flags=spec.portable_flags,
+                      aiecc_flags=spec.aiecc_args) as temps, open(temps.log, "w") as log:
+        log.write(f"{spec.label} ({built.name})\n{_versions()}\n\n")
+        try:
+            _write_design(spec, temps)
+            with admit(os.path.getsize(temps.design), aiecc_jobs) as jobs:  # (once the free memory holds it)
+                cmd = [toolchain.aiecc(), *([f"-j{jobs}"] if jobs else []), f"--peano={toolchain.peano_dir()}",
+                       *spec.aiecc_args, temps.design]
+                toolchain.run_aiecc(cmd, cwd=temps.path, link_files=kernels, log=log)
+            _drop_copies(spec, temps)
+            if spec.neighbour_locks:
+                neighbour_locks.keep(built, temps)
+        except Exception as e:
+            log.write(f"{type(e).__name__}: {e}\n")
+            e.add_note(f"the build's files: {built.temps} (kept for a week; packed after an hour: artlite-cache unpack "
+                       f"{built.name} restores them)\nto report it: artlite-cache bundle {built.name}, then attach the .tgz it writes")
+            raise
+
+
+def _versions() -> str:
+    """The versions a build depends on, in a line each."""
+    _, wheels = cache.toolchain()
+    named = {"artlite": cache.version("artlite"), **wheels, "python": platform.python_version(), "system": platform.platform()}
+    return "\n".join(f"{name} {version}" for name, version in named.items())

@@ -58,9 +58,9 @@ annotations drive.
 3. **The compiler remark** (`-Rpass-missed=aie-multi-slot-pseudo`, "missing-memory-bank") covers only loads that can
    issue on either slot. Loads into accumulators, gathers, and 2D / 3D walks are bound to a slot and never reported, so
    the absence of a remark means neither that loads are annotated nor that they are conflict-free.
-4. **Where aiecc put things**: `design.mlir.prj/checked_bank_placement.mlir` in the cache dir (when aiecc dumps
-   intermediates); otherwise `llvm-nm -n` on the core's ELF lists the buffer symbols at the core's addresses, where local
-   memory starts at `0x70000`.
+4. **Where aiecc put things**: `design.mlir.prj/checked_bank_placement.mlir` of the build's files (`artlite-cache unpack`;
+   when aiecc dumps intermediates); otherwise `llvm-nm -n` on the core's ELF lists the buffer symbols at the core's
+   addresses, where local memory starts at `0x70000`.
 
 ## Planning a layout
 

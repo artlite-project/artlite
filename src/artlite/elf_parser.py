@@ -5,6 +5,7 @@ rejects anything else rather than load control code it did not patch). ``read_ob
 core ELF (sections, symbols and relocations by section: ``operators/paging``).
 """
 
+import functools
 import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -34,12 +35,22 @@ class ElfSection:
     offset: int
     size: int
     addr: int
-    data: bytes
+    file: bytes = field(repr=False)
     flags: int
     type: int
     link: int  # (sh_link: a symbol table's string table, a relocation section's symbol table)
     info: int  # (sh_info: a relocation section's target section)
     name_offset: int = 0  # (the file offset of the section's name)
+
+    @property
+    def view(self) -> memoryview:
+        """Its contents, in place in the file's bytes (a NOBITS section's: empty)."""
+        return memoryview(self.file)[self.offset:self.offset + (self.size if self.type != SHT_NOBITS else 0)]
+
+    @functools.cached_property
+    def data(self) -> bytes:
+        """Its contents, copied."""
+        return bytes(self.view)
 
 
 @dataclass
@@ -98,7 +109,7 @@ def _read_string(strtab: bytes, offset: int) -> str:
 
 
 def _read_sections(data: bytes) -> list[ElfSection]:
-    """The section headers of an ELF32 file with their names and contents (a NOBITS section's is empty)."""
+    """The sections of an ELF32 file, named."""
     e_shoff = _read_u32(data, 32)
     e_shentsize = _read_u16(data, 46)
     e_shnum = _read_u16(data, 48)
@@ -107,19 +118,16 @@ def _read_sections(data: bytes) -> list[ElfSection]:
     sections: list[ElfSection] = []
     for i in range(e_shnum):
         base = e_shoff + i * e_shentsize
-        sh_type = _read_u32(data, base + 4)
-        sh_offset = _read_u32(data, base + 16)
-        sh_size = _read_u32(data, base + 20)
         sections.append(
             ElfSection(
                 name="",  # filled below
                 index=i,
-                offset=sh_offset,
-                size=sh_size,
+                offset=_read_u32(data, base + 16),
+                size=_read_u32(data, base + 20),
                 addr=_read_u32(data, base + 12),
-                data=data[sh_offset : sh_offset + sh_size] if sh_size > 0 and sh_type != SHT_NOBITS else b"",
+                file=data,
                 flags=_read_u32(data, base + 8),
-                type=sh_type,
+                type=_read_u32(data, base + 4),
                 link=_read_u32(data, base + 24),
                 info=_read_u32(data, base + 28),
             )

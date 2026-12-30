@@ -150,13 +150,19 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - Every compile runs `operators/checks.py`: each core's deepest kernel call against its Worker `stack_size`, kernel
   signatures against the design, rounding kernels that do not set the rounding mode, runtime-library arithmetic
   (`ARTLITE_SKIP_CHECKS=1` skips them).
-- Builds are cached per content hash in `rtc_<hash>/` of the toolchain's cache directory (`artlite-cache path`;
-  inspect the artifacts there; `ARTLITE_CACHE_DIR` moves the cache, `ARTLITE_IGNORE_CACHE=1` rebuilds; the layout,
-  last use and cleaning: `artlite/cache.py`). A build unused for a day has its intermediates packed: `artlite-cache
-  unpack DIR` (or `cache.unpack` in a tool that reads them). The runtime reads only what packing leaves plain
-  (`cache._COLD_PRJ` names the rest): a new reader of a build directory's file keeps it out of that list. A render manifest (`render_cache.py`, keyed by
-  class, constructor arguments and the sources' hash) skips rendering cached designs; a module global changed at
-  runtime is not in that key, so a monkeypatched test needs distinct operator names.
+- Builds are cached per content hash in `rtc_<hash>/` or `fused_<hash>/` of the toolchain's cache directory
+  (`artlite-cache path`; `ARTLITE_CACHE_DIR` moves the cache, `ARTLITE_IGNORE_CACHE=1` rebuilds; the layout, last use
+  and cleaning: `artlite/cache.py`, a build's files: `artlite/build_dir.py`). The outputs lie there compressed; the
+  files of the compile (`kernel.cc`, `kernel.o`, `design.mlir`, aiecc's `design.mlir.prj/`, `build.log`) are packed
+  once the build is done. To look at them: `ARTLITE_SAVE_TEMPS=1 CMD` leaves those of every design CMD uses plain in
+  `<build>/temps/`, `artlite-cache unpack BUILD` those of one. A failed build leaves them too, and its error says
+  where. A tool reads them through `Build.files`, which finds them packed or plain, and the outputs through
+  `Build.read`. What the runtime needs from the compile's files is an output or is kept beside them when the build is
+  made (`neighbour_locks.py`): starting a model never opens the archive. A change of what a build directory holds
+  raises `cache.FORMAT`.
+- A render manifest (`render_cache.py`, keyed by class, constructor arguments and the sources' hash) skips rendering
+  cached designs; a module global changed at runtime is not in that key, so a monkeypatched test needs distinct operator
+  names.
 - First use (`op.device` or the first dispatch) opens a HW context and uploads the program. `dispatch(*buffers)`
   submits in sequence order and waits, without host <-> device syncs; `run(*tensors)` is the one-shot wrapper;
   `artlite.from_numpy` / `artlite.empty(..., device=)` give device buffers (`Tensor.numpy()`: a zero-copy view); `compile(device=)` chains operators
@@ -227,8 +233,11 @@ The method, from these notes down to a core's instruction, and the traps of debu
 ## Kernel tools
 
 ```bash
-# rebuild one test's designs, print the Peano / aiecc commands, keep the assembly (kernel.cc.s in the cache)
-ARTLITE_IGNORE_CACHE=1 ARTLITE_LOG_COMMANDS=1 ARTLITE_GENERATE_ASM=1 pytest tests/operators/test_fused.py -v -s
+# the files of the compiles of a test's designs, cached or not: kernels, MLIR, core ELFs, commands (build.log)
+ARTLITE_SAVE_TEMPS=1 pytest tests/operators/test_fused.py -v -s
+
+# their kernels' assembly (kernel.cc.s, the path printed)
+ARTLITE_GENERATE_ASM=1 pytest tests/operators/test_fused.py -v -s
 
 # the final schedule of each loop of a kernel: II, stages, trip counts, spills, the resource bound
 ARTLITE_MEASURE_II=1 python <<EOF
@@ -308,13 +317,14 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_MODELS_DIR` | the models directory. Read at import. | ~/.artlite/models |
 | `ARTLITE_LLAMA_CPP_DIR` | the llama.cpp CPU build the reference tests load. Read at import. | /src/llama.cpp |
 | `ARTLITE_CACHE_DIR` | the build cache. Read at import. | ~/.cache/artlite |
-| `ARTLITE_CACHE_GC` | the build cache's automatic cleaning, after a process that built something, once a day: `auto` (`superseded=1d,unused=30d,pack=1d`), `off`, or rules that replace some of these (`superseded=4h,pack=off,size=30G`; also `interval`); `artlite-cache clean` applies them too. | auto |
+| `ARTLITE_CACHE_GC` | the build cache's automatic cleaning, at the exit of a process that used the cache, once an hour: `auto` (`superseded=1d,unused=30d,failed=1w,pack=1h`), `off`, or rules that replace some of these (`superseded=4h,pack=off,size=30G`; also `interval`); `artlite-cache clean` applies them too. | auto |
 | `ARTLITE_BACKEND` | the NPU backend: `xdna` (the amdxdna driver) or `xrt` (XRT). Read at import. | the platform's own (xdna on Linux, xrt on Windows) |
 | `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds its estimate, `admission.build_memory`, and its aiecc gets the core compiles that fit); either way the core compiles and render processes of every Artlite process share the machine's CPUs, `admission.cpus`. | auto: the CPU count, as many as the free memory holds |
 | `ARTLITE_IGNORE_CACHE` | rebuild every design instead of loading it from the cache. | off; `1` turns it on |
 | `ARTLITE_LOG_COMMANDS` | print every Peano and aiecc command line. | off; `1` turns it on |
-| `ARTLITE_GENERATE_ASM` | also write each built kernel's assembly (`kernel.cc.s` in its cache directory). | off; `1` turns it on |
-| `ARTLITE_MEASURE_II` | print the per-loop schedule report of every kernel compiled (measure-ii skill). | off; `1` turns it on |
+| `ARTLITE_SAVE_TEMPS` | the files of the compile of every design the process uses, cached ones too, plain in its build's `temps/` (the kernels, the MLIR, the core ELFs, `build.log`), the directory printed; without it they are packed (`artlite-cache unpack`). `ARTLITE_LOG_COMMANDS` and `ARTLITE_PROFILE` turn it on. | off; `1` turns it on |
+| `ARTLITE_GENERATE_ASM` | write the assembly of every kernel the process uses, cached ones too, into its build's `asm/`, the path printed. | off; `1` turns it on |
+| `ARTLITE_MEASURE_II` | print the per-loop schedule report of every kernel the process uses, cached ones too, and keep the assembly it read (`ARTLITE_GENERATE_ASM`; measure-ii skill). | off; `1` turns it on |
 | `ARTLITE_SKIP_CHECKS` | skip the build-time design checks (stack depth, kernel signatures, rounding mode). | off; `1` turns it on |
 | `ARTLITE_DEBUG_CLANG` | an assertions build of llvm-aie's `clang++`, for `variant_search`'s post-pipeliner traces. | llvm-aie's build directory next to the checkout |
 | `ARTLITE_PLANNING` | a planning process: `compile()` hands its spec to the precompiler instead of building (set by `python -m artlite.precompile`). | off; `1` turns it on |
