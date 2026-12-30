@@ -62,6 +62,7 @@ def fetch() -> str:
             t.extractall(files, filter="data")
         if not os.path.isfile(os.path.join(files, "index.html")):
             raise ValueError(f"the UI archive of {tag} has no index.html")
+        os.utime(os.path.join(files, "index.html"))  # (its last use, not the archive's date: ``cache_gc``)
         cache_dir.discard(out)
         os.replace(files, out)
     return out
