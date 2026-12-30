@@ -20,6 +20,7 @@ from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Connection, Listener
 
 from . import portable, settings
+from .build_dir import Build
 from .operators import render_cache
 from .operators.build import BuildSpec, build, buildable
 from .parallel_compile import BACKGROUND, aiecc_jobs, get_pool, jobs
@@ -32,7 +33,7 @@ class BuildQueue:
 
     def __init__(self) -> None:
         self._entries: dict[BuildSpec, list[render_cache.Entry]] = {}  # (per spec those that wait for its build)
-        self._built: dict[BuildSpec, str] = {}  # (its build directory)
+        self._built: dict[BuildSpec, Build] = {}
         self._futs: list[Future] = []
         self._lock = threading.Lock()
         self.failed = 0
@@ -42,27 +43,27 @@ class BuildQueue:
         if not buildable(spec):
             return
         with self._lock:
-            new, work_dir = spec not in self._entries, self._built.get(spec)
+            new, built = spec not in self._entries, self._built.get(spec)
             entries = self._entries.setdefault(spec, [])
-            if entry is not None and work_dir is None:
+            if entry is not None and built is None:
                 entries.append(entry)
-        if work_dir is not None:
-            render_cache.store(entry, work_dir)
+        if built is not None:
+            render_cache.store(entry, built)
         if not new:
             return
         pool = get_pool()
 
         def run() -> None:
             try:  # (no ARTLITE_MEASURE_II report: the operator's own compile prints it)
-                work_dir = build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
+                built = build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
             except Exception:  # noqa: BLE001 (counted: the operator's own compile reports it)
                 with self._lock:
                     self.failed += 1
                 return
             with self._lock:
-                self._built[spec] = work_dir
+                self._built[spec] = built
             for e in entries:  # (complete: a later one finds the build)
-                render_cache.store(e, work_dir)
+                render_cache.store(e, built)
 
         fut = pool.submit(run, priority=BACKGROUND)
         with self._lock:

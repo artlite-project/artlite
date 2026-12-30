@@ -55,7 +55,6 @@ before. The output's mix and the LM head also run alone, on states that the host
 token, from its prefill chunk's final states).
 """
 
-import os
 from types import SimpleNamespace
 from typing import Self
 
@@ -418,7 +417,7 @@ class InklingOverlay(AttentionOverlay):
 
     def _load(self) -> None:
         # (the control route's registers free: ``decode.route.check_route``)
-        MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
+        MR.check_route(cdo.values(self.op.program.build.pdi()), range(COLS))
         super()._load()
         act, g, cfg = self.dev.view("ACT"), self.gguf, self.cfg
         act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB] = 0

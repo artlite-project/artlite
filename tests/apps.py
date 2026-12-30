@@ -335,7 +335,7 @@ def _sd15(path: str) -> AppBuild:
 
     design = VisionDesign()
     parallel_compile.compile_all([design])
-    return AppBuild([design], None, None, [[role_pages(os.path.dirname(design.program.insts_path))]])
+    return AppBuild([design], None, None, [[role_pages(design.program.build)]])
 
 
 def _moss_image(path: str) -> AppBuild:
@@ -344,7 +344,7 @@ def _moss_image(path: str) -> AppBuild:
 
     design = DitDesign()
     parallel_compile.compile_all([design])
-    return AppBuild([design], None, None, [[pages(os.path.dirname(design.program.insts_path))]])
+    return AppBuild([design], None, None, [[pages(design.program.build)]])
 
 
 APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {

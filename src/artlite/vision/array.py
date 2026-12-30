@@ -25,6 +25,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import txn
+from ..build_dir import Build
 from ..operators import paging
 from ..operators.base import ArgDirection, ArgSpec, ArtcOperator
 from ..operators.design import COLS, ROWS
@@ -33,12 +34,12 @@ STACK = 1280  # (a core's stack; the DiT core's group-norm prologue, K_GNA, need
 B_SHIM = (0, 2, 4, 6)  # (the shim columns of the rows' B streams)
 
 
-def link_pages(work_dir: str, *, prefix: str, pages: Mapping[object, tuple[str, ...]],
+def link_pages(build: Build, *, prefix: str, pages: Mapping[object, tuple[str, ...]],
                calls: Mapping[str, tuple[str, ...]] | None = None, state: int, wake: int) -> paging.Pager:
     """The code pages (``pages``: name -> entry points, the first called from the main loop ``<prefix>_run``; ``calls``:
-    other callers' callees) of the compiled design in ``work_dir``, the same on every core; state: the L1 address of
+    other callers' callees) of the compiled design ``build``, the same on every core; state: the L1 address of
     the pager's state words, wake: its core lock."""
-    return paging.link(work_dir, pages=pages, pager=f"{prefix}_pg_self",
+    return paging.link(build, pages=pages, pager=f"{prefix}_pg_self",
                        calls={f"{prefix}_run": tuple(e[0] for e in pages.values())} | dict(calls or {}),
                        roots=(f"{prefix}_main",), stack=STACK,
                        cores=[(c, r + 2) for c in range(COLS) for r in range(ROWS)], state=state, wake=wake)

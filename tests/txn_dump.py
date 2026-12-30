@@ -51,6 +51,7 @@ from unittest import mock
 import numpy as np
 
 from artlite import _native, txn
+from artlite.build_dir import Build
 from artlite.decode import route as moe_route
 from artlite.decode.image import TileImage
 from artlite.gguf_model import GGUFFile
@@ -158,9 +159,19 @@ class _Kernel:
         pass
 
 
+class _NoBuild:
+    """The build of a design that was not compiled."""
+
+    def pdi(self) -> bytes:
+        return b""
+
+    def insts(self) -> np.ndarray:
+        return np.zeros(0, np.uint32)
+
+
 class _Program:
-    def __init__(self, device: _Device, log: _Log, insts_path: str):
-        self.device, self.context, self.insts_path = device, None, insts_path
+    def __init__(self, device: _Device, log: _Log, build: Build | _NoBuild):
+        self.device, self.context, self.build = device, None, build
         self.overlay_stale = False
         self._k = _Kernel(log)
 
@@ -179,17 +190,16 @@ def fake_npu(*, digests: bool = True) -> Iterator[Callable[[object], _Log]]:
     """Within: ``attach(op)`` gives a decode design's operator a fake program (on one fake device) and returns the log
     of its dispatches (``digests``: with its buffers' digests). The NPU's turn is a no-op, the weight image is not
     packed, the checks that read the compiled design (its endpoints, the MoE routes) do not run."""
-    with tempfile.NamedTemporaryFile(suffix=".bin") as empty, \
-            mock.patch.object(_native, "turn_enter", lambda: None), \
+    with mock.patch.object(_native, "turn_enter", lambda: None), \
             mock.patch.object(_native, "turn_leave", lambda: None), \
             mock.patch.object(_native, "turn_foreign", lambda: 0), \
             mock.patch.object(TileImage, "pack", lambda self, out, **kw: False), \
-            mock.patch.object(cdo, "values", lambda work_dir: {}), \
+            mock.patch.object(cdo, "values", lambda pdi: {}), \
             mock.patch.object(moe_route, "check_route", lambda values, cols: None):  # (the compiled design's)
         dev, log = _Device(), _Log(digests)
 
         def attach(op: object) -> _Log:
-            op.program = _Program(dev, log, empty.name)
+            op.program = _Program(dev, log, _NoBuild())
             op.check_endpoints = lambda insts: None  # (the compiled design's: none here)
             op.page_store = lambda: None  # (code pages: linked from the compiled design)
             return log
@@ -212,7 +222,7 @@ def fake_vision(cache: str | None = None) -> Iterator[_Log]:
     def overlay_device(op: object, **kw: object) -> object:
         if not isinstance(op.program, _Program):
             op.compile()
-            op.program = _Program(dev, log, op.program.insts_path)
+            op.program = _Program(dev, log, op.program.build)
         return real(op, **kw)
 
     with contextlib.ExitStack() as stack:

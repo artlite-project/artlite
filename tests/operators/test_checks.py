@@ -1,8 +1,11 @@
 """The build-time checks (operators/checks.py) on canned disassembly, a stack usage file and small designs (no NPU, no
 toolchain), and the disassembly parse they share (operators/objdump.py)."""
 
+import os
+
 import pytest
 
+from artlite.build_dir import Temps
 from artlite.operators import checks, objdump
 
 # a kernel object: ``entry`` calls ``mid`` (which calls ``leaf``, ``__mulsf3`` and rounds) and ``setter`` (sets the
@@ -138,8 +141,8 @@ def test_core_frames(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
     prj.mkdir(parents=True)
     (prj / "objects_main_core_1_2.o").write_bytes(b"")
     monkeypatch.setattr(objdump, "_run", lambda paths, cwd: f"{paths[0]}:\tfile format elf32-aie2p\n" + DISASSEMBLY)
-    assert checks.core_frames(str(tmp_path)) == {"1,2": 0x80}
-    assert checks.core_frames(str(tmp_path / "none")) == {}
+    assert checks.core_frames(Temps(str(tmp_path))) == {"1,2": 0x80}
+    assert checks.core_frames(Temps(str(tmp_path / "none"))) == {}
 
 
 SOURCE = """
@@ -200,12 +203,12 @@ def test_analyze(obj: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,
     """Errors (a core whose deepest call and own frames exceed its stack) and warnings (rounding, library calls)."""
     mlir = MLIR.replace("@k", "@entry").replace("memref<16xi32>, i32", "").replace("(%b, %v)", "()").replace(
         "(memref<16xi32>, i32) -> ()", "() -> ()")
-    errors, warnings = checks.analyze(source=None, mlir_text=mlir, obj_path=obj)
+    errors, warnings = checks.analyze(source=None, mlir_text=mlir, temps=Temps(os.path.dirname(obj)))
     # entry needs 16 + 32 + 64 = 112 B, + the core's frame (128: no per-core objects) + 64 = 304 B > 256
     assert len(errors) == 1 and "core (0,2)" in errors[0] and "need 304 B of stack" in errors[0], errors
     assert len(warnings) == 2 and warnings[0].startswith("kernels that round without setting") and "mid" in warnings[0]
     assert "scalar arithmetic through runtime library calls" in warnings[1]
-    checks.check(source=None, mlir_text=mlir.replace("256", "4096"), obj_path=obj, label="T")
+    checks.check(source=None, mlir_text=mlir.replace("256", "4096"), temps=Temps(os.path.dirname(obj)), label="T")
     assert "T: kernels that round without setting" in capsys.readouterr().err
     monkeypatch.setenv("ARTLITE_SKIP_CHECKS", "1")
-    checks.check(source=None, mlir_text=mlir, obj_path=obj, label="T")
+    checks.check(source=None, mlir_text=mlir, temps=Temps(os.path.dirname(obj)), label="T")

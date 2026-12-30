@@ -27,7 +27,6 @@ Errors raise ``DesignCheckError``; ``ARTLITE_SKIP_CHECKS=1`` skips the checks; w
 The kernel object is disassembled once (``objdump``): the checks read its parse.
 """
 
-import glob
 import os
 import re
 import sys
@@ -35,6 +34,7 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 from .. import settings
+from ..build_dir import Temps
 from . import kernel_source, objdump
 
 DEFAULT_STACK = 1024  # an ``aie.core`` without ``stack_size``: the target's default (mlir-aie's default core stack)
@@ -119,11 +119,11 @@ def stack_usage(obj_path: str, su_path: str, *, calls: dict[str, set[str]] | Non
     return {fn: depth(fn, frozenset())[0] for fn in sorted(set(own) | set(graph))}
 
 
-def core_frames(design_dir: str) -> dict[str, int]:
+def core_frames(temps: Temps) -> dict[str, int]:
     """'col,row' -> the stack frame of each core's own function (aiecc's control code: ``paddxm [sp], #N`` at its
-    start), from the per-core objects aiecc keeps in design.mlir.prj ({} when it kept none)."""
-    prj = os.path.join(design_dir, "design.mlir.prj")
-    objs = sorted(glob.glob(os.path.join(prj, "objects_main_core_*", "*.o")))
+    start) of an operator's design, from the per-core objects aiecc keeps ({} when it kept none)."""
+    prj = temps.project()
+    objs = [o for core, paths in temps.core_objects().items() if core.device == "main" for o in paths]
     if not objs:
         return {}
     frames: dict[str, int] = {}
@@ -267,21 +267,22 @@ def restored_jumps(obj_path: str) -> dict[str, tuple[str, ...]]:
     return {fn: f.restored_jumps for fn, f in objdump.functions(obj_path).items() if f.restored_jumps}
 
 
-def analyze(*, source: str | None, mlir_text: str, obj_path: str | None,
+def analyze(*, source: str | None, mlir_text: str, temps: Temps,
             indirect: Iterable[tuple[str, str]] = ()) -> tuple[list[str], list[str]]:
-    """The design's (errors, warnings) (``obj_path``: kernel.o, with kernel.su next to it)."""
+    """The design's (errors, warnings), from its text and its build's kernel object (in ``temps``; without one, or
+    without its stack frames, only what the text says)."""
     decls, cores = design(mlir_text)
     errors = _check_signatures(source, decls) if source else []
     warnings: list[str] = []
-    if obj_path and os.path.exists(obj_path):
+    obj_path = temps.object
+    if os.path.exists(obj_path):
         errors += [f"{fn}: an indirect jump through a register restored from the stack ({'; '.join(js)}): a miscompiled "
                    "tail call through a function pointer, the core jumps to its caller's saved pointer (a use of an "
                    "argument after the call makes it a plain call)"
                    for fn, js in restored_jumps(obj_path).items()]
-    su = obj_path[: -len(".o")] + ".su" if obj_path else None
-    if obj_path and os.path.exists(obj_path) and su and os.path.exists(su):
-        usage = stack_usage(obj_path, su, indirect=indirect)
-        frames = core_frames(os.path.dirname(obj_path))
+    if os.path.exists(obj_path) and os.path.exists(temps.frames):
+        usage = stack_usage(obj_path, temps.frames, indirect=indirect)
+        frames = core_frames(temps)
         for core in cores:
             own = frames.get(core.tile, CORE_FRAME) + MAIN_INIT_FRAME
             need = max((usage.get(c, 0) for c in core.callees), default=0) + own
@@ -302,12 +303,12 @@ def analyze(*, source: str | None, mlir_text: str, obj_path: str | None,
     return errors, warnings
 
 
-def check(*, source: str | None, mlir_text: str, obj_path: str | None, label: str,
+def check(*, source: str | None, mlir_text: str, temps: Temps, label: str,
           indirect: Iterable[tuple[str, str]] = ()) -> None:
     """Run the checks for one compiled design: errors raise ``DesignCheckError``, warnings go to stderr."""
     if not enabled():
         return
-    errors, warnings = analyze(source=source, mlir_text=mlir_text, obj_path=obj_path, indirect=indirect)
+    errors, warnings = analyze(source=source, mlir_text=mlir_text, temps=temps, indirect=indirect)
     for w in warnings:
         sys.stderr.write(f"{label}: {w}\n")
     if errors:

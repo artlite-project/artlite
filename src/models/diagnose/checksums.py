@@ -38,6 +38,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite import backend, txn
+from artlite.build_dir import DESIGN, KERNEL
 from artlite.gguf_model import GGUFFile
 from artlite.moe.expert_gemm import ExpertGemmOperator
 from artlite.moe.gather import GatherNormOperator
@@ -256,15 +257,20 @@ def file_lines(path: str) -> list[str]:
 def build_lines(pf: ChunkPrefill) -> list[str]:
     """The prefill's build: SHA-256 of its files (the kernels' source without what differs by platform: the separators
     in its comments' paths, line ends), and the tool that packed its ELF on Windows."""
-    top = os.path.dirname(pf.lib.elf_path)
-    out = [f"build {os.path.basename(top)}, backend {backend.NAME}"]
-    files = [os.path.join(top, name) for name in ("design.mlir", "kernel.cc", "kernel.o")] + [pf.lib.elf_path]
-    if os.name == "nt" and (tool := backend.xrt_tool("aiebu-asm")):
-        files.append(tool)
-    for path in files:
-        name = os.path.basename(path)  # (the name alone: a path may have the user's)
+    build = pf.lib.build
+    assert build is not None, "a compiled prefill"
+    out = [f"build {build.name}, backend {backend.NAME}"]
+
+    def read(path: str) -> tuple[str, bytes]:  # (the name alone: a path may have the user's)
         with open(path, "rb") as f:
-            data = f.read()
+            return os.path.basename(path), f.read()
+
+    with build.files(DESIGN, KERNEL) as temps:
+        files = [read(path) for path in (temps.design, temps.source, temps.object)]
+    files += [(name, build.read(name)) for name in build.outputs]
+    if os.name == "nt" and (tool := backend.xrt_tool("aiebu-asm")):
+        files.append(read(tool))
+    for name, data in files:
         if name.endswith((".mlir", ".cc")):
             data = data.replace(b"\r\n", b"\n")
         if name.endswith(".cc"):

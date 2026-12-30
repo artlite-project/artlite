@@ -11,6 +11,7 @@ import numpy as np
 
 from .. import planning, profiling
 from ..argspec import ArgDirection, ArgSpec  # noqa: F401 (an operator declares its arguments with both)
+from ..build_dir import DESIGN, Build
 from ..runtime import Program
 from .build import BuildKind, BuildSpec, profile_key
 from .kernel_source import KernelSource, translation_unit
@@ -188,28 +189,20 @@ class ArtcOperator:
         self.program = planning.PLANNED
         return self
 
-    def _attach(self, work_dir: str, device: Device | None = None) -> ArtcOperator:
-        """Bind the built artifacts in ``work_dir`` (``build``) for dispatch."""
-        pdi_path = os.path.join(work_dir, "main.pdi")
-        insts_path = os.path.join(work_dir, "insts.bin")
-        self.program = Program(
-            pdi_path=pdi_path,
-            insts_path=insts_path,
-            arg_specs=self.get_arg_spec(),
-            device=device,
-        )
+    def _attach(self, build: Build, device: Device | None = None) -> ArtcOperator:
+        """Bind the design's ``build`` for dispatch."""
+        self.program = Program(build, arg_specs=self.get_arg_spec(), device=device)
         profiling_cfg = profiling.get_config()
         if profiling_cfg is not None:
-            with open(os.path.join(work_dir, "design.mlir")) as f:
+            with build.files(DESIGN) as temps, open(temps.design) as f:
                 final_text = f.read()
             tiles_by_class = profiling.instrumented_tiles_of(
                 final_text, profiling_cfg.counter_specs
             )
             self.program.profiling_attach(
                 profiling_cfg,
-                name=f"{type(self).__name__}_{os.path.basename(work_dir)[len('rtc_'):][:8]}",
+                name=f"{type(self).__name__}_{build.name[len('rtc_'):][:8]}",
                 tiles_by_class=tiles_by_class,
-                work_dir=work_dir,
             )
         # Do not load program here! Compilation is parallel, and attempt to load here
         # causes RuntimeError: shim_xdna: DRM_IOCTL_AMDXDNA_CREATE_HWCTX IOCTL failed

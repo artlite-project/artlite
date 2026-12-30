@@ -340,7 +340,7 @@ class ChainOperator(ArtcOperator):
 
 def test_library_without_reset(monkeypatch):
     """Configurations without the array reset (``program.Quiet``): a design whose second core waits on its neighbour's
-    lock when it ends (``locks.census`` finds it; the next configuration flushes it) alternating with another, in one
+    lock when it ends (``neighbour_locks.census`` finds it; the next configuration flushes it) alternating with another, in one
     piece: every configuration but the first without the reset, the outputs the reset path's bit for bit."""
     from artlite.operators.fused import ctrlpkt
     from artlite.operators.fused import library as fused_library
@@ -379,7 +379,7 @@ def test_library_without_reset(monkeypatch):
 def test_library_shared_design_locks(monkeypatch):
     """An entry that shares the array design of an earlier one, before a design on the same tiles and locks, without the
     array reset: the lock its second core waits on when it ends is flushed as after the entry that has the design's
-    objects (``locks.census``), and no release of the next design is lost."""
+    objects (``neighbour_locks.census``), and no release of the next design is lost."""
     from artlite.operators.fused import ctrlpkt
     from artlite.txn import device_address
 

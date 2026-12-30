@@ -143,7 +143,7 @@ def check_param_ranges(pf: Any) -> int:
     fit its own arguments can still overrun another size's. Returns the chunks checked."""
     from artlite._native import ParameterScratchpad
 
-    pad = ParameterScratchpad(np.zeros(256, np.uint32), os.path.join(os.path.dirname(pf.lib.elf_path), "params.txt"))
+    pad = ParameterScratchpad(np.zeros(256, np.uint32), pf.lib.build.params)
     takes_n = "n" in inspect.signature(pf.params).parameters  # (the valid tokens: a prefill whose parameters use them)
     checked = 0
     for T in pf.sizes:

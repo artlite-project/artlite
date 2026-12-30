@@ -4,7 +4,7 @@ A C++ / Python runtime for AMD Ryzen AI NPUs that talks to the `amdxdna` kernel 
 Windows (and on Linux where XRT is installed) the same runtime runs over XRT's API ([Backends](#backends)).
 
 Components:
-- **artlite** - C++ library (Device, Buffer, HwContext, Executable, Kernel)
+- **artlite** - C++ library (Device, Buffer, HwContext, Kernel)
 - **artlite._native** - Python bindings via nanobind (C++ extension)
 - **artlite.operators** - Python AIE runtime compiler (JIT compilation, HIP RTC style)
 - **artlite**'s subsystems - what the models share: tile formats, GEMMs, the decode overlay, the prefill, MoE layers,
@@ -27,7 +27,7 @@ A layer uses the ones under it, not only the next: the models build and dispatch
 boxes are not Artlite's: the compilers, an application on the C++ library, XRT and Windows' driver.
 
 **Layer separation:**
-- **artlite namespace**: High-level wrappers for kernel dispatch and executable loading
+- **artlite namespace**: High-level wrappers for kernel dispatch
 - **shim_xdna namespace**: Low-level DRM shim for device management, buffer allocation, and hardware contexts
 
 **Supported hardware**: AIE2P (NPU2) only - AMD Strix Point, Strix Halo, Krackan (4 rows x 8 cols).
@@ -53,26 +53,29 @@ slower as a transaction than as an ELF (a small fused ELF ~30 us more per dispat
 #include "shim_xdna/device.h"
 #include "shim_xdna/bo.h"
 #include "shim_xdna/hwctx.h"
-#include "artlite/executable.h"
 #include "artlite/kernel.h"
+#include <fstream>
+#include <iterator>
+
+static std::vector<uint8_t> read_file(const char* name) {
+  std::ifstream f(name, std::ios::binary);
+  return {std::istreambuf_iterator<char>(f), {}};
+}
 
 // 1. Open device (shim_xdna namespace)
 shim_xdna::device dev(/*device_index=*/0);
 // n_rows and n_cols are auto-detected from hardware
 
 // 2. Load PDI and NPU instructions
-auto exe = artlite::Executable::from_files("main.pdi", "insts.bin");
-const artlite::KernelEntry& entry = exe.entry();
+const std::vector<uint8_t> pdi = read_file("main.pdi"), insts = read_file("insts.bin");
 
 // 3. Create hardware context
-std::unique_ptr<shim_xdna::hw_ctx> ctx = dev.create_hw_context(entry.pdi);
+std::unique_ptr<shim_xdna::hw_ctx> ctx = dev.create_hw_context(pdi);
 
 // 4. Allocate buffers (alloc_bo returns std::unique_ptr<shim_xdna::bo>)
 auto buf_in  = dev.alloc_bo(size, static_cast<uint32_t>(XCL_BO_FLAGS_HOST_ONLY));
 auto buf_out = dev.alloc_bo(size, static_cast<uint32_t>(XCL_BO_FLAGS_HOST_ONLY));
-const auto& insts = entry.asm_instr_runlist.at(0);
-auto ctrl = dev.alloc_bo(insts.size() * sizeof(uint32_t),
-                         static_cast<uint32_t>(XRT_BO_FLAGS_CACHEABLE));
+auto ctrl = dev.alloc_bo(insts.size(), static_cast<uint32_t>(XRT_BO_FLAGS_CACHEABLE));
 
 // 5. Fill buffers
 auto* in_span = static_cast<int32_t*>(buf_in->map());
@@ -80,7 +83,7 @@ for (int i = 0; i < N; ++i) in_span[i] = i;
 buf_in->sync(shim_xdna::direction::host2device);
 
 // Write NPU instructions into ctrl buffer
-std::memcpy(ctrl->map(), insts.data(), insts.size() * sizeof(uint32_t));
+std::memcpy(ctrl->map(), insts.data(), insts.size());
 ctrl->sync(shim_xdna::direction::host2device);
 
 // 6. Dispatch (waits for completion)
@@ -127,8 +130,6 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
 
 **artlite namespace (high-level wrappers):**
 
-- **`Executable`** - Loads a PDI and an instruction file as one entry: the PDI
-  binary and the NPU instruction stream.
 - **`Kernel`** - Dispatches commands: writes the ERT command packet into a pooled
   exec buffer, submits it (one EXEC_CMD ioctl) and waits for completion.
   Takes `shim_xdna::device&` and `shim_xdna::hw_ctx&` in constructor.
@@ -163,13 +164,12 @@ from artlite import _native as al
 import numpy as np
 
 dev = al.Device()
-exe = al.Executable.from_files("main.pdi", "insts.bin")
-ctx = dev.create_context(exe)
+ctx = dev.create_context(np.fromfile("main.pdi", np.uint8))
 
 # Instructions buffer
-insts = exe.entry().asm_instr_runlist[0]
+insts = np.fromfile("insts.bin", np.uint8)
 ctrl = dev.alloc_insts_buffer(insts.nbytes)
-ctrl.map()[:] = insts.view(np.uint8)
+ctrl.map()[:] = insts
 ctrl.sync_to_device()
 
 # Data buffers (zero-copy: .map() returns a numpy view)
@@ -283,7 +283,6 @@ The map of the code: [Code map](code-map.md).
 
 All errors are C++ exceptions inheriting from `artlite::Error` (`std::runtime_error`):
 
-- `artlite::ExecutableError` - PDI/insts file load failures
 - `artlite::DispatchError` - command failures: `state` (the ert command
   state: ERROR 5, ABORT 6 = cancelled by a stall recovery, TIMEOUT 8 = stopped by the driver's
   hang detection) and on TIMEOUT `health`, the
@@ -293,7 +292,7 @@ All errors are C++ exceptions inheriting from `artlite::Error` (`std::runtime_er
 Low-level DRM errors from the `shim_xdna` layer are thrown as `std::system_error` (with the
 errno) with descriptive messages.
 
-In Python, these map to `artlite.Error`, `artlite.ExecutableError`, and `artlite.DispatchError`
+In Python, these map to `artlite.Error` and `artlite.DispatchError`
 (attributes `state`, `health`: a dict or None; a hang's array state: `dump`, the driver's dump of every
 tile as uint32 words, or `registers`, rows of column, row, address and value, and `dump_note`, where it comes from or
 why there is none). The runtimes of the overlays, fused ELFs and libraries add a note: the transaction's operations at

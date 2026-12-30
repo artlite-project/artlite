@@ -40,6 +40,7 @@ import numpy as np
 
 from . import _native, admission, backend, coredump, planning, portable, txn
 from ._native import Buffer, Device, DispatchError, HeapFullError  # ty: ignore[missing-module-member]  # (not stubbed)
+from .build_dir import Build
 
 if TYPE_CHECKING:
     from .decode.image import TileImage
@@ -524,7 +525,7 @@ class OverlayDevice:
             op.compile(device=device)
         prog = op.program
         prog.ensure_loaded()
-        op.check_endpoints(np.fromfile(prog.insts_path, np.uint32))
+        op.check_endpoints(prog.build.insts())
         self.device, self._prog = prog.device, prog  # ty: ignore[invalid-assignment]  # (``compile`` set it)
         if backend.ADDRESSES_NEED_CONTEXT:
             prog.kernel()
@@ -551,9 +552,9 @@ class OverlayDevice:
         self._prog.overlay_stale = value
 
     @property
-    def work_dir(self) -> str:
-        """The compiled design's build directory."""
-        return os.path.dirname(self._prog.insts_path)
+    def build(self) -> Build:
+        """The compiled design's build."""
+        return self._prog.build
 
     def set_prologue(self, words: np.ndarray) -> None:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
@@ -574,7 +575,7 @@ class OverlayDevice:
 
     def designs(self) -> list[coredump.Design]:
         """What a hang's report names addresses by (``coredump.annotate``)."""
-        return [coredump.Design(self.work_dir, pages=self.pages)]
+        return [coredump.Design(self.build, pages=self.pages)]
 
     def open(self) -> Any:
         """The hardware context's Kernel, the context created now if it is not yet (else at the first dispatch): before a

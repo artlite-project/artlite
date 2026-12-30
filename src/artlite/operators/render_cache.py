@@ -3,7 +3,7 @@
 ``compile()`` / ``compile_all`` must render an operator (``build_spec``: Python and aie.iron) to find its build's
 cache key, and for a FusedOperator of many designs that costs seconds even when everything is built (the 27B qwen35
 prefill ELFs: 11.7 s). The manifest (``render/<key>.json`` in the toolchain's cache directory, ``artlite.cache``)
-maps a key of what a render depends on to the build directory it produced:
+maps a key of what a render depends on to the build it produced:
 
 - an ArtcOperator: its class (module, qualified name) and constructor arguments (``ArtcOperator.__new__`` records
   them), its clang flags;
@@ -13,8 +13,7 @@ maps a key of what a render depends on to the build directory it produced:
   defined outside them, with the user-code files their modules import from) and the Python version. (The toolchain is
   the directory's.)
 
-A hit attaches the build directory (when its artifacts are there: a fused ELF's ``artifacts``) and records a use of
-both. An entry also holds its render's identity, the key without the sources' hash (``identity``): the cache's cleaning
+A hit attaches the build (``Build.done``) and records a use of both. An entry also holds its render's identity, the key without the sources' hash (``identity``): the cache's cleaning
 takes a build whose every entry has a more recently used one of the same identity for superseded.
 Rendered every time (no key): an argument the key cannot describe (a function, an object without plain data, an
 array above 16 MB), a method replaced on the instance or on a class by a function from another module (variant
@@ -41,6 +40,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from .. import cache, profiling, settings
+from ..build_dir import Build
 from .base import ArtcOperator
 
 if TYPE_CHECKING:
@@ -213,8 +213,8 @@ def _path(key: str) -> str:
     return cache.toolchain_dir("render", f"{key}.json")
 
 
-def lookup(op: ArtcOperator | FusedElf) -> str | None:
-    """The build directory of an operator whose render is in the manifest (complete, its artifacts present), else None."""
+def lookup(op: ArtcOperator | FusedElf) -> Build | None:
+    """The build of an operator whose render is in the manifest (``Build.done``), else None."""
     k = identity(op)
     if k is None:
         return None
@@ -222,20 +222,18 @@ def lookup(op: ArtcOperator | FusedElf) -> str | None:
     try:
         with open(path) as f:
             entry = json.load(f)
-        work_dir = cache.toolchain_dir(entry["work_dir"])
+        build = Build(cache.toolchain_dir(entry["build"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    artifacts = ("main.pdi", "insts.bin") if isinstance(op, ArtcOperator) else op.artifacts
-    if not all(os.path.exists(os.path.join(work_dir, n)) for n in artifacts) or \
-            os.path.exists(os.path.join(work_dir, cache.IN_PROGRESS)):  # (a rebuild in place: running, or killed)
+    if not build.done:  # (a rebuild in place: running, or killed)
         return None
     cache.touch(path)
-    cache.touch_entry(work_dir)
-    return work_dir
+    build.touch()
+    return build
 
 
 class Entry(NamedTuple):
-    """An operator's entry without its build directory: what a process that renders it hands to the one that builds it
+    """An operator's entry without its build: what a process that renders it hands to the one that builds it
     (picklable), with the hash of the ``sources`` it rendered from."""
 
     key: str
@@ -252,14 +250,13 @@ def entry_of(op: ArtcOperator | FusedElf) -> Entry | None:
     return Entry(_key(k), k, type(op).__name__ if isinstance(op, ArtcOperator) else op.name, sources())
 
 
-def store(of: Entry | None, work_dir: str) -> None:
-    """Record the build directory of an operator that was rendered and built by this process (its ``entry_of``; None:
+def store(of: Entry | None, build: Build) -> None:
+    """Record the build of an operator that was rendered and built by this process (its ``entry_of``; None:
     nothing). An entry of other sources (a planning process of another checkout) stays out: its spec was built with this
     process's kernel headers. What cannot be written costs the next compile its render, no more."""
     if of is None or of.sources != sources():
         return
-    entry: dict[str, Any] = {"work_dir": os.path.relpath(work_dir, cache.toolchain_dir()), "identity": of.identity,
-                             "label": of.label}
+    entry: dict[str, Any] = {"build": build.name, "identity": of.identity, "label": of.label}
     path = _path(of.key)
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with contextlib.suppress(OSError):

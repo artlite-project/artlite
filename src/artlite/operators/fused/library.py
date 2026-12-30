@@ -9,7 +9,6 @@ are allocated: the items address the caller's buffers.
 import bisect
 import contextlib
 import itertools
-import os
 import threading
 import time
 import weakref
@@ -21,8 +20,9 @@ import numpy as np
 from ... import _native, coredump, portable, txn
 from ...elf_parser import ParsedElf
 from ...overlay import SPIN_MARGIN_US, heap_spare, irq_cpu, npu_turn
+from .. import neighbour_locks
 from ..base import ArtcOperator
-from . import ctrlpkt, locks
+from . import ctrlpkt
 from .elf import FusedElf
 from .layout import Runlist, distinct, name_step, parse_name
 from .program import PIECE_BYTES, Assembler, Item
@@ -265,7 +265,7 @@ class Library(FusedElf):
                 ends += [(s.offset + h * spec.pitch, s.offset + (h + 1) * spec.pitch if h < spec.heads - 1 else
                           s.offset + s.nbytes) for h in range(spec.heads)]
             slots += [(a, b, e, j) for j, (a, b) in enumerate(ends)]
-        census = locks.census(os.path.dirname(self.elf_path)) if ctrlpkt.PACKETS else None
+        census = neighbour_locks.load(self.build) if ctrlpkt.PACKETS else None
         self._asm = Assembler(code, bds, slots, census)
         assert len(self._asm.blocks) == len(self.runlist), (len(self._asm.blocks), len(self.runlist))
         self._dispatch_bufs = list(self._pdis.values())

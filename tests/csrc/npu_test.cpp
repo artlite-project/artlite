@@ -2,40 +2,37 @@
 
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <numeric>
 #include <span>
 #include <string>
+#include <vector>
 
-#include "artlite/executable.h"
 #include "artlite/kernel.h"
 #include "shim_xdna/bo.h"
 #include "shim_xdna/device.h"
 #include "shim_xdna/hwctx.h"
 #include "shim_xdna/xrt_mem.h"
 
-static std::string pdi_path(const char* name) {
-  return std::string(TEST_DATA_DIR) + "/" + name + "/main.pdi";
-}
-
-static std::string insts_path(const char* name) {
-  return std::string(TEST_DATA_DIR) + "/" + name + "/insts.bin";
+static std::vector<uint8_t> read_file(const std::string& name) {
+  std::ifstream f(std::string(TEST_DATA_DIR) + "/" + name, std::ios::binary);
+  return {std::istreambuf_iterator<char>(f), {}};
 }
 
 struct NpuFixture {
-  artlite::Executable exe;
+  std::vector<uint8_t> insts;
   shim_xdna::device dev{};
   std::unique_ptr<shim_xdna::hw_ctx> ctx;
 
-  NpuFixture(const std::string& pdi, const std::string& insts)
-      : exe(artlite::Executable::from_files(pdi, insts)),
-        ctx(dev.create_hw_context(exe.entry().pdi)) {}
+  explicit NpuFixture(const std::string& design)
+      : insts(read_file(design + "/insts.bin")),
+        ctx(dev.create_hw_context(read_file(design + "/main.pdi"))) {}
 
   std::unique_ptr<shim_xdna::bo> make_instr_buf() {
-    auto& insts = exe.entry().asm_instr_runlist.at(0);
-    auto buf = dev.alloc_bo(insts.size() * sizeof(uint32_t),
-                            static_cast<uint32_t>(XRT_BO_FLAGS_CACHEABLE));
-    std::memcpy(buf->map(), insts.data(), insts.size() * sizeof(uint32_t));
+    auto buf = dev.alloc_bo(insts.size(), static_cast<uint32_t>(XRT_BO_FLAGS_CACHEABLE));
+    std::memcpy(buf->map(), insts.data(), insts.size());
     buf->sync(shim_xdna::direction::host2device);
     return buf;
   }
@@ -43,7 +40,7 @@ struct NpuFixture {
 
 TEST(NPU, Addone) {
   constexpr size_t N = 1024;
-  NpuFixture npu(pdi_path("addone"), insts_path("addone"));
+  NpuFixture npu("addone");
   auto instr_buf = npu.make_instr_buf();
 
   auto in = npu.dev.alloc_bo(N * sizeof(int32_t), static_cast<uint32_t>(XCL_BO_FLAGS_HOST_ONLY));

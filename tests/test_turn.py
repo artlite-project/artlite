@@ -90,7 +90,8 @@ CREATOR = """
 import sys
 import numpy as np
 from artlite import _native
-dev, pdi = _native.Device(), np.fromfile(sys.argv[1], np.uint8)
+from artlite.build_dir import Build
+dev, pdi = _native.Device(), np.frombuffer(Build(sys.argv[1]).pdi(), np.uint8)
 print("ready", flush=True)
 sys.stdin.readline()
 f = _native.turn_foreign()
@@ -104,7 +105,7 @@ def test_new_context() -> None:
     """A process creates a hardware context: once this process's turn has ended, whose next turn is then a foreign one (an
     overlay with code pages loads them again); the creation counts in the creating process as well."""
     prog = GeluOperator(size=512, num_columns=1, tile_size=512).compile().program
-    p = subprocess.Popen([sys.executable, "-c", CREATOR, prog.pdi_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    p = subprocess.Popen([sys.executable, "-c", CREATOR, prog.build.path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          text=True)
     try:
         assert p.stdout.readline().strip() == "ready"

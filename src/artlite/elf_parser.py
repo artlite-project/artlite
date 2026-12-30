@@ -133,15 +133,13 @@ def _read_sections(data: bytes) -> list[ElfSection]:
     return sections
 
 
-def parse_elf(path: str | Path) -> ParsedElf:
-    """Parse an AIE full-ELF file."""
-    data = Path(path).read_bytes()
-
+def parse_elf(data: bytes) -> ParsedElf:
+    """Parse an AIE full ELF."""
     sections = _read_sections(data)
 
     compressed = [s.name for s in sections if s.flags & SHF_COMPRESSED]
     if compressed:
-        raise ValueError(f"{path}: compressed sections are not supported: {compressed}")
+        raise ValueError(f"compressed sections are not supported: {compressed}")
 
     # Collect PDI sections globally (deduplicated by name, first occurrence wins)
     pdi_map: dict[str, ElfSection] = {}
@@ -169,7 +167,7 @@ def parse_elf(path: str | Path) -> ParsedElf:
         sec = sections[sec_idx]
         if sec.name.startswith(".ctrltext."):
             if groups[grp_id].ctrltext is not None:
-                raise ValueError(f"{path}: group {grp_id} has several .ctrltext sections")
+                raise ValueError(f"group {grp_id} has several .ctrltext sections")
             groups[grp_id].ctrltext = sec
 
     # Parse .dynsym + .dynstr
@@ -312,9 +310,10 @@ class ObjectFile:
         return out[0]
 
 
-def read_object(path: str | Path) -> ObjectFile:
-    """Parse an ELF32 file as an object: every section, its symbol table and its relocations by target section."""
-    data = Path(path).read_bytes()
+def read_object(file: str | Path | bytes) -> ObjectFile:
+    """Parse an ELF32 file (its path, or its bytes) as an object: every section, its symbol table and its relocations by
+    target section."""
+    data = file if isinstance(file, bytes) else Path(file).read_bytes()
     sections = _read_sections(data)
     symbols: list[ElfSymbol] = []
     relocs: dict[int, list[int]] = {}

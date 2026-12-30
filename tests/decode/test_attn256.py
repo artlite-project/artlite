@@ -2,7 +2,6 @@
 models' decode design (``models.qwen35.decode``) against ``tests/qwen35/ref.py``'s ``core_attention``; with Spark-X's
 spec (no norms, a gate per head, sliding-window layers, one pass) against the fp64 attention of what each slot sees."""
 
-import os
 
 import numpy as np
 import pytest
@@ -257,7 +256,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     dev.alloc("REC", COLS * nr)
     if ctl:  # (the shim BDs of the streams: A's host transfers on BDs 0 .. 2)
         op.BD_COUNT = {"A": 3}
-        QG.check_route(cdo.values(os.path.dirname(op.program.insts_path)), range(COLS))
+        QG.check_route(cdo.values(op.program.build.pdi()), range(COLS))
         dev.alloc("CTL", COLS * QG.ctl_bytes(1))
         cv = dev.view("CTL").view(np.uint32)
         for c in range(nph if rounds else COLS):

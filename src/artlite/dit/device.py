@@ -9,6 +9,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from ..build_dir import Build
 from ..operators import paging
 from ..operators.design import COLS, ROWS
 from ..overlay import OverlayDevice, Streamed, Transaction
@@ -26,11 +27,11 @@ from .seq import DitSeq, ShimTask, Task
 VALUES = {"vk", "st_rbs", "fence", "fence_res"}  # (the ops' ``issue`` keywords that are no addresses)
 
 
-def pages(work_dir: str) -> paging.Pager:
+def pages(build: Build) -> paging.Pager:
     """The pages (``core.PAGES``: each enters ``dit_ext_<name>``, which the main loop ``dit_run`` calls) of the compiled
-    design in ``work_dir``, the same on every core."""
+    design ``build``, the same on every core."""
     p, names = K.P, tuple(K.PAGES.values())
-    return link_pages(work_dir, prefix=p, pages={n: (f"{p}_ext_{n}",) for n in names}, state=D.L1["ext"], wake=D.L_WAKE)
+    return link_pages(build, prefix=p, pages={n: (f"{p}_ext_{n}",) for n in names}, state=D.L1["ext"], wake=D.L_WAKE)
 
 
 class DitDevice(ImageStore):
@@ -39,7 +40,7 @@ class DitDevice(ImageStore):
     def __init__(self) -> None:
         self.design = D.DitDesign()
         super().__init__(OverlayDevice(self.design))
-        self.pager = pages(self.dev.work_dir)
+        self.pager = pages(self.dev.build)
         self.pages = self.load_pages(self.pager, K.PAGES.values(), words=D.Q // 8, n=4)
         for junk in (0, 1):
             self.alloc(f"_nop{junk}", D.Q)

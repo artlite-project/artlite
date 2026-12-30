@@ -20,30 +20,30 @@ PC. ``annotate`` adds the report to a DispatchError and keeps the state in the c
 reports again (``--words``, ``--buffer``: a dump's words). ``read`` takes the same registers from a context at any
 time: a design's rest state to compare a hang's with.
 
-The designs (``Design``): a compiled design's directory, the devices of it that may have run (a fused program's
-configurations; none: any) and its code pages. A core's ELF is ``design.mlir.prj/elfs_<device>_core_<c>_<r>``, its
-stack and buffers are its linker script's, a page's ELF is ``page_<c>_<r>_<name>.elf`` (``paging.link``).
+The designs (``Design``): a design's build, the devices of it that may have run (a fused program's configurations; none:
+any) and its code pages. A core's functions are its ELF's, its stack and buffers its linker script's (``Programs``).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import functools
 import glob
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from . import npu_regs
+from . import build_dir, npu_regs
+from .build_dir import CORES, Build, Temps
 from .npu_regs import CORE_TILE, DmaStatus, tile_map
 
 if TYPE_CHECKING:
@@ -132,38 +132,21 @@ class Pages:
 
 @dataclass(frozen=True)
 class Design:
-    """A design a hung dispatch ran: its compiled directory (``work_dir``), the devices of it that may have run (a fused
-    program's configurations; empty: any of the directory's), its code pages."""
+    """A design a hung dispatch ran: its build, the devices of it that may have run (a fused program's configurations;
+    empty: any of the build's), its code pages."""
 
-    work_dir: str
+    build: Build
     devices: tuple[str, ...] = ()
     pages: tuple[Pages, ...] = ()
 
     @classmethod
     def of(cls, d: dict) -> Design:
-        return cls(d["work_dir"], tuple(d["devices"]),
+        return cls(Build(d["build"]["path"]), tuple(d["devices"]),
                    tuple(Pages(p["slot"], p["state"], tuple(tuple(t) for t in p["cores"]), tuple(p["names"]))
                          for p in d["pages"]))
 
-    @property
-    def prj(self) -> str:
-        return os.path.join(self.work_dir, "design.mlir.prj")
-
     def pages_of(self, col: int, row: int) -> Pages | None:
         return next((p for p in self.pages if (col, row) in p.cores), None)
-
-
-_ELFS = re.compile(r"elfs_(\w+)_core_(\d+)_(\d+)")
-
-
-@functools.lru_cache(maxsize=8)
-def core_devices(prj: str) -> dict[tuple[int, int], tuple[str, ...]]:
-    """Per core tile, the devices of the directory with an ELF for it."""
-    out: dict[tuple[int, int], list[str]] = {}
-    for name in sorted(os.listdir(prj)) if os.path.isdir(prj) else ():
-        if (m := _ELFS.fullmatch(name)) is not None:
-            out.setdefault((int(m[2]), int(m[3])), []).append(m[1])
-    return {t: tuple(v) for t, v in out.items()}
 
 
 _SCRIPT_RUN = re.compile(r"\.\s*=\s*(0x[0-9A-Fa-f]+|\d+);\s*(\w+)\s*=\s*\.;\s*\.\s*\+=\s*(0x[0-9A-Fa-f]+|\d+);")
@@ -172,10 +155,11 @@ _STACK = "_sp_start_value_DM_stack"
 
 @dataclass
 class Image:
-    """A core's linked program (``path``): its functions [start, end), its code (from address 0, or a page's from its
+    """A core's linked program (``elf``, its file's ``name``): its functions [start, end), its code (from address 0, or a page's from its
     slot), its stack [start, end) and buffers by the linker script (core addresses)."""
 
-    path: str
+    name: str
+    elf: bytes = field(repr=False)
     functions: list[tuple[int, int, str]]
     code: bytes
     code_at: int
@@ -196,44 +180,77 @@ class Image:
         return None
 
 
-@functools.lru_cache(maxsize=64)
-def read_image(path: str, *, section: str = ".text") -> Image | None:
+def _image(name: str, elf: bytes, *, section: str = ".text", script: str = "") -> Image:
     from .elf_parser import read_object
 
-    if not os.path.exists(path):
-        return None
-    obj = read_object(path)
+    obj = read_object(elf)
     sec = obj.section(section)
     funcs = sorted({(s.value, s.size, s.name) for s in obj.symbols if s.is_function and s.section_index and s.name})
     spans = []
-    for k, (start, size, name) in enumerate(funcs):
+    for k, (start, size, fn) in enumerate(funcs):
         end = start + size if size else (funcs[k + 1][0] if k + 1 < len(funcs) else start + 1)
         if end > start:
-            spans.append((start, end, name))
-    _demangle([name for _, _, name in spans])
-    img = Image(path, spans, sec.data if sec is not None else b"", sec.addr if sec is not None else 0)
-    script = re.sub(r"elfs_(\w+)/elfs_\1\.elf$", r"ldScripts_\1.ld.script", path.replace(os.sep, "/"))
-    if script != path.replace(os.sep, "/") and os.path.exists(script):
-        with open(script) as f:
-            for at, name, size in _SCRIPT_RUN.findall(f.read()):
-                span = (int(at, 0), int(at, 0) + int(size, 0), name)
-                if name == _STACK:
-                    img.stack = span[:2]
-                else:
-                    img.buffers.append(span)
+            spans.append((start, end, fn))
+    _demangle([fn for _, _, fn in spans])
+    img = Image(name, elf, spans, sec.data if sec is not None else b"", sec.addr if sec is not None else 0)
+    for at, buffer, size in _SCRIPT_RUN.findall(script):
+        span = (int(at, 0), int(at, 0) + int(size, 0), buffer)
+        if buffer == _STACK:
+            img.stack = span[:2]
+        else:
+            img.buffers.append(span)
     return img
 
 
-def core_elf(prj: str, device: str, col: int, row: int) -> str:
-    t = f"{device}_core_{col}_{row}"
-    return os.path.join(prj, f"elfs_{t}", f"elfs_{t}.elf")
+def _read(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
 
 
-def page_image(design: Design, pages: Pages, name: str) -> Image | None:
-    """A code page's functions and code (its ELF: the first core's link with the page; the cores that share it place
-    their own buffers)."""
-    c, r = pages.cores[0]
-    return read_image(os.path.join(design.prj, f"page_{c}_{r}_{name}.elf"), section=".ptxt")
+class Programs:
+    """The linked programs of a design's cores and code pages, read from its build's intermediates ``temps``."""
+
+    def __init__(self, design: Design, temps: Temps):
+        self.design, self._temps = design, temps
+        self._devices: dict[tuple[int, int], list[str]] = {}
+        for core in temps.cores():
+            self._devices.setdefault((core.col, core.row), []).append(core.device)
+        self._images: dict[object, Image | None] = {}
+
+    def devices(self, col: int, row: int) -> list[str]:
+        """The devices with a program for core tile (col, row)."""
+        return self._devices.get((col, row), [])
+
+    def core(self, device: str, col: int, row: int) -> Image | None:
+        """The program of ``device``'s core (col, row)."""
+        core = build_dir.Core(device, col, row)
+        if core not in self._images:
+            path = self._temps.elf(core)
+            elf, script = _read(path), _read(self._temps.script(core)) or b""
+            self._images[core] = _image(os.path.basename(path), elf, script=script.decode()) if elf is not None else None
+        return self._images[core]
+
+    def page(self, pages: Pages, name: str) -> Image | None:
+        """A code page's functions and code (its ELF: the first core's link with the page; the cores that share it place
+        their own buffers)."""
+        key = pages.cores[0], name
+        if key not in self._images:
+            path = self.design.build.page_elf(*key)
+            elf = _read(path)
+            self._images[key] = _image(os.path.basename(path), elf, section=".ptxt") if elf is not None else None
+        return self._images[key]
+
+
+@contextlib.contextmanager
+def programs(designs: Iterable[Design]) -> Generator[list[Programs]]:
+    """The programs of those of ``designs`` whose builds are there."""
+    designs = [d for d in designs if os.path.isdir(d.build.path)]
+    with contextlib.ExitStack() as stack:  # (each build once: its lock; in one order in every process)
+        temps = {b: stack.enter_context(b.files(CORES)) for b in sorted({d.build for d in designs}, key=lambda b: b.path)}
+        yield [Programs(d, temps[d.build]) for d in designs]
 
 
 def _demangle(names: Iterable[str]) -> None:
@@ -357,35 +374,34 @@ def _grants(need: int, value: int) -> bool:
 
 
 def cores(state: State, designs: Sequence[Design] = ()) -> list[Core]:
-    """Every core tile's state, its program resolved against ``designs`` (the first that has an ELF for it)."""
-    out = []
-    for col, row in state.tiles():
-        if row < 2 or (status := state.word(col, row, npu_regs.CORE_STATUS)) is None:
-            continue
-        core = Core(col, row, status, state.word(col, row, npu_regs.CORE_PC),
-                    state.word(col, row, npu_regs.CORE_SP), state.word(col, row, npu_regs.CORE_LR))
-        for d in designs:
-            if _resolve(state, d, core):
-                break
-        out.append(core)
-    return out
+    """Every core tile's state, its program resolved against ``designs`` (the first that has one for it)."""
+    with programs(designs) as found:
+        return [_core(state, found, *tile) for tile in state.tiles()
+                if tile[1] >= 2 and state.word(*tile, npu_regs.CORE_STATUS) is not None]
 
 
-def _resolve(state: State, design: Design, core: Core) -> bool:
-    """Name ``core``'s program from ``design``: its device (several candidates: the one whose code program memory holds,
+def _core(state: State, found: Sequence[Programs], col: int, row: int) -> Core:
+    core = Core(col, row, state.word(col, row, npu_regs.CORE_STATUS) or 0, state.word(col, row, npu_regs.CORE_PC),
+                state.word(col, row, npu_regs.CORE_SP), state.word(col, row, npu_regs.CORE_LR))
+    any(_resolve(state, p, core) for p in found)
+    return core
+
+
+def _resolve(state: State, found: Programs, core: Core) -> bool:
+    """Name ``core``'s program from a design's: its device (several candidates: the one whose code program memory holds,
     else one PC and LR per candidate), the code page it runs, its program memory against the ELF. Whether the design
     has an ELF for the core."""
-    col, row = core.col, core.row
-    have = core_devices(design.prj).get((col, row), ())
+    col, row, design = core.col, core.row, found.design
+    have = found.devices(col, row)
     devs = [d for d in design.devices if d in have] or list(have)
     if not devs:
         return False
     if len(devs) > _CANDIDATES:
-        core.where.append(f"one of {len(devs)} configurations of {os.path.basename(design.work_dir)}")
+        core.where.append(f"one of {len(devs)} configurations of {design.build.name}")
         return True
     pages = design.pages_of(col, row)
     end = pages.slot if pages is not None else None
-    images = [(d, img) for d in devs if (img := read_image(core_elf(design.prj, d, col, row))) is not None]
+    images = [(d, img) for d in devs if (img := found.core(d, col, row)) is not None]
     if not images:
         return False
     if len(images) > 1 and state.dense:
@@ -403,10 +419,10 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
     if state.dense:
         n, first = _differs(state, core, core.image, end)
         if n:
-            core.notes.append(f"program memory differs from {os.path.basename(core.image.path)} in {n} words from "
+            core.notes.append(f"program memory differs from {core.image.name} in {n} words from "
                               f"{first:#x}")
     if pages is not None:
-        _page(state, design, pages, core)
+        _page(state, found, pages, core)
     if core.sp is not None and core.image.stack is not None and not \
             core.image.stack[0] <= core.sp <= core.image.stack[1]:
         lo, hi = core.image.stack
@@ -429,7 +445,7 @@ def _differs(state: State, core: Core, img: Image, end: int | None) -> tuple[int
     return len(diff), (img.code_at + 4 * int(diff[0])) if len(diff) else 0
 
 
-def _page(state: State, design: Design, pages: Pages, core: Core) -> None:
+def _page(state: State, found: Programs, pages: Pages, core: Core) -> None:
     """The code page ``core`` runs: its state word's id (a dump: the page whose code the slot holds besides)."""
     w = state.word(core.col, core.row, pages.state)
     name = None
@@ -437,13 +453,13 @@ def _page(state: State, design: Design, pages: Pages, core: Core) -> None:
         name = pages.names[w - 1] if 0 < w <= len(pages.names) else None
         core.where.append(f"page {name}" if name else "no page" if w == 0 else f"page state {w:#x}: NOT a page")
     if state.dense:
-        held = [n for n in pages.names if (img := page_image(design, pages, n)) is not None
+        held = [n for n in pages.names if (img := found.page(pages, n)) is not None
                 and not _differs(state, core, img, None)[0]]
         if name is not None and name not in held:
             core.notes.append(f"the slot holds {f'page {held[0]}' if held else 'none of the pages'}, not page {name}")
             name = held[0] if held else None
     core.page = name
-    if name is not None and (img := page_image(design, pages, name)) is not None:  # (its functions: the resident ones
+    if name is not None and (img := found.page(pages, name)) is not None:  # (its functions: the resident ones
         # too, at the same addresses on every core that shares the page)
         core.resident, core.image = core.image, replace(img, stack=core.image.stack, buffers=core.image.buffers)
 
@@ -521,9 +537,13 @@ def _disassembly(img: Image, pc: int) -> list[str]:
     """The instructions of ``img`` around ``pc`` ("->": the one at it)."""
     from .operators import toolchain
 
-    out = subprocess.run([toolchain.peano_tool("llvm-objdump"), "-d", "--no-show-raw-insn", "--triple=aie2p",
-                          f"--start-address={max(0, pc - 0x20):#x}", f"--stop-address={pc + 0x10:#x}", img.path],
-                         capture_output=True, text=True, timeout=30, check=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, img.name)
+        with open(path, "wb") as f:
+            f.write(img.elf)
+        out = subprocess.run([toolchain.peano_tool("llvm-objdump"), "-d", "--no-show-raw-insn", "--triple=aie2p",
+                              f"--start-address={max(0, pc - 0x20):#x}", f"--stop-address={pc + 0x10:#x}", path],
+                             capture_output=True, text=True, timeout=30, check=True).stdout
     lines = [ln.rstrip() for ln in out.splitlines() if re.match(r"\s+[0-9a-f]+:", ln)]
     at = [int(ln.split(":")[0], 16) for ln in lines]
     mark = max((k for k, a in enumerate(at) if a <= pc), default=None)
@@ -558,11 +578,11 @@ def report(state: State, designs: Sequence[Design] = (), *, note: str = "") -> s
     shown = set()
     for c in stalled:
         img = c.resident if c.resident is not None and c.pc is not None and c.pc < c.image.code_at else c.image
-        if img is None or c.pc is None or (img.path, c.pc) in shown or len(shown) >= _DISASSEMBLE:
+        if img is None or c.pc is None or (img.name, c.pc) in shown or len(shown) >= _DISASSEMBLE:
             continue
-        shown.add((img.path, c.pc))
+        shown.add((img.name, c.pc))
         try:
-            out += [f"core ({c.col}, {c.row}) at PC {c.pc:#x} ({os.path.basename(img.path)}):",
+            out += [f"core ({c.col}, {c.row}) at PC {c.pc:#x} ({img.name}):",
                     *_disassembly(img, c.pc)]
         except Exception as e:  # noqa: BLE001 (no toolchain: no disassembly)
             out.append(f"(no disassembly: {e!r})")
@@ -659,15 +679,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m artlite.coredump",
                                  description="Report a hung dispatch's saved array state (artlite.coredump.save).")
     ap.add_argument("file", help="a saved state (the DispatchError's note names it)")
-    ap.add_argument("--design", action="append", default=[], metavar="DIR",
-                    help="a compiled design's directory to name addresses by (besides the saved ones)")
+    ap.add_argument("--design", action="append", default=[], metavar="BUILD",
+                    help="a build (its name, or its directory) to name addresses by (besides the saved ones)")
     ap.add_argument("--words", metavar="COL,ROW,ADDR[,N]",
                     help="print N words (default 16) of a tile from ADDR (a dump's: memories and registers)")
     ap.add_argument("--buffer", metavar="NAME[,N]",
                     help="print a design buffer's words (its first N) on every core that places it (a dump's)")
     a = ap.parse_args(argv)
     state, designs, note = load(a.file)
-    designs += [Design(os.path.abspath(d)) for d in a.design]
+    for where in a.design:
+        build = Build.at(where)
+        if build is None:
+            ap.error(f"{where}: no build")
+        designs.append(Design(build))
     if a.buffer:
         name, *n = a.buffer.split(",")
         lines = _buffer_words(state, designs, name, int(n[0], 0) if n else None)

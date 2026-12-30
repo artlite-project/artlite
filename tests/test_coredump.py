@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from artlite import coredump, npu_regs, txn
+from artlite.build_dir import CORES, Build, Core
 from artlite.elf_parser import read_object
 from artlite.npu_regs import CORE_TILE, MEM_TILE, SHIM_TILE
 
@@ -81,7 +82,7 @@ def test_save_load(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(cache, "toolchain_dir", lambda *p: os.path.join(tmp_path, *p))
     state = coredump.State(registers=np.array(_rows(), np.uint32))
-    d = coredump.Design("/x", ("op1_A",), (coredump.Pages(0x260, 0xFFE0, ((0, 2),), ("a", "b")),))
+    d = coredump.Design(Build("/x"), ("op1_A",), (coredump.Pages(0x260, 0xFFE0, ((0, 2),), ("a", "b")),))
     for _ in range(coredump.KEEP + 2):
         path = coredump.save(state, [d], note="n")
     assert len(os.listdir(os.path.join(tmp_path, "hangs"))) <= coredump.KEEP
@@ -102,7 +103,7 @@ def test_annotate(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
         dump_note = "registers read"
 
     e = E()
-    coredump.annotate(e, lambda: [coredump.Design("/nonexistent")])
+    coredump.annotate(e, lambda: [coredump.Design(Build("/nonexistent"))])
     coredump.annotate(e, lambda: 1 / 0)
     (note,) = e.__notes__
     assert note.startswith("array state (registers: registers read)") and "core (0, 2)" in note
@@ -128,11 +129,12 @@ def test_resolve(probe: tuple) -> None:
     """The paging probe's cores (compile only): a PC in a function of the page the state word names, the stack, the
     loaded page; a dump's program memory against the ELF, and the buffers of a core that shares the pages."""
     op, pg = probe
-    wd = os.path.dirname(op.program.insts_path)
-    design = coredump.Design(wd, pages=(coredump.Pages.of(pg),))
-    elf = read_object(os.path.join(wd, "design.mlir.prj", "page_0_2_b.elf"))
+    build = op.program.build
+    design = coredump.Design(build, pages=(coredump.Pages.of(pg),))
+    elf = read_object(build.page_elf((0, 2), "b"))
     entry = next(s for s in elf.symbols if s.is_function and s.value == pg.pages["b"].entries[0])
-    resident = read_object(os.path.join(wd, "design.mlir.prj", "elfs_main_core_0_2", "elfs_main_core_0_2.elf"))
+    with build.files(CORES) as temps:
+        resident = read_object(temps.elf(Core("main", 0, 2)))
     stack = resident.address("_sp_start_value_DM_stack")
     rows = [(c, r, a, {npu_regs.CORE_PC: entry.value + 4, npu_regs.CORE_SP: stack + 0x40}.get(a, v)
              if (c, r) == (0, 2) else v) for c, r, a, v in [*_rows(), (0, 2, pg.state, pg.page_id("b"))]]
@@ -167,9 +169,10 @@ def test_running_core(probe: tuple) -> None:
     """A dump holds zeros for the 8 KB bank of program memory that a running core fetches from: they are no difference
     from the ELF and no other page. A stalled core's zeros are."""
     op, pg = probe
-    wd = os.path.dirname(op.program.insts_path)
-    design = coredump.Design(wd, pages=(coredump.Pages.of(pg),))
-    code = read_object(os.path.join(wd, "design.mlir.prj", "elfs_main_core_0_2", "elfs_main_core_0_2.elf"))
+    build = op.program.build
+    design = coredump.Design(build, pages=(coredump.Pages.of(pg),))
+    with build.files(CORES) as temps:
+        code = read_object(temps.elf(Core("main", 0, 2)))
     text = np.frombuffer(code.section(".text").data, np.uint32)
     page = pg.pages["b"].code
     at = (2 * coredump.TILE_BYTES + npu_regs.CORE_TILE.program[0]) // 4

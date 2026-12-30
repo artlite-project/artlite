@@ -84,7 +84,8 @@ from typing import Any
 import pytest
 
 from artlite import cache, cxx_scan, parallel_compile, planning, portable
-from artlite.elf_parser import SHF_EXECINSTR, read_object
+from artlite.build_dir import CORES, DESIGN, KERNEL, Build
+from artlite.elf_parser import SHF_EXECINSTR, ObjectFile, read_object
 from artlite.measure_ii import call_cycles, measure
 from artlite.measure_ii.demangle import demangle, demangle_short
 from artlite.measure_ii.report import KernelReport, LoopReport, tree_order
@@ -100,7 +101,6 @@ BASELINE = os.path.join(HERE, "schedule_ledger.jsonl")
 LOW = 256  # bytes of free program memory below which a core row is listed first (a loop newly pipelined: +80..288 B)
 _HASHED = re.compile(r"\b[A-Za-z_]\w*_[0-9a-f]{8}\b")  # (a kernel name: ``kernel_source``)
 _HASH = re.compile(r"(?<=\w)_[0-9a-f]{8}(?![0-9a-f])")
-_ELFS = re.compile(r"elfs_(?:op(\d+)_\w+?|main)_core_(\d+)_(\d+)$")
 _SHARED = "// shared with an earlier section:"
 
 Key = tuple  # ("fn", section, name) | ("core", design, entry, row)
@@ -285,24 +285,21 @@ def measured(source: str, clang_cmd: list[str]) -> dict:
     return out
 
 
-def core_bytes(work_dir: str) -> dict[tuple[int, int, int], int]:
-    """Per core ELF of a build ((entry, column, row); entry -1: an operator's own design) the end of its code in program
-    memory (cached by the build directory, named by its content)."""
-    path = _cache(f"cores_{os.path.basename(work_dir.rstrip(os.sep))}.json")
+def code_end(elf: ObjectFile) -> int:
+    """The end of a core ELF's code in program memory."""
+    return max((s.addr + len(s.data) for s in elf.sections if s.flags & SHF_EXECINSTR and s.addr < PM_BYTES), default=0)
+
+
+def core_bytes(built: Build) -> dict[tuple[int, int, int], int]:
+    """Per core ELF of a build ((entry, column, row); entry -1: an operator's own design) its ``code_end`` (cached by the
+    build's name, which its content gives)."""
+    path = _cache(f"cores_{built.name}.json")
     if os.path.exists(path):
         cache.touch(path)
         with open(path) as f:
             return {tuple(k): v for k, v in json.load(f)}
-    prj = os.path.join(work_dir, "design.mlir.prj")
-    out = {}
-    for d in sorted(os.listdir(prj)):
-        m = _ELFS.match(d)
-        if m is None:
-            continue
-        obj = read_object(os.path.join(prj, d, f"{d}.elf"))
-        end = max((s.addr + len(s.data) for s in obj.sections if s.flags & SHF_EXECINSTR and s.addr < PM_BYTES),
-                  default=0)
-        out[(int(m.group(1)) if m.group(1) else -1, int(m.group(2)), int(m.group(3)))] = end
+    with built.files(CORES) as temps:
+        out = {(core.entry, core.col, core.row): code_end(read_object(temps.elf(core))) for core in temps.cores()}
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as f:
         json.dump([[list(k), v] for k, v in out.items()], f)
@@ -393,24 +390,24 @@ def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[K
     for k, design in enumerate(b.designs):
         pagers = {core: pg for pg in b.pagers[k] for core in pg.cores}
         if isinstance(design, FusedElf):
-            if design.elf_path is None:  # (planning mode: nothing built)
+            if design.build is None:  # (planning mode: nothing built)
                 raise planning.PlanStop(f"{design.name} is not built")
-            work_dir = os.path.dirname(design.elf_path)
+            built = design.build
             flags = {tuple(op.clang_flags) for op in design.operators}
             ops = [op for op, *_ in design.runlist]
             name = design.name
         else:
-            work_dir = os.path.dirname(design.program.insts_path)
+            built = design.program.build
             flags = {tuple(design.clang_flags)}
             ops = [design]
             name = ""
-        with open(os.path.join(work_dir, "kernel.cc")) as f:
+        with built.files(KERNEL) as temps, open(temps.source) as f:
             source = f.read()
         units.append(_Unit(source, [*toolchain.clang_cmd_common(), f"--target={toolchain.AIE_TARGET}", *flags.pop()],
                            "" if isinstance(design, FusedElf) else design.kernel_detail()))
         rows: dict[tuple[str, int], dict] = {}
         sids: dict[int, str] = {}
-        for (entry, c, r), end in core_bytes(work_dir).items():
+        for (entry, c, r), end in core_bytes(built).items():
             if entry not in sids:
                 op = ops[entry] if entry >= 0 else ops[0]
                 sids[entry] = section_id(op.kernel_label(), op.kernel_detail())
@@ -749,16 +746,15 @@ def chunk_weights(b: AppBuild, tokens: int) -> ChunkWeights:
     params = pf.params(T, 0, T) if "n" in inspect.signature(pf.params).parameters else pf.params(T, 0)
     params = {**params, PACE: 0}
     lib = pf.lib
-    work_dir = os.path.dirname(lib.elf_path)
-    cache.unpack(work_dir)
-    with open(os.path.join(work_dir, "design.mlir")) as f:
-        mlir = f.read()
-    with open(os.path.join(work_dir, "kernel.cc")) as f:
-        source = f.read()
+    with lib.build.files(DESIGN, KERNEL) as temps:
+        with open(temps.design) as f:
+            mlir = f.read()
+        with open(temps.source) as f:
+            source = f.read()
     flags = {tuple(op.clang_flags) for op in lib.operators}.pop()
     res = measured(source, [*toolchain.clang_cmd_common(), f"--target={toolchain.AIE_TARGET}", *flags])
     if "error" in res:
-        raise RuntimeError(f"measure_ii failed on {work_dir}/kernel.cc: {res['error']}")
+        raise RuntimeError(f"measure_ii failed on {lib.build.path}'s kernels: {res['error']}")
     fns = {f["sym"]: f for f in res["functions"]}
     devices = core_calls(mlir, params)
     # (entries of identical designs share the first one's device: main configures each entry's, in entry order)

@@ -23,7 +23,6 @@ The step's transaction is built once per S and pattern of sub-steps (and LM head
 task; an MoE layer's run ends with its sdown (the array pushes its experts' slabs next), the next one goes after the
 array's last packet."""
 
-import os
 from typing import ClassVar
 
 import numpy as np
@@ -108,7 +107,7 @@ class AttentionMoeOverlay(AttentionOverlay):
 
     def _load(self) -> None:
         """(the control route's registers free: ``decode.route.check_route``)"""
-        MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
+        MR.check_route(cdo.values(self.op.program.build.pdi()), range(COLS))
         super()._load()
 
     # ------------------------------------------------------------------

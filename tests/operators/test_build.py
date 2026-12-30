@@ -9,8 +9,9 @@ import time
 import pytest
 
 from artlite import cache, portable
+from artlite.build_dir import ARCHIVE, IN_PROGRESS, BuildKind, Temps
 from artlite.operators import build, toolchain
-from artlite.operators.build import IN_PROGRESS, BuildKind, BuildSpec
+from artlite.operators.build import BuildSpec
 
 RTC = BuildSpec(kind=BuildKind.RTC, label="T", source="void f() {}\n", mlir="module {}\n")
 FUSED = BuildSpec(kind=BuildKind.FUSED, label="F", source="void f() {}\n", mlir="module {}\n", expand_load_pdis=True)
@@ -153,12 +154,12 @@ def tools(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> FakeTools:
 def test_build_caches(tools: FakeTools) -> None:
     for spec, outputs in ((RTC, ("main.pdi", "insts.bin")), (FUSED, ("F.elf",))):
         tools.aiecc_runs = 0
-        work = build.build(spec)
+        work = build.build(spec).path
         if spec is FUSED:  # (the fake aiecc writes the rtc outputs: the fused one's ELF)
             open(os.path.join(work, "F.elf"), "w").close()
         assert os.path.exists(os.path.join(work, "kernel.o")) and os.path.exists(os.path.join(work, "kernel.su"))
         assert not os.path.exists(os.path.join(work, IN_PROGRESS)), spec.kind
-        assert build.build(spec) == work and tools.aiecc_runs == 1
+        assert build.build(spec).path == work and tools.aiecc_runs == 1
         assert all(os.path.exists(os.path.join(work, f)) for f in outputs)
         assert os.path.dirname(work) == cache.toolchain_dir().rstrip(os.sep)
 
@@ -173,7 +174,7 @@ def test_build_entry(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
             open(os.path.join(cwd, name), "w").close()
 
     monkeypatch.setattr(toolchain, "run_aiecc", run_aiecc)
-    work = build.build(FUSED)
+    work = build.build(FUSED).path
     entry = os.path.join(work, cache.ENTRY_JSON)
     with open(entry) as f:
         assert {k: v for k, v in json.load(f).items() if k != "created"} == {"kind": "fused", "label": "F"}
@@ -185,12 +186,12 @@ def test_build_entry(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_rebuild_drops_packed_temps(tools: FakeTools, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A directory built again loses the archive of its earlier build's intermediates (``cache.pack``)."""
-    work = build.build(RTC)
-    open(os.path.join(work, cache.TEMPS), "w").close()
+    """A directory built again loses the archive of its earlier build's intermediates (``Build.pack``)."""
+    work = build.build(RTC).path
+    open(os.path.join(work, ARCHIVE), "w").close()
     monkeypatch.setenv("ARTLITE_IGNORE_CACHE", "1")
     build.build(RTC)
-    assert not os.path.exists(os.path.join(work, cache.TEMPS))
+    assert not os.path.exists(os.path.join(work, ARCHIVE))
 
 
 def test_killed_clang_leaves_no_object(tools: FakeTools, tmp_path: object) -> None:
@@ -203,7 +204,7 @@ def test_killed_clang_leaves_no_object(tools: FakeTools, tmp_path: object) -> No
     files = os.listdir(cache.toolchain_dir(work))
     assert "kernel.o" not in files and not [f for f in files if f.endswith((".tmp.o", ".tmp.su"))], files
     tools.kill = None
-    assert os.path.exists(os.path.join(build.build(RTC), "kernel.o"))
+    assert os.path.exists(Temps(build.build(RTC).path).object)
 
 
 def test_killed_aiecc_is_built_again(tools: FakeTools) -> None:
@@ -213,7 +214,7 @@ def test_killed_aiecc_is_built_again(tools: FakeTools) -> None:
     with pytest.raises(KeyboardInterrupt):
         build.build(RTC)
     tools.kill = None
-    work = build.build(RTC)
+    work = build.build(RTC).path
     with open(os.path.join(work, "main.pdi")) as f:
         assert tools.aiecc_runs == 2 and f.read() == "pdi"
     assert not os.path.exists(os.path.join(work, IN_PROGRESS))
@@ -265,6 +266,7 @@ def test_pch_of_touched_headers(tmp_path: object, monkeypatch: pytest.MonkeyPatc
     for i, header in enumerate(include.iterdir()):
         os.utime(header, (time.time() + 100 * i + 100,) * 2)
     assert build.compile_pch(clang_cmd=clang_cmd) == pch
-    build.compile_kernel(operators_pch_path=pch, work_dir=str(tmp_path), clang_cmd=clang_cmd, measure=False,
-                         source_code='#include "operators.h"\n#include "lib.h"\nint f(int x) { return twice(x); }\n')
+    monkeypatch.setattr(toolchain, "clang_cmd_common", lambda: [arg for arg in clang_cmd if "--target" not in arg])
+    spec = dataclasses.replace(RTC, source='#include "operators.h"\n#include "lib.h"\nint f(int x) { return twice(x); }\n')
+    build.compile_kernel(spec, Temps(str(tmp_path)), pch_path=pch, measure=False)
     assert (tmp_path / "kernel.o").exists()

@@ -59,7 +59,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -68,9 +68,10 @@ from aie.iron import PacketFlow
 from aie.iron.device import Tile
 
 from .. import txn
+from ..build_dir import CORES, KERNEL, Build, Core, Temps
 from ..elf_parser import SHF_ALLOC, SHF_EXECINSTR, ObjectFile, read_object
 from ..npu_regs import CORE_LE, CORE_LE_RESET, CORE_TILE
-from . import cdo, objdump, templating, toolchain
+from . import objdump, templating, toolchain
 from .checks import CORE_FRAME, MAIN_INIT_FRAME, core_frames, stack_usage
 from .fused.ctrlpkt import packets, parity
 from .kernel_source import MARK
@@ -326,24 +327,17 @@ class Store:
             for k, w in enumerate(bds):
                 t.mem_bd(c, self.bd0 + k, w)
 
-    def check(self, work_dir: str, cols: range) -> None:
-        """None of the store's BDs, its channel's registers or its bytes is in the design's configuration (aiecc's
-        CDO: ``cdo.writes``; a check passed once is remembered in the design's directory)."""
-        done = os.path.join(work_dir, "design.mlir.prj",
-                            f"store_{_key(self.base, self.size, self.channel, self.bd0, self.nbytes, tuple(cols))}.ok")
-        if os.path.exists(done):
-            return
-        regs = cdo.writes(work_dir)
+    def check(self, values: Mapping[int, int], cols: range) -> None:
+        """None of the store's BDs, its channel's registers or its bytes is in the design's configuration
+        (``cdo.values``)."""
         for c in cols:
             mine = {txn.tile_address(c, 1, txn.MEM_BD0 + 32 * (self.bd0 + k) + 4 * i)
                     for k in range(sum(len(p.pages) for p in self.pagers)) for i in range(8)}
             mine |= {txn.tile_address(c, 1, txn.MEM_MM2S_CTRL + 8 * self.channel + i) for i in (0, 4)}
             lo, hi = txn.tile_address(c, 1, self.base), txn.tile_address(c, 1, self.base + self.nbytes)
-            hit = sorted(mine & regs) + [a for a in regs if lo <= a < hi][:1]
+            hit = sorted(mine & values.keys()) + [a for a in values if lo <= a < hi][:1]
             if hit:
                 raise PagingError(f"the design configures {hex(hit[0])} (column {c}): the page store's")
-        with open(done, "w"):
-            pass
 
 
 _SRC = templating.load("artlite/operators/paging.cc.jinja")
@@ -383,9 +377,9 @@ def check_pager(elf_path: str, *, pager: str, wake: int) -> None:
     acq = {fn for fn, f in funcs.items() if LOCK_BASE + wake in f.acquires}
     jumps = funcs[pager].jumps if pager in funcs else ()
     if acq != {pager}:
-        raise PagingError(f"{elf_path}: the wake lock {wake} acquired in {sorted(acq)}, not only in {pager}")
+        raise PagingError(f"{os.path.basename(elf_path)}: the wake lock {wake} acquired in {sorted(acq)}, not only in {pager}")
     if jumps:
-        raise PagingError(f"{elf_path}: the pager {pager} jumps ({jumps[0]})")
+        raise PagingError(f"{os.path.basename(elf_path)}: the pager {pager} jumps ({jumps[0]})")
 
 
 def _reach(obj: ObjectFile, start: set[int]) -> set[int]:
@@ -399,10 +393,6 @@ def _reach(obj: ObjectFile, start: set[int]) -> set[int]:
                 seen.add(t)
                 todo.append(t)
     return seen
-
-
-def _core_elf(prj: str, c: int, r: int) -> str:
-    return os.path.join(prj, f"elfs_main_core_{c}_{r}", f"elfs_main_core_{c}_{r}.elf")
 
 
 def _data(obj: ObjectFile, name: str) -> bytes:
@@ -431,38 +421,54 @@ def _same_kernels(ref: ObjectFile, other: ObjectFile, end: int, where: str) -> N
             raise PagingError(f"{where}: its data section {name} differs from the pages' core's")
 
 
-def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls: dict[str, tuple[str, ...]],
+def link(build: Build, *, pages: dict[str, tuple[str, ...]], pager: str, calls: dict[str, tuple[str, ...]],
          roots: tuple[str, ...], stack: int, cores: list[tuple[int, int]], state: int, wake: int,
          stream_id: int = LOOP_ID, optional: tuple[str, ...] = (), check: bool = False,
          words: int = STATE_WORDS) -> Pager:
-    """The pages of the cores ``cores`` (their resident code alike: checked) of a compiled design in ``work_dir``:
+    """The pages of the cores ``cores`` (their resident code alike: checked) of a compiled design:
     ``pages`` maps a page's name to its entries (the state's entry words in order; "": none); ``pager``: the pager function
     (``pg_self`` / ``pg_request``), ``calls``: per resident function the entries it calls (through the state words),
     ``roots``: the core's kernels (their stack, ``stack`` bytes); ``optional``: entries past a page's first that it
     drops where it would not fit in program memory with them (their state words 0, the other entries' in place: the
     caller's own code instead; each drop is reported on stderr whenever the pages are linked or read from the cache and
     kept in ``Pager.dropped``, which the schedule ledger's core rows hold); ``check``, ``words``: ``Pager``'s. Names are
-    kernel names (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
-    (``page_<col>_<row>_<name>.elf``, named by the first core: two kinds of cores may have pages of one name), the result
-    too (``pages_<key>.npz``: a design's directory is named by its content, the key is the arguments and this module's
-    source)."""
-    prj = os.path.join(work_dir, "design.mlir.prj")
-    key = _key(pages, pager, calls, roots, stack, cores, state, wake, stream_id, optional, check, words)
-    cached = os.path.join(prj, f"pages_{key}.npz")
-    if os.path.exists(cached):
-        with np.load(cached) as z:
-            meta = json.loads(str(z["meta"]))
-            pg = Pager(int(z["slot"]), state, wake, stream_id,
-                       {n: Page(z[f"code_{i}"], tuple(int(e) for e in z[f"entries_{i}"]), tuple(meta["names"][i]))
-                        for i, n in enumerate(pages)},
-                       cores=tuple(cores), dropped={n: tuple(d) for n, (d, _) in meta["dropped"].items()},
-                       calls={n: tuple(c) for n, c in meta["calls"].items()}, check=check, words=words)
-        _report_drops(pg, {n: why for n, (_, why) in meta["dropped"].items()}, work_dir)
-        return pg
-    c0, r0 = cores[0]
-    ref_path = _core_elf(prj, c0, r0)
+    kernel names (``{p}_<local>``: ``symbols``; a caller or root may be a template). The result is kept beside the
+    build (``Build.pages``: ``<key>.npz``, the key the arguments and this module's source), as is each page's ELF
+    (``Build.page_elf``)."""
+    kept = os.path.join(build.pages, f"{_key(pages, pager, calls, roots, stack, cores, wake, optional, words)}.npz")
+    if not os.path.exists(kept):
+        with build.files(KERNEL, CORES) as temps:
+            os.makedirs(build.pages, exist_ok=True)
+            slot, linked, dropped, linked_calls = _link(build, temps, pages=pages, pager=pager, calls=calls,
+                                                        roots=roots, stack=stack, cores=cores, wake=wake, optional=optional,
+                                                        words=words)
+            meta = {"names": [p.names for p in linked.values()], "dropped": dropped, "calls": linked_calls}
+            tmp = f"{kept}.{os.getpid()}.npz"
+            np.savez(tmp, slot=slot, meta=json.dumps(meta), **{f"code_{i}": p.code for i, p in enumerate(linked.values())},
+                     **{f"entries_{i}": np.array(p.entries, np.int64) for i, p in enumerate(linked.values())})
+            os.replace(tmp, kept)
+    with np.load(kept) as z:
+        meta = json.loads(str(z["meta"]))
+        pg = Pager(int(z["slot"]), state, wake, stream_id,
+                   {n: Page(z[f"code_{i}"], tuple(int(e) for e in z[f"entries_{i}"]), tuple(meta["names"][i]))
+                    for i, n in enumerate(pages)},
+                   cores=tuple(cores), dropped={n: tuple(d) for n, (d, _) in meta["dropped"].items()},
+                   calls={n: tuple(c) for n, c in meta["calls"].items()}, check=check, words=words)
+    for name, (entries, why) in meta["dropped"].items():  # (an optimization left out reads as no gain in an A/B)
+        sys.stderr.write(f"paging: page {name} of the cores like {pg.cores[0]} leaves out its optional entries "
+                         f"{', '.join(entries)} ({build.path}): {why}\n")
+    return pg
+
+
+def _link(build: Build, temps: Temps, *, pages: dict[str, tuple[str, ...]], pager: str, calls: dict[str, tuple[str, ...]],
+          roots: tuple[str, ...], stack: int, cores: list[tuple[int, int]], wake: int, optional: tuple[str, ...],
+          words: int) -> tuple[int, dict[str, Page], dict[str, tuple[tuple[str, ...], str]], dict[str, tuple[str, ...]]]:
+    """``link``'s work, on the build's intermediates: (the slot, the pages, per page the optional entries it leaves out
+    and why, the calls by linked names)."""
+    first = Core("main", *cores[0])
+    ref_path = temps.elf(first)
     ref = read_object(ref_path)
-    obj = read_object(os.path.join(work_dir, "kernel.o"))
+    obj = read_object(temps.object)
     names = [s.name for s in obj.symbols if s.name]
     entries = {e for es in pages.values() for e in es if e}
     if any(len(es) >= words for es in pages.values()):
@@ -489,15 +495,16 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     if slot + _size(ref, STARTUP) < len(text):
         raise PagingError(f"{STARTUP} is not the last resident function")
     for c, r in cores[1:]:
-        _same_kernels(ref, read_object(_core_elf(prj, c, r)), slot, f"core ({c}, {r})")
+        _same_kernels(ref, read_object(temps.elf(Core("main", c, r))), slot, f"core ({c}, {r})")
     check_pager(ref_path, pager=lname[pager], wake=wake)
     linked_calls = {c: tuple(sorted({lname[e] for e in es})) for n, es in calls.items() for c in many[n]}
-    usage = _stack(work_dir, {c: set(es) for c, es in linked_calls.items()})
+    usage = stack_usage(temps.object, temps.frames, calls={c: set(es) for c, es in linked_calls.items()}) \
+        if os.path.exists(temps.frames) else {}
     need = max(usage.get(r, 0) for n in roots for r in many[n]) + \
-        core_frames(work_dir).get(f"{c0},{r0}", CORE_FRAME) + MAIN_INIT_FRAME
+        core_frames(temps).get(f"{first.col},{first.row}", CORE_FRAME) + MAIN_INIT_FRAME
     if need > stack:
         raise PagingError(f"the core's deepest call with page entries needs {need} B of stack, the core has {stack}")
-    with open(os.path.join(prj, f"ldScripts_main_core_{c0}_{r0}.ld.script")) as f:
+    with open(temps.script(first)) as f:
         script = f.read()
     pager_sec = entry_of[lname[pager]]
 
@@ -512,7 +519,7 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
         if bad:
             raise PagingError(f"page {name} needs data the resident code does not have: {', '.join(sorted(bad))}")
         try:
-            elf = _link_page(prj, obj, own, script, slot, name, (c0, r0))
+            elf = _link_page(build, temps, first, name, obj=obj, own=own, script=script, slot=slot)
         except _Overflow as e:
             sizes = sorted(((len(obj.sections[s].data), obj.sections[s].name[len(".text."):]) for s in own), reverse=True)
             raise _Overflow(f"{e} (the slot {slot:#x}: {PM_BYTES - slot} B; the page's functions: "
@@ -531,38 +538,21 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
         return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) if x else 0 for x in entries),
                     tuple(lname[x] if x else "" for x in entries))
 
-    out: dict[str, Page] = {}
-    dropped: dict[str, tuple[str, ...]] = {}
-    why: dict[str, str] = {}
+    linked: dict[str, Page] = {}
+    dropped: dict[str, tuple[tuple[str, ...], str]] = {}
     for name, entries in pages.items():
         short = tuple(e for e in entries if e not in optional)
         try:
-            out[name] = page(name, entries)
+            linked[name] = page(name, entries)
         except _Overflow as e:
             if short == entries:
                 raise
             kept = page(name, short)
             at = dict(zip(short, zip(kept.entries, kept.names)))  # (the entries after a dropped one keep their words)
-            addresses, linked = zip(*(at.get(x, (0, "")) for x in entries))
-            out[name] = Page(kept.code, addresses, linked)
-            dropped[name], why[name] = tuple(lname[x] for x in entries if x in optional), str(e)
-    tmp = f"{cached}.{os.getpid()}.npz"
-    meta = {"names": [list(p.names) for p in out.values()], "dropped": {n: [d, why[n]] for n, d in dropped.items()},
-            "calls": linked_calls}
-    np.savez(tmp, slot=slot, meta=json.dumps(meta), **{f"code_{i}": p.code for i, p in enumerate(out.values())},
-             **{f"entries_{i}": np.array(p.entries, np.int64) for i, p in enumerate(out.values())})
-    os.replace(tmp, cached)
-    pg = Pager(slot, state, wake, stream_id, out, cores=tuple(cores), dropped=dropped, calls=linked_calls, check=check,
-               words=words)
-    _report_drops(pg, why, work_dir)
-    return pg
-
-
-def _report_drops(pg: Pager, why: dict[str, str], work_dir: str) -> None:
-    """The optional entries a link dropped, on stderr (an optimization left out reads as no gain in an A/B)."""
-    for name, entries in pg.dropped.items():
-        sys.stderr.write(f"paging: page {name} of the cores like {pg.cores[0]} leaves out its optional entries "
-                         f"{', '.join(entries)} ({work_dir}): {why[name]}\n")
+            addresses, linked_names = zip(*(at.get(x, (0, "")) for x in entries))
+            linked[name] = Page(kept.code, addresses, linked_names)
+            dropped[name] = tuple(lname[x] for x in entries if x in optional), str(e)
+    return slot, linked, dropped, linked_calls
 
 
 def _key(*args: object) -> str:
@@ -586,19 +576,12 @@ def _size(e: ObjectFile, name: str) -> int:
     return next(s.size for s in e.symbols if s.name == name and s.section_index)
 
 
-def _stack(work_dir: str, calls: dict[str, set[str]]) -> dict[str, int]:
-    """Each function's deepest stack (``checks.stack_usage``) with the resident functions calling page entries."""
-    su = os.path.join(work_dir, "kernel.su")
-    if not os.path.exists(su):
-        return {}
-    return stack_usage(os.path.join(work_dir, "kernel.o"), su, calls=calls)
-
-
-def _link_page(prj: str, obj: ObjectFile, own: set[int], script: str, slot: int, name: str,
-               core: tuple[int, int]) -> str:
-    """Link page ``name`` of the cores like ``core``: kernel.o with its sections ``own`` renamed .text. -> .ptxt., placed
-    at ``slot`` (the crt's startup code after it, outside program memory: it ran before any page)."""
-    path = os.path.join(prj, f"page_{core[0]}_{core[1]}_{name}.elf")
+def _link_page(build: Build, temps: Temps, core: Core, name: str, *, obj: ObjectFile, own: set[int], script: str,
+               slot: int) -> str:
+    """Link page ``name`` of the cores like ``core`` (``Build.page_elf``): kernel.o with its sections ``own`` renamed
+    .text. -> .ptxt., placed at ``slot`` (the crt's startup code after it, outside program memory: it ran before any
+    page)."""
+    path = build.page_elf((core.col, core.row), name)
     raw = bytearray(obj.raw)
     for s in own:
         at = obj.sections[s].name_offset
@@ -620,15 +603,14 @@ def _link_page(prj: str, obj: ObjectFile, own: set[int], script: str, slot: int,
         raise PagingError("aiecc's linker script is not the form paging edits")
     with open(tmp + ".ld", "w") as f:
         f.write(s)
-    c, r = core
     try:
         subprocess.run([toolchain.peano_tool("clang"), "-O2", "--target=aie2p-none-unknown-elf", "-fuse-ld=lld",
-                        os.path.join(prj, f"objects_main_core_{c}_{r}", f"objects_main_core_{c}_{r}.o"),
+                        temps.core_object(core),
                         "-Wl,--gc-sections", "-Wl,--orphan-handling=error", f"-Wl,-T,{tmp}.ld", "-o", tmp],
                        check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as e:
         err = _Overflow if "will not fit in region 'program'" in e.stderr else PagingError
-        raise err(f"page {name} of core {core}: link failed: {e.stderr.strip()}") from None
+        raise err(f"page {name} of core ({core.col}, {core.row}): link failed: {e.stderr.strip()}") from None
     finally:
         for x in (tmp + ".o", tmp + ".ld"):
             if os.path.exists(x):

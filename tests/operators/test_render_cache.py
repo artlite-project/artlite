@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from artlite import cache, planning, precompile
+from artlite.build_dir import Build, BuildKind
 from artlite.operators import FusedOperator
 from artlite.operators import render_cache as rc
 
@@ -63,9 +64,8 @@ def test_hit() -> None:
     again.build_spec = f2.build_spec = no_render
     again.compile()
     f2.compile()
-    assert again.program.pdi_path == first.program.pdi_path
-    assert f2.elf_path == f1.elf_path
-    assert all(os.path.exists(os.path.join(os.path.dirname(f2.elf_path), n)) for n in f2.artifacts)
+    assert again.program.build == first.program.build and f2.build == f1.build
+    assert again.program.build.done and f2.build.done
 
 
 @pytest.mark.skipif(planning.planning_active(), reason="host only")
@@ -92,39 +92,39 @@ def test_precompiled() -> None:
 
 
 @pytest.fixture
-def entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SiluOperator, Path]:
-    """An operator and a complete build directory, in a cache of their own."""
+def entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SiluOperator, Build]:
+    """An operator and a complete build, in a cache of their own."""
     monkeypatch.setattr(cache, "toolchain_dir", lambda *parts: str(tmp_path.joinpath(*parts)))
     build = tmp_path / "rtc_x"
     build.mkdir()
     for name in ("main.pdi", "insts.bin"):
         (build / name).write_bytes(b"x")
-    return SiluOperator(size=3072), build
+    cache.write_entry(str(build), BuildKind.RTC, "SiluOperator")
+    return SiluOperator(size=3072), Build(str(build))
 
 
-def test_entry_of_other_sources(entries: tuple[SiluOperator, Path]) -> None:
+def test_entry_of_other_sources(entries: tuple[SiluOperator, Build]) -> None:
     """The entry of a planning process of another checkout is not recorded (its spec was built with this one's kernel
     headers); this checkout's is."""
     op, build = entries
     entry = rc.entry_of(op)
     assert entry is not None and rc.lookup(op) is None
-    rc.store(entry._replace(sources="another"), str(build))
+    rc.store(entry._replace(sources="another"), build)
     assert rc.lookup(op) is None
-    rc.store(entry, str(build))
-    assert rc.lookup(op) == str(build)
+    rc.store(entry, build)
+    assert rc.lookup(op) == build
 
 
-def test_entry_of_unfinished_build(entries: tuple[SiluOperator, Path]) -> None:
+def test_entry_of_unfinished_build(entries: tuple[SiluOperator, Build]) -> None:
     """A build directory that is being rebuilt in place, or whose rebuild was killed, is no hit."""
     op, build = entries
-    rc.store(rc.entry_of(op), str(build))
-    (build / cache.IN_PROGRESS).touch()
-    assert rc.lookup(op) is None
-    (build / cache.IN_PROGRESS).unlink()
-    assert rc.lookup(op) == str(build)
+    rc.store(rc.entry_of(op), build)
+    with build.making():
+        assert rc.lookup(op) is None
+    assert rc.lookup(op) == build
 
 
-def test_store_fails(entries: tuple[SiluOperator, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_store_fails(entries: tuple[SiluOperator, Build], monkeypatch: pytest.MonkeyPatch) -> None:
     """An entry that cannot be written (a full disk, a file another process reads on Windows) is only missing."""
     op, build = entries
 
@@ -132,5 +132,5 @@ def test_store_fails(entries: tuple[SiluOperator, Path], monkeypatch: pytest.Mon
         raise OSError("no space")
 
     monkeypatch.setattr(os, "replace", full)
-    rc.store(rc.entry_of(op), str(build))
+    rc.store(rc.entry_of(op), build)
     assert rc.lookup(op) is None

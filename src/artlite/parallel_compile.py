@@ -229,13 +229,13 @@ def _render_worker() -> None:
 
 def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device | None = None) -> None:
     """Compile ArtcOperators and fused ELFs: render each (in this thread) unless the render manifest knows its
-    build (``operators.render_cache``), build them in parallel, then attach the artifacts. ``device`` goes to the
+    build (``operators.render_cache``), build them in parallel, then attach the builds. ``device`` goes to the
     ArtcOperators."""
     from .operators import render_cache
 
     ops = list(operators)
-    dirs = [render_cache.lookup(op) for op in ops]  # (a hit is built: nothing to render, plan or build)
-    todo = [i for i, d in enumerate(dirs) if d is None]
+    builds = [render_cache.lookup(op) for op in ops]  # (a hit is built: nothing to render, plan or build)
+    todo = [i for i, b in enumerate(builds) if b is None]
     specs = [ops[i].build_spec() for i in todo]
     if planning_active():
         for i, spec in zip(todo, specs):
@@ -250,8 +250,9 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
         gc.collect()
     width = min(jobs(), len(specs))
     built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs)
-    for i, work_dir in zip(todo, built):
-        render_cache.store(render_cache.entry_of(ops[i]), work_dir)
-        dirs[i] = work_dir
-    for op, work_dir in zip(ops, dirs):
-        op._attach(work_dir, device)
+    for i, b in zip(todo, built):
+        render_cache.store(render_cache.entry_of(ops[i]), b)
+        builds[i] = b
+    for op, b in zip(ops, builds):
+        assert b is not None
+        op._attach(b, device)

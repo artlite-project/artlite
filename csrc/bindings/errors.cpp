@@ -23,7 +23,6 @@ namespace artlite::bindings {
 void bind_errors(nb::module_& m) {
   // --- Errors ---
   auto exc_error = nb::exception<artlite::Error>(m, "Error");
-  nb::exception<artlite::ExecutableError>(m, "ExecutableError", exc_error);
   auto exc_dispatch = nb::exception<artlite::DispatchError>(m, "DispatchError", exc_error);
   // DispatchError carries .state (ert_cmd_state), .health (the firmware's report
   // on a TIMEOUT as a dict, else None), .dump / .registers (a hang's array state, artlite.coredump;

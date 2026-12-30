@@ -8,7 +8,6 @@ page's ``NS`` slots, which the core's MM2S 1 streams into its own TileControl (`
 ``PCH``), a request of each in flight on one channel. Results in a pinned buffer (``RES``): y, the command count, the
 page count, ``get_coreid()``, the state's page id."""
 
-import os
 from typing import ClassVar
 
 import numpy as np
@@ -19,8 +18,9 @@ from aie.iron import Acquire, Bd, Buffer, DmaChannel, Flow, Kernel, Lock, Progra
 from aie.iron.device import NPU2, Tile
 
 from artlite import txn
+from artlite.build_dir import Build
 from artlite.npu_regs import CORE, EVENT_INSTR_0, EVENT_INSTR_1, ctrl_word
-from artlite.operators import paging
+from artlite.operators import cdo, paging
 from artlite.operators.base import ArgDirection, ArgSpec, ArtcOperator
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.templating import JINJA_ENV
@@ -248,13 +248,13 @@ class PagingProbe(ArtcOperator):
         return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
-def _work_dir(op: ArtcOperator) -> str:
-    return os.path.dirname(op.program.insts_path)
+def _built(op: ArtcOperator) -> Build:
+    return op.program.build
 
 
 def _link(op: PagingProbe) -> paging.Pager:
     cores = [(c, r + 2) for c in range(op.cols) for r in range(ROWS if op.cols > 1 else 2)]
-    return paging.link(_work_dir(op), pages={n: (f"{P}_pg_{n}",) for n in PAGES},
+    return paging.link(_built(op), pages={n: (f"{P}_pg_{n}",) for n in PAGES},
                        pager=f"{P}_pg_self" if op.transport == "self" else f"{P}_pg_request",
                        calls={f"{P}_call": tuple(f"{P}_pg_{n}" for n in PAGES)}, roots=(f"{P}_main",), stack=STACK,
                        cores=cores, state=ST, wake=LW, check=op.variant == "check")
@@ -288,7 +288,7 @@ def test_link_drops_optional(capsys: pytest.CaptureFixture[str]) -> None:
     caller's own code instead), kept in ``Pager.dropped`` and reported (compile only: a big entry past the slot)."""
     op = _compiled(PagingProbe(cols=1, chain=1400))
     entries = {n: (f"{P}_pg_{n}",) for n in ("a", "b")}
-    pg = paging.link(_work_dir(op), pages={"a": (*entries["a"], f"{P}_pg_big"), "b": entries["b"]},
+    pg = paging.link(_built(op), pages={"a": (*entries["a"], f"{P}_pg_big"), "b": entries["b"]},
                      pager=f"{P}_pg_self", calls={f"{P}_call": (f"{P}_pg_a", f"{P}_pg_b", f"{P}_pg_big")},
                      roots=(f"{P}_main",), stack=STACK, cores=[(0, 2), (0, 3)], state=ST, wake=LW,
                      optional=(f"{P}_pg_big",))
@@ -297,7 +297,7 @@ def test_link_drops_optional(capsys: pytest.CaptureFixture[str]) -> None:
     assert pg.pages["a"].entries[1:] == (0,) and paging.symbol([pg.pages["a"].names[0]], f"{P}_pg_a")
     assert "leaves out its optional entries" in capsys.readouterr().err
     with pytest.raises(paging.PagingError, match="will not fit"):  # (not optional: the link fails, naming the code)
-        paging.link(_work_dir(op), pages={"big": (f"{P}_pg_big",)}, pager=f"{P}_pg_self",
+        paging.link(_built(op), pages={"big": (f"{P}_pg_big",)}, pager=f"{P}_pg_self",
                     calls={f"{P}_call": (f"{P}_pg_big",)}, roots=(f"{P}_main",), stack=STACK, cores=[(0, 2), (0, 3)],
                     state=ST, wake=LW)
 
@@ -399,7 +399,7 @@ def test_self_dma(probe: PagingProbe, bench: _Bench) -> None:
 def test_entries_resident_refused(probe: PagingProbe) -> None:
     """A resident function cannot be a page entry."""
     with pytest.raises(paging.PagingError, match="is resident"):
-        paging.link(_work_dir(probe), pages={"x": (f"{P}_call",)}, pager=f"{P}_pg_self", calls={f"{P}_main": (f"{P}_call",)},
+        paging.link(_built(probe), pages={"x": (f"{P}_call",)}, pager=f"{P}_pg_self", calls={f"{P}_main": (f"{P}_call",)},
                     roots=(f"{P}_main",), stack=STACK, cores=[(0, 2)], state=ST, wake=LW)
 
 
@@ -418,7 +418,7 @@ def test_memtile(mprobe: PagingProbe) -> None:
     pg = _link(mprobe)
     store = paging.Store(base=STORE, size=STORE_BYTES, channel=PCH, bd0=PBD0,
                          pagers=tuple(dataclasses.replace(pg, stream_id=i) for i in PAGE_ID))
-    store.check(_work_dir(mprobe), range(mprobe.cols))
+    store.check(cdo.values(_built(mprobe).pdi()), range(mprobe.cols))
     assert [store.bd(k, n) for k in range(4) for n in PAGES] == list(range(PBD0, PBD0 + 4 * len(PAGES)))
     bench = _Bench(mprobe)
     t = txn.Txn()

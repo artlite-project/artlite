@@ -113,7 +113,7 @@ def machine_key() -> str:
 
 def _path() -> str:
     """The calibrations' file (``common/pace.json`` of the cache)."""
-    return cache.adopt(cache.common("pace.json"), "pace.json")
+    return cache.common("pace.json")
 
 
 def _cache() -> dict[str, Any]:
@@ -288,7 +288,7 @@ def resolve(pf: Any) -> int:
     fixed = parse(spec)
     if fixed is not None:
         return pace_word(fixed)
-    key = f"{machine_key()}|{os.path.basename(os.path.dirname(pf.lib.elf_path))}"
+    key = f"{machine_key()}|{pf.lib.build.name}"
     hit = _cache().get(key, {})
     looks = [] if spec.strip().lower() == "recalibrate" or hit.get("version") != VERSION else hit["looks"]
     word, again = verdict(looks)

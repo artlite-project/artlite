@@ -302,7 +302,7 @@ class Catalog:
         self.models_dir = os.path.abspath(models_dir)
         self.parser, self.preset, self.options = parser, preset, dict(options or {})
         self.cache_file = (os.path.join(cache, "models.json") if cache is not None
-                           else cache_dir.adopt(cache_dir.common("server", "models.json"), "server", "models.json"))
+                           else cache_dir.common("server", "models.json"))
         self.entries: dict[str, Entry] = {}
         self._names: dict[str, Entry] = {}
         self._cache: dict[str, Any] = {}

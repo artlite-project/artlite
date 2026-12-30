@@ -1,4 +1,4 @@
-# What every backend shares (dequantization, executables, a model file's scattered reads, GGUF strings, host memory
+# What every backend shares (dequantization, a model file's scattered reads, GGUF strings, host memory
 # operations, the parameter scratchpad, weight packing, the MoE prefill's host step, an expert pool's slots and waits,
 # sampling, byte-level BPE, torch's normal noise, the DiT's activation panels, Qwen4's n-gram embeddings, a drafter's
 # mixes of a prompt chunk's taps, the threads kept for short runs)
@@ -7,7 +7,6 @@ add_library(artlite_core OBJECT
   artlite/bpe.cpp
   artlite/dequant.cpp
   artlite/engram.cpp
-  artlite/executable.cpp
   artlite/file_reads.cpp
   artlite/gguf_json.cpp
   artlite/lora.cpp

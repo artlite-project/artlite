@@ -3,7 +3,6 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 
@@ -19,7 +18,6 @@
 #include <vector>
 
 #include "artlite/error.h"
-#include "artlite/executable.h"
 #include "artlite/shim.h"
 #include "artlite/turn.h"
 #include "bindings/bindings.h"
@@ -182,28 +180,6 @@ void bind_device(nb::module_& m) {
           "detection), nor after a hang detection that kept none (the restarted context's next command hangs). "
           "xdna-driver's module.");
 
-  // --- KernelEntry ---
-  nb::class_<artlite::KernelEntry>(m, "KernelEntry")
-      .def_prop_ro(
-          "asm_instr_runlist",
-          [](nb::pointer_and_handle<artlite::KernelEntry> self) {
-            using Words = nb::ndarray<nb::numpy, const uint32_t, nb::ndim<1>>;
-            nb::list_builder out(self.p->asm_instr_runlist.size());
-            for (const auto& insts : self.p->asm_instr_runlist) out.put(Words(insts.data(), {insts.size()}, self.h));
-            return nb::typed<nb::list, Words>(out.commit());
-          },
-          "The control programs' words: read-only views of the entry's.");
-
-  // --- Executable ---
-  nb::class_<artlite::Executable>(m, "Executable")
-      .def_static("from_files", &artlite::Executable::from_files, "pdi_path"_a, "insts_path"_a)
-      .def(
-          "entry",
-          [](const artlite::Executable& self) -> const artlite::KernelEntry& {
-            return self.entry();
-          },
-          nb::rv_policy::reference_internal);
-
   // --- Device (wraps shim_xdna::device directly) ---
   nb::class_<shim_xdna::device>(m, "Device")
       .def(nb::init<uint32_t>(), "device_index"_a = 0)
@@ -260,20 +236,9 @@ void bind_device(nb::module_& m) {
             return self.alloc_bo(size, static_cast<uint32_t>(XRT_BO_FLAGS_CACHEABLE));
           },
           "size"_a, nb::keep_alive<0, 1>())
-      // create_context from Executable
       // Each context uses a host resident 64 MB buffer which is memory mapped into
       // the ERT instance created to service the workload. The ctrlcode used by the
       // workload is copied into this special memory.
-      .def(
-          "create_context",
-          [](shim_xdna::device& self, const artlite::Executable& exe) {
-            auto& e = exe.entry();
-            nb::gil_scoped_release release;
-            artlite::turn::NewContext turn;
-            return self.create_hw_context(e.pdi);
-          },
-          "exe"_a, nb::keep_alive<0, 1>())
-      // create_context from raw PDI
       .def(
           "create_context",
           [](shim_xdna::device& self, Array<const uint8_t> pdi) {

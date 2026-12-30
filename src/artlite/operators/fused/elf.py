@@ -13,6 +13,7 @@ import numpy as np
 
 from ... import backend, coredump, txn
 from ..._native import ParameterScratchpad
+from ...build_dir import Build
 from ...elf_parser import CTRL_SCRATCHPAD, DataBd, ParsedElf, parse_elf, patch_control_code, pdi_sections
 from ..build import BuildKind, BuildSpec
 from ..design import COLS
@@ -48,7 +49,7 @@ class FusedElf:
         self.segments = scratch_segments((self.layout.span(n) for _, *names in self.runlist for n in names),
                                          layout.SEGMENT_BYTES)
         self.expand_load_pdis = expand_load_pdis
-        self.elf_path: str | None = None
+        self.build: Build | None = None  # (once compiled)
         self._loaded = False
         self._lock = threading.Lock()
         self._device: Any = None
@@ -66,23 +67,18 @@ class FusedElf:
         return self.expand_load_pdis, layout.SEGMENT_BYTES
 
     def designs(self, entry: int | None) -> list[coredump.Design]:
-        """What a hang's report names addresses by (``coredump.annotate``): the build directory and the device of runlist
+        """What a hang's report names addresses by (``coredump.annotate``): the build and the device of runlist
         entry ``entry``'s configuration (None: any device)."""
-        work_dir = os.path.dirname(self.elf_path)
+        assert self.build is not None, "a compiled ELF"
         if entry is None:
-            return [coredump.Design(work_dir)]
+            return [coredump.Design(self.build)]
         op = self.runlist[self._configured(entry)][0]
-        return [coredump.Design(work_dir, devices=(design.device_names(self.operators)[id(op)],))]
+        return [coredump.Design(self.build, devices=(design.device_names(self.operators)[id(op)],))]
 
     def _configured(self, entry: int) -> int:
         """The runlist entry whose operator's device runlist entry ``entry`` runs on: itself (``Library``: its design's
         first)."""
         return entry
-
-    @property
-    def artifacts(self) -> tuple[str, ...]:
-        """The files of a build directory this ELF attaches."""
-        return (f"{self.name}.elf",)
 
     # ------------------------------------------------------------------
     # Compilation (``parallel_compile.compile_all``: build_spec, then a build's _attach)
@@ -90,7 +86,7 @@ class FusedElf:
 
     @property
     def compiled(self) -> bool:
-        return self.elf_path is not None
+        return self.build is not None
 
     def compile(self) -> Self:
         """Build the ELF (cached on disk, the render too: ``render_cache``; several at once:
@@ -130,9 +126,9 @@ class FusedElf:
         """Planning mode (``precompile.Precompiler``): nothing built (``load`` raises)."""
         return self
 
-    def _attach(self, work_dir: str, device: object = None) -> Self:
-        """Bind the ELF built in ``work_dir`` (``device``: compile_all's interface, unused)."""
-        self.elf_path = os.path.join(work_dir, f"{self.name}.elf")
+    def _attach(self, build: Build, device: object = None) -> Self:
+        """Bind the ELF's ``build`` (``device``: compile_all's interface, unused)."""
+        self.build = build
         return self
 
     # ------------------------------------------------------------------
@@ -155,9 +151,9 @@ class FusedElf:
             parallel_compile.no_device()
             with self._lock:
                 if not self._loaded:
-                    if not self.compiled:
+                    if self.build is None:
                         raise RuntimeError(f"{self.name}: compile() first")
-                    self._load(parse_elf(self.elf_path))
+                    self._load(parse_elf(self.build.elf()))
                     self._loaded = True
         return self
 
@@ -166,7 +162,7 @@ class FusedElf:
         import artlite
 
         if elf.partition_columns not in (None, COLS):
-            raise ValueError(f"{self.elf_path}: built for a partition of {elf.partition_columns} columns")
+            raise ValueError(f"{self.build.path}: built for a partition of {elf.partition_columns} columns")
         dev = self._device = artlite.Device()
         self._first_pdi = np.frombuffer(elf.pdi_map[min(elf.pdi_map)].data, np.uint8)  # (configures the context)
         if backend.ADDRESSES_NEED_CONTEXT:
@@ -209,7 +205,8 @@ class FusedElf:
             return
         if self._params is None:
             self.load()
-            path = os.path.join(os.path.dirname(self.elf_path), "params.txt")
+            assert self.build is not None, "a loaded ELF"
+            path = self.build.params
             if self._scratchpad is None or not os.path.exists(path):
                 raise ValueError(f"{self.name}: no runtime parameters ({sorted(values)})")
             self._params = ParameterScratchpad(self._scratchpad.map().view(np.uint32), path)

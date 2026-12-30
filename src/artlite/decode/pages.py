@@ -23,7 +23,6 @@ schedule ledger's core rows keep it per commit):
 import dataclasses
 import functools
 import itertools
-import os
 import sys
 from collections.abc import Iterable
 
@@ -34,7 +33,7 @@ from aie.iron.device import Tile
 from .. import settings, txn
 from ..formats import slot
 from ..formats.common import table_copies
-from ..operators import paging
+from ..operators import cdo, paging
 from ..operators.design import COLS
 from ..overlay import OverlayDevice
 from . import gemv
@@ -262,7 +261,7 @@ class OverlayPages:
         a store per core half), checked against the design's configuration; None without paged formats."""
         if not self.paged:
             return None
-        wd = os.path.dirname(self.program.insts_path)
+        build = self.program.build
         fp = f"{self.pfx}m"
 
         def pager(h: int, row: int, stack: int) -> paging.Pager:
@@ -294,7 +293,7 @@ class OverlayPages:
                 [f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(self.xpages or self.pgh_pages),
                  *[f"{self.pfx}_acc4"] * bool(self.dpages),
                  *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)]
-            return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls, roots=tuple(roots), stack=stack,
+            return paging.link(build, pages=pages, pager=f"{fp}_pg_request", calls=calls, roots=tuple(roots), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
                                stream_id=PG_PAGE_ID[h], optional=tuple(kinds.get("pgx", {}).values()),
                                check=self.page_check, words=self.pg_words)
@@ -314,8 +313,9 @@ class OverlayPages:
             halves = ((c0, b0, base, main), (c1, b1, base + main, size0 + size1 - main))
         stores = tuple(paging.Store(base=base, size=size, channel=ch, bd0=bd0, pagers=g)
                        for (ch, bd0, base, size), g in zip(halves, groups))
+        values = cdo.values(build.pdi())
         for store in stores:
-            store.check(wd, range(COLS))
+            store.check(values, range(COLS))
         return stores
 
     def page_prologue(self, stores: tuple[paging.Store, ...]) -> np.ndarray:

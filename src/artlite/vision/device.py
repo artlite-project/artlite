@@ -9,6 +9,7 @@ from concurrent.futures import Future
 
 import numpy as np
 
+from ..build_dir import Build
 from ..operators import paging
 from ..overlay import OverlayDevice, Transaction
 from . import core as K
@@ -19,14 +20,14 @@ from .roles import ROLES, SPECS
 from .seq import Seq
 
 
-def role_pages(work_dir: str) -> paging.Pager:
+def role_pages(build: Build) -> paging.Pager:
     """The roles' pages (``roles.SPECS``: entries ``vision_ext_<role>``, then the role's ``more``, called from the main
-    loop ``vision_run``; the GEMM calls the epilogues named by ``RoleSpec.gemm_calls``) of the compiled design in
-    ``work_dir``, the same on every core."""
+    loop ``vision_run``; the GEMM calls the epilogues named by ``RoleSpec.gemm_calls``) of the compiled design
+    ``build``, the same on every core."""
     p = K.P
     pages = {r: (f"{p}_ext_{r}", *(f"{p}_{e}" for e in SPECS[r].more)) for r in ROLES}
     gemm_calls = dict.fromkeys(f"{p}_{e}" for r in ROLES for e in SPECS[r].gemm_calls)
-    return link_pages(work_dir, prefix=p, pages=pages, calls={f"{p}_gemm": tuple(gemm_calls)}, state=D.L1["ext"],
+    return link_pages(build, prefix=p, pages=pages, calls={f"{p}_gemm": tuple(gemm_calls)}, state=D.L1["ext"],
                       wake=D.L_WAKE)
 
 
@@ -42,7 +43,7 @@ class VisionDevice(ImageStore):
         if layout is not None:
             self.restore(layout)
         self._packing: Future[None] | None = None  # (``pack_behind``)
-        self.pager = role_pages(self.dev.work_dir)
+        self.pager = role_pages(self.dev.build)
         nop = np.zeros(D.Q // 4, np.int32)
         nop[K.C_KIND] = K.K_NOP
         self.alloc("_nop", D.Q)

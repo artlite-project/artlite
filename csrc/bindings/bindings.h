@@ -28,7 +28,7 @@ nb::ndarray<nb::numpy, T, nb::ndim<1>> owned(std::vector<T>&& v) {
   return {p->data(), {p->size()}, owner};
 }
 
-/// The NPU's turn between processes, Buffer, HwContext, Executable, Device (the shim's objects).
+/// The NPU's turn between processes, Buffer, HwContext, Device (the shim's objects).
 void bind_device(nb::module_& m);
 /// Kernel: dispatches, asynchronous ones and their waits.
 void bind_dispatch(nb::module_& m);

@@ -56,7 +56,6 @@ slot's numbers are those of a step of its sequence alone.
 
 import itertools
 import math
-import os
 from collections.abc import Callable, Hashable, Mapping
 
 import numpy as np
@@ -496,7 +495,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     def _load(self) -> None:
         """The norm weights (NORM), the attention layers' F_ATT objects; (MoE) the control route's registers free."""
         if self.moe or self.qsa:
-            values = cdo.values(os.path.dirname(self.op.program.insts_path))
+            values = cdo.values(self.op.program.build.pdi())
             if self.moe:
                 MR.check_route(values, range(COLS))
             if self.qsa:

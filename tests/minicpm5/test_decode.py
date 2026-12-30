@@ -261,7 +261,7 @@ def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> No
     contexts = []
     for p in range(8):
         if p % 4 == 2:
-            contexts.append(ov.dev.device.create_context(np.fromfile(ov.op.program.pdi_path, np.uint8)))
+            contexts.append(ov.dev.device.create_context(np.frombuffer(ov.op.program.build.pdi(), np.uint8)))
         assert np.array_equal(np.asarray(ov.step(x[p:p + 1], p), np.float32), one[p:p + 1]), p
 
 

@@ -53,10 +53,9 @@ settings.warn_unknown()
 # Re-export low-level C++ bindings for advanced usage
 Kernel = _native.Kernel
 Error = _native.Error
-ExecutableError = _native.ExecutableError
 DispatchError = _native.DispatchError
 HeapFullError = _native.HeapFullError  # ty: ignore[missing-attribute]  # (the build's stub omits it)
 Device = _native.Device
 
-__all__ = ["ArgDirection", "ArgSpec", "Device", "DispatchError", "Error", "ExecutableError", "HeapFullError", "Kernel",
+__all__ = ["ArgDirection", "ArgSpec", "Device", "DispatchError", "Error", "HeapFullError", "Kernel",
            "Program", "Tensor", "bfloat16", "empty", "from_numpy", "profiling", "settings", "txn"]

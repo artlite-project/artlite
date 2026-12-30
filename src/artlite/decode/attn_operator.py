@@ -14,7 +14,6 @@ each memtile (``PG_STORE``, channel ``PG_CH``'s BDs from ``PG_BD``), loaded befo
 and helper cores' memory) page on memtile channel 4 instead (``pg_channels``: the even half's top BDs, a store below the
 attention's)."""
 
-import os
 
 import numpy as np
 from aie.ir import Module
@@ -22,7 +21,7 @@ from aie.iron import Buffer, Lock, ObjectFifo, Worker
 from aie.iron.device import Tile
 
 from .. import txn
-from ..operators import paging
+from ..operators import cdo, paging
 from ..operators.design import COLS
 from . import counts
 from .attn import ATT, TOKEN_ATT, Attn, page_calls, page_entries
@@ -171,19 +170,20 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         if self.attn is None or not self.PAGES:
             return super().page_store()
         formats = super().page_store() or ()  # (paged formats beside them: channel 4's store)
-        wd = os.path.dirname(self.program.insts_path)
+        build = self.program.build
+        values = cdo.values(build.pdi())
         p = self.pfx
         calls = page_calls(p, self.attn)
         stubs = tuple(calls)
         stores = []
         for j in range(self.attn.chain):
             cols = range(j, COLS, self.attn.chain)
-            pg = paging.link(wd, pages=page_entries(p, self.attn.conv is not None), pager=f"{p}_pg_request", calls=calls,
+            pg = paging.link(build, pages=page_entries(p, self.attn.conv is not None), pager=f"{p}_pg_request", calls=calls,
                              roots=(f"{p}_abegin", f"{p}_anb", *stubs), stack=self.ATTN_STACK,
                              cores=[(c, self.ATTN_ROW) for c in cols], state=PG_STATE, wake=PG_WAKE,
                              stream_id=OP_PAGE_ID)
             store = paging.Store(base=PG_STORE, size=PG_STORE_BYTES, channel=PG_CH, bd0=PG_BD, pagers=(pg,))
-            store.check(wd, cols)
+            store.check(values, cols)
             stores.append(store)
         return (*stores, *formats)
 

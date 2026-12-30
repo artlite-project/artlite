@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from artlite.build_dir import CORES, DESIGN, KERNEL, Build, Core, Temps
 from artlite.elf_parser import read_object
 from artlite.measure_ii.demangle import demangle_short
 from artlite.operators import checks, paging
@@ -55,7 +56,7 @@ class Row:
     functions: list[tuple[int, str]]  # resident (bytes, linked name), the largest first
     pager: paging.Pager | None = None
     page_functions: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
-    work_dir: str = ""
+    build: Build | None = None
     device: str = ""  # the core's device in the build's MLIR (a fused ELF has one per array design)
     detail: str = ""  # the entry's operator's configuration (``kernel_detail``)
 
@@ -87,36 +88,32 @@ def rows(b: AppBuild) -> list[Row]:
     for k, design in enumerate(b.designs):
         pagers = {core: pg for pg in b.pagers[k] for core in pg.cores}
         if isinstance(design, FusedElf):
-            work_dir, ops, name = os.path.dirname(design.elf_path), [op for op, *_ in design.runlist], design.name
+            built, ops, name = design.build, [op for op, *_ in design.runlist], design.name
         else:
-            work_dir, ops, name = os.path.dirname(design.program.insts_path), [design], type(design).__name__
-        prj = os.path.join(work_dir, "design.mlir.prj")
-        # (an entry's operator configuration and row -> (end, column, ELF directory): a library's entries of one
+            built, ops, name = design.program.build, [design], type(design).__name__
+        # (an entry's operator configuration and row -> (end, core): a library's entries of one
         # configuration share their code, as the ledger's core rows do)
-        best: dict[tuple[str, str, int], tuple[int, int, str]] = {}
+        best: dict[tuple[str, str, int], tuple[int, Core]] = {}
         cols: dict[tuple[str, str, int], set[int]] = {}
-        ends = sl.core_bytes(work_dir)
-        for d in sorted(os.listdir(prj)):
-            m = sl._ELFS.match(d)
-            if m is None:
-                continue
-            entry, c, r = int(m.group(1)) if m.group(1) else -1, int(m.group(2)), int(m.group(3))
+        ends = sl.core_bytes(built)
+        with built.files(CORES) as temps:
+            elfs = {core: read_object(temps.elf(core)) for core in temps.cores()}
+        for core in elfs:
+            entry, c, r = core.entry, core.col, core.row
             op = ops[entry] if entry >= 0 else ops[0]
             key = (op.kernel_label().split(" (")[0] if entry >= 0 else "", op.kernel_detail() if entry >= 0 else "", r)
             end = ends[(entry, c, r)]
             cols.setdefault(key, set()).add(c)
             if key not in best or end > best[key][0]:
-                best[key] = (end, c, d)
-        for (label, detail, r), (end, c, d) in best.items():
-            elf = read_object(os.path.join(prj, d, f"{d}.elf"))
+                best[key] = (end, core)
+        for (label, detail, r), (end, core) in best.items():
+            c = core.col
             pg = pagers.get((c, r))
-            row = Row(f"{name} ({os.path.basename(work_dir)})", label, r, (c, r), sorted(cols[(label, detail, r)]), end,
-                      _functions(elf, 0, PM_BYTES), pg, work_dir=work_dir,
-                      device=d.removeprefix("elfs_").rsplit("_core_", 1)[0], detail=detail)
+            row = Row(f"{name} ({built.name})", label, r, (c, r), sorted(cols[(label, detail, r)]), end,
+                      _functions(elfs[core], 0, PM_BYTES), pg, build=built, device=core.device, detail=detail)
             if pg is not None:
-                c0, r0 = pg.cores[0]
                 for n in pg.pages:
-                    path = os.path.join(prj, f"page_{c0}_{r0}_{n}.elf")
+                    path = built.page_elf(pg.cores[0], n)
                     if os.path.exists(path):
                         row.page_functions[n] = _functions(read_object(path), pg.slot, PM_BYTES)
             out.append(row)
@@ -124,26 +121,32 @@ def rows(b: AppBuild) -> list[Row]:
 
 
 @functools.cache
-def _cores(work_dir: str) -> dict[tuple[str, str], checks.Core]:
+def _cores(built: Build) -> dict[tuple[str, str], checks.Core]:
     """A build's cores by device and tile "col,row" (``checks.design``)."""
-    with open(os.path.join(work_dir, "design.mlir")) as f:
+    with built.files(DESIGN) as temps, open(temps.design) as f:
         return {(c.device, c.tile): c for c in checks.design(f.read())[1]}
 
 
 def stack(row: Row) -> tuple[int, int, list[tuple[str, int]]] | None:
     """(the core's stack_size, its deepest need, the deepest chain) of a row's shown core; None without the build's
     stack records."""
-    obj, su = os.path.join(row.work_dir, "kernel.o"), os.path.join(row.work_dir, "kernel.su")
-    if not (os.path.exists(obj) and os.path.exists(su) and os.path.exists(os.path.join(row.work_dir, "design.mlir"))):
-        return None
+    assert row.build is not None
     where = f"{row.core[0]},{row.core[1]}"
-    core = _cores(row.work_dir).get((row.device, where))
+    core = _cores(row.build).get((row.device, where))
     if core is None:
         return None
+    with row.build.files(KERNEL, CORES) as temps:
+        if not (os.path.exists(temps.object) and os.path.exists(temps.frames)):
+            return None
+        return _stack(row, core, temps)
+
+
+def _stack(row: Row, core: checks.Core, temps: Temps) -> tuple[int, int, list[tuple[str, int]]]:
+    obj, su, where = temps.object, temps.frames, f"{row.core[0]},{row.core[1]}"
     calls = {c: set(es) for c, es in row.pager.calls.items()} if row.pager else None
     usage = checks.stack_usage(obj, su, calls=calls)
     root = max(sorted(core.callees), key=lambda c: usage.get(c, 0), default=None)
-    frame = checks.core_frames(row.work_dir).get(where, checks.CORE_FRAME) + checks.MAIN_INIT_FRAME
+    frame = checks.core_frames(temps).get(where, checks.CORE_FRAME) + checks.MAIN_INIT_FRAME
     if root is None:
         return core.stack, frame, []
     return core.stack, usage.get(root, 0) + frame, checks.stack_chain(obj, su, root, calls=calls)

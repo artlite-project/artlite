@@ -197,7 +197,6 @@ are packed into its `temps.tar.xz` (a prefill program's 65x smaller), and `artli
 | `artlite-cache clean --superseded-for 2h` | superseded entries once unused for two hours |
 | `artlite-cache clean --other-toolchains` | every toolchain directory except the current venv's |
 | `artlite-cache clean --max-size 20G` | then the least recently used entries until the cache fits (never one used in the last hour) |
-| `artlite-cache clean --legacy` | the files of the layout before toolchain directories, now |
 | `artlite-cache clean --all` | everything Artlite owns, the pace calibration and the server's model index included |
 | `artlite-cache pack [--unused-for 0]` | packs the intermediate files of builds not used for a day (`0`: of every build) |
 | `artlite-cache unpack DIR` | restores a build directory's packed intermediate files |

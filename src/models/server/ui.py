@@ -44,7 +44,7 @@ def fetch() -> str:
     """The directory of the pinned UI build (``TAG``): the copy in the cache's ``common/ui``, else downloaded, verified
     and unpacked there. OSError (or ValueError: a wrong checksum) when it cannot be fetched."""
     tag = TAG
-    out = cache_dir.adopt(cache_dir.common("ui", tag), "ui", tag)
+    out = cache_dir.common("ui", tag)
     if os.path.isfile(os.path.join(out, "index.html")):
         cache_dir.touch(os.path.join(out, "index.html"))
         return out

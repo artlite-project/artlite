@@ -14,6 +14,7 @@ from numpy.typing import DTypeLike
 from . import planning, profiling, txn
 from .argspec import ArgDirection, ArgSpec
 from .backend import _native
+from .build_dir import Build
 
 Kernel = _native.Kernel
 DispatchError = _native.DispatchError
@@ -100,18 +101,15 @@ class Program:
 
     def __init__(
         self,
+        build: Build,
         *,
-        pdi_path: str,
-        insts_path: str,
         arg_specs: list[ArgSpec],
         device: Device | None = None,
     ):
-        self.pdi_path = pdi_path
-        self.insts_path = insts_path
+        self.build = build
         self.arg_specs = arg_specs
         self._arg_bytes = [math.prod(s.shape) * np.dtype(s.dtype).itemsize for s in arg_specs]
         self.device = device
-        self._exe = None
         self._kern = None
         self.context = None
         self._insts_buf = None
@@ -122,7 +120,6 @@ class Program:
         self._prof_cfg = None
         self._prof_name = None
         self._prof_tiles_by_class: dict[str, list[tuple[int, int]]] = {}
-        self._prof_work_dir = None
         self._profilers: list = []
         self._trace_raw = None
         self._trace_seq = 0
@@ -134,7 +131,6 @@ class Program:
         *,
         name: str,
         tiles_by_class: dict[str, list[tuple[int, int]]],
-        work_dir: str,
     ) -> None:
         """Enable NPU profiling output for this Program (called by
         ArtcOperator.compile when ARTLITE_PROFILE is set).
@@ -145,10 +141,9 @@ class Program:
         self._prof_cfg = cfg
         self._prof_name = name
         self._prof_tiles_by_class = tiles_by_class
-        self._prof_work_dir = work_dir
 
     def __repr__(self) -> str:
-        return f"Program(pdi_path={self.pdi_path}, insts_path={self.insts_path}, arg_specs={self.arg_specs})"
+        return f"Program({self.build.path}, arg_specs={self.arg_specs})"
 
     def ensure_loaded(self) -> None:
         """The Device and the instruction buffer (no hardware context yet, see ``kernel``)."""
@@ -157,14 +152,11 @@ class Program:
         planning.no_device()
         if self.device is None:
             self.device = Device()
-        dev = self.device
-
-        self._exe = _native.Executable.from_files(self.pdi_path, self.insts_path)
-        insts = self._exe.entry().asm_instr_runlist[0]
-        if insts.view(np.uint32)[4] & 0xFF == txn.OP_CREATE_SCRATCHPAD:  # (the firmware fails it: ERROR (state 5))
-            raise RuntimeError(f"{self.insts_path}: the design reads scratchpad parameters, which only a library or "
+        insts = self.build.insts()
+        if insts[4] & 0xFF == txn.OP_CREATE_SCRATCHPAD:  # (the firmware fails it: ERROR (state 5))
+            raise RuntimeError(f"{self.build.path}: the design reads scratchpad parameters, which only a library or "
                                "fused program has (prefill GEMMs: their unpaced twin, pace None)")
-        self._insts_buf = dev.alloc_insts_buffer(insts.nbytes)
+        self._insts_buf = self.device.alloc_insts_buffer(insts.nbytes)
         self._insts_buf.map()[:] = insts.view(np.uint8)
         self._insts_buf.sync_to_device()
 
@@ -176,13 +168,14 @@ class Program:
             return self._kern
         self.ensure_loaded()
         dev = self.device
+        pdi = np.frombuffer(self.build.pdi(), np.uint8)
         try:
-            self.context = dev.create_context(self._exe)
+            self.context = dev.create_context(pdi)
         except RuntimeError:
             # (the device has 16 hardware contexts for all processes, and a dropped program keeps its context until
             # the cycle collector runs, because its operator's design objects are reference cycles)
             gc.collect()
-            self.context = dev.create_context(self._exe)
+            self.context = dev.create_context(pdi)
         self._kern = _native.Kernel(dev, self.context)
         if self._watched:
             self._kern.watch([v for w in self._watched for v in w])
@@ -238,7 +231,7 @@ class Program:
         except DispatchError as e:
             from . import coredump
 
-            coredump.annotate(e, [coredump.Design(os.path.dirname(self.insts_path))])
+            coredump.annotate(e, [coredump.Design(self.build)])
             raise
 
     def _dispatch(self, buffers: Sequence[Tensor]) -> None:
@@ -270,7 +263,7 @@ class Program:
             path = os.path.join(self._prof_cfg.out_dir, f"{self._prof_name}.ttbin")
             _native.dump_buffer(self._trace_raw, path)
             if self._trace_seq == 0:
-                profiling.register_trace_dump(path, self._prof_work_dir)
+                profiling.register_trace_dump(path, self.build)
             self._trace_seq += 1
 
     def run(self, *inputs: np.ndarray) -> np.ndarray | tuple[np.ndarray, ...]:

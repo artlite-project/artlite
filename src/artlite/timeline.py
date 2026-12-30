@@ -206,27 +206,27 @@ def _match(functions: list[tuple[int, int, str, str | None]], name: str) -> list
     return exact or [f for f in functions if name in coredump.short_name(f[2])]
 
 
-def resolve(design: coredump.Design, col: int, row: int, spec: str) -> tuple[int, int, str]:
-    """[start, end) of a core's code that ``spec`` names (a function of the build, or a hex range ``0xA-0xB``) and how
+def resolve(found: coredump.Programs, col: int, row: int, spec: str) -> tuple[int, int, str]:
+    """[start, end) of a core's code (``found``: its design's programs) that ``spec`` names (a function of the build, or a hex range ``0xA-0xB``) and how
     the report names it. A function in a code page where another page of the core holds code too is refused."""
     if spec.startswith("0x"):
         a, _, b = spec.partition("-")
         return int(a, 16), int(b, 16), spec
     images: list[tuple[str | None, coredump.Image]] = []
-    for dev in coredump.core_devices(design.prj).get((col, row), ()):
-        if (img := coredump.read_image(coredump.core_elf(design.prj, dev, col, row))) is not None:
+    for dev in found.devices(col, row):
+        if (img := found.core(dev, col, row)) is not None:
             images.append((None, img))
-    pages = design.pages_of(col, row)
-    page_imgs = {n: img for n in (pages.names if pages else ()) if (img := coredump.page_image(design, pages, n))}
+    pages = found.design.pages_of(col, row)
+    page_imgs = {n: img for n in pages.names if (img := found.page(pages, n))} if pages is not None else {}
     images += list(page_imgs.items())
     functions = [(s, e, n, page) for page, img in images for s, e, n in img.functions  # (a page's ELF lists the
                  if page is None or img.code_at <= s < img.code_at + len(img.code)]  # resident code's functions too)
-    found = set(_match(functions, spec))
-    if len(found) != 1:
-        names = ", ".join(sorted(coredump.short_name(f[2]) for f in found))
-        what = "no function" if not found else f"{len(found)} functions ({names[:200]})"
-        raise ValueError(f"{spec!r}: {what} of core ({col}, {row}) in {os.path.basename(design.work_dir)}")
-    start, end, name, page = found.pop()
+    matches = set(_match(functions, spec))
+    if len(matches) != 1:
+        names = ", ".join(sorted(coredump.short_name(f[2]) for f in matches))
+        what = "no function" if not matches else f"{len(matches)} functions ({names[:200]})"
+        raise ValueError(f"{spec!r}: {what} of core ({col}, {row}) in {found.design.build.name}")
+    start, end, name, page = matches.pop()
     if page is not None:
         shared = [n for n, img in page_imgs.items() if n != page and img.code_at < end
                   and start < img.code_at + len(img.code)]
@@ -862,7 +862,7 @@ class Timeline:
                 writes = self._core_writes(design)
                 rec.cores = True
             except ValueError as e:
-                key = os.path.basename(design.work_dir) if design is not None else "?"
+                key = design.build.name if design is not None else "?"
                 if key not in self.errors:
                     print(f"timeline: {key}: its cores count nothing: {e}", file=sys.stderr)
                 self.errors[key] = str(e)
@@ -882,16 +882,23 @@ class Timeline:
         """(address, value): the core rows' counters zeroed, their PC events at the functions they name in
         ``design``."""
         out = []
+        specs = [(c, r, spec) for r, cc in self.rows.items() for c in self.cols for spec in cc.pc]
+        if specs:
+            if design is None:
+                raise ValueError("the transaction's design is not known")
+            name = design.build.name
+            new = [key for key in specs if (name, *key) not in self._pc]
+            if new:
+                with coredump.programs([design]) as found:
+                    for key in new:
+                        if not found:
+                            raise ValueError(f"{design.build.path} is gone")
+                        self._pc[name, *key] = resolve(found[0], *key)
         for r, cc in self.rows.items():
             for c in self.cols:
                 out += [(txn.tile_address(c, r, m.address(i)), 0) for m, i in cc.counters()]
                 for i, spec in enumerate(cc.pc):
-                    if design is None:
-                        raise ValueError("the transaction's design is not known")
-                    key = (design.work_dir, c, r, spec)
-                    if key not in self._pc:
-                        self._pc[key] = resolve(design, c, r, spec)
-                    start, end, _ = self._pc[key]
+                    start, end, _ = self._pc[name, c, r, spec]
                     if cc.mode == "pc":  # (end - 1: the range's last byte, below 0x4000 either way)
                         lo, hi = npu_regs.PC_EVENTS[2 * i:2 * i + 2]
                         out += [(txn.tile_address(c, r, lo), start | npu_regs.PC_VALID),
@@ -921,7 +928,7 @@ class Timeline:
         if dev is not None:
             return dev.designs()[0]
         prog = op.program
-        return coredump.Design(os.path.dirname(prog.insts_path)) if prog is not None else None
+        return coredump.Design(prog.build) if prog is not None else None
 
     def _last_design(self) -> coredump.Design | None:
         dev = self._last_dev()
@@ -932,7 +939,7 @@ class Timeline:
         one)."""
         names = tuple(s.name for s in rec.segs)
         design = rec.design()
-        dname = os.path.basename(design.work_dir) if design is not None else "?"
+        dname = design.build.name if design is not None else "?"
         key = (rec.label, names, dname)
         shape = self.shapes.get(key)
         if shape is None:
@@ -957,7 +964,7 @@ class Timeline:
             return
         shape, layout = link
         shape.runs += 1
-        design = os.path.basename(dev.designs()[0].work_dir)
+        design = dev.designs()[0].build.name
         reads = {slot: slot.read(dev) for slot in shape.starts}
         if any(reads[slot][2] != n for slot, n in shape.starts.items()) or design != shape.design:
             shape.discarded += 1
@@ -1068,7 +1075,7 @@ class Timeline:
         """The PC ranges or entries a row's counters counted, as resolved (per column)."""
         out = []
         for spec in cc.pc:
-            hits = {v for (d, c, r, s), v in self._pc.items() if os.path.basename(d) == design and r == row and s == spec}
+            hits = {v for (d, c, r, s), v in self._pc.items() if d == design and r == row and s == spec}
             out += [f"{n} [{a:#x}, {b:#x})" for a, b, n in sorted(hits)]
         return out
 

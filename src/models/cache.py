@@ -1,4 +1,4 @@
-"""``artlite-cache``: what the build cache holds, and its cleaning (``artlite.cache``).
+"""``artlite-cache``: what the build cache holds, and its cleaning (``artlite.cache``, ``artlite.cache_gc``).
 
 It opens no NPU context, so it is safe to run while models run. Only ``clean --all``, ``--unused-for 0`` and
 ``--other-toolchains`` (another venv may be running) can remove an entry a running process uses.
@@ -10,7 +10,8 @@ import os
 import sys
 import time
 
-from artlite import cache
+from artlite import cache, cache_gc
+from artlite.build_dir import Build
 
 
 def human_size(n: int) -> str:
@@ -22,7 +23,7 @@ def human_size(n: int) -> str:
 
 def ago(t: float, now: float) -> str:
     s = max(0.0, now - t)
-    for unit, n in (("d", cache.DAY), ("h", 3600), ("min", 60)):
+    for unit, n in (("d", cache_gc.DAY), ("h", 3600), ("min", 60)):
         if s >= n:
             return f"{s / n:.0f} {unit} ago"
     return "just now"
@@ -34,7 +35,7 @@ def _rel(path: str) -> str:
 
 def status(args: argparse.Namespace) -> int:
     now = time.time()
-    found = cache.scan()
+    found = cache_gc.scan()
     if not os.path.isdir(cache.ROOT):
         print(f"cache: {cache.ROOT} (empty)")
         return 0
@@ -50,19 +51,15 @@ def status(args: argparse.Namespace) -> int:
             print(f"  {'':{len(o.name)}}  {size} in {len(mine)} entries, last used {ago(o.used, now)}")
         else:
             print(f"  {o.name + '/':{len(current)}}  {size} in {len(mine)} entries")
-    legacy = [e for e in found.entries if e.kind.where == "legacy"]
-    if legacy:
-        print(f"  {'legacy layout':{len(current)}}  {human_size(sum(e.size for e in legacy))} in {len(legacy)} entries "
-              f"(`artlite-cache clean --legacy` removes them now)")
     for path, why in found.skipped:
         print(f"skipped: {_rel(path)} ({why})")
     if found.unknown:
         print(f"not Artlite's, left alone: {', '.join(_rel(p) for p in found.unknown)}")
-    policy = cache.policy()
-    victims = cache.select(found, policy, now=now)
+    policy = cache_gc.policy()
+    victims = cache_gc.select(found, policy, now=now)
     print(f"a cleaning now ({policy.describe()}) would remove {len(victims)} entries "
           f"({human_size(sum(e.size for e, _ in victims))})")
-    last = cache.last_auto()
+    last = cache_gc.last_auto()
     if policy.interval is None:
         print("automatic cleaning: off (ARTLITE_CACHE_GC)")
     elif last:
@@ -78,15 +75,13 @@ def status(args: argparse.Namespace) -> int:
 
 def list_entries(args: argparse.Namespace) -> int:
     now = time.time()
-    entries = [e for e in cache.scan().entries if args.all or e.kind.role in ("entry", "state")]
+    entries = [e for e in cache_gc.scan().entries if args.all or e.kind.role in ("entry", "state")]
     if args.kind:
         entries = [e for e in entries if e.kind.name in args.kind]
     entries.sort(key=(lambda e: -e.size) if args.sort == "size" else (lambda e: -e.used))
     print(f"{'LAST USE':12} {'SIZE':>10}  {'KIND':14} {'LABEL':24} PATH")
     for e in entries:
-        label = e.kind.name if e.kind.where != "legacy" else f"{e.kind.name} (legacy)"
-        if os.path.exists(os.path.join(e.path, cache.TEMPS)):
-            label += " (packed)"
+        label = e.kind.name + (" (packed)" if e.is_build and Build(e.path).packed else "")
         print(f"{ago(e.used, now):12} {human_size(e.size):>10}  {label:14} {e.info().get('label', '')!s:24} "
               f"{_rel(e.path)}")
     return 0
@@ -94,22 +89,21 @@ def list_entries(args: argparse.Namespace) -> int:
 
 def clean(args: argparse.Namespace) -> int:
     try:
-        policy = cache.policy()
+        policy = cache_gc.policy()
         if args.superseded_for is not None:
-            policy = dataclasses.replace(policy, superseded=cache.parse_duration(args.superseded_for))
+            policy = dataclasses.replace(policy, superseded=cache_gc.parse_duration(args.superseded_for))
         if args.unused_for is not None:
-            policy = dataclasses.replace(policy, unused=cache.parse_duration(args.unused_for))
+            policy = dataclasses.replace(policy, unused=cache_gc.parse_duration(args.unused_for))
         if args.max_size is not None:
-            policy = dataclasses.replace(policy, size=cache.parse_size(args.max_size))
+            policy = dataclasses.replace(policy, size=cache_gc.parse_size(args.max_size))
     except ValueError as e:
         print(f"artlite-cache: {e}", file=sys.stderr)
         return 2
-    policy = dataclasses.replace(policy, other_toolchains=args.other_toolchains, all=args.all,
-                                       legacy=0.0 if args.legacy or args.all else policy.legacy)
-    report = cache.clean(policy, dry_run=args.dry_run, wait=False)
+    policy = dataclasses.replace(policy, other_toolchains=args.other_toolchains, all=args.all)
+    report = cache_gc.clean(policy, dry_run=args.dry_run, wait=False)
     if report is None:
         print("waiting for another cleaning to finish ...", file=sys.stderr)
-        report = cache.clean(policy, dry_run=args.dry_run, wait=True)
+        report = cache_gc.clean(policy, dry_run=args.dry_run, wait=True)
     verb = "would remove" if args.dry_run else "removed"
     reasons = ", ".join(f"{reason} {n}" for reason, (n, _) in sorted(report.removed.items()))
     print(f"{verb} {report.entries} entries ({human_size(report.bytes)}){': ' + reasons if reasons else ''}")
@@ -127,14 +121,14 @@ def clean(args: argparse.Namespace) -> int:
 
 def pack(args: argparse.Namespace) -> int:
     try:
-        after = cache.parse_duration(args.unused_for) if args.unused_for is not None else cache.policy().pack
+        after = cache_gc.parse_duration(args.unused_for) if args.unused_for is not None else cache_gc.policy().pack
     except ValueError as e:
         print(f"artlite-cache: {e}", file=sys.stderr)
         return 2
     if after is None:
         print("packing is off (ARTLITE_CACHE_GC pack=off); --unused-for D packs anyway", file=sys.stderr)
         return 0
-    report = cache.pack_all(after, dry_run=args.dry_run)
+    report = cache_gc.pack_all(after, dry_run=args.dry_run)
     print(f"{'would pack' if args.dry_run else 'packed'} the intermediate files of {report.packed[0]} builds "
           f"({human_size(report.packed[1])} {'to free' if args.dry_run else 'freed'})")
     for err in report.errors:
@@ -144,17 +138,13 @@ def pack(args: argparse.Namespace) -> int:
 
 def unpack(args: argparse.Namespace) -> int:
     status = 0
-    for p in args.paths:
-        directory = os.path.abspath(p)
-        while directory != os.path.dirname(directory) and not cache.is_build_dir(directory):
-            directory = os.path.dirname(directory)
-        if not cache.is_build_dir(directory):
-            print(f"artlite-cache: {p}: not in a build directory (rtc_<key>/, fused_<key>/)", file=sys.stderr)
+    for where in args.builds:
+        build = Build.at(where)
+        if build is None:
+            print(f"artlite-cache: {where}: no build", file=sys.stderr)
             status = 2
-        elif cache.unpack(directory):
-            print(f"unpacked {_rel(directory)}")
         else:
-            print(f"{_rel(directory)}: nothing packed")
+            print(f"unpacked {_rel(build.path)}" if build.unpack() else f"{_rel(build.path)}: nothing packed")
     return status
 
 
@@ -182,7 +172,6 @@ def main(argv: list[str] | None = None) -> int:
                         "last D")
     p.add_argument("--other-toolchains", action="store_true", help="every toolchain directory but this venv's")
     p.add_argument("--max-size", metavar="S", help="then the least recently used entries down to S (500M, 30G)")
-    p.add_argument("--legacy", action="store_true", help="every entry of the layout before toolchain directories")
     p.add_argument("--all", action="store_true",
                    help="every entry Artlite owns, also state (pace calibrations, the server's model index) and "
                         "designs a running process uses")
@@ -191,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", "--dry-run", action="store_true", help="only print what would be packed")
     p.add_argument("--unused-for", metavar="D", help="builds not used during the last D (0: every build)")
     p = sub.add_parser("unpack", help="restore a build's packed intermediate files (kernel sources stay plain)")
-    p.add_argument("paths", nargs="+", metavar="PATH", help="a build directory, or a path inside one")
+    p.add_argument("builds", nargs="+", metavar="BUILD", help="a build: its name, or a path in its directory")
     p = sub.add_parser("path", help="print this toolchain's cache directory")
     p.add_argument("--common", action="store_true", help="print the directory of what no toolchain builds")
     args = parser.parse_args(argv)

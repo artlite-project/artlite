@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from artlite.build_dir import Build
 from artlite.gemm.pacing import PACE_BITS, PACE_CLASSES, PACE_IDLE, pace_class, pace_levels, pace_word
 from artlite.operators import bfp16
 from artlite.prefill import pace as P
@@ -152,7 +153,7 @@ def test_search_busy() -> None:
 def test_resolve_looks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Levels that one load found hold and are calibrated again until two loads found a throttle or two found none; a
     first calibration without a throttle stands."""
-    pf = SimpleNamespace(lib=SimpleNamespace(elf_path=str(tmp_path / "fused_x" / "main.elf")))
+    pf = SimpleNamespace(lib=SimpleNamespace(build=Build(str(tmp_path / "fused_x"))))
     word, other = pace_word({pace_class("gu", False): 2}), pace_word({pace_class("gu", False): 1})
     found: list[int] = []
     monkeypatch.setattr(P, "_path", lambda: str(tmp_path / "pace.json"))

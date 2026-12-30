@@ -13,10 +13,6 @@ struct Error : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-struct ExecutableError : Error {
-  using Error::Error;
-};
-
 /// The firmware's report on a command that timed out (ERT_CMD_STATE_TIMEOUT).
 struct CommandHealth {
   /// Index of the last control-code operation the firmware ran: for a host-built

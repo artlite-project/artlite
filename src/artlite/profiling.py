@@ -66,6 +66,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import settings
+from .build_dir import LOWERED, Build
 from .npu_regs import MEMTILE_ROW, MODULES, SHIM_ROW
 
 if TYPE_CHECKING:
@@ -284,7 +285,7 @@ class _Session:
         self.parsed = False
         self.hook_installed = False
         self.profilers: list[_native.Profiler] = []
-        self.trace_dumps: list[tuple[str, str]] = []  # (ttbin path, physical mlir path)
+        self.trace_dumps: list[tuple[str, Build]] = []  # (ttbin path, the design's build)
 
 
 _SESSION = _Session()
@@ -469,9 +470,8 @@ def register_profiler(profiler: _native.Profiler) -> None:
     _SESSION.profilers.append(profiler)
 
 
-def register_trace_dump(ttbin_path: str, work_dir: str) -> None:
-    phys = os.path.join(work_dir, "design.mlir.prj", "input_with_addresses.mlir")
-    _SESSION.trace_dumps.append((ttbin_path, phys))
+def register_trace_dump(ttbin_path: str, build: Build) -> None:
+    _SESSION.trace_dumps.append((ttbin_path, build))
 
 
 def convert_trace_dump(ttbin_path: str, phys_mlir_path: str) -> str | None:
@@ -525,15 +525,13 @@ def _finalize() -> None:
     cfg = _SESSION.config
     if cfg is None or not cfg.convert:
         return
-    for ttbin, phys in _SESSION.trace_dumps:
-        if os.path.exists(phys):
-            convert_trace_dump(ttbin, phys)
-        else:
-            print(
-                f"profiling: physical MLIR not found for {ttbin} (compile with "
-                "--dump-intermediates is required); raw dump kept",
-                file=sys.stderr,
-            )
+    for ttbin, build in _SESSION.trace_dumps:
+        with build.files(LOWERED) as temps:
+            if os.path.exists(temps.lowered):
+                convert_trace_dump(ttbin, temps.lowered)
+            else:
+                print(f"profiling: {build.path} has no {os.path.basename(temps.lowered)} (removed since); {ttbin} kept "
+                      "as it is", file=sys.stderr)
 
 
 if __name__ == "__main__":

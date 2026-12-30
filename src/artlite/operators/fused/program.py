@@ -49,7 +49,7 @@ from .elf import ShimBd
 from .prune import prune
 
 if TYPE_CHECKING:
-    from .locks import Census
+    from ..neighbour_locks import Census
 
 # Bytes of a program's piece (a dispatch: ``Library.run``) at most: the process's two piece BOs share its device heap
 # with the PDIs (smaller on a heap that cannot grow: ``library.Pieces``)
@@ -182,7 +182,7 @@ class Assembler:
     """Programs of a library ELF's blocks (``_cut``)."""
 
     def __init__(self, code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot], census: Census | None = None):
-        """``census``: the library's cores' acquires of a neighbour's lock (``locks.census``; None: every
+        """``census``: the library's cores' acquires of a neighbour's lock (``neighbour_locks.census``; None: every
         configuration with the array reset)."""
         self.header, self.preamble, self.blocks, self.loadpdi = _cut(code, bds, slots)
         # (the PDI load of the next configuration with the reset, the other most likely the firmware's last; the first:

@@ -85,7 +85,7 @@ def architecture() -> Fig:
             [("artlite: Device, Tensor, Program", 0.72), ("Peano, aiecc", 0.28)]]),
         ("C++", [
             [("artlite._native", 0.72), ("your C++ application", 0.28)],
-            [("artlite: Executable, Kernel, Profiler", 1)],
+            [("artlite: Kernel, Profiler", 1)],
             [("shim_xdna", 1), ("shim_xrt", 1)]]),
         ("System", [[("", 1), ("XRT", 1)], []]),
         ("Hardware", [[("NPU", 1)]]),
