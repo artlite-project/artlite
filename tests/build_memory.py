@@ -1,8 +1,8 @@
-"""The build memory model's calibration (``artlite.admission.build_memory``): aiecc on designs of the build
-cache of several sizes, each in a scratch directory with its design.mlir and kernel.o, at ``-j`` 1 and at
-the CPU count, the peak memory of aiecc's process tree (its RSS summed, sampled every 50 ms), and the model's
-estimate beside it. Run it after a toolchain bump (the update-deps skill) on a quiet machine and refit the constants
-where the estimates fall below the peaks.
+"""The build memory model's calibration (``artlite.admission.build_memory``): builds of designs of the build cache of
+several sizes, each in a process and a scratch directory of its own from its design.json, kernel.cc and kernel.o, with
+one link at once and with the CPU count, the peak memory of the process tree (its RSS summed, sampled every 50 ms), and
+the model's estimate beside it. Run it after a toolchain bump (the update-deps skill) on a quiet machine and refit the
+constants where the estimates fall below the peaks.
 
     python -m tests.build_memory [--designs N] [--jobs J ...]
 """
@@ -11,13 +11,25 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from artlite import cache
 from artlite.admission import build_memory
 from artlite.build_dir import DESIGN, KERNEL, NAME, Build
+
+_BUILD = """
+import sys
+from artlite.array import build, model
 from artlite.operators import toolchain
+with open("design.json", encoding="utf-8") as f:
+    text = f.read()
+fused = "main" if model.loads(text).main is not None else None
+build.build(text, path=".", clang=toolchain.clangpp(), run=toolchain.run, kernels=lambda: None, fused=fused,
+            threads=int(sys.argv[1]))
+"""
 
 
 def tree_rss(pid: int) -> int:
@@ -37,11 +49,10 @@ def tree_rss(pid: int) -> int:
     return total
 
 
-def run(work: str, *, flags: list[str], jobs: int) -> tuple[int, float]:
-    """aiecc on ``work``'s design.mlir with the build's ``flags`` and ``jobs`` threads: (its tree's peak RSS, seconds)."""
-    cmd = [toolchain.aiecc(), f"-j{jobs}", f"--peano={toolchain.peano_dir()}", *flags]
+def run(work: str, *, jobs: int) -> tuple[int, float]:
+    """The build of ``work``'s design.json with ``jobs`` links at once: (its tree's peak RSS, seconds)."""
     t0 = time.perf_counter()
-    proc = subprocess.Popen([*cmd, os.path.join(work, "design.mlir")], cwd=work, stdout=subprocess.DEVNULL,
+    proc = subprocess.Popen([sys.executable, "-c", _BUILD, str(jobs)], cwd=work, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True)
     peak = [0]
 
@@ -55,19 +66,21 @@ def run(work: str, *, flags: list[str], jobs: int) -> tuple[int, float]:
     _, err = proc.communicate()
     t.join()
     if proc.returncode:
-        raise RuntimeError(f"aiecc failed in {work}: {err[-2000:]}")
+        raise RuntimeError(f"the build failed in {work}: {err[-2000:]}")
     return peak[0], time.perf_counter() - t0
 
 
 def designs(n: int) -> list[Build]:
-    """n cached builds spread over the sizes of their design.mlir (the largest included)."""
-    found = []
-    for name in sorted(filter(NAME.fullmatch, os.listdir(cache.toolchain_dir()))):
-        build = Build(cache.toolchain_dir(name))
-        if build.done:
-            with build.files(DESIGN) as temps:
-                found.append((os.path.getsize(temps.design), build))
-    found.sort(key=lambda x: x[0])
+    """n cached builds spread over the sizes of their design.json (the largest included)."""
+    names = sorted(filter(NAME.fullmatch, os.listdir(cache.toolchain_dir())))
+    builds = [b for b in (Build(cache.toolchain_dir(name)) for name in names) if b.done]
+
+    def size(build: Build) -> int:
+        with build.files(DESIGN) as temps:
+            return os.path.getsize(temps.design)
+
+    with ThreadPoolExecutor() as pool:  # (each unpacks its build)
+        found = sorted(zip(pool.map(size, builds), builds), key=lambda x: x[0])
     if len(found) <= n:
         return [b for _, b in found]
     return [found[round(i * (len(found) - 1) / (n - 1))][1] for i in range(n)]
@@ -76,20 +89,19 @@ def designs(n: int) -> list[Build]:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--designs", type=int, default=8, help="designs measured (default 8)")
-    p.add_argument("--jobs", type=int, nargs="+", default=[1, os.cpu_count() or 1], help="aiecc -j values")
+    p.add_argument("--jobs", type=int, nargs="+", default=[1, os.cpu_count() or 1], help="links at once")
     args = p.parse_args()
-    print(f"{'design':<24} {'mlir MB':>8} {'-j':>3} {'peak GiB':>9} {'model GiB':>10} {'s':>7}")
+    print(f"{'design':<24} {'text MB':>8} {'-j':>3} {'peak GiB':>9} {'model GiB':>10} {'s':>7}")
     for build in designs(args.designs):
-        flags = build.info()["aiecc_flags"]
         for j in args.jobs:
             with build.scratch() as work:
                 with build.files(KERNEL, DESIGN) as temps:
                     for f in (temps.design, temps.object):
                         shutil.copy(f, work)
-                mlir = os.path.getsize(os.path.join(work, "design.mlir"))
-                peak, secs = run(work, flags=flags, jobs=j)
-            print(f"{build.name:<24} {mlir / 1e6:8.2f} {j:3d} {peak / 2**30:9.2f} "
-                  f"{build_memory(mlir, j) / 2**30:10.2f} {secs:7.1f}", flush=True)
+                size = os.path.getsize(os.path.join(work, "design.json"))
+                peak, secs = run(work, jobs=j)
+            print(f"{build.name:<24} {size / 1e6:8.2f} {j:3d} {peak / 2**30:9.2f} "
+                  f"{build_memory(size, j) / 2**30:10.2f} {secs:7.1f}", flush=True)
 
 
 if __name__ == "__main__":

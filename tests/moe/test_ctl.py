@@ -472,7 +472,7 @@ def test_weights() -> None:
 
 def test_route() -> None:
     """The control route (``ctl.ROUTE``) takes nothing the operators' configurations use: South 7's third slot (their data
-    ids in the first two), the decode route's arbiter and msel (``decode.route.check_route``), a stream id of its own."""
+    ids in the first two), the decode route's arbiter (``array.config.SwitchUse``), a stream id of its own."""
     from artlite.decode import route as MR
 
     regs = dict(ctl.ROUTE)

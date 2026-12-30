@@ -9,12 +9,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, Worker
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2, Tile
 
+from artlite.array.model import Module
 from artlite.decode.gemv import (
     B_TWO,
     KB,
@@ -35,6 +31,11 @@ from artlite.decode.protocol import B_G4, B_G8, C_LEN, F_EMITR, F_GU, F_MSG
 from artlite.formats import FORMATS, TAB, slot
 from artlite.formats.common import table_copies
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES
+from artlite.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, Worker
+from artlite.iron.controlflow import range_
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.operators import bfp16
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import blocks
@@ -664,19 +665,19 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
 }}
 """
 
-    def get_mlir_artifact(self) -> Module:
-        u8, f32, i32 = np.dtype[np.uint8], np.dtype[np.float32], np.dtype[np.int32]
-        a_ty = np.ndarray[(self.tile_bytes,), u8]
-        x_ty = np.ndarray[(self.lanes * (self.chunk.xp + self.chunk.xs),), u8]
-        y_ty = np.ndarray[(self.yn * self.lanes,), f32]
-        o_ty = np.ndarray[(self.y_floats,), f32]
-        s_ty = np.ndarray[(scr_bytes(self.slots),), u8]
-        cmd_ty = np.ndarray[(16,), i32]
-        k_copy = Kernel("mmvh_copy", "kernel.o", [x_ty, x_ty])
-        k_cmd = Kernel("mmvh_cmd", "kernel.o", [a_ty, cmd_ty])
-        k0 = Kernel("mmvh_tile0", "kernel.o", [a_ty, x_ty, s_ty, y_ty])
-        k1 = Kernel("mmvh_tile1", "kernel.o", [cmd_ty, x_ty, s_ty, y_ty])
-        k_add = Kernel("mmvh_add", "kernel.o", [y_ty, y_ty, o_ty])
+    def get_design(self) -> Module:
+        u8, f32, i32 = np.uint8, np.float32, np.int32
+        a_ty = array((self.tile_bytes,), u8)
+        x_ty = array((self.lanes * (self.chunk.xp + self.chunk.xs),), u8)
+        y_ty = array((self.yn * self.lanes,), f32)
+        o_ty = array((self.y_floats,), f32)
+        s_ty = array((scr_bytes(self.slots),), u8)
+        cmd_ty = array((16,), i32)
+        k_copy = Kernel("mmvh_copy", [x_ty, x_ty])
+        k_cmd = Kernel("mmvh_cmd", [a_ty, cmd_ty])
+        k0 = Kernel("mmvh_tile0", [a_ty, x_ty, s_ty, y_ty])
+        k1 = Kernel("mmvh_tile1", [cmd_ty, x_ty, s_ty, y_ty])
+        k_add = Kernel("mmvh_add", [y_ty, y_ty, o_ty])
         a_l3 = ObjectFifo(a_ty, name="mA", depth=4)
         a_fifo = a_l3.cons(depth=4).forward(tile=Tile(0, 1), depth=2, name="mA_l1")
         x_fifo = ObjectFifo(x_ty, name="mX", depth=1)
@@ -716,7 +717,7 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
         tab = slot(self.fmt).mmv_table(self.fmt)
         if tab is not None:
             copies = table_copies(tab)
-            t_ty = np.ndarray[(copies[0].size,), np.dtype[np.uint32]]
+            t_ty = array((copies[0].size,), np.uint32)
             grid = [[Buffer(t_ty, tile=Tile(0, 2 + h), name=f"m_grid{h}{i}", address=TAB[h][i] - 0x70000,
                             initial_value=copies[i]) for i in range(2)] for h in range(2)]
 
@@ -737,6 +738,6 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
             x_h.fill(X)
             y_h.drain(OUT, wait=True)
 
-        rt = Runtime(seq, [np.ndarray[(n_a,), u8], x_ty, np.ndarray[(n * self.y_floats,), f32],
+        rt = Runtime(seq, [array((n_a,), u8), x_ty, array((n * self.y_floats,), f32),
                            a_l3.prod(tile=Tile(0, 0)), x_fifo.prod(tile=Tile(0, 0)), y_fifo.cons(tile=Tile(0, 0))])
-        return Program(NPU2(), rt, workers=[w0, w1]).resolve_program()
+        return Program(rt, workers=[w0, w1]).resolve_program()

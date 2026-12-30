@@ -26,7 +26,7 @@ struct ParamsFile {
   ~ParamsFile() { std::filesystem::remove(path); }
 };
 
-// <num_parameters> <num_slots>, then per parameter: name slot type kind min max; the joint bounds; the commands
+// <num_parameters> <num_slots>, then per parameter: name slot type kind min max; the joint bounds; the commands; the multiples
 const char* kBasic =
     "5 4\n"
     "core_p 0 i32 core - -\n"
@@ -112,6 +112,16 @@ TEST(Scratchpad, ChecksJointBoundsAtValidate) {
   sp.validate();
 }
 
+TEST(Scratchpad, RefusesAnOffsetInsideAWord) {
+  // the commands with the parameters they read, then the offsets' multiples
+  ParamsFile f("1 1\noff 0 i32 addr 0 100\n0\n1\nmain:sequence 1 off\n1\noff 4\n");
+  auto buf = filled(1);
+  artlite::ParameterScratchpad sp(buf.data(), buf.size() * 4, f.path.string());
+  sp.write<uint32_t>("off", 8);
+  EXPECT_EQ(buf[0], 8u);
+  EXPECT_THROW(sp.write<uint32_t>("off", 6), std::invalid_argument);
+}
+
 TEST(Scratchpad, RefusesMalformedFiles) {
   auto buf = filled(8);
   auto load = [&](const std::string& text) {
@@ -130,5 +140,6 @@ TEST(Scratchpad, RefusesMalformedFiles) {
   EXPECT_THROW(load("1 1\na 0 i32 core - -\n1\na a 1 10\n0\n"), std::runtime_error);  // (a bound of an unranged one)
   EXPECT_THROW(load("1 1\na 0 i32 core - -\n0\n"), std::runtime_error);              // (no command count)
   EXPECT_THROW(load("1 1\na 0 i32 core - -\n0\n2\n"), std::runtime_error);           // (commands may share slots)
+  EXPECT_THROW(load("1 1\na 0 i32 core - -\n0\n0\n1\nb 4\n"), std::runtime_error);        // (a multiple of an unknown one)
   EXPECT_THROW(artlite::ParameterScratchpad(buf.data(), 32, "/nonexistent/params.txt"), std::runtime_error);
 }

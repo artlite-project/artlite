@@ -166,7 +166,8 @@ class NpuGemma(OverlayModel):
                 self._p.popitem(last=False)
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | Screened | None:
+    def steps(self, tokens: list[int], *, logits: bool = True,
+              **step: np.ndarray | int | None) -> np.ndarray | Screened | None:
         """(a step of tokens whose per-layer projections are kept writes them instead of projecting the embeddings,
         ``GemmaOverlay.step(p=)``: 0.6 ms less; one that projects keeps its tokens'; with a drafter, a step with
         logits keeps its residual streams: ``hidden_state``)"""
@@ -179,7 +180,7 @@ class NpuGemma(OverlayModel):
         self.t_host += time.perf_counter() - t0
         return out
 
-    def _step_kw(self, tokens: list[int]) -> dict[str, object]:
+    def _step_kw(self, tokens: list[int]) -> dict[str, np.ndarray | None]:
         return {"p": self._kept_p(tokens)}
 
     def _tapped(self, S: int) -> tuple:
@@ -299,7 +300,6 @@ class Gemma(Model):
     parallel = True
     thinks = True
     reasoning = ("<|channel>thought", "<channel|>")  # (a thought is the "thought" channel)
-    tokenizer: GemmaTokenizer
     markers = ("<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>", '<|"|>')  # (a call's strings between <|"|>)
 
     def __init__(self, path: str, *, kv_k: str = "hilo", spec_type: str = "auto", draft_model: str | None = None):
@@ -315,6 +315,7 @@ class Gemma(Model):
         self.eos_token_ids = self.cfg.eos_token_ids
 
     def encode(self, text: str) -> list[int]:
+        assert isinstance(self.tokenizer, GemmaTokenizer)
         return self.tokenizer.encode(text, add_bos=True)
 
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,

@@ -17,13 +17,13 @@ from .images import Grid
 from .sequence import Sequence, load_image
 
 
-class NpuImageEncoder(MediaEncoder):
+class NpuImageEncoder[E: WindowEncoder](MediaEncoder):
     """An mmproj's ``windows.WindowEncoder`` (``network``) for images of at most ``max_tokens`` merged tokens, each at
     its encoder size (``pixels``)."""
 
     MOST_TOKENS: ClassVar[int]  # (the host's cap: the encoder is built for it whatever ``max_tokens``)
     CLS_SLOTS: ClassVar[int] = 0  # (an image's slots beside its merged tokens': a class token's, ``windows.Layout.cls``)
-    encoder: WindowEncoder | None
+    encoder: E | None
     max_tokens: int
 
     def bands(self) -> int:
@@ -32,7 +32,7 @@ class NpuImageEncoder(MediaEncoder):
 
     @abstractmethod
     def network(self, npu: VisionDevice, w: dict, *, max_bands: int, state: dict | None, store: ProgramStore
-                ) -> WindowEncoder:
+                ) -> E:
         """The encoder on a device (``windows.WindowEncoder``)."""
 
     @abstractmethod
@@ -56,7 +56,9 @@ class NpuImageEncoder(MediaEncoder):
     def embeddings(self, im: Image.Image) -> tuple[np.ndarray, Grid]:
         """An image's embeddings (its merged tokens in raster order, projection_dim) and its token grid."""
         px, grid = self.pixels(im)
-        return self.results.get(digest(px), lambda: self.encoder(px)), grid
+        encoder = self.encoder
+        assert encoder is not None  # (built: ``load``, or the caller's ``shared_device``)
+        return self.results.get(digest(px), lambda: encoder(px)), grid
 
     def sequence(self, image: str | bytes | Image.Image) -> Sequence:
         """An image (a file, its bytes or a PIL image) as the language model's tokens (the chat template's ``markup``

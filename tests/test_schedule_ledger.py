@@ -6,59 +6,33 @@ from pathlib import Path
 
 import pytest
 
+from artlite.array import model as M
+
 from . import schedule_ledger as sl
 from .apps import APPS
 from .model_files import require
 
-_DESIGN = """
-module {
-  aie.device(npu2) @op0_Test {
-    %tile_0_2 = aie.tile(0, 2)
-    func.func private @f(i32)
-    func.func private @g()
-    func.func private @h()
-    %core_0_2 = aie.core(%tile_0_2) {
-      scf.while : () -> () {
-        %true = arith.constant true
-        scf.condition(%true)
-      } do {
-        %n = aiex.read_scratchpad_parameter @n : i32
-        %c0 = arith.constant 0 : i32
-        %c1 = arith.constant 1 : i32
-        %c2 = arith.constant 2 : i32
-        %m = arith.muli %n, %c2 : i32
-        scf.for %i = %c0 to %m step %c1 : i32 {
-          func.call @f(%i) : (i32) -> ()
-          %first = arith.cmpi eq, %i, %c0 : i32
-          scf.if %first {
-            func.call @g() : () -> ()
-          }
-        }
-        %more = arith.cmpi sgt, %n, %c1 : i32
-        scf.if %more {
-          func.call @h() : () -> ()
-        } else {
-          func.call @g() : () -> ()
-        }
-        scf.yield
-      }
-      aie.end
-    }
-  }
-  aiex.scratchpad_parameter @n : i32
-}
-"""
+
+def _design() -> M.Module:
+    body: list[M.Statement] = [
+        M.ReadParam("n", "n"),
+        M.Let("m", "mul", ["n", 2]),
+        M.For("i", 0, "m", 1, [M.Call("f", ["i"]), M.Let("first", "eq", ["i", 0]), M.If("first", [M.Call("g", [])])]),
+        M.Let("more", "gt", ["n", 1]),
+        M.If("more", [M.Call("h", [])], [M.Call("g", [])])]
+    return M.Module([M.Device("op0_Test", [(0, 2)], functions={"f": ["i32"], "g": [], "h": []},
+                              cores=[M.Core((0, 2), [M.Forever(body)])])], [M.Param("n", "i32")])
 
 
 @pytest.mark.parametrize(("n", "calls"), [(4, {"f": 8, "g": 1, "h": 1}), (1, {"f": 2, "g": 2})])
 def test_core_calls(n: int, calls: dict[str, int]) -> None:
     """One pass of the main loop; a loop bound and branches on a parameter, a branch on the loop's index."""
-    core = sl.core_calls(_DESIGN, {"n": n})["op0_Test"][(0, 2)]
+    core = sl.core_calls(_design(), {"n": n})["op0_Test"][(0, 2)]
     assert dict(core.calls) == calls and core.unknown == 0
 
 
 def test_core_calls_unknown() -> None:
-    core = sl.core_calls(_DESIGN, {})["op0_Test"][(0, 2)]
+    core = sl.core_calls(_design(), {})["op0_Test"][(0, 2)]
     assert core.unknown == 2 and not core.calls  # (the loop's bound, the branch)
 
 

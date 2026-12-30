@@ -293,9 +293,9 @@ def merger(bd: Builder, w: dict, nm: Names, nb: int, nl: int, md: Merger) -> Non
         free(bd, h)
 
 
-def keys_of(name: str, vt: Vit, **kw: object) -> Keys:
+def keys_of(name: str, vt: Vit, *, valid: tuple | None = None) -> Keys:
     """A level's attention keys (one dense joint sequence) of a ViT tower's heads."""
-    return Keys(name, joint=True, dense=True, heads=vt.HEADS, **kw)
+    return Keys(name, joint=True, dense=True, heads=vt.HEADS, valid=valid)
 
 
 def rope_tile(bd: Builder, nm: Names, lv: TokenLevel, hp: int, band: int) -> Tensor:
@@ -382,7 +382,7 @@ class WindowEncoder:
     def pixel_panels(self, lay: Layout, px: np.ndarray) -> dict[str, np.ndarray]:
         raise NotImplementedError
 
-    def shift(self, tag: object, lay: Layout) -> int:
+    def shift(self, tag: str, lay: Layout) -> int:
         raise NotImplementedError
 
     def state(self) -> dict:
@@ -447,10 +447,10 @@ class WindowEncoder:
         pieces = sorted(((p.layers, i) for i, p in enumerate(prog) if p.layers is not None), reverse=True)
         out, at = [(0, 0)], 0
         while at < self.nl:
-            i = next(i for n, i in pieces if kinds[at:at + n] == kinds[prog[i].start:prog[i].start + n]
-                     and at + n <= self.nl)
+            i, count = next((i, n) for n, i in pieces if kinds[at:at + n] == kinds[prog[i].start:prog[i].start + n]
+                            and at + n <= self.nl)
             out.append((i, at))
-            at += prog[i].layers
+            at += count
         return out + [(len(prog) - 1, 0)]
 
     def _transaction(self, nb: int, i: int, at: int, lay: Layout, pair: bool = False) -> Transaction:

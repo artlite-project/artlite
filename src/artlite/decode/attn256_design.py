@@ -8,11 +8,12 @@ pass, a design of 8 slots: each core emits its own rows, no tokens). A model's d
 from typing import ClassVar
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import Tile
 
+from ..array.model import MemType, Module
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Worker
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.types import array
 from ..operators import kmath
 from ..operators.design import COLS
 from ..operators.words import Kind
@@ -32,6 +33,7 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
     A_FWD = 3  # (the attention core holds its last two A objects: decode.design's A_FWD)
     LENDS_WS = True  # (the attention core's regions in the main core's memory)
     ATTN_ROW = 5
+    attn: AT.AttnShape | None
 
     def __init__(self, *, attn: AT.AttnShape | None, **kw: object):
         assert attn is None or (attn.c_len == C_LEN and attn.a_bytes == kw["tile_bytes"])
@@ -71,28 +73,30 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         """The attention cores (``attn``): per step the q and K / V rows, the cache's objects and their softmax, the end
         (the merge of the west neighbour's partial), the records' emission."""
         p, P, attn = s.p, self.PREFIX, self.attn
-        i32 = np.dtype[np.int32]
+        i32 = np.int32
         x_ty, a_ty = s.x_ty, s.a_ty
         AWs = attn.workspace()
-        aws_ty = np.ndarray[(AWs["size"] // 4,), i32]
+        aws_ty = array((AWs["size"] // 4,), i32)
         i_a = AWs["st"] // 4
-        mws_ty = np.ndarray[(self.workspace()["size"] // 4,), i32]
-        mxs_ty = np.ndarray[(self.xs_bytes,), np.dtype[np.uint8]]
-        k_abegin = Kernel(f"{p}_abegin", "kernel.o", [x_ty, aws_ty, np.int32, mws_ty, mxs_ty])
-        k_anb = Kernel(f"{p}_anb", "kernel.o", [aws_ty])
+        mws_ty = array((self.workspace()["size"] // 4,), i32)
+        mxs_ty = array((self.xs_bytes,), np.uint8)
+        k_abegin = Kernel(f"{p}_abegin", [x_ty, aws_ty, np.int32, mws_ty, mxs_ty])
+        k_anb = Kernel(f"{p}_anb", [aws_ty])
         gt = kmath.SIGMOID.table_words()
-        gt_ty = np.ndarray[(gt.size,), np.dtype[np.uint32]]
-        k_aq = Kernel(f"{p}_aq", "kernel.o", [x_ty, aws_ty, *[gt_ty] * (2 * attn.gate_tab)])
-        k_aqpan = Kernel(f"{p}_aqpan", "kernel.o", [aws_ty])
-        k_akv = Kernel(f"{p}_akv", "kernel.o", [x_ty, aws_ty, np.int32])
-        k_aobj = Kernel(f"{p}_aobj", "kernel.o", [a_ty, aws_ty])
-        k_asoft = Kernel(f"{p}_asoft", "kernel.o", [aws_ty])
-        k_aend = Kernel(f"{p}_aend", "kernel.o", [aws_ty, aws_ty])
-        tok_ty = np.ndarray[(16,), i32]
-        k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, s.r_ty])
+        gt_ty = array((gt.size,), np.uint32)
+        k_aq = Kernel(f"{p}_aq", [x_ty, aws_ty, *[gt_ty] * (2 * attn.gate_tab)])
+        k_aqpan = Kernel(f"{p}_aqpan", [aws_ty])
+        k_akv = Kernel(f"{p}_akv", [x_ty, aws_ty, np.int32])
+        k_aobj = Kernel(f"{p}_aobj", [a_ty, aws_ty])
+        k_asoft = Kernel(f"{p}_asoft", [aws_ty])
+        k_aend = Kernel(f"{p}_aend", [aws_ty, aws_ty])
+        tok_ty = array((16,), i32)
+        k_aemit = Kernel(f"{p}_aemit", [aws_ty, s.r_ty])
 
-        def attn_fn(a_f, x_f, r_f, t_in, t_out, abegin, anb, aq, aqpan, akv, aobj, asoft, aend, aemit, ws, pw, mws, mxs,
-                    col, tabs):
+        def attn_fn(a_f: ObjectFifoHandle, x_f: ObjectFifoHandle, r_f: ObjectFifoHandle, t_in: list[ObjectFifoHandle],
+                    t_out: list[ObjectFifoHandle], abegin: Kernel, anb: Kernel, aq: Kernel, aqpan: Kernel, akv: Kernel,
+                    aobj: Kernel, asoft: Kernel, aend: Kernel, aemit: Kernel, ws: Buffer, pw: Buffer, mws: Buffer,
+                    mxs: Buffer, col: int, tabs: list[Buffer]) -> None:
             # t_in, t_out: the tokens from the west and to the east neighbour of the chain (none at its ends), every
             # attention step: a core produces its east token around its scores (a split step's partial stays in its
             # workspace until the east neighbour has merged it), consumes its west token around its end (the merge
@@ -168,18 +172,17 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
                                             s.r_fifos[c].prod(),
                                             t_in, t_out, k_abegin, k_anb, k_aq, k_aqpan, k_akv, k_aobj, k_asoft, k_aend,
                                             k_aemit, aws[c], aws[c - 1 if c % n else c], s.ws[c], s.xs[c], c, tabs[c]],
-                                  tile=Tile(c, self.ATTN_ROW), stack_size=self.ATTN_STACK,
-                                  dynamic_objfifo_lowering=True, while_true=False))
+                                  tile=Tile(c, self.ATTN_ROW), stack_size=self.ATTN_STACK, while_true=False))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         self._aws = {}  # (made per program: ``_aws_of``)
-        return super().get_mlir_artifact()
+        return super().get_design()
 
     def _aws_of(self, c: int) -> Buffer:
         """Column c's attention workspace (an MoE design's main core holds its acc there: ``_acc``)."""
         if c not in self._aws:
             n = self.attn.workspace()["size"] // 4
-            self._aws[c] = Buffer(np.ndarray[(n,), np.dtype[np.int32]], name=f"{self.PREFIX}_aws{c}",
+            self._aws[c] = Buffer(array((n,), np.int32), name=f"{self.PREFIX}_aws{c}",
                                   initial_value=np.zeros(n, np.int32), tile=Tile(c, self.ATTN_ROW))
         return self._aws[c]
 
@@ -200,9 +203,9 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         A objects differ per column: each core skips its chain head's, M_NTH)."""
         return self.attn.nph if self.attn is not None and self.attn.one else 1
 
-    def _acc_type(self) -> type:
+    def _acc_type(self) -> MemType:
         n = self.attn.workspace()["size"] // 4 if self.attn is not None else SLOTS * self.hidden + 32
-        return np.ndarray[(n,), np.dtype[np.int32]]
+        return array((n,), np.int32)
 
     def _acc(self, c: int) -> Buffer:
         if self.attn is not None:

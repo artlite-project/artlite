@@ -35,13 +35,13 @@ annotations drive.
   instead of 159, and a GemmQ gate/up epilogue through the SiLU table takes 2290 cycles per call vs. 1753 scheduled (512
   gathers).
 - mlir-aie's LUT kernels place their table pairs the same way (`AIE_BANK_A` / `AIE_BANK_B`, `aie_bank_placement.h`).
-- aiecc's placement puts the two copies wherever they fit, often in the same region (360 of 1461 cycles a call in memory
-  stalls on an IQ3_S down dequant, 47 with the copies apart: the GEMM 24% faster). `gemm.gemm_qd.place_around` places a
-  dequantizing core whose format has tables: the copies first, in two regions, neither the one of the D objects (the
-  core's own panels and D's DMA write there), then every other buffer in the region that holds the fewest; without room
-  for that, first fit. First fit right after the tables stacks the weight objects and the scratch in one region (IQ2_S's
-  down: 168 us a chunk against 157). Where the MAC cores fit no planned layout (m 96), `GemmQdOperator._dq_layout` pins
-  the dequantizing core alone, by the same rule.
+- The builder's own placement (`array.alloc`) puts the two copies wherever they fit, often in the same region (360 of
+  1461 cycles a call in memory stalls on an IQ3_S down dequant, 47 with the copies apart: the GEMM 24% faster).
+  `gemm.gemm_qd.place_around` places a dequantizing core whose format has tables: the copies first, in two regions,
+  neither the one of the D objects (the core's own panels and D's DMA write there), then every other buffer in the
+  region that holds the fewest; without room for that, first fit. First fit right after the tables stacks the weight
+  objects and the scratch in one region (IQ2_S's down: 168 us a chunk against 157). Where the MAC cores fit no planned
+  layout (m 96), `GemmQdOperator._dq_layout` pins the dequantizing core alone, by the same rule.
 - `kmath.table_pass` takes the two copies as two pointers (for static tables: the bank sections below; with
   `table_arg`: two buffers of the core, each `ActTable.table_words` long).
 
@@ -58,9 +58,9 @@ annotations drive.
 3. **The compiler remark** (`-Rpass-missed=aie-multi-slot-pseudo`, "missing-memory-bank") covers only loads that can
    issue on either slot. Loads into accumulators, gathers, and 2D / 3D walks are bound to a slot and never reported, so
    the absence of a remark means neither that loads are annotated nor that they are conflict-free.
-4. **Where aiecc put things**: `design.mlir.prj/checked_bank_placement.mlir` of the build's files (`artlite-cache unpack`;
-   when aiecc dumps intermediates); otherwise `llvm-nm -n` on the core's ELF lists the buffer symbols at the core's
-   addresses, where local memory starts at `0x70000`.
+4. **Where the builder put things**: the core's linker script `cores/<program>.ld` of the build's files
+   (`artlite-cache unpack`; `cores.json` names each core's program and the design's buffer behind each symbol) places
+   the buffer symbols at the core's addresses, where local memory starts at `0x70000`.
 
 ## Planning a layout
 
@@ -77,26 +77,26 @@ annotations drive.
    to a loop, whereas a varying count points to a DMA interaction.
 3. **Pin every buffer by address**, from the same buffer list as the L1 budget, so that the plan is the layout. A plan
    that does not fit must fail loudly or fall back to a measured alternative. GemmQd's planar plan returned "no layout"
-   when the second table copy needed a separate region (64 bytes short at Gemma's T = 1024), and aiecc fell back to
-   placing the whole core; adding a `mem_bank` to the two copies forced the MAC loop's streams into the same region
-   (memory stalls rose from 0.99 to 1.41 M cycles per core and dispatch, making the MAC cores slower than the
-   dequantizing core and adding 2% to Gemma's 8K TTFT). Shrinking the MAC stack to 1 KB (the deepest call uses
+   when the second table copy needed a separate region (64 bytes short at Gemma's T = 1024), and fell back to the
+   builder's own placement of the whole core; adding a `mem_bank` to the two copies forced the MAC loop's streams into
+   the same region (memory stalls rose from 0.99 to 1.41 M cycles per core and dispatch, making the MAC cores slower
+   than the dequantizing core and adding 2% to Gemma's 8K TTFT). Shrinking the MAC stack to 1 KB (the deepest call uses
    ~320 B) let the plan fit, dropping stalls to 0.87 M cycles and recovering the TTFT.
 4. **Verify** with the window counters: memory stalls inside the window should be near zero; then use the per-region
    counters for what remains.
 
 Tools:
 
-- **Pinned layouts**: `pin_l1_buffers` (`operators/l1_layout.py`) gives each core-tile ObjectFifo pool dedicated
-  `aie.buffer`s with an `address` (it runs `aie-objectfifo-split` in-process); worker `Buffer`s take `address=`
+- **Pinned layouts**: `pin_l1_buffers` (`operators/l1_layout.py`) gives each core-tile ObjectFifo pool buffers of its
+  own with an address (an edit of the design's split model); worker `Buffer`s take `address=`
   (`GemmQOperator._l1_layout`, `GemmQdOperator._place_plan`).
-- **`Buffer(..., mem_bank=k)`**: aiecc places the buffer in region k and the other buffers around it. In a design that
-  aiecc places, a single such hint reshuffles the rest (step 3): either pin everything, or measure the hot loops after
-  adding it.
+- **`Buffer(..., mem_bank=k)`**: the builder places the buffer in region k and the other buffers around it
+  (bank-pinned before the rest). In a design that the builder places, a single such hint reshuffles the rest (step 3):
+  either pin everything, or measure the hot loops after adding it.
 - **Statics**: use the linker's bank sections, with the attribute after the declarator and one section per array:
   `alignas(64) static const uint32_t t_ab[N] __attribute__((section(".aie.bank0.t_ab"))) = {...};` (clang rejects the
-  attribute list before the declarator). mlir-aie's linker script gives `.aie.bankN` and `.aie.bankN.*` the free space
-  of region N (aiecc reserves it before placing buffers) and fails with the section name when there is none. A library
+  attribute list before the declarator). The cores' linker script gives `.aie.bankN` and `.aie.bankN.*` room in region
+  N (`array.alloc` reserves it before placing buffers, and finds no layout where there is none). A library
   or fused ELF compiles the whole translation unit for every core and strips unreferenced sections; if tables share a
   single `.aie.bank0`, none get stripped and every table stays on every core (a qwen35 prefill core reserved 3712 bytes
   per bank instead of 1600, and a buffer no longer fit).
@@ -104,9 +104,9 @@ Tools:
 ## Case studies
 
 - **A Q4_K GEMM, the GemmQ MAC, planar GemmQd**: memory stalls halved, 8% faster; the GemmQ MAC went from 900 to 783
-  cycles, 9% faster GEMM. In planar GemmQd MAC cores (3B Q2_K down), aiecc put a k-tile's A and D objects in the same
-  region (32% of the MAC window in memory stalls); pinning them (`gemm_qd.PLANAR_PLANS`) took the GEMM from 5.74 to
-  5.15 ms.
+  cycles, 9% faster GEMM. In planar GemmQd MAC cores (3B Q2_K down), the builder's own placement put a k-tile's A and D
+  objects in the same region (32% of the MAC window in memory stalls); pinning them (`gemm_qd.PLANAR_PLANS`) took the
+  GEMM from 5.74 to 5.15 ms.
 - **GemmQd's C tiles in halves** (`csplit`, plan g1s): a two-halves gate/up pass (m 96) loaded and stored each C tile
   in the same region, causing 220800 conflicts per tile, core and dispatch, identical in every run. Placing each tile's
   halves 16 KB apart (regions 1 and 2), with the `pats` walks pairing bands b and b + m / 32 block by block (the MAC

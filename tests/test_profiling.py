@@ -1,13 +1,10 @@
 """Tests for NPU-side profiling (artlite.profiling).
 
 Each test runs in a subprocess because the profiling configuration is parsed
-once per process (from ARTLITE_PROFILE_* env vars) and the trace-mode iron
-hook is process-global.
-
-Counters mode: compile-time perf-counter config injection + ioctl readback.
-Trace mode: hardware event streaming to DDR + Chromium JSON conversion.
+once per process (from ARTLITE_PROFILE_* env vars).
 """
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -15,6 +12,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from artlite import npu_regs
+from artlite.array import model as M
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -111,32 +111,6 @@ def test_profiling_counters(tmp_path):
     assert all(v > 0 for vs in shim.values() for v in vs), shim
 
 
-@pytest.mark.npu_subprocess
-def test_profiling_trace(tmp_path):
-    """Trace mode streams events to DDR and converts to Chromium JSON."""
-    out_dir = _run_profiled(
-        tmp_path,
-        {"ARTLITE_PROFILE": "trace", "ARTLITE_PROFILE_TRACE_SIZE": str(256 * 1024)},
-        ONE_CORE_SCRIPT,
-    )
-
-    # Dumps are cumulative across dispatches; the converted JSON covers all.
-    files = sorted(os.listdir(out_dir))
-    bins = [f for f in files if f.endswith(".ttbin")]
-    jsons = [f for f in files if f.endswith(".json")]
-    assert len(bins) == 1, f"expected 1 trace dump, got {files}"
-    assert len(jsons) == 1, f"expected 1 converted json, got {files}"
-
-    with open(os.path.join(out_dir, jsons[0])) as f:
-
-        events = json.load(f)
-    for name in ("INSTR_EVENT_0", "INSTR_EVENT_1"):
-        markers = [e for e in events if e.get("ph") == "B" and e.get("name") == name]
-        # 2 dispatches x 64 kernel calls; an odd last trace packet stays in the shim DMA (64-byte
-        # bursts of 32-byte packets), losing the last dispatch's final events
-        assert len(markers) in (127, 128), f"{name}: got {len(markers)} markers"
-
-
 ARRAY_SCRIPT = """
 import numpy as np
 from ml_dtypes import bfloat16
@@ -159,8 +133,6 @@ def test_counter_limits():
 
 def test_counter_registers():
     """The register map's counters: addresses and control words, and no address past a module's counters."""
-    from artlite import npu_regs
-
     assert [npu_regs.CORE.address(i) for i in range(4)] == [0x31520, 0x31524, 0x31528, 0x3152C]
     assert [npu_regs.MEM.address(i) for i in range(2)] == [0x11020, 0x11024]
     assert [npu_regs.SHIM.address(i) for i in range(2)] == [0x31020, 0x31024]
@@ -184,69 +156,51 @@ def test_counter_registers():
 
 def test_profile_config_from_env():
     """The configuration is built from the environment once; a malformed value names its variable."""
-    import dataclasses
-
-    from artlite.profiling import CounterSpec, ProfileConfig, TileSelection
+    from artlite.profiling import CounterSpec, ProfileConfig
 
     assert ProfileConfig.from_env({}) is None
     assert ProfileConfig.from_env({"ARTLITE_PROFILE": "off"}) is None
     config = ProfileConfig.from_env({"ARTLITE_PROFILE": "1"})
-    assert config.mode == "counters" and config.sample_every == 1 and config.convert
+    assert config.sample_every == 1
     assert [tuple(spec) for spec in config.counter_specs] == [("core", 33, 34), ("core", 34, 33), ("core", 33, 33),
                                                               ("core", 34, 34)]
-    config = ProfileConfig.from_env({
-        "ARTLITE_PROFILE": "trace", "ARTLITE_PROFILE_TRACE_SIZE": "4096", "ARTLITE_PROFILE_TILES": "first:3",
-        "ARTLITE_PROFILE_SAMPLE_EVERY": "0", "ARTLITE_PROFILE_LATERAL": "1", "ARTLITE_PROFILE_CONVERT": "0",
-    })
-    assert (config.mode, config.trace_size, config.trace_tiles.first, config.sample_every) == ("trace", 4096, 3, 1)
-    assert config.trace_lateral and not config.trace_distribute and not config.convert
-    assert TileSelection.parse("0,2;1,3").tiles == frozenset({(0, 2), (1, 3)})
-    for name, value in (("TRACE_SIZE", "4k"), ("SAMPLE_EVERY", "x"), ("TILES", "first:x"), ("TILES", "0;2"),
-                        ("COUNTERS", "1:2:3")):
+    config = ProfileConfig.from_env({"ARTLITE_PROFILE": "counters", "ARTLITE_PROFILE_DIR": "d",
+                                     "ARTLITE_PROFILE_COUNTERS": "1:2,mt:3:3", "ARTLITE_PROFILE_SAMPLE_EVERY": "0"})
+    assert config == ProfileConfig("d", [CounterSpec("core", 1, 2), CounterSpec("mt", 3, 3)], 1)
+    for name, value in (("SAMPLE_EVERY", "x"), ("COUNTERS", "1:2:3")):
         with pytest.raises(ValueError, match=f"ARTLITE_PROFILE_{name}|bad counter pair"):
             ProfileConfig.from_env({"ARTLITE_PROFILE": "1", f"ARTLITE_PROFILE_{name}": value})
+    with pytest.raises(ValueError, match="ARTLITE_PROFILE=trace"):
+        ProfileConfig.from_env({"ARTLITE_PROFILE": "trace"})
     with pytest.raises(ValueError, match="at most"):
         dataclasses.replace(config, counter_specs=[CounterSpec("mem", 1, 1)] * 3)
 
 
 def test_profile_cache_key():
     """Every field that is not runtime-only is in the cache key: a new field cannot reuse an unprofiled build."""
-    import dataclasses
+    from artlite.profiling import CounterSpec, ProfileConfig
 
-    from artlite.profiling import CounterSpec, ProfileConfig, TileSelection
-
-    runtime = {"out_dir", "convert", "sample_every"}  # (the fields that never change a design: cache_key's docstring)
-    base = ProfileConfig.from_env({"ARTLITE_PROFILE": "trace"})
-    changes = {
-        "mode": "counters", "counter_specs": [CounterSpec("core", 1, 2)], "trace_size": 1, "trace_events": [1],
-        "trace_tiles": TileSelection.parse("first:1"), "trace_lateral": True, "trace_distribute": True,
-    }
-    for field in dataclasses.fields(ProfileConfig):
-        if field.name in runtime:
-            continue
-        assert field.name in changes, f"{field.name}: add it to this test"
-        other = dataclasses.replace(base, **{field.name: changes[field.name]})
-        if field.name == "counter_specs":  # (counters mode only)
-            base_c = dataclasses.replace(base, mode="counters")
-            other = dataclasses.replace(base_c, counter_specs=changes[field.name])
-            assert other.cache_key() != base_c.cache_key(), field.name
-        else:
-            assert other.cache_key() != base.cache_key(), field.name
+    runtime = {"out_dir", "sample_every"}  # (the fields that never change a design: cache_key's docstring)
+    base = ProfileConfig.from_env({"ARTLITE_PROFILE": "1"})
+    changes = {"counter_specs": [CounterSpec("core", 1, 2)]}
+    assert {f.name for f in dataclasses.fields(ProfileConfig)} == runtime | changes.keys(), "add the field to this test"
+    for name, value in changes.items():
+        assert dataclasses.replace(base, **{name: value}).cache_key() != base.cache_key(), name
 
 
-def test_instrumented_tiles():
-    """The tiles of a placed design come from its tile and aie.core ops."""
-    from artlite.profiling import CounterSpec, instrumented_tiles_of
+def test_injected_counters():
+    """The writes that configure the counters come first in the runtime sequence, on every tile of their class."""
+    from artlite.profiling import CounterSpec, inject_perf_counters
 
-    mlir = """%t02 = aie.tile(0, 2)
-    %t12 = aie.tile(1, 2)
-    %t01 = aie.tile(0, 1)
-    %t00 = aie.tile(0, 0)
-    %c = aie.core(%t02) { aie.end }
-    %d = aie.core(%t12) { aie.end }"""
+    first = M.Write32(4, 5, 0, 0)
+    design = M.dumps(M.Module([M.Device("main", [(0, 0), (0, 1), (0, 2), (1, 2)],
+                                        cores=[M.Core((0, 2), []), M.Core((1, 2), [])],
+                                        sequences=[M.Sequence("sequence", [], [first])])]))
     specs = [CounterSpec("core", 33, 34), CounterSpec("mt", 1, 1), CounterSpec("sh", 1, 1)]
-    assert instrumented_tiles_of(mlir, specs) == {"core": [(0, 2), (1, 2)], "mt": [(0, 1)], "sh": [(0, 0)]}
-    assert instrumented_tiles_of(mlir, specs[1:]) == {"mt": [(0, 1)], "sh": [(0, 0)]}
+    for take, tiles in ((specs, [(0, 0), (0, 1), (0, 2), (1, 2)]), (specs[1:], [(0, 0), (0, 1)])):
+        *writes, last = M.loads(inject_perf_counters(design, take)).devices[0].sequences[0].body
+        assert last == first and sorted({(w.column, w.row) for w in writes}) == tiles
+        assert {w.address for w in writes if w.row == 1} == {a for a, _ in npu_regs.MEMTILE.ctrl_writes([(1, 1)])}
 
 
 @pytest.mark.npu_subprocess

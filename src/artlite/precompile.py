@@ -3,10 +3,10 @@
 - ``BuildQueue``: background builds that wait behind the foreground ones on ``parallel_compile``'s pool.
 - ``Precompiler(cmds)``: run commands (tests, an app, a script) in planning mode (``planning``) in subprocesses and
   build the designs they render in the background, so that the real run finds them in the cache, without rendering them
-  again (their builds go into the render manifest: ``operators.render_cache``). Rendering runs on one thread per process
-  (aie.iron), so several commands (a test session's shards) render at once. The test session does
-  this for the selected tests (``tests/conftest.py``). From a shell: ``python -m artlite.precompile CMD ...`` builds
-  everything CMD would compile, then exits.
+  again (their builds go into the render manifest: ``operators.render_cache``). Rendering is Python, a design at a
+  time per process, so several commands (a test session's shards) render at once. The test session does this for the
+  selected tests (``tests/conftest.py``). From a shell: ``python -m artlite.precompile CMD ...`` builds everything CMD
+  would compile, then exits.
 """
 
 import contextlib
@@ -23,7 +23,7 @@ from . import cache_gc, portable, settings
 from .build_dir import Build
 from .operators import render_cache
 from .operators.build import BuildSpec, build, buildable
-from .parallel_compile import BACKGROUND, aiecc_jobs, finish_packing, get_pool, jobs, pack_later
+from .parallel_compile import BACKGROUND, finish_packing, get_pool, jobs, link_jobs, pack_later
 
 
 class BuildQueue:
@@ -56,7 +56,7 @@ class BuildQueue:
 
         def run() -> None:
             try:  # (no ARTLITE_MEASURE_II report: the operator's own compile prints it)
-                built = build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
+                built = build(spec, link_jobs=link_jobs(pool.workers), measure=False)
             except Exception:  # noqa: BLE001 (counted: the operator's own compile reports it)
                 with self._lock:
                     self.failed += 1

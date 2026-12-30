@@ -11,6 +11,7 @@ import numpy as np
 
 from .. import planning, profiling
 from ..argspec import ArgDirection, ArgSpec  # noqa: F401 (an operator declares its arguments with both)
+from ..array import model as M
 from ..build_dir import DESIGN, Build
 from ..runtime import Program
 from .build import BuildKind, BuildSpec, profile_key
@@ -18,8 +19,6 @@ from .kernel_source import KernelSource, translation_unit
 from .toolchain import PACKAGE_DIR
 
 if TYPE_CHECKING:
-    from aie.ir import Module
-
     from .. import Device
     from .._native import Buffer
 
@@ -29,11 +28,11 @@ class ArtcOperator:
 
     Subclasses override:
       - ``get_kernel_src()`` -> C++ source code string, its namespace-scope names under ``kernel_prefix(stem)``
-      - ``get_mlir_artifact()``  -> MLIR module, its kernels declared under the same names
+      - ``get_design()``         -> the array design, its kernels declared under the same names
       - ``get_arg_spec()``       -> list of ArgSpec(direction, shape, dtype)
 
     The build names the kernels by their code (``kernel_source``): ``kernel_source()`` resolves the source,
-    ``mlir_text()`` the design.
+    ``design_text()`` the design.
 
     Usage::
 
@@ -52,12 +51,13 @@ class ArtcOperator:
         result = out.numpy()
     """
 
-    AIECC_FLAGS: tuple[str, ...] = ()  # (aiecc options of the design)
     # (calls the stack check cannot see in the object: (pattern of a caller's linked name, template of its callees'
     # names expanded with the caller's match), ``checks.stack_usage``)
     INDIRECT_CALLS: tuple[tuple[str, str], ...] = ()
     _arg_specs: tuple[ArgSpec, ...] | None = None  # (``arg_specs``, once read)
     periodic = False  # (its runtime sequence has periodic regions, which only a ``Library`` writes out: ``fused.repeat``)
+    _ctor: tuple[tuple[object, ...], dict[str, object]]  # (the constructor's arguments: ``__new__``)
+    _render_key: str | None  # (set by ``render_cache``)
 
     def __new__(cls, *args: object, **kwargs: object) -> Self:
         self = super().__new__(cls)
@@ -113,16 +113,16 @@ class ArtcOperator:
         return ", ".join(shown + [f"{k}={t}" for k, v in kwargs.items()
                                   if k != "periodic" and (t := plain(v)) is not None])
 
-    def mlir_text(self) -> str:
-        """The design's MLIR, its kernel names resolved (rendered once per operator object)."""
-        if "_mlir_text" not in self.__dict__:
-            text = str(self.get_mlir_artifact())
+    def design_text(self) -> str:
+        """The design's text, its kernel names resolved (rendered once per operator object)."""
+        if "_design_text" not in self.__dict__:
+            text = M.dumps(self.get_design())
             ks = self.kernel_source()
-            self._mlir_text = ks.rename(text) if ks is not None else text
-        return self._mlir_text
+            self._design_text = ks.rename(text) if ks is not None else text
+        return self._design_text
 
-    def get_mlir_artifact(self) -> Module | str:
-        """Return MLIR module (or its text) for this operator.
+    def get_design(self) -> M.Module:
+        """Return the array design of this operator.
 
         Must be overridden in subclasses.
         """
@@ -154,19 +154,15 @@ class ArtcOperator:
         return self._arg_specs
 
     def build_spec(self) -> BuildSpec:
-        """Render the operator: its kernel source and MLIR design (``compile`` = this + ``build``)."""
+        """Render the operator: its kernel source and array design (``compile`` = this + ``build``)."""
         if self.periodic:
             raise ValueError(f"{type(self).__name__}: a runtime sequence with periodic regions runs in a Library")
-        profiling_cfg = profiling.get_config()
-        if profiling_cfg is not None and profiling_cfg.mode == "trace":
-            profiling.install_iron_hook()
-
         ks = self.kernel_source()
         source_code = None if ks is None else translation_unit([ks])
 
-        return BuildSpec(kind=BuildKind.RTC, label=type(self).__name__, source=source_code, mlir=self.mlir_text(),
-                         clang_flags=tuple(self.clang_flags), profile_key=profile_key(profiling_cfg),
-                         aiecc_flags=self.AIECC_FLAGS, indirect_calls=self.INDIRECT_CALLS)
+        return BuildSpec(kind=BuildKind.RTC, label=type(self).__name__, source=source_code, design=self.design_text(),
+                         clang_flags=tuple(self.clang_flags), profile_key=profile_key(profiling.get_config()),
+                         indirect_calls=self.INDIRECT_CALLS)
 
     def compile(self, device: Device | None = None) -> ArtcOperator:
         """Compile the operator and prepare for dispatch (cached on disk, the render too: ``render_cache``; several
@@ -194,16 +190,11 @@ class ArtcOperator:
         self.program = Program(build, arg_specs=self.get_arg_spec(), device=device)
         profiling_cfg = profiling.get_config()
         if profiling_cfg is not None:
-            with build.files(DESIGN) as temps, open(temps.design) as f:
-                final_text = f.read()
-            tiles_by_class = profiling.instrumented_tiles_of(
-                final_text, profiling_cfg.counter_specs
-            )
+            with build.files(DESIGN) as temps, open(temps.design, encoding="utf-8") as f:
+                module = M.loads(f.read())
             self.program.profiling_attach(
-                profiling_cfg,
-                name=f"{type(self).__name__}_{build.name[len('rtc_'):][:8]}",
-                tiles_by_class=tiles_by_class,
-            )
+                profiling_cfg, name=f"{type(self).__name__}_{build.name[len('rtc_'):][:8]}",
+                tiles_by_class=profiling.instrumented_tiles(module, profiling_cfg.counter_specs))
         # Do not load program here! Compilation is parallel, and attempt to load here
         # causes RuntimeError: shim_xdna: DRM_IOCTL_AMDXDNA_CREATE_HWCTX IOCTL failed
         # due to multiple contexts being created in parallel
@@ -213,7 +204,7 @@ class ArtcOperator:
         """Dispatch pre-allocated device Buffers (no host sync).
 
         Args:
-            *buffers: artlite.Buffer instances in MLIR sequence order.
+            *buffers: artlite.Buffer instances in the order of the runtime sequence.
         """
         if self.program is None:
             self.compile()

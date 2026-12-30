@@ -57,6 +57,7 @@ slot's numbers are those of a step of its sequence alone.
 import itertools
 import math
 from collections.abc import Callable, Hashable, Mapping
+from types import FunctionType
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -71,7 +72,7 @@ from artlite.decode.attn256_overlay import Attn256Overlay
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import rows_bytes
 from artlite.decode.hc import HcTransfers
-from artlite.decode.model import Snapshot, StepKey, paged_formats
+from artlite.decode.model import InputRegion, Snapshot, StepKey, paged_formats
 from artlite.decode.pages import PG_ONE_CHANNEL
 from artlite.decode.protocol import (
     B_F32,
@@ -350,7 +351,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             name == ("rot_o" if self.paro else "attn_out") and self.ash is not None and self.ash.one)
         return self.SLOTS if whole else super().sp(S, phase)
 
-    def _meta(self, L: int, name: str, rg: object, m: np.ndarray) -> np.ndarray:
+    def _meta(self, L: int, name: str, rg: InputRegion, m: np.ndarray) -> np.ndarray:
         if name == "sdown":  # (its panels in the side chunk: the expert's gate / up reads moe_in's)
             m[M_XC0] = self.op.max_g - 1
         return m
@@ -732,7 +733,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             self.gemv_phase(seq, (-1, "lm"), S, "LOGITS")
         return self._built(seq, st)
 
-    def _part(self, seq: Sequence, st: Step, issue: Callable[..., None], *args: Hashable, key: Hashable = None) -> None:
+    def _part(self, seq: Sequence, st: Step, issue: FunctionType, *args: Hashable, key: Hashable = None) -> None:
         """A part of a step, ``issue(*args)``, copied where another step has it (``Sequence.part``): all but the
         attention's sub-steps, which differ from most other steps'. Its transfers follow from ``args``, ``key``, the
         step's slots and the buffers that ``hc``'s combines and mixers take in turn."""

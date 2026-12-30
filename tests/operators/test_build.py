@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TextIO
 
 import pytest
@@ -16,17 +17,16 @@ from artlite.build_dir import Build, BuildKind, State, Temps
 from artlite.operators import build, toolchain
 from artlite.operators.build import BuildSpec
 
-RTC = BuildSpec(kind=BuildKind.RTC, label="T", source="void f() {}\n", mlir="module {}\n")
-FUSED = BuildSpec(kind=BuildKind.FUSED, label="F", source="void f() {}\n", mlir="module {}\n", expand_load_pdis=True)
+RTC = BuildSpec(kind=BuildKind.RTC, label="T", source="void f() {}\n", design="{}\n")
+FUSED = BuildSpec(kind=BuildKind.FUSED, label="F", source="void f() {}\n", design="{}\n")
 
 
 def _toolchain_at(monkeypatch: pytest.MonkeyPatch, venv: str, checkout: str, *, flag: str = "-O2") -> None:
     """A toolchain installed in ``venv`` and Artlite checked out at ``checkout`` (no toolchain needed)."""
     monkeypatch.setattr(toolchain, "peano_dir", lambda: f"{venv}/llvm-aie")
-    monkeypatch.setattr(toolchain, "mlir_aie_dir", lambda: f"{venv}/mlir_aie")
     monkeypatch.setattr(toolchain, "INCLUDE_DIR", f"{checkout}/include")
     monkeypatch.setattr(toolchain, "clang_cmd_common", lambda: [
-        f"{venv}/llvm-aie/bin/clang++", flag, f"-I{checkout}/include", f"-I{venv}/mlir_aie/include"])
+        f"{venv}/llvm-aie/bin/clang++", flag, f"-I{checkout}/include"])
 
 
 @pytest.fixture
@@ -40,15 +40,14 @@ def test_key_fields(compiler: None) -> None:
     """Every field of a spec that reaches the build is in its key (a field that changed what is built without changing
     the key would serve a stale build)."""
     changes = {
-        "source": "void g() {}\n", "mlir": "module { }\n", "clang_flags": ("-DX=1",), "aiecc_flags": ("--x",),
-        "profile_key": ("counters",),
+        "source": "void g() {}\n", "design": "{ }\n", "clang_flags": ("-DX=1",), "profile_key": ("counters",),
     }
     for spec in (RTC, FUSED):
         base = spec.cache_key()
         assert spec.cache_key() == base
-        for name, value in {**changes, "expand_load_pdis": not spec.expand_load_pdis}.items():
+        for name, value in changes.items():
             assert dataclasses.replace(spec, **{name: value}).cache_key() != base, (spec.kind, name)
-    assert RTC.cache_key() != dataclasses.replace(FUSED, expand_load_pdis=False).cache_key()  # (the kinds' outputs)
+    assert RTC.cache_key() != FUSED.cache_key()  # (the kinds' outputs)
     assert dataclasses.replace(RTC, label="U").cache_key() == RTC.cache_key()  # (the label names, not builds)
     assert dataclasses.replace(RTC, indirect_calls=(("a", "b"),)).cache_key() == RTC.cache_key()  # (a check's)
 
@@ -72,6 +71,21 @@ def test_key_is_content_only(compiler: None, monkeypatch: pytest.MonkeyPatch) ->
     _toolchain_at(monkeypatch, "/venv", "/checkout")
     monkeypatch.setattr(build, "headers_key", lambda: "other headers")
     assert RTC.cache_key() != base
+    monkeypatch.setattr(build, "headers_key", lambda: "headers")
+    assert RTC.cache_key() == base
+    monkeypatch.setattr(build, "builder_key", lambda: "another array builder")
+    assert RTC.cache_key() != base
+
+
+def test_files_key(tmp_path: Path) -> None:
+    """The headers' and the builder's keys hold every file's relative path and contents."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.h").write_text("1")
+    base = build._files_key(str(tmp_path), "**/*")
+    (tmp_path / "sub" / "a.h").write_text("2")
+    changed = build._files_key(str(tmp_path), "**/*")
+    (tmp_path / "sub" / "a.h").rename(tmp_path / "a.h")
+    assert len({base, changed, build._files_key(str(tmp_path), "**/*")}) == 3
 
 
 class _Dist:
@@ -83,11 +97,11 @@ class _Dist:
 
 
 def test_toolchain_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The toolchain's directory is named by the wheels' versions and files: not by the venv (entry scripts, the
+    """The toolchain's directory is named by the wheel's version and files: not by the venv (entry scripts, the
     installer's files), so a reinstall or another venv finds it; a wheel with other files gets another."""
-    record = ("llvm-aie/bin/clang++,sha256=AAA,221704\n../../../bin/aiecc,sha256=VENV1,314\n"
+    record = ("llvm-aie/bin/clang++,sha256=AAA,221704\n../../../bin/tool,sha256=VENV1,314\n"
               "x.dist-info/INSTALLER,sha256=uv,2\nx.dist-info/RECORD,,\nmod/__pycache__/a.pyc,,\n")
-    dists = {"llvm_aie": _Dist("22.0", record), "mlir_aie": _Dist("1.4", record)}
+    dists = {"llvm_aie": _Dist("1.4", record)}
     monkeypatch.setattr(cache.metadata, "distribution", lambda name: dists[name])
 
     def tc_id() -> str:
@@ -96,11 +110,11 @@ def test_toolchain_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
     try:
         base = tc_id()
-        dists["mlir_aie"] = _Dist("1.4", record.replace("VENV1", "VENV2").replace("uv", "pip"))
+        dists["llvm_aie"] = _Dist("1.4", record.replace("VENV1", "VENV2").replace("uv", "pip"))
         assert tc_id() == base
-        dists["mlir_aie"] = _Dist("1.4", record.replace("AAA", "BBB"))
+        dists["llvm_aie"] = _Dist("1.4", record.replace("AAA", "BBB"))
         assert tc_id() != base
-        dists["mlir_aie"] = _Dist("1.5", record)
+        dists["llvm_aie"] = _Dist("1.5", record)
         assert tc_id() != base
     finally:
         cache.toolchain.cache_clear()
@@ -108,14 +122,14 @@ def test_toolchain_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeTools:
-    """The build tools: clang writes its ``-o`` file (and its ``.su`` next to it), aiecc the outputs its flags name, after
-    ``link_files``; ``kill`` names a step at which the tool dies, ``fail`` one at which it fails, each leaving what it had
+    """The build tools: clang writes its ``-o`` file (and its ``.su`` next to it), the array builder its outputs, after
+    the kernels; ``kill`` names a step at which the tool dies, ``fail`` one at which it fails, each leaving what it had
     written."""
 
     def __init__(self) -> None:
         self.kill: str | None = None
         self.fail: str | None = None
-        self.aiecc_runs = 0
+        self.array_runs = 0
         self.clang_runs = 0
 
     def _write(self, path: str, text: str, tool: str) -> None:
@@ -135,25 +149,22 @@ class FakeTools:
         if "-fstack-usage" in cmd:
             open(out[: -len(".o")] + ".su", "w").close()
 
-    def run_aiecc(self, cmd: list[str], *, cwd: str, link_files: Callable[[], None], log: TextIO | None = None) -> None:
-        self.aiecc_runs += 1
-        link_files()
-        full = [c.split("=")[1] for c in cmd if c.startswith("--full-elf-name=")]
-        os.makedirs(os.path.join(cwd, "design.mlir.prj", "elfs_main_core_0_2"))
-        for name in full or ("main.pdi", "insts.bin"):
-            self._write(os.path.join(cwd, name), name, "aiecc")
-        for name in full:
-            self._write(os.path.join(cwd, "design.mlir.prj", f"{name}.unstamped"), name, "")
+    def array(self, text: str, *, path: str, clang: str, run: Callable[..., None], kernels: Callable[[], None],
+              fused: str | None, threads: int | None = None) -> str:
+        self.array_runs += 1
+        kernels()
+        for name in (f"{fused}.elf",) if fused else ("main.pdi", "insts.bin"):
+            self._write(os.path.join(path, name), name, "array")
+        return "built"
 
 
 @pytest.fixture
-def tools(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> FakeTools:
+def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTools:
     fake = FakeTools()
-    tool = tmp_path / "tool"
-    tool.write_text("")
-    for name, value in {"aiecc": lambda: str(tool), "clangpp": lambda: str(tool), "peano_dir": lambda: "/peano",
-                        "clang_cmd_common": lambda: ["clang++"], "run": fake.run, "run_aiecc": fake.run_aiecc}.items():
+    for name, value in {"clangpp": lambda: "clang++", "peano_dir": lambda: "/peano",
+                        "clang_cmd_common": lambda: ["clang++"], "run": fake.run}.items():
         monkeypatch.setattr(toolchain, name, value)
+    monkeypatch.setattr(build.array_build, "build", fake.array)
     monkeypatch.setattr(cache, "ROOT", str(tmp_path / "cache"))
     monkeypatch.setenv("ARTLITE_SKIP_CHECKS", "1")
     monkeypatch.setenv("ARTLITE_IGNORE_CACHE", "0")
@@ -167,25 +178,23 @@ def _only_build() -> Build:
 
 def test_build_caches(tools: FakeTools) -> None:
     for spec, outputs in ((RTC, ("main.pdi", "insts.bin")), (FUSED, ("F.elf",))):
-        tools.aiecc_runs = 0
+        tools.array_runs = 0
         built = build.build(spec)
         assert built.done and built.outputs == outputs and [built.read(n).decode() for n in outputs] == list(outputs)
         with built.files() as temps:
             assert os.path.exists(temps.object) and os.path.exists(temps.frames) and os.path.exists(temps.log)
-        assert build.build(spec) == built and tools.aiecc_runs == 1
+        assert build.build(spec) == built and tools.array_runs == 1
         assert os.path.dirname(built.path) == cache.toolchain_dir().rstrip(os.sep)
 
 
 def test_build_entry(tools: FakeTools) -> None:
     """A build says what it holds and how it was compiled, without paths of this machine (``entry.json``), a hit records
-    its use, and aiecc's unstamped copy of a full ELF is not kept."""
+    its use."""
     built = build.build(FUSED)
     info = built.info()
     assert (info["kind"], info["label"], info["state"]) == ("fused", "F", "done")
-    assert "--full-elf-name=F.elf" in info["aiecc_flags"] and f"--target={toolchain.AIE_TARGET}" in info["clang_flags"]
-    assert not [a for a in info["aiecc_flags"] + info["clang_flags"] if os.sep in a.removeprefix("-Xllc=")]
-    with built.files() as temps:
-        assert not os.path.exists(temps.project("F.elf.unstamped")) and os.path.isdir(temps.project())
+    assert f"--target={toolchain.AIE_TARGET}" in info["clang_flags"]
+    assert not [a for a in info["clang_flags"] if os.sep in a]
     entry = os.path.join(built.path, cache.ENTRY_JSON)
     old = time.time() - 2 * cache.TOUCH_S
     os.utime(entry, (old, old))
@@ -202,10 +211,10 @@ def test_rebuild_starts_empty(tools: FakeTools, monkeypatch: pytest.MonkeyPatch)
     assert built.packed
     monkeypatch.setenv("ARTLITE_IGNORE_CACHE", "1")
     build.build(RTC)
-    assert built.done and not built.packed and not os.path.exists(built.pages) and tools.aiecc_runs == 2
+    assert built.done and not built.packed and not os.path.exists(built.pages) and tools.array_runs == 2
 
 
-@pytest.mark.parametrize("tool", ["pch", "clang", "aiecc"])
+@pytest.mark.parametrize("tool", ["pch", "clang", "array"])
 def test_killed_build_is_built_again(tools: FakeTools, tool: str) -> None:
     """What a killed tool wrote is never taken for cached: the build stays ``building`` until one succeeded."""
     tools.kill = tool
@@ -217,14 +226,14 @@ def test_killed_build_is_built_again(tools: FakeTools, tool: str) -> None:
     assert build.build(RTC) == built and built.done and built.pdi() == b"main.pdi"
     with built.files() as temps, open(temps.object) as f:
         assert f.read() == "object"
-    runs = tools.aiecc_runs
+    runs = tools.array_runs
     build.build(RTC)
-    assert tools.aiecc_runs == runs
+    assert tools.array_runs == runs
     pchs = os.listdir(cache.toolchain_dir("pch"))
     assert len(pchs) == 1 and not pchs[0].endswith(".tmp.pch"), pchs
 
 
-@pytest.mark.parametrize("tool", ["clang", "aiecc"])
+@pytest.mark.parametrize("tool", ["clang", "array"])
 def test_failed_build_keeps_its_files(tools: FakeTools, tool: str) -> None:
     """A build that failed is no cache hit; its files stay plain, the error in its log."""
     tools.fail = tool
@@ -240,7 +249,7 @@ def test_failed_build_keeps_its_files(tools: FakeTools, tool: str) -> None:
     assert build.build(RTC).done
 
 
-def test_published_files_reach_the_disk_first(tools: FakeTools, tmp_path: object,
+def test_published_files_reach_the_disk_first(tools: FakeTools, tmp_path: Path,
                                                monkeypatch: pytest.MonkeyPatch) -> None:
     """What a rename or the state ``done`` publishes is flushed before (a crash can leave an unsynced file empty under its
     name): the precompiled header under its temporary name, the outputs while the build is ``building``."""
@@ -259,7 +268,7 @@ def test_published_files_reach_the_disk_first(tools: FakeTools, tmp_path: object
     assert len(flushed) == 3 and built.done  # (the header)
 
 
-def test_pch_of_touched_headers(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pch_of_touched_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Headers with new modification times and the same contents (a reinstall, a checkout): clang takes their
     precompiled header, and a kernel that includes them reads none of them again."""
     include = tmp_path / "include"
@@ -289,7 +298,7 @@ def test_failed_tool_shows_its_errors() -> None:
         toolchain.run([sys.executable, "-c", "print('one'); print('two'); raise SystemExit(3)"], log=log)
     assert log.getvalue().endswith("\none\ntwo\n[exit code 3]\n\n")
     lines = [f"warning {i}" for i in range(5000)]
-    lines[2000] = "x.mlir:1:2: error: boom"
+    lines[2000] = "x.cc:1:2: error: boom"
     text = toolchain._excerpt("\n".join(lines))
     assert text.splitlines()[:6] == ["... (2000 lines)", lines[2000], *lines[2001:2004], f"... ({5000 - 40 - 2004} lines)"]
     assert text.endswith("\n".join(lines[-40:])) and len(text.splitlines()) == 46

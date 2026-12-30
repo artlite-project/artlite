@@ -2,23 +2,26 @@
 module docstring of ``prefill.attn``)."""
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ...array.model import Module
+from ...iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import kmath, templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -37,13 +40,14 @@ def _cores(T: int, pg: int) -> tuple:
     and V objects of a cache group (``pg`` positions)."""
     rg = pg // 8
 
-    def prm(b_h, fn, ws):
+    def prm(b_h: ObjectFifoHandle, fn: Kernel | None, ws: Buffer) -> None:
         if fn is not None:
             w = b_h.acquire(1)
             fn(w, ws)
             b_h.release(1)
 
-    def core_q(a_h, b_h, o_h, fn, ws, n, k_prm, t_p):
+    def core_q(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, ws: Buffer, n: int,
+               k_prm: Kernel | None, t_p: ScratchpadParameter | None) -> None:
         for _ in forever_():
             prm(b_h, k_prm, ws)
             for _ in steps(T // 8, t_p, 8):
@@ -56,7 +60,8 @@ def _cores(T: int, pg: int) -> tuple:
                 b_h.release(1)
                 a_h.release(1)
 
-    def core_k(a_h, b_h, o_h, fn, ws, k_prm, t_p):
+    def core_k(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, ws: Buffer,
+               k_prm: Kernel | None, t_p: ScratchpadParameter | None) -> None:
         for _ in forever_():
             prm(b_h, k_prm, ws)
             for _ in steps(T // pg, t_p, pg):
@@ -69,7 +74,7 @@ def _cores(T: int, pg: int) -> tuple:
                     a_h.release(1)
                 o_h.release(1)
 
-    def core_v(a_h, o_h, fn, t_p):
+    def core_v(a_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, t_p: ScratchpadParameter | None) -> None:
         for _ in forever_():
             for _ in steps(T // pg, t_p, pg):
                 out = o_h.acquire(1)
@@ -166,26 +171,26 @@ class PrepOperator(ArtcOperator):
             g %= self.wrap
         return {self.p_kv: s.group // 2 * g}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         return self._column_design() if self.shape.per == 1 else self._shared_design()
 
     def _column_design(self) -> Module:
         """One column per KV head (``Shape.per`` 1): Q cores (c, 2), (c, 3), K (c, 4), V (c, 5)."""
         p, T, lay, s = self.pfx, self.T, self.layout, self.shape
         hd, N, pitch, nq = s.hd, lay.N, lay.pitch, self.nq
-        bf = np.dtype[bfloat16]
-        q_ty = [np.ndarray[(8 * n * hd,), bf] for n in nq]  # 8 rows of a Q core's heads
-        row_ty = np.ndarray[(8 * hd,), bf]  # 8 rows of K or V
-        cs_ty = np.ndarray[(8 * 2 * hd,), bf]  # 8 positions x [cos | sin] fp32
-        qo_ty = [np.ndarray[(n * s.qunit // 2,), bf] for n in nq]
-        kg_ty = np.ndarray[(s.kp * s.used // 2,), bf]  # a group's K objects (their records)
-        vg_ty = np.ndarray[(s.used // 2,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_q = Kernel(f"{p}_q0", "kernel.o", [q_ty[0], cs_ty, ws_ty, qo_ty[0], np.int32, np.int32])
-        k_q1 = Kernel(f"{p}_q1", "kernel.o", [q_ty[1], cs_ty, ws_ty, qo_ty[1], np.int32, np.int32])
-        k_k = Kernel(f"{p}_k", "kernel.o", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, vg_ty, np.int32])
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty]) if self.norm else None
+        bf = bfloat16
+        q_ty = [array((8 * n * hd,), bf) for n in nq]  # 8 rows of a Q core's heads
+        row_ty = array((8 * hd,), bf)  # 8 rows of K or V
+        cs_ty = array((8 * 2 * hd,), bf)  # 8 positions x [cos | sin] fp32
+        qo_ty = [array((n * s.qunit // 2,), bf) for n in nq]
+        kg_ty = array((s.kp * s.used // 2,), bf)  # a group's K objects (their records)
+        vg_ty = array((s.used // 2,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        k_q = Kernel(f"{p}_q0", [q_ty[0], cs_ty, ws_ty, qo_ty[0], np.int32, np.int32])
+        k_q1 = Kernel(f"{p}_q1", [q_ty[1], cs_ty, ws_ty, qo_ty[1], np.int32, np.int32])
+        k_k = Kernel(f"{p}_k", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
+        k_v = Kernel(f"{p}_v", [row_ty, vg_ty, np.int32])
+        k_prm = Kernel(f"{p}_prm", [cs_ty, ws_ty]) if self.norm else None
         p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(self.p_kv, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg, n_grp = T // 8, T // s.pg
@@ -193,15 +198,15 @@ class PrepOperator(ArtcOperator):
         # per column and token group [Q core 0's rows | Q core 1's | K rows | V rows], split in the memtile
         sizes = [8 * nq[0] * hd, 8 * nq[1] * hd, 8 * hd, 8 * hd]
         offs = [sum(sizes[:i]) for i in range(4)]
-        a3 = [ObjectFifo(np.ndarray[(sum(sizes),), bf], name=f"lp_a{c}", depth=2) for c in range(COLS)]
+        a3 = [ObjectFifo(array((sum(sizes),), bf), name=f"lp_a{c}", depth=2) for c in range(COLS)]
         a1 = [a3[c].cons().split(offs, tile=Tile(c, 1), depths=[2] * 4, obj_types=[*q_ty, row_ty, row_ty],
                                  names=[f"lp_a{c}_{i}" for i in range(4)]) for c in range(COLS)]
         b = [ObjectFifo(cs_ty, name=f"lp_b{c}", depth=2) for c in range(COLS)]
         # the Q cores' units joined per token group; the K and V cores' group objects joined per group
-        o3 = [ObjectFifo(np.ndarray[(s.qh * s.qunit // 2,), bf], name=f"lp_o{c}", depth=2) for c in range(COLS)]
+        o3 = [ObjectFifo(array((s.qh * s.qunit // 2,), bf), name=f"lp_o{c}", depth=2) for c in range(COLS)]
         o1 = [o3[c].prod().join([0, nq[0] * s.qunit // 2], tile=Tile(c, 1), depths=[2, 2], obj_types=qo_ty,
                                 names=[f"lp_o{c}_{i}" for i in range(2)]) for c in range(COLS)]
-        g3 = [ObjectFifo(np.ndarray[(s.objects * s.used // 2,), bf], name=f"lp_g{c}", depth=2) for c in range(COLS)]
+        g3 = [ObjectFifo(array((s.objects * s.used // 2,), bf), name=f"lp_g{c}", depth=2) for c in range(COLS)]
         g1 = [g3[c].prod().join([0, s.kp * s.used // 2], tile=Tile(c, 1), depths=[2, 2], obj_types=[kg_ty, vg_ty],
                                 names=[f"lp_k{c}", f"lp_v{c}"]) for c in range(COLS)]
 
@@ -211,22 +216,24 @@ class PrepOperator(ArtcOperator):
             for i, fn in enumerate((k_q, k_q1)):
                 workers.append(Worker(core_q, [a1[c][i].cons(), b[c].cons(), o1[c][i].prod(), fn,
                                                Buffer(ws_ty, name=f"lp_ws{c}_{i}"), nq[i], k_prm, p_t],
-                                      tile=Tile(c, 2 + i), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + i), stack_size=self.STACK,
                                       while_true=False))
             workers.append(Worker(core_k, [a1[c][2].cons(), b[c].cons(), g1[c][0].prod(), k_k,
                                            Buffer(ws_ty, name=f"lp_ws{c}_k"), k_prm, p_t],
-                                  tile=Tile(c, 4), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                  tile=Tile(c, 4), stack_size=self.STACK,
                                   while_true=False))
             workers.append(Worker(core_v, [a1[c][3].cons(), g1[c][1].prod(), k_v, p_t], tile=Tile(c, 5),
-                                  stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                  stack_size=self.STACK, while_true=False))
         n_cs, n_kv, n_qs = self.n_cs, self.n_kv, self.n_qs
         uw, qw = s.qunit // 2, s.qh * s.qunit // 2  # (bf16: a Q unit, a column's units of a token group)
         hb, g2, o2, ow, k0b = self.kv_bytes // 2, s.group // 2, s.a_bytes // 2, s.used // 2, self.kv0 // 2
 
         n_nw = self.nw_bytes(hd) // 2
 
-        def seq(G, CS, QS, KV, *rest):
+        def seq(G: RuntimeData, CS: RuntimeData, QS: RuntimeData, KV: RuntimeData,
+                *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             *nw, ah, bh, oh, gh = rest
+            assert isinstance(ah, list) and isinstance(bh, list) and isinstance(oh, list) and isinstance(gh, list)
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -251,13 +258,13 @@ class PrepOperator(ArtcOperator):
                                                     [g2, o2, 576, 1]), offset_parameter=p_kv, group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(n_cs,), bf], np.ndarray[(n_qs,), bf],
-                           np.ndarray[(n_kv,), bf], *([np.ndarray[(n_nw,), bf]] if self.norm else []),
+        rt = Runtime(seq, [array((T * N,), bf), array((n_cs,), bf), array((n_qs,), bf),
+                           array((n_kv,), bf), *([array((n_nw,), bf)] if self.norm else []),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(g3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
     def _shared_design(self) -> Module:
         """Several columns per KV head (``Shape.per`` 2 or 4): column c = per h + j takes its heads' Q (cores (c, 2),
@@ -267,23 +274,23 @@ class PrepOperator(ArtcOperator):
         per value of a head (``Shape.gp``), whose logits the memtile sends in the panels' order."""
         p, T, lay, s = self.pfx, self.T, self.layout, self.shape
         hd, N, pitch, qh, nq, per = s.hd, lay.N, lay.pitch, s.qh, self.nq, s.per
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         gate = s.gate or s.gp > 0
         gn = qh * hd if s.gp else qh  # (gate logits a token and column)
-        q_ty = [np.ndarray[(8 * n * hd,), bf] for n in nq]  # 8 rows of a Q core's heads
-        row_ty = np.ndarray[(8 * hd,), bf]  # 8 rows of K or V (every column's part)
-        gi_ty = np.ndarray[(8 * gn,), bf]  # 8 rows of the column's gate logits
-        cs_ty = np.ndarray[(8 * 2 * hd,), bf]
-        qo_ty = [np.ndarray[(n * s.qunit // 2,), bf] for n in nq]
-        go_ty = np.ndarray[(s.gw // 2,), bf]
-        kg_ty = np.ndarray[(s.kp * s.used // 2,), bf]
-        vg_ty = np.ndarray[(s.used // 2,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_q = [Kernel(f"{p}_q{i}", "kernel.o", [q_ty[i], cs_ty, ws_ty, qo_ty[i], np.int32, np.int32]) for i in range(2)]
-        k_k = Kernel(f"{p}_k", "kernel.o", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, vg_ty, np.int32])
-        k_g = Kernel(f"{p}_{'gp' if s.gp else 'g'}", "kernel.o", [gi_ty, go_ty]) if gate else None
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty]) if self.norm else None
+        q_ty = [array((8 * n * hd,), bf) for n in nq]  # 8 rows of a Q core's heads
+        row_ty = array((8 * hd,), bf)  # 8 rows of K or V (every column's part)
+        gi_ty = array((8 * gn,), bf)  # 8 rows of the column's gate logits
+        cs_ty = array((8 * 2 * hd,), bf)
+        qo_ty = [array((n * s.qunit // 2,), bf) for n in nq]
+        go_ty = array((s.gw // 2,), bf)
+        kg_ty = array((s.kp * s.used // 2,), bf)
+        vg_ty = array((s.used // 2,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        k_q = [Kernel(f"{p}_q{i}", [q_ty[i], cs_ty, ws_ty, qo_ty[i], np.int32, np.int32]) for i in range(2)]
+        k_k = Kernel(f"{p}_k", [row_ty, cs_ty, ws_ty, kg_ty, np.int32])
+        k_v = Kernel(f"{p}_v", [row_ty, vg_ty, np.int32])
+        k_g = Kernel(f"{p}_{'gp' if s.gp else 'g'}", [gi_ty, go_ty]) if gate else None
+        k_prm = Kernel(f"{p}_prm", [cs_ty, ws_ty]) if self.norm else None
         p_cs, p_kv = ScratchpadParameter(P_CS, np.int32), ScratchpadParameter(self.p_kv, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg, n_grp = T // 8, T // s.pg
@@ -300,11 +307,11 @@ class PrepOperator(ArtcOperator):
             j = c % per
             pc = parts(j)
             offs = [sum(n for _, n in pc[:i]) for i in range(len(pc))]
-            a3 = ObjectFifo(np.ndarray[(sum(n for _, n in pc),), bf], name=f"lp_a{c}", depth=2)
+            a3 = ObjectFifo(array((sum(n for _, n in pc),), bf), name=f"lp_a{c}", depth=2)
             a1[c] = (a3, a3.cons().split(offs, tile=Tile(c, 1), depths=[2] * len(pc), obj_types=[t for t, _ in pc],
                                          names=[f"lp_a{c}_{i}" for i in range(len(pc))],
                                          to_stream=[gwalk if t is gi_ty else None for t, _ in pc]))
-            o3 = ObjectFifo(np.ndarray[(s.tgu // 2,), bf], name=f"lp_o{c}", depth=2)
+            o3 = ObjectFifo(array((s.tgu // 2,), bf), name=f"lp_o{c}", depth=2)
             jo = [0, nq[0] * s.qunit // 2] + ([qh * s.qunit // 2] if gate else [])
             o1[c] = (o3, o3.prod().join(jo, tile=Tile(c, 1), depths=[2] * len(jo),
                                         obj_types=qo_ty + ([go_ty] if gate else []),
@@ -315,7 +322,7 @@ class PrepOperator(ArtcOperator):
 
         core_q, core_k, core_v = _cores(T, s.pg)
 
-        def core_g(a_h, o_h, fn, t_p):
+        def core_g(a_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for _ in steps(n_tg, t_p, 8):
                     x = a_h.acquire(1)
@@ -330,26 +337,28 @@ class PrepOperator(ArtcOperator):
             for i in range(2):
                 workers.append(Worker(core_q, [sp[i].cons(), b[c].cons(), jn[i].prod(), k_q[i],
                                                Buffer(ws_ty, name=f"lp_ws{c}_{i}"), nq[i], k_prm, p_t],
-                                      tile=Tile(c, 2 + i), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + i), stack_size=self.STACK,
                                       while_true=False))
             if j == 0:
                 workers.append(Worker(core_k, [sp[2].cons(), b[c].cons(), kvo[c].prod(), k_k,
                                                Buffer(ws_ty, name=f"lp_ws{c}_k"), k_prm, p_t],
-                                      tile=Tile(c, 4), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 4), stack_size=self.STACK,
                                       while_true=False))
             elif j == 1:
                 workers.append(Worker(core_v, [sp[3 if gate else 2].cons(), kvo[c].prod(), k_v, p_t], tile=Tile(c, 5),
-                                      stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                      stack_size=self.STACK, while_true=False))
             if gate:
                 workers.append(Worker(core_g, [sp[3 if j == 0 else 2].cons(), jn[2].prod(), k_g, p_t],
                                       tile=Tile(c, 5 if j == 0 else 4), stack_size=2 * self.STACK,  # (the sigmoid's frame)
-                                      dynamic_objfifo_lowering=True, while_true=False))
+                                      while_true=False))
         n_cs, n_kv, n_qs, n_nw = self.n_cs, self.n_kv, self.n_qs, self.nw_bytes(hd) // 2
         tw, uw = s.tgu // 2, s.qunit // 2  # (bf16 of a column's token group in QS, of a Q unit)
         hb, g2, o2, ow, k0b = self.kv_bytes // 2, s.group // 2, s.a_bytes // 2, s.used // 2, self.kv0 // 2
 
-        def seq(G, CS, QS, KV, *rest):
+        def seq(G: RuntimeData, CS: RuntimeData, QS: RuntimeData, KV: RuntimeData,
+                *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             *nw, ah, bh, oh, gh = rest
+            assert isinstance(ah, list) and isinstance(bh, list) and isinstance(oh, list) and isinstance(gh, list)
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -394,10 +403,10 @@ class PrepOperator(ArtcOperator):
                 gh[2 * h + j].drain(KV, pat, offset_parameter=p_kv, group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(n_cs,), bf], np.ndarray[(n_qs,), bf],
-                           np.ndarray[(n_kv,), bf], *([np.ndarray[(n_nw,), bf]] if self.norm else []),
+        rt = Runtime(seq, [array((T * N,), bf), array((n_cs,), bf), array((n_qs,), bf),
+                           array((n_kv,), bf), *([array((n_nw,), bf)] if self.norm else []),
                            [a1[c][0].prod(tile=Tile(c, 0)) for c in range(COLS)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b)],
                            [o1[c][0].cons(tile=Tile(c, 0)) for c in range(COLS)],
                            [f.cons(tile=Tile(c, 0)) for c, f in kvo.items()]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

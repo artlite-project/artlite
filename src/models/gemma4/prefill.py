@@ -54,6 +54,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode.image import Region, TileImage
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import gemm as PG
@@ -167,7 +168,7 @@ class GemmaPrefill(ChunkPrefill):
         self.kh = PG.input_k(img, ("q", "k", "v", "gate", "up", "pgate"))
         assert self.kh == H, "the norms' bf16 blocks: the GEMMs' K"
         self.d_pitch = dp = PG.d_pitch(img, t)
-        gemms: dict[tuple, object] = {}  # (one object per distinct GEMM)
+        gemms: dict[tuple, ArtcOperator] = {}  # (one object per distinct GEMM)
         self.pitch = {}
         for L in own:
             hd = cfg.head_dim(L)
@@ -224,7 +225,7 @@ class GemmaPrefill(ChunkPrefill):
         self._rows()
         self._library()
 
-    def _paro_plans(self, u: int, gemms: dict[tuple, object]) -> dict[tuple[int, str], PG.PhasePlan]:
+    def _paro_plans(self, u: int, gemms: dict[tuple, ArtcOperator]) -> dict[tuple[int, str], PG.PhasePlan]:
         """(PARO) The GEMM plans of blocks of u tokens but down's: q, k, v into one layout, each from its copy in XR;
         gate and up of row tile pairs, h = gelu(gate) up into GU (``plan_gate_up_pair``'s ``act``); o; pgate from its
         copy; proj's row groups."""
@@ -314,8 +315,8 @@ class GemmaPrefill(ChunkPrefill):
         nb, nv, gp, rots, nrm = T // u, T // v, self.gplans[u], self.rots[u], self.norms[u]
         fp, n_d, ple = self.f_parts[v], self.n_ds[v], self.ples[u]
 
-        def blk(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0, n: int = 0) -> str:  # (block
-            # j's slice of n tokens a block, default u)
+        def blk(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0, n: int = 0) -> str:
+            # (block j's slice of n tokens a block, default u)
             return sl(buf, j * (n or u) * (row or rb[buf]) + extra, op, i=i)
 
         def rot(L: int, kind: str, src: str, dst: str, row: int = 0) -> list[tuple]:  # (a rotation's blocks; XR: the
@@ -411,7 +412,7 @@ class GemmaPrefill(ChunkPrefill):
                 k += 1
         self.prm_off = {L: i * 4096 for i, L in enumerate(self.layers)}  # (the preps' parameter objects)
 
-    def _np(self, key: object, op: object) -> str:
+    def _np(self, key: str | tuple[int, str], op: ArtcOperator) -> str:
         o = self.np_off[key]
         return f"NP[{o}:{o + arg_bytes(op, 0)}]"
 
@@ -498,7 +499,7 @@ class GemmaPrefill(ChunkPrefill):
         ov, dev, cfg, img, H = self.ov, self.ov.dev, self.cfg, self.img, self.H
         npb = dev.view("NP").view(np.uint16)
 
-        def put(key: object, wp: str | None, w1: str | None, scale: float) -> None:
+        def put(key: str | tuple[int, str], wp: str | None, w1: str | None, scale: float) -> None:
             o = self.np_off[key] // 2
             w = None if w1 is None else np.ones(H, np.float32) if self.paro else img._vec(w1)  # (PARO: in the rotations)
             v = residual_params(None if wp is None else img._vec(wp), w, scale, H)

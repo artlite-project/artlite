@@ -3,21 +3,16 @@
 SKILL.md section 5 has the budget, the symptoms and how to see where an app's program memory goes.
 
 Levers that worked (1.1 KB saved on the decode overlay's main core):
-- **Worker loops**: use IRON's `range_` (aiecc narrows its counter to i32 when the bound is a constant or read from a
-  buffer; an index counter costs two registers and a carry per loop), `design.range32` for a body that computes with
-  the i32 induction variable, and `forever_()` with `Worker(while_true=False)` for a core's infinite loop
-  (`scf.while(true)` with no counter saves 48-192 B per core, and 816 B on a small core whose counted loop LLVM had
-  unrolled). Together, i32 loops and `while_true=False` took 624 B off the decode main core. opt fully unrolls a
-  constant-trip worker loop to drop the rotation of the FIFO objects' pointers (+800 B for the 32 panels of the Qwen
-  decode GDN core); `range32(n, unroll=False)` keeps such a loop rolled. A global cap on unrolling cost the Gemma
-  prefill 22% instead, because other cores' unrolled loops are hot. The cores' llc runs with
-  `--enable-aie-zol-without-minitercount=false` (`operators/toolchain.py` `CORE_LLC_FLAGS`, aiecc `-Xllc`); otherwise
-  loops without a known minimum trip count (FIFO skip loops) would become zero-overhead loops padded with NOP bundles
-  (~180 B each). aiecc's `-Xopt=<arg>` reaches the cores' opt (`-opt-bisect-limit=<n>`, `-opt-disable=<passes>`) to
-  find which pass grows a core.
+- **Worker loops**: `range_` (its counter is an i32 a body computes with); a core's endless loop, a Worker's default
+  or `forever_()` with `Worker(while_true=False)`, has no counter. `array.cores` decides unrolling and hardware loops
+  loop by loop: an innermost loop of a constant count is unrolled only by the period of its FIFO ends' buffers, so that
+  their pointers are constants (+800 B for the 32 panels of the Qwen decode GDN core); `range_(n, unroll=False)` keeps
+  such a loop rolled. A loop without calls (a FIFO's skip loop) is a branch loop unless `range_(hardware=True)`: a
+  zero-overhead loop would be padded with NOP bundles (112-240 B more per function). `Program(compact=True)` compiles
+  its cores for size. `cores.cc` of the build's files is what was compiled.
 - **Code per core**: render a shared function per core with only that core's cases; use one kernel entry per operation
   and fold small end-of-phase work into the last call of an existing kernel (every kernel call also adds Worker
-  control code). A Python helper called twice in the IRON program inlines its loops twice, each call all of them: pass
+  control code). A Python helper called twice in a core's function inlines its loops twice, each call all of them: pass
   a call site's case as a Python flag so that it emits only the loops it runs (`decode.design`'s `emits(msg=False)`
   where no M object can be pending: 304 B). Split the work between
   neighbour cores by kind (one core builds the input panels, the other computes and keeps the outputs).
@@ -42,10 +37,10 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   e^(-|x|) and one reciprocal, `gdn_math`'s `softplus_s`).
 - Avoid runtime-library arithmetic (`checks.py` warns when a kernel calls it).
 - **Pages: code the cores load themselves** (`operators/paging.py`, whose docstring lists the hazards and their guards;
-  used by every overlay: `docs/paging.md`). A core keeps resident code (aiecc's link of the core) plus pages holding
+  used by every overlay: `docs/paging.md`). A core keeps resident code (the build's link of the core) plus pages holding
   what only a page's entries reach. Each page is linked at the slot from a copy of `kernel.o` with the page's sections
   renamed; the slot starts at the resident end (`_main_init`, the crt's startup code, is linked last). On every core,
-  `paging.link` checks that the resident code and data match aiecc's, that each page fits within 16 KB, that pages hold
+  `paging.link` checks that resident code and data match that link's, that each page fits within 16 KB, that pages hold
   no data, that no page reaches the pager, and that the stack covers the entries. Every core's kernels must lie at the
   same addresses behind its control code (`core_<col>_<row>`, which is linked first), so a per-core constant that one
   core can fold (column 0's index 0) changes that core's control-code size (decode overlays pass COLS + the column

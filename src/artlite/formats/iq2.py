@@ -38,13 +38,19 @@ read from one base, and lanes 0 and 2 or 1 and 3 with the same bit 9 cost a cycl
 a call lie in the D object that its panels then fill, not in the scratch.
 """
 
+from __future__ import annotations
+
 import functools
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
 from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # (name, fid, GGUF bytes per 256, dq_row_cycles)
 FORMATS = (("IQ2_XXS", 14, 66, 12.0), ("IQ2_XS", 15, 74, 13.0), ("IQ2_S", 16, 82, 13.5))
@@ -116,7 +122,7 @@ class Iq2Slot(Slot):
         # group; MMUL columns <= 144)
         return tiles <= 6
 
-    def _ws(self, op: object) -> dict[str, int]:
+    def _ws(self, op: Geometry) -> dict[str, int]:
         """The prefill dequant's scratch (bytes, ``gemm/IQ2_*``'s): the lists' and the scales' pitch LP (rows: the pass's
         tiles' or the MMUL's), the lists WL [ks 8][LP] i16, the masks WM [16-row block][i'' 2][64], the scales WS [i'' 2]
         [h 2][LP] bf16; its size (a call's values g lie in the D object that its panels fill: the kernels' source)."""
@@ -126,18 +132,18 @@ class Iq2Slot(Slot):
         WS = WM + 8 * op.n
         return {"LP": LP, "NS": LP, "WL": WL, "WM": WM, "WS": WS, "size": WS + 8 * LP}
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the lists, masks and scales (``_ws``); hb: unused; the grid table's two copies (in two 16 KB regions:
         # ``gemm_qd``)
         tab = nibble_words(op.fmt)[0].nbytes
         return {"ws": (1, self._ws(op)["size"]), "hb": (1, 64), "tab": (1, tab), "tabb": (1, tab)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert op.R == ROWS and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n, op.nm)
         assert op.unit_pitch == UNIT, op.unit_pitch
         return unit_kernels(op, kernel, **types, sb=False, table=nibble_words(op.fmt))
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         hsrc = [(h // 3, h % 3) if h // 3 < op.tiles else None for h in range(op.n // 8)]
         return {"UP": op.unit_pitch, "F2": [f for f, *_ in FORMATS].index(op.fmt), "hsrc": hsrc, **self._ws(op)}
 

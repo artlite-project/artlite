@@ -28,23 +28,26 @@ k wrote). The ring object at the end goes through the records' join as one more 
 ring parts into RING (strided: [slot][K | V]), the rest into JUNK."""
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ...array.model import Module
+from ...iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -183,24 +186,24 @@ class InkPrepOperator(ArtcOperator):
     # Design
     # ------------------------------------------------------------------
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, s = self.pfx, self.T, self.shape
         nq, pk = self.nq, self.pk
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         wq, wk, wv = self.workspaces()
-        qa_ty = np.ndarray[(8 * nq + 448 + 16,), bf]  # 8 Q rows, the clips, their tau
-        kva_ty = np.ndarray[(8 * pk,), bf]  # 8 K or V rows
-        kvb_ty = np.ndarray[(2048 + 512,), bf]  # the old ring's rows, the taps
-        qo_ty = np.ndarray[(3 * self.unit + INK_ROWS * 72,), bf]
-        g_ty = np.ndarray[(s.used // 2,), bf]  # a group's K records, or its V ones
-        wsq, wsk, wsv = (np.ndarray[(w["size"] // 4,), np.dtype[np.float32]] for w in (wq, wk, wv))
-        k_q = Kernel(f"{p}_q", "kernel.o", [qa_ty, wsq, qo_ty])
-        k_k = Kernel(f"{p}_k", "kernel.o", [kva_ty, wsk, g_ty, np.int32, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [kva_ty, wsv, g_ty, np.int32, np.int32])
-        k_kprm = Kernel(f"{p}_kprm", "kernel.o", [kvb_ty, wsk])
-        k_vprm = Kernel(f"{p}_vprm", "kernel.o", [kvb_ty, wsv])
-        k_kring = Kernel(f"{p}_kring", "kernel.o", [wsk, g_ty])
-        k_vring = Kernel(f"{p}_vring", "kernel.o", [wsv, g_ty])
+        qa_ty = array((8 * nq + 448 + 16,), bf)  # 8 Q rows, the clips, their tau
+        kva_ty = array((8 * pk,), bf)  # 8 K or V rows
+        kvb_ty = array((2048 + 512,), bf)  # the old ring's rows, the taps
+        qo_ty = array((3 * self.unit + INK_ROWS * 72,), bf)
+        g_ty = array((s.used // 2,), bf)  # a group's K records, or its V ones
+        wsq, wsk, wsv = (array((w["size"] // 4,), np.float32) for w in (wq, wk, wv))
+        k_q = Kernel(f"{p}_q", [qa_ty, wsq, qo_ty])
+        k_k = Kernel(f"{p}_k", [kva_ty, wsk, g_ty, np.int32, np.int32])
+        k_v = Kernel(f"{p}_v", [kva_ty, wsv, g_ty, np.int32, np.int32])
+        k_kprm = Kernel(f"{p}_kprm", [kvb_ty, wsk])
+        k_vprm = Kernel(f"{p}_vprm", [kvb_ty, wsv])
+        k_kring = Kernel(f"{p}_kring", [wsk, g_ty])
+        k_vring = Kernel(f"{p}_vring", [wsv, g_ty])
         p_tau, p_n = ScratchpadParameter(P_TAU, np.int32), ScratchpadParameter(P_N, np.int32)
         p_kv = ScratchpadParameter(P_KVR if self.wrap else P_KV, np.int32)
         n_tg, rg, n_grp = T // 8, s.rg, T // s.pg
@@ -209,19 +212,19 @@ class InkPrepOperator(ArtcOperator):
         # per column and token group [Q rows, clips, tau | K rows | V rows], split in the memtile
         sizes = [8 * nq + 448 + 16, 8 * pk, 8 * pk]
         offs = [sum(sizes[:i]) for i in range(3)]
-        a3 = [ObjectFifo(np.ndarray[(sum(sizes),), bf], name=f"li_a{c}", depth=2) for c in range(COLS)]
+        a3 = [ObjectFifo(array((sum(sizes),), bf), name=f"li_a{c}", depth=2) for c in range(COLS)]
         a1 = [a3[c].cons().split(offs, tile=Tile(c, 1), depths=[2] * 3, obj_types=[qa_ty, kva_ty, kva_ty],
                                  names=[f"li_a{c}_{i}" for i in range(3)]) for c in range(COLS)]
         # the chunk's constants [old ring K | K taps | old ring V | V taps], split
-        b3 = [ObjectFifo(np.ndarray[(2 * 2560,), bf], name=f"li_b{c}", depth=1) for c in range(COLS)]
+        b3 = [ObjectFifo(array((2 * 2560,), bf), name=f"li_b{c}", depth=1) for c in range(COLS)]
         b1 = [b3[c].cons().split([0, 2560], tile=Tile(c, 1), depths=[1] * 2, obj_types=[kvb_ty, kvb_ty],
                                  names=[f"li_b{c}_{i}" for i in range(2)]) for c in range(COLS)]
         o3 = [ObjectFifo(qo_ty, name=f"li_o{c}", depth=2) for c in range(COLS)]
-        g3 = [ObjectFifo(np.ndarray[(s.objects * s.used // 2,), bf], name=f"li_g{c}", depth=2) for c in range(COLS)]
+        g3 = [ObjectFifo(array((s.objects * s.used // 2,), bf), name=f"li_g{c}", depth=2) for c in range(COLS)]
         g1 = [g3[c].prod().join([0, s.used // 2], tile=Tile(c, 1), depths=[2, 2], obj_types=[g_ty, g_ty],
                                 names=[f"li_k{c}", f"li_v{c}"]) for c in range(COLS)]
 
-        def core_q(a_h, o_h, fn, ws):
+        def core_q(a_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, ws: Buffer) -> None:
             for _ in forever_():
                 for _ in range_(n_tg):
                     x = a_h.acquire(1)
@@ -230,7 +233,8 @@ class InkPrepOperator(ArtcOperator):
                     o_h.release(1)
                     a_h.release(1)
 
-        def core_kv(a_h, b_h, o_h, fn, fprm, fring, ws, pn):
+        def core_kv(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, fn: Kernel, fprm: Kernel,
+                    fring: Kernel, ws: Buffer, pn: ScratchpadParameter) -> None:
             for _ in forever_():
                 b = b_h.acquire(1)
                 fprm(b, ws)
@@ -250,11 +254,11 @@ class InkPrepOperator(ArtcOperator):
         workers = []
         for c in range(COLS):
             workers.append(Worker(core_q, [a1[c][0].cons(), o3[c].prod(), k_q, Buffer(wsq, name=f"li_wq{c}")],
-                                  tile=Tile(c, 2), stack_size=self.Q_STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                  tile=Tile(c, 2), stack_size=self.Q_STACK, while_true=False))
             for i, (fn, fp, fr, wty, nm) in enumerate(((k_k, k_kprm, k_kring, wsk, "k"), (k_v, k_vprm, k_vring, wsv, "v"))):
                 workers.append(Worker(core_kv, [a1[c][1 + i].cons(), b1[c][i].cons(), g1[c][i].prod(), fn, fp, fr,
                                                 Buffer(wty, name=f"li_w{nm}{c}"), p_n],
-                                      tile=Tile(c, 4 + i), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 4 + i), stack_size=self.STACK,
                                       while_true=False))
         lq, lk, lv = self.lq, self.lk, self.lv
         n_qs, n_kv, uw, tq = self.n_qs, self.n_kv, self.unit, self.tg_qs
@@ -262,7 +266,9 @@ class InkPrepOperator(ArtcOperator):
         k0b, rb, pw = self.kv0 // 2, RING_BYTES // 2, self.prm_w
         n_junk = self.n_junk
 
-        def seq(GQ, GK, GV, TAU, PRM, QS, KV, RING, JUNK, ah, bh, oh, gh):
+        def seq(GQ: RuntimeData, GK: RuntimeData, GV: RuntimeData, TAU: RuntimeData, PRM: RuntimeData, QS: RuntimeData,
+                KV: RuntimeData, RING: RuntimeData, JUNK: RuntimeData, ah: list[ObjectFifoHandle],
+                bh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle], gh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -299,15 +305,15 @@ class InkPrepOperator(ArtcOperator):
                     tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * lq.N,), bf], np.ndarray[(T * lk.N,), bf], np.ndarray[(T * lv.N,), bf],
-                           np.ndarray[(2 * self.tau_positions,), bf], np.ndarray[(COLS * pw,), bf],
-                           np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(COLS * rb,), bf],
-                           np.ndarray[(n_junk,), bf],
+        rt = Runtime(seq, [array((T * lq.N,), bf), array((T * lk.N,), bf), array((T * lv.N,), bf),
+                           array((2 * self.tau_positions,), bf), array((COLS * pw,), bf),
+                           array((n_qs,), bf), array((n_kv,), bf), array((COLS * rb,), bf),
+                           array((n_junk,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(g3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 __all__ = ["HEADS", "INK_ROWS", "P_N", "P_TAU", "QS_UNITS", "RING_BYTES", "InkPrepOperator", "ink_shape"]

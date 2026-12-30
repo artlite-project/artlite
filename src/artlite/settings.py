@@ -196,17 +196,17 @@ BACKEND = _declare(
 COMPILE_JOBS = _declare(
     "COMPILE_JOBS", "int", "auto: the CPU count, as many as the free memory holds",
     "concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds "
-    "its estimate, ``admission.build_memory``, and its aiecc gets the core compiles that fit); either way the "
-    "core compiles and render processes of every Artlite process share the machine's CPUs, ``admission.cpus``",
+    "its estimate, ``admission.build_memory``, and links as many programs at once as fit); either way the "
+    "links and render processes of every Artlite process share the machine's CPUs, ``admission.cpus``",
     _positive("ARTLITE_COMPILE_JOBS"))
 IGNORE_CACHE = _declare(
     "IGNORE_CACHE", "flag", OFF, "rebuild every design instead of loading it from the cache",
     _on_when_one, affects_build=True)
-LOG_COMMANDS = _declare("LOG_COMMANDS", "flag", OFF, "print every Peano and aiecc command line", _on_when_one)
+LOG_COMMANDS = _declare("LOG_COMMANDS", "flag", OFF, "print every Peano command line", _on_when_one)
 SAVE_TEMPS = _declare(
     "SAVE_TEMPS", "flag", OFF, "the files of the compile of every design the process uses, cached ones too, plain in "
-    "its build's ``temps/`` (the kernels, the MLIR, the core ELFs, ``build.log``), the directory printed; without it "
-    "they are packed (``artlite-cache unpack``). ``ARTLITE_LOG_COMMANDS`` and ``ARTLITE_PROFILE`` turn it on",
+    "its build's ``temps/`` (the kernels, the design, the core ELFs, ``build.log``), the directory printed; without it "
+    "they are packed (``artlite-cache unpack``). ``ARTLITE_LOG_COMMANDS`` turns it on",
     _on_when_one)
 GENERATE_ASM = _declare(
     "GENERATE_ASM", "flag", OFF, "write the assembly of every kernel the process uses, cached ones too, into its build's "
@@ -277,8 +277,8 @@ ARG = _family("ARG_", "``artlite-server``'s options, one variable per option (``
 # Profiling
 PROFILE_FAMILY = _family("PROFILE", "the profiling configuration", open=False)
 PROFILE = _declare(
-    "PROFILE", "choice", "0", "on-NPU profiling: ``1`` / ``counters`` (event-window counters) or ``trace`` (stream "
-    "traces); ``0``, ``off``, ``false``, ``no`` or empty: off (profiling skill)", _lower("0"), read="first use",
+    "PROFILE", "choice", "0", "on-NPU profiling: ``1`` / ``counters`` (event-window counters); ``0``, ``off``, ``false``, "
+    "``no`` or empty: off (profiling skill)", _lower("0"), read="first use",
     why="the profiling configuration is built once per process (``profiling.get_config``)", family=PROFILE_FAMILY)
 
 
@@ -292,23 +292,8 @@ PROFILE_COUNTERS = _profile(
     "COUNTERS", "string", "core 33:34, 34:33, 33:33, 34:34",
     "profiling: counter event pairs, ``[module:]start:stop`` comma-separated (modules ``m``, ``mt``, ``sh``)",
     _text_or(""))
-PROFILE_EVENTS = _profile(
-    "EVENTS", "string", "", "trace mode: core event names or hex ids, comma-separated", _text_or(""))
-PROFILE_TRACE_SIZE = _profile(
-    "TRACE_SIZE", "int", "4194304", "trace mode: the trace buffer's size in bytes",
-    _integer(PREFIX + "PROFILE_TRACE_SIZE", 4 * 1024 * 1024))
-PROFILE_TILES = _profile(
-    "TILES", "string", "all", "trace mode: the traced tiles: ``all``, ``first:N`` or ``;``-separated ``col,row``",
-    _text("all"))
-PROFILE_LATERAL = _profile(
-    "LATERAL", "flag", OFF, "trace mode: pre-lower with lateral routing (a spare shim)", _on_when_one)
-PROFILE_DISTRIBUTE = _profile(
-    "DISTRIBUTE", "flag", OFF, "trace mode: pre-lower with distributed channels (two S2MM)", _on_when_one)
-PROFILE_CONVERT = _profile(
-    "CONVERT", "flag", "on; any value but `1` turns it off", "convert the ``.ttbin`` dumps to JSON at exit",
-    _on_unless_other)
 PROFILE_SAMPLE_EVERY = _profile(
-    "SAMPLE_EVERY", "int", "1", "counters mode: sample every Nth dispatch (at least 1)",
+    "SAMPLE_EVERY", "int", "1", "profiling: sample every Nth dispatch (at least 1)",
     _integer(PREFIX + "PROFILE_SAMPLE_EVERY", 1))
 
 # The diagnosis

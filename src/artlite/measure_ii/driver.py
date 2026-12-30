@@ -43,7 +43,7 @@ def measure(
     resolved_clang_cmd = resolve_clang_cmd(clang_cmd)
 
     # The same generated kernel.cc text is often re-measured for operators
-    # that share a kernel but differ in MLIR; run the full report only once.
+    # that share a kernel but differ in their array designs; run the full report only once.
     source_key = hashlib.sha256(
         source.read_bytes() + repr(resolved_clang_cmd).encode()
     ).hexdigest()

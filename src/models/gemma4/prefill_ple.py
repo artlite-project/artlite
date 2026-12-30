@@ -19,13 +19,14 @@ shim 4 columns over (a shim has two output channels).
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from artlite.array.model import Module
+from artlite.iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Program, Runtime, RuntimeData, TaskGroup, Worker
+from artlite.iron.controlflow import forever_, range_
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.operators import kmath, templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.design import COLS
@@ -60,26 +61,27 @@ class PleOperator(ArtcOperator):
                 ArgSpec("in", (T * D,), bfloat16), ArgSpec("in", (2 * D,), bfloat16),
                 ArgSpec("out", (T * self.ow * 9 // 16,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, p, cols, pitch = self.T, self.p, self.cols, self.pitch
         n_gs = [len(range(c, T // 8, cols)) for c in range(cols)]  # (core c: token groups c, c + cols, ..)
-        bf = np.dtype[bfloat16]
-        y_ty = np.ndarray[(8 * COLS * SLOT,), bf]
-        l_ty = np.ndarray[(8 * D,), bf]
-        w_ty = np.ndarray[(2 * D,), bf]
-        j_ty = np.ndarray[(18 * D,), bf]  # (p | e | w)
-        s_ty = np.ndarray[(64,), np.dtype[np.float32]]
-        o_ty = np.ndarray[(8 * self.ow * 9 // 16,), bf]
+        bf = bfloat16
+        y_ty = array((8 * COLS * SLOT,), bf)
+        l_ty = array((8 * D,), bf)
+        w_ty = array((2 * D,), bf)
+        j_ty = array((18 * D,), bf)  # (p | e | w)
+        s_ty = array((64,), np.float32)
+        o_ty = array((8 * self.ow * 9 // 16,), bf)
         tab = kmath.GELU.table_words()  # (its two copies in banks 2 and 3: kmath.table_pass)
-        tab_ty = np.ndarray[(tab.size,), np.dtype[np.uint32]]
-        k_ple = Kernel(f"{p}_ple", "kernel.o", [y_ty, j_ty, l_ty, l_ty, s_ty, tab_ty, tab_ty, o_ty])
+        tab_ty = array((tab.size,), np.uint32)
+        k_ple = Kernel(f"{p}_ple", [y_ty, j_ty, l_ty, l_ty, s_ty, tab_ty, tab_ty, o_ty])
         yf = [ObjectFifo(y_ty, name=f"pl_y{c}", depth=2) for c in range(cols)]
         jf = [ObjectFifo(j_ty, name=f"pl_j{c}", depth=2) for c in range(cols)]
         sub = [jf[c].prod().join([0, 8 * D, 16 * D], tile=Tile(c, 1), depths=[2] * 3, obj_types=[l_ty, l_ty, w_ty],
                                  names=[f"pl_{x}{c}" for x in "pew"]) for c in range(cols)]
         of = [ObjectFifo(o_ty, name=f"pl_o{c}", depth=2) for c in range(cols)]
 
-        def core(y_f, j_f, o_f, ple, t, pl, ss, ta, tb, n_g):
+        def core(y_f: ObjectFifoHandle, j_f: ObjectFifoHandle, o_f: ObjectFifoHandle, ple: Kernel, t: Buffer,
+                 pl: Buffer, ss: Buffer, ta: Buffer, tb: Buffer, n_g: int) -> None:
             for _ in forever_():
                 for _ in range_(n_g):
                     y = y_f.acquire(1)
@@ -95,13 +97,16 @@ class PleOperator(ArtcOperator):
                                  Buffer(s_ty, name=f"pl_s{c}"),
                                  Buffer(tab_ty, name=f"pl_tab{c}", initial_value=tab, mem_bank=2),
                                  Buffer(tab_ty, name=f"pl_tabb{c}", initial_value=tab, mem_bank=3), n_gs[c]],
-                          tile=Tile(c, 2), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2), stack_size=self.STACK, while_true=False)
                    for c in range(cols)]
         ny, npp, ne, no = T * COLS * SLOT, T * COLS * pitch, T * D, T * self.ow * 9 // 16
         g_y, g_e, g_o = 8 * COLS * SLOT, 8 * D, 8 * self.ow * 9 // 16
         row = COLS * pitch  # (a token's row of P)
 
-        def seq(Y, P, E, W, A, yh, ph, eh, wh, oh):  # (p, e, w: each group's object of the join)
+        def seq(Y: RuntimeData, P: RuntimeData, E: RuntimeData, W: RuntimeData, A: RuntimeData,
+                yh: list[ObjectFifoHandle], ph: list[ObjectFifoHandle], eh: list[ObjectFifoHandle],
+                wh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
+            # (p, e, w: each group's object of the join)
             tg = TaskGroup()
             for c in range(cols):  # (the core's groups c, c + cols, ..)
                 n_g = n_gs[c]
@@ -116,11 +121,11 @@ class PleOperator(ArtcOperator):
                             group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(ny,), bf], np.ndarray[(npp,), bf], np.ndarray[(ne,), bf],
-                           np.ndarray[(2 * D,), bf], np.ndarray[(no,), bf],
+        rt = Runtime(seq, [array((ny,), bf), array((npp,), bf), array((ne,), bf),
+                           array((2 * D,), bf), array((no,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(yf)],
                            [s[0].prod(tile=Tile(c, 0)) for c, s in enumerate(sub)],
                            [s[1].prod(tile=Tile(c + COLS // 2, 0)) for c, s in enumerate(sub)],
                            [s[2].prod(tile=Tile(c + COLS // 2, 0)) for c, s in enumerate(sub)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(of)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

@@ -33,7 +33,7 @@ from .host import MAX_TOKENS, MIN_TOKENS, Grid, image_pixels
 PROJECTORS = ("qwen3vl_merger",)  # the mmproj projector types (``clip.projector_type``) of the encoder
 
 
-class NpuVision(NpuImageEncoder):
+class NpuVision(NpuImageEncoder[V.Encoder]):
     """The vision encoder and projector of an mmproj file (projector ``qwen3vl_merger``) on the NPU; an image's merged
     tokens between ``min_tokens`` and ``max_tokens`` (llama.cpp's ``--image-min-tokens`` / ``--image-max-tokens``;
     default the mmproj's image_min / max_pixels / 1024 where it has them, else 8 and 4096: llama.cpp's)."""
@@ -42,7 +42,6 @@ class NpuVision(NpuImageEncoder):
     MODULES = ("models.qwen3vl.npu",)
     MOST_TOKENS = MAX_TOKENS
     markup = ("<|vision_start|>", "<|vision_end|>")  # (around an image's tokens: llama.cpp's mtmd, the chat template's)
-    encoder: V.Encoder
 
     def __init__(self, path: str, *, min_tokens: int | None = None, max_tokens: int | None = None):
         super().__init__(path)

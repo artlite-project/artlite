@@ -74,22 +74,30 @@ M_NASKIP: the token of its slot). On A (broadcast with the main core's) its rang
 its tail objects).
 """
 
+from __future__ import annotations
+
 import math
-from typing import Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
-from aie.iron import Buffer, Kernel, ObjectFifo, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Worker
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.types import array
 from ..operators import paging, templating
 from ..operators.design import COLS
 from ..operators.util import Attr, bf16_bits, bf16_hilo, regions, rup
 from ..operators.words import Kind, WordMap
 from . import counts
+from .cores import named_worker
 from .kv import Records
 from .protocol import INK, M_MODEL, META, PHASE, SLOTS, TOKEN, XMETA
+
+if TYPE_CHECKING:
+    from .design import _Streams
 
 U = 3  # sub-steps of a layer kind per step at most (``substeps``: slots of 2 at head_dim 512)
 
@@ -427,7 +435,7 @@ class Attn:
         X = "_x" if pg is not None else ""
         conv_src = "" if conv is None else conv.render(p, X=X, consts=STATE.consts())
 
-        def by(var: str, vals: dict[int, object], key: object = lambda hd: hd) -> str:  # (a value per head dim)
+        def by(var: str, vals: dict[int, object], key: Callable[[int], int] = lambda hd: hd) -> str:  # (per head dim)
             if len(hds) == 1:
                 return str(vals[hds[0]])
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
@@ -460,57 +468,52 @@ class Attn:
                            INK_ED0=INK_ED0, INK_EG=INK_EG, STATES=self.states, BLOCK=self.block,
                            META=META, COLS=COLS, **consts(self.ink, self.states))
 
-    def workers(self, s: object, *, prefix: str, row: int, stack: int, extra: dict[int, list] | None,
+    def workers(self, s: _Streams, *, prefix: str, row: int, stack: int, extra: dict[int, list[Buffer]] | None,
                 aws: list[Buffer] | None) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         """The attention cores' workers on row ``row`` and their D streams (column, ObjectFifo) on the decode design's
         shared streams ``s`` (``decode.design._Streams``; kernel prefix s.p, object names from ``prefix``); ``extra``: per
         column buffers of the core that its kernels reach through their addresses (the pager's state words); ``aws``: the
         columns' workspaces (None: separate buffers; an MoE design's main cores hold acc in them)."""
         p, P, chain = s.p, prefix, self.chain
-        bf, i32 = np.dtype[bfloat16], np.dtype[np.int32]
+        bf, i32 = bfloat16, np.int32
         x_ty, a_ty = s.x_ty, s.a_ty
         AW = self.workspace()
-        aws_ty = np.ndarray[(AW["size"] // 4,), i32]
-        d_ty = np.ndarray[(self.d_len,), bf]
-        tok_ty = np.ndarray[(16,), i32]
+        aws_ty = array((AW["size"] // 4,), i32)
+        d_ty = array((self.d_len,), bf)
+        tok_ty = array((16,), i32)
         i_a = AW["st"] // 4
-        k_abegin = Kernel(f"{p}_abegin", "kernel.o", [x_ty, aws_ty, np.int32])
-        k_anb = Kernel(f"{p}_anb", "kernel.o", [aws_ty])
-        k_aq = Kernel(f"{p}_aq", "kernel.o", [x_ty, aws_ty])
-        k_aq0 = Kernel(f"{p}_aq0", "kernel.o", [aws_ty])
-        k_aqpan = Kernel(f"{p}_aqpan", "kernel.o", [aws_ty])
-        k_akv = [] if self.ink else [Kernel(f"{p}_akv", "kernel.o", [x_ty, aws_ty, np.int32])]
-        k_aobj = Kernel(f"{p}_aobj", "kernel.o", [a_ty, aws_ty])
-        k_arec = Kernel(f"{p}_arec", "kernel.o", [a_ty, aws_ty, d_ty])
-        k_aend = Kernel(f"{p}_aend", "kernel.o", [aws_ty, aws_ty])
+        k_abegin = Kernel(f"{p}_abegin", [x_ty, aws_ty, np.int32])
+        k_anb = Kernel(f"{p}_anb", [aws_ty])
+        k_aq = Kernel(f"{p}_aq", [x_ty, aws_ty])
+        k_aq0 = Kernel(f"{p}_aq0", [aws_ty])
+        k_aqpan = Kernel(f"{p}_aqpan", [aws_ty])
+        k_akv = {} if self.ink else {"akv": Kernel(f"{p}_akv", [x_ty, aws_ty, np.int32])}
+        k_aobj = Kernel(f"{p}_aobj", [a_ty, aws_ty])
+        k_arec = Kernel(f"{p}_arec", [a_ty, aws_ty, d_ty])
+        k_aend = Kernel(f"{p}_aend", [aws_ty, aws_ty])
         # (ink: the raw K / V objects into the ring object, its D objects, a cache group's E object)
-        k_ink = [Kernel(f"{p}_akvr", "kernel.o", [x_ty, aws_ty, a_ty]), Kernel(f"{p}_aring", "kernel.o", [a_ty, aws_ty, d_ty]),
-                 Kernel(f"{p}_aebias", "kernel.o", [x_ty, aws_ty])] if self.ink else []
-        k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, d_ty])
-        k_agate = [Kernel(f"{p}_agate", "kernel.o", [x_ty, aws_ty])] if self.ogate else []
-        k_asoft = [Kernel(f"{p}_asoft", "kernel.o", [aws_ty])] if self.ahead else []
+        k_ink = {"akvr": Kernel(f"{p}_akvr", [x_ty, aws_ty, a_ty]), "aring": Kernel(f"{p}_aring", [a_ty, aws_ty, d_ty]),
+                 "aebias": Kernel(f"{p}_aebias", [x_ty, aws_ty])} if self.ink else {}
+        k_aemit = Kernel(f"{p}_aemit", [aws_ty, d_ty])
+        k_agate = {"agate": Kernel(f"{p}_agate", [x_ty, aws_ty])} if self.ogate else {}
+        k_asoft = {"asoft": Kernel(f"{p}_asoft", [aws_ty])} if self.ahead else {}
         conv = self.conv
-        k_conv = [Kernel(f"{p}_cobj", "kernel.o", [x_ty, aws_ty]), Kernel(f"{p}_cemit", "kernel.o", [aws_ty, d_ty])] \
-            if conv is not None else []
+        k_conv = {"cobj": Kernel(f"{p}_cobj", [x_ty, aws_ty]), "cemit": Kernel(f"{p}_cemit", [aws_ty, d_ty])} \
+            if conv is not None else {}
         if conv is not None:
             assert conv.d_bytes == 2 * self.d_len, (conv.d_bytes, self.d_len)
 
-        def attn_fn(a_f, x_f, d_f, *rest):
+        def attn_fn(*, a_f: ObjectFifoHandle, x_f: ObjectFifoHandle, d_f: ObjectFifoHandle,
+                    tl: ObjectFifoHandle | None = None, tr: ObjectFifoHandle | None = None, abegin: Kernel, anb: Kernel,
+                    aq: Kernel, aq0: Kernel, aqpan: Kernel, akv: Kernel | None = None, aobj: Kernel, arec: Kernel,
+                    aend: Kernel, aemit: Kernel, cobj: Kernel | None = None, cemit: Kernel | None = None,
+                    akvr: Kernel | None = None, aring: Kernel | None = None, aebias: Kernel | None = None,
+                    agate: Kernel | None = None, asoft: Kernel | None = None, ws: Buffer, pw: Buffer, col: int,
+                    **placed: Buffer) -> None:
             # tl / tr: the chain's tokens from the west neighbour / to the east one (columns chain h .. chain h + chain
             # - 1): a column produces tr around its attention step (its partial stays in its workspace until the east
-            # one merged it), consumes tl around its end (the merge of the west partial, pw)
-            rest = list(rest)
-            col = rest.pop()
-            del rest[len(rest) - len((extra or {}).get(col, [])):]
-            j = col % chain
-            tl = rest.pop(0) if j > 0 else None
-            tr = rest.pop(0) if j < chain - 1 else None
-            akv = None if self.ink else rest.pop(5)
-            cobj, cemit = (rest.pop(9), rest.pop(9)) if conv is not None else (None, None)
-            akvr, aring, aebias = (rest.pop(9), rest.pop(9), rest.pop(9)) if self.ink else (None, None, None)
-            agate = rest.pop(9) if self.ogate else None
-            asoft = rest.pop(9) if self.ahead else None
-            abegin, anb, aq, aq0, aqpan, aobj, arec, aend, aemit, ws, pw = rest
+            # one merged it), consumes tl around its end (the merge of the west partial, pw). placed: buffers reached
+            # through their addresses (``extra``)
             for _ in forever_():
                 x = x_f.acquire(1)
                 abegin(x, ws, col)
@@ -553,6 +556,7 @@ class Attn:
                             akv(x, ws, col // chain)
                             x_f.release(1)
                     if akvr is not None:
+                        assert aring is not None
                         for _ in range_(ws[i_a + A_NRING]):  # (ink: the raw ring object, the raw K / V objects into it)
                             r = a_f.acquire(1)
                             for _ in range_(ws[i_a + A_NKVR]):
@@ -597,6 +601,7 @@ class Attn:
                         aemit(ws, d)
                         d_f.release(1)
                 if conv is not None:
+                    assert cobj is not None and cemit is not None
                     for _ in range_(ws[i_a + A_NJOB]):  # (a conv step: the region's other objects, then its D objects)
                         for _ in range_(ws[i_a + A_NJX]):
                             x = x_f.acquire(1)
@@ -615,12 +620,17 @@ class Attn:
             d = ObjectFifo(d_ty, name=f"{P}_D{c}", depth=2)
             d_fifos.append((c, d))
             j = c % chain
-            links = ([toks[c - 1].cons()] if j > 0 else []) + ([toks[c].prod()] if j < chain - 1 else [])
-            workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=self.a_depth), s.x_l1[c].cons(depth=1), d.prod(), *links,
-                                            k_abegin, k_anb, k_aq, k_aq0, k_aqpan, *k_akv, k_aobj, k_arec, k_aend, k_aemit,
-                                            *k_conv, *k_ink, *k_agate, *k_asoft, aws[c], aws[c - 1] if j > 0 else aws[c],
-                                            *(extra or {}).get(c, []), c],
-                                  tile=Tile(c, row), stack_size=stack, dynamic_objfifo_lowering=True, while_true=False))
+            west = {"tl": toks[c - 1].cons()} if j > 0 else {}
+            east = {"tr": toks[c].prod()} if j < chain - 1 else {}
+            # (by name, in this order: the order places the buffers)
+            args: dict[str, object]
+            args = {"a_f": s.a_l1[c].cons(depth=self.a_depth), "x_f": s.x_l1[c].cons(depth=1), "d_f": d.prod(), **west,
+                    **east, "abegin": k_abegin, "anb": k_anb, "aq": k_aq, "aq0": k_aq0, "aqpan": k_aqpan, **k_akv,
+                    "aobj": k_aobj, "arec": k_arec, "aend": k_aend, "aemit": k_aemit, **k_conv, **k_ink, **k_agate,
+                    **k_asoft, "ws": aws[c], "pw": aws[c - 1] if j > 0 else aws[c]}
+            args |= {f"placed{i}": b for i, b in enumerate((extra or {}).get(c, []))}
+            args["col"] = c
+            workers.append(named_worker(attn_fn, args, tile=Tile(c, row), stack_size=stack, while_true=False))
         return workers, d_fifos
 
 

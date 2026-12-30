@@ -1,14 +1,13 @@
 """Build-time checks of an operator's kernels against its design (run by every compile).
 
 - Stack: the deepest kernel call of each core (``-fstack-usage`` frames plus the
-  call graph of ``kernel.o``) and the frame of the core's own function (aiecc's
-  control code, on the same stack: 64 or 128 B) must fit the core's ``stack_size``.
+  call graph of ``kernel.o``) and the frame of the core's own function (its
+  control code, ``cores.o``, on the same stack) must fit the core's ``stack_size``.
   An overflow is silent on the device and corrupts the neighbouring buffer (a
   kernel that needed exactly its core's stack_size zeroed parts of a workspace).
-- Signatures: every kernel the design declares (``func.func private @name(...)``)
-  must be defined in the kernel source with a ``void`` return, the same argument
-  count, pointers for memrefs and scalars of the same width (an ``int`` return
-  once shifted IRON's scalar argument registers).
+- Signatures: every kernel the design declares must be defined in the kernel
+  source with a ``void`` return, the same argument count, pointers for buffers
+  and scalars of the same width.
 - Rounding: every kernel entry whose code rounds (vector conversions and SRS
   stores), itself or in a function it calls, sets the rounding mode
   (``aie::set_rounding``: the entry or a function on the path to the rounding
@@ -23,7 +22,7 @@
   slow, and each helper costs program memory. Reported as a warning; vectorize the math (e.g.
   ``al::inv_rms``) or use shifts / ``al::div_small``.
 
-Errors raise ``DesignCheckError``; ``ARTLITE_SKIP_CHECKS=1`` skips the checks; warnings go to stderr.
+``check_kernels`` runs once ``kernel.o`` is there, ``check_stack`` once the cores' code is. Errors raise ``DesignCheckError``; ``ARTLITE_SKIP_CHECKS=1`` skips the checks; warnings go to stderr.
 The kernel object is disassembled once (``objdump``): the checks read its parse.
 """
 
@@ -34,16 +33,14 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 from .. import settings
-from ..build_dir import Temps
+from ..array import model as M
+from ..build_dir import Core, Temps
 from . import kernel_source, objdump
 
-DEFAULT_STACK = 1024  # an ``aie.core`` without ``stack_size``: the target's default (mlir-aie's default core stack)
 _UNKNOWN_FRAME = 64  # stack of a callee without a frame record (runtime library helpers)
-CORE_FRAME = 128  # a core's own frame when its object is not kept (the largest measured)
 MAIN_INIT_FRAME = 64  # the crt's _main_init frame below main's (paddxm [sp], #0x40 before it calls main)
 _SCALAR_BYTES = {"int32_t": 4, "uint32_t": 4, "int": 4, "unsigned": 4, "float": 4, "int16_t": 2, "uint16_t": 2,
                  "short": 2, "int8_t": 1, "uint8_t": 1, "char": 1, "int64_t": 8, "uint64_t": 8, "bool": 1}
-_MLIR_BYTES = {"i32": 4, "ui32": 4, "si32": 4, "f32": 4, "i16": 2, "i8": 1, "ui8": 1, "i64": 8, "index": 8, "f64": 8}
 _LIBCALL = re.compile(r"^__(?:(?:add|sub|mul|div|neg|pow)[sdt]f[23]|(?:eq|ne|lt|le|gt|ge|unord|cmp)[sdt]f2|"
                       r"float(?:un)?[sdt]i[sdt]f|fix(?:uns)?[sdt]f[sdt]i|extend[sdt]f[sdt]f2|trunc[sdt]f[sdt]f2|"
                       r"(?:u?div|u?mod|mul)[sd]i3)$")
@@ -119,19 +116,10 @@ def stack_usage(obj_path: str, su_path: str, *, calls: dict[str, set[str]] | Non
     return {fn: depth(fn, frozenset())[0] for fn in sorted(set(own) | set(graph))}
 
 
-def core_frames(temps: Temps) -> dict[str, int]:
-    """'col,row' -> the stack frame of each core's own function (aiecc's control code: ``paddxm [sp], #N`` at its
-    start) of an operator's design, from the per-core objects aiecc keeps ({} when it kept none)."""
-    prj = temps.project()
-    objs = [o for core, paths in temps.core_objects().items() if core.device == "main" for o in paths]
-    if not objs:
-        return {}
-    frames: dict[str, int] = {}
-    for funcs in objdump.functions_of([os.path.relpath(o, prj) for o in objs], cwd=prj).values():
-        for name, f in funcs.items():
-            if (m := re.fullmatch(r"core_(\d+)_(\d+)", name)) and f.frame is not None:
-                frames.setdefault(f"{m.group(1)},{m.group(2)}", f.frame)
-    return frames
+def core_frames(temps: Temps) -> dict[Core, int]:
+    """The stack frame of every core's control code (``cores.o``)."""
+    found = objdump.functions(temps.core_object) if temps.table else {}
+    return {core: found[entry.function].frame or 0 for core, entry in temps.table.items()}
 
 
 def unset_rounding(obj_path: str, entries: set[str]) -> dict[str, list[str]]:
@@ -167,45 +155,32 @@ def library_arithmetic(obj_path: str) -> dict[str, set[str]]:
     return out
 
 
-class Core(NamedTuple):
-    """A core of a design: its device (a fused design has several), its tile "col,row", its stack_size, the kernels it
-    calls."""
+class DesignCore(NamedTuple):
+    """A core of a design: its stack_size and the kernels it calls."""
 
-    device: str
-    tile: str
+    core: Core
     stack: int
     callees: set[str]
 
 
-def design(mlir_text: str) -> tuple[dict[str, list[str]], list[Core]]:
-    """(kernel declarations: name -> arg types, the cores)."""
-    from aie import ir
-    from aie.extras.context import mlir_mod_ctx
+def _called(body: list[M.Statement], out: set[str]) -> set[str]:
+    for stmt in body:
+        if isinstance(stmt, M.Call):
+            out.add(stmt.function)
+        elif isinstance(stmt, M.For | M.Forever):
+            _called(stmt.body, out)
+        elif isinstance(stmt, M.If):
+            _called(stmt.then, out)
+            _called(stmt.orelse, out)
+    return out
 
-    from .mlir_util import walk
 
-    decls: dict[str, list[str]] = {}
-    cores: list[Core] = []
-    with mlir_mod_ctx() as ctx:
-        module = ir.Module.parse(mlir_text, ctx.context)
-        for op in walk(module.operation):
-            if op.name == "func.func" and not list(op.regions[0].blocks):
-                fty = ir.FunctionType(ir.TypeAttr(op.attributes["function_type"]).value)
-                decls[ir.StringAttr(op.attributes["sym_name"]).value] = (
-                    [str(t) for t in fty.inputs] + [f"-> {t}" for t in fty.results])
-            elif op.name == "aie.core":
-                stack = (ir.IntegerAttr(op.attributes["stack_size"]).value if "stack_size" in op.attributes
-                         else DEFAULT_STACK)
-                tile = op.operands[0].owner.attributes
-                where = (f"{ir.IntegerAttr(tile['col']).value},{ir.IntegerAttr(tile['row']).value}"
-                         if "col" in tile and "row" in tile else "unplaced")
-                callees = {ir.FlatSymbolRefAttr(o.attributes["callee"]).value
-                           for o in walk(op) if o.name == "func.call"}
-                device = op.parent
-                while device.name != "aie.device":
-                    device = device.parent
-                cores.append(Core(ir.StringAttr(device.attributes["sym_name"]).value, where, stack, callees))
-    return decls, cores
+def design(text: str) -> tuple[dict[str, list[M.MemType | str]], list[DesignCore]]:
+    """(the kernels a design declares: name -> argument types; its cores)."""
+    module = M.loads(text)
+    decls = {name: types for device in module.devices for name, types in device.functions.items()}
+    return decls, [DesignCore(Core(device.name, *c.tile), c.stack, _called(c.body, set()))
+                   for device in module.devices for c in device.cores]
 
 
 def _c_signature(item: kernel_source.Item, name: str) -> tuple[str, list[str]] | None:
@@ -232,7 +207,7 @@ def _c_signature(item: kernel_source.Item, name: str) -> tuple[str, list[str]] |
     return m.group(1), params
 
 
-def _check_signatures(source: str, decls: dict[str, list[str]]) -> list[str]:
+def _check_signatures(source: str, decls: dict[str, list[M.MemType | str]]) -> list[str]:
     """The kernels ``decls`` declares against their definitions in ``source`` (a kernel source's items: the item that
     defines the name holds its signature); a kernel the source does not define is defined elsewhere (a library
     object)."""
@@ -243,7 +218,7 @@ def _check_signatures(source: str, decls: dict[str, list[str]]) -> list[str]:
         if sig is None:
             continue
         ret, params = sig
-        if any(t.startswith("-> ") for t in types) or ret != "void":
+        if ret != "void":
             errors.append(f"{name}: kernel entry points must return void (source: {ret})")
             continue
         if len(params) != len(types):
@@ -251,13 +226,13 @@ def _check_signatures(source: str, decls: dict[str, list[str]]) -> list[str]:
             continue
         for k, (p, t) in enumerate(zip(params, types)):
             is_ptr = "*" in p or "[" in p
-            if t.startswith("memref") != is_ptr:
+            if isinstance(t, M.MemType) != is_ptr:
                 errors.append(f"{name} arg {k}: design {t} vs source '{p}'")
-            elif not is_ptr:
+            elif isinstance(t, str):
                 ctype = p.replace("const", "").split()[0] if p.split() else ""
-                want = _MLIR_BYTES.get(t)
+                want = M.BITS[t] // 8
                 got = _SCALAR_BYTES.get(ctype)
-                if want and got and want != got:
+                if got and want != got:
                     errors.append(f"{name} arg {k}: design {t} ({want} B) vs source '{p}' ({got} B)")
     return errors
 
@@ -267,49 +242,61 @@ def restored_jumps(obj_path: str) -> dict[str, tuple[str, ...]]:
     return {fn: f.restored_jumps for fn, f in objdump.functions(obj_path).items() if f.restored_jumps}
 
 
-def analyze(*, source: str | None, mlir_text: str, temps: Temps,
-            indirect: Iterable[tuple[str, str]] = ()) -> tuple[list[str], list[str]]:
-    """The design's (errors, warnings), from its text and its build's kernel object (in ``temps``; without one, or
-    without its stack frames, only what the text says)."""
-    decls, cores = design(mlir_text)
+def analyze_kernels(*, source: str | None, design_text: str, temps: Temps) -> tuple[list[str], list[str]]:
+    """The (errors, warnings) of a design's kernels: their source against the design, their object (none without
+    kernels)."""
+    decls, cores = design(design_text)
     errors = _check_signatures(source, decls) if source else []
     warnings: list[str] = []
-    obj_path = temps.object
-    if os.path.exists(obj_path):
-        errors += [f"{fn}: an indirect jump through a register restored from the stack ({'; '.join(js)}): a miscompiled "
-                   "tail call through a function pointer, the core jumps to its caller's saved pointer (a use of an "
-                   "argument after the call makes it a plain call)"
-                   for fn, js in restored_jumps(obj_path).items()]
-    if os.path.exists(obj_path) and os.path.exists(temps.frames):
-        usage = stack_usage(obj_path, temps.frames, indirect=indirect)
-        frames = core_frames(temps)
-        for core in cores:
-            own = frames.get(core.tile, CORE_FRAME) + MAIN_INIT_FRAME
-            need = max((usage.get(c, 0) for c in core.callees), default=0) + own
-            if need > core.stack:
-                deep = max(core.callees, key=lambda c: usage.get(c, 0))
-                errors.append(f"core ({core.tile}): {deep} and the core's own frame ({own} B) need {need} B of stack, "
-                              f"the core has stack_size {core.stack}")
-        called = set().union(*(core.callees for core in cores))
-        lax = unset_rounding(obj_path, called)
-        if lax:
-            warnings.append("kernels that round without setting the rounding mode: "
-                            + "; ".join(f"{e} ({', '.join(f for f in fs if f != e) or 'itself'})" if fs != [e] else e
-                                        for e, fs in lax.items()))
-        lib = library_arithmetic(obj_path)
-        if lib:
-            warnings.append("scalar arithmetic through runtime library calls (slow, program memory): "
-                            + "; ".join(f"{fn}: {', '.join(sorted(c))}" for fn, c in sorted(lib.items())))
+    if not os.path.exists(temps.object):
+        return errors, warnings
+    errors += [f"{fn}: an indirect jump through a register restored from the stack ({'; '.join(js)}): a miscompiled "
+               "tail call through a function pointer, the core jumps to its caller's saved pointer (a use of an "
+               "argument after the call makes it a plain call)"
+               for fn, js in restored_jumps(temps.object).items()]
+    lax = unset_rounding(temps.object, set().union(*(core.callees for core in cores)))
+    if lax:
+        warnings.append("kernels that round without setting the rounding mode: "
+                        + "; ".join(f"{e} ({', '.join(f for f in fs if f != e) or 'itself'})" if fs != [e] else e
+                                    for e, fs in lax.items()))
+    lib = library_arithmetic(temps.object)
+    if lib:
+        warnings.append("scalar arithmetic through runtime library calls (slow, program memory): "
+                        + "; ".join(f"{fn}: {', '.join(sorted(c))}" for fn, c in sorted(lib.items())))
     return errors, warnings
 
 
-def check(*, source: str | None, mlir_text: str, temps: Temps, label: str,
-          indirect: Iterable[tuple[str, str]] = ()) -> None:
-    """Run the checks for one compiled design: errors raise ``DesignCheckError``, warnings go to stderr."""
+def analyze_stack(*, design_text: str, temps: Temps, indirect: Iterable[tuple[str, str]] = ()) -> list[str]:
+    """The cores of a design whose stack is too small, from its built control code and kernels."""
+    usage = stack_usage(temps.object, temps.frames, indirect=indirect) if os.path.exists(temps.frames) else {}
+    frames = core_frames(temps)
+    errors = []
+    for core, stack, callees in design(design_text)[1]:
+        own = frames[core] + MAIN_INIT_FRAME
+        need = max((usage.get(c, 0) for c in callees), default=0) + own
+        if need > stack:
+            deep = max(callees, key=lambda c: usage.get(c, 0), default="its control code")
+            errors.append(f"core ({core.col},{core.row}): {deep} and the core's own frame ({own} B) need {need} B of stack, "
+                          f"the core has stack_size {stack}")
+    return errors
+
+
+def check_kernels(*, source: str | None, design_text: str, temps: Temps, label: str) -> None:
+    """``analyze_kernels`` of one compiled design: errors raise ``DesignCheckError``, warnings go to stderr."""
     if not enabled():
         return
-    errors, warnings = analyze(source=source, mlir_text=mlir_text, temps=temps, indirect=indirect)
+    errors, warnings = analyze_kernels(source=source, design_text=design_text, temps=temps)
     for w in warnings:
         sys.stderr.write(f"{label}: {w}\n")
+    _raise(label, errors)
+
+
+def check_stack(*, design_text: str, temps: Temps, label: str, indirect: Iterable[tuple[str, str]] = ()) -> None:
+    """``analyze_stack`` of one built design: errors raise ``DesignCheckError``."""
+    if enabled():
+        _raise(label, analyze_stack(design_text=design_text, temps=temps, indirect=indirect))
+
+
+def _raise(label: str, errors: list[str]) -> None:
     if errors:
         raise DesignCheckError(f"{label}: " + "; ".join(errors))

@@ -1,13 +1,22 @@
 """Shared pieces of the tile-format slots: the ``TileFormat`` record, the ``Slot`` interface (the hooks the
 operators call) and the kernel-source fragments several slots include."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
+from ..array.model import MemType
+from ..iron import Kernel
+from ..iron.types import DType, array
 from ..operators import templating
+
+if TYPE_CHECKING:
+    from ..gemm.gemm_q import GemmQOperator
+    from ..gemm.geometry import Geometry
 
 SB = 256  # super-block (8 groups of 32)
 KT = 64  # the prefill GEMMs' k-tile (a super-block: 4 k-tiles of 2 groups)
@@ -93,8 +102,8 @@ class TileFormat:
         return r
 
 
-# kernel declaration of an operator: (name suffix, argument types) -> its ``aie.iron.Kernel`` "{p}_<suffix>"
-KernelFn = Callable[[str, list], object]
+# kernel declaration of an operator: (name suffix, argument types) -> its ``Kernel`` "{p}_<suffix>"
+KernelFn = Callable[[str, Sequence[MemType | DType]], Kernel]
 i32 = np.int32
 
 
@@ -113,14 +122,14 @@ class DqKernels:
     holds twice (its uint32 words: ``table_copies``; buffers "tab", "tabb" of ``Slot.qd_scratch``, in two 16 KB regions),
     passed to ``dq`` after ``ex``."""
 
-    hdr: object
-    dq: object
+    hdr: Kernel | None
+    dq: Kernel
     collect: bool = False
     unit: bool = True
-    sb: object = None
-    chunk: object = None
-    qt: object = None
-    ex_ty: object = None
+    sb: Kernel | None = None
+    chunk: Kernel | None = None
+    qt: Kernel | None = None
+    ex_ty: MemType | None = None
     ex_init: np.ndarray | None = None
     units: bool = False
     table: np.ndarray | None = None
@@ -169,13 +178,13 @@ class Slot:
         """Planar tiles whose gathered rows hold tile row r's header at row r too."""
         return False
 
-    def tile_major_dims(self, op: object) -> tuple[list | None, list] | None:
+    def tile_major_dims(self, op: Geometry) -> tuple[list | None, list] | None:
         """(memtile write, read dims) of the tile-major permutation (write dims None: the slices as they come, a
         word-major tile's); None: gemm_q's 16-row row-major nibble tiles."""
         return None
 
-    def gemm_q_header(self, op: object, kernel: KernelFn, B_l1_ty: object, ws_ty: object,
-                      st_ty: object) -> tuple[object, object]:
+    def gemm_q_header(self, op: GemmQOperator, kernel: KernelFn, B_l1_ty: MemType, ws_ty: MemType,
+                      st_ty: MemType) -> tuple[Kernel, Kernel | None]:
         """GemmQ's header kernels (hdr, expand): ``hdr(b, ws, plane, kt)`` per header plane and k-tile slot,
         or with an expand kernel ``hdr(b, st, kt)`` collecting the slots in the staging buffer and
         ``expand(st, ws)`` once per K chunk (``gemm_q_collects``)."""
@@ -185,17 +194,17 @@ class Slot:
 
     # GemmQd's dequantizing core (``gemm_qd``)
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         """(count, bytes) of the dequantizing core's buffers besides B and D: the scale workspace ``ws``, the
         header slots ``hb`` (and Q5_K's ``ex``)."""
         return {"ws": (1, max(1024 * op.nsb * op.ws_planes * op.tq // 4, 64)), "hb": (1, KT * op.n * 2)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                   D_ty: MemType) -> DqKernels:
         """The dequantizing core's kernels (declared in this order)."""
         return DqKernels(hdr=kernel("hdr", [B_l1_ty, ws_ty, i32, i32]), dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty))
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         """Extra variables of GemmQd's kernel template."""
         return {}
 
@@ -247,30 +256,30 @@ def unit_windows(R: int, T: int) -> dict[str, Callable]:
     return {"seg": seg, "mask": mask}
 
 
-def dq_kernel(op: object, kernel: KernelFn, B_l1_ty: object, ws_ty: object, D_ty: object,
-              extra: Sequence[object] = ()) -> object:
+def dq_kernel(op: Geometry, kernel: KernelFn, B_l1_ty: MemType, ws_ty: MemType, D_ty: MemType,
+              extra: Sequence[MemType] = ()) -> Kernel:
     """GemmQd's ``dq(b, ws, d, sb, kt, [half,] *extra)``."""
     return kernel("dq", [B_l1_ty, ws_ty, D_ty, i32, i32] + [i32] * (op.dq_halves - 1) + [*extra])
 
 
-def table_type(copy: np.ndarray) -> object:
+def table_type(copy: np.ndarray) -> MemType:
     """The type of a kernel's argument that a copy of a gather table goes to."""
-    return np.ndarray[copy.shape, np.dtype[np.uint32]]
+    return array(copy.shape, np.uint32)
 
 
-def unit_kernels(op: object, kernel: KernelFn, *, B_l1_ty: object, ws_ty: object, hb_ty: object, D_ty: object,
+def unit_kernels(op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType, D_ty: MemType,
                  sb: bool = True, ex: int = 0, table: np.ndarray | None = None) -> DqKernels:
     """GemmQd's kernels of a format whose weight objects are super-block units (``Slot.unit_bytes``): ``sb`` once per
     unit, unless its ``dq`` computes the scales itself, and ``dq``, whose last arguments are a buffer of ``ex`` bytes
     and the two copies of a lookup ``table``."""
-    ex_ty = np.ndarray[(ex,), np.dtype[np.uint8]] if ex else None
-    extra = ([ex_ty] if ex else []) + ([table_type(t) for t in table_copies(table)] if table is not None else [])
+    ex_ty = array((ex,), np.uint8) if ex else None
+    extra = ([ex_ty] if ex_ty is not None else []) + ([table_type(t) for t in table_copies(table)] if table is not None else [])
     return DqKernels(hdr=None, sb=kernel("sb", [B_l1_ty, ws_ty, hb_ty, i32]) if sb else None,
                      dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, extra), units=True, ex_ty=ex_ty, table=table)
 
 
-def collected_header(kernel: KernelFn, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                     unit: bool = False, chunk: bool = False) -> tuple[object, object]:
+def collected_header(kernel: KernelFn, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                     unit: bool = False, chunk: bool = False) -> tuple[Kernel, Kernel]:
     """GemmQd's header kernels of formats whose header slots are collected (``_hcp``, with the unit index if
     ``unit``) and expanded per super-block (``_hdr_sb``, with the K chunk in the unit if ``chunk``: GemmQ ``hg``)."""
     return (kernel("hcp", [B_l1_ty, hb_ty, i32] + ([i32] if unit else [])),

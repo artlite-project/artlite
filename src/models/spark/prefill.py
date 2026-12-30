@@ -32,8 +32,14 @@ drafter's rings (``run``'s ``rows_from``). Only a chunk that holds such rows run
 ("dspark", T)): +2.7% of a 1K prompt's TTFT on the 4B.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
+from artlite.decode.image import Region, TileImage
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
@@ -42,6 +48,9 @@ from artlite.prefill.chunks import ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 
 from .overlay import CHUNK, SparkOverlay
+
+if TYPE_CHECKING:
+    from .dspark import DSparkOverlay
 
 DOWN_PARTS = 2  # (the down projection's K parts: each part's bf16 C tile sums half the k-tiles, the residual add sums
 # the parts in fp32: the 4B's 160 k-tiles as 2 x 80; ``prefill.norm.ResidualNormOperator`` sums 1, 2 or 4)
@@ -54,7 +63,7 @@ MAX_T = SIZES[-1]
 CFG_S, WEIGHT_S, RECORD_S, SWA_PASS_S = 0.1e-3, 3.75e-11, 0.29e-6, 80e-6
 
 
-def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[tuple, object] | None = None,
+def plan_gemm(img: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, object] | None = None,
               k_parts: dict[tuple, int] | None = None) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with GELU's erf form; the down in
     ``DOWN_PARTS`` K parts; attn_out, whose A strips would be refetched per pass, in the parts whose strips stay in the
@@ -83,7 +92,7 @@ class SparkPrefill(ChunkPrefill):
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
     CHUNKS = SIZES
 
-    def __init__(self, overlay: SparkOverlay, *, dspark: object = None):
+    def __init__(self, overlay: SparkOverlay, *, dspark: DSparkOverlay | None = None):
         ov = overlay
         super().__init__(overlay, self.CHUNKS)
         self.layers = ov.layers
@@ -195,7 +204,7 @@ class SparkPrefill(ChunkPrefill):
             pk = max(p.layout.pitch for o in self.dplans.values() for (L, n), p in o.items() if n == "ikv")
             self.rb |= {"FX": 4 * H, "FZ": 4 * H, "FG": self.rb["PXN"], "FK": 2 * COLS * pk}
 
-    def _np(self, key: object, op: object) -> str:
+    def _np(self, key: str | tuple[int, str] | tuple[str, int], op: ArtcOperator) -> str:
         o = self.np_off[key]
         return f"NP[{o}:{o + arg_bytes(op, 0)}]"
 
@@ -211,7 +220,7 @@ class SparkPrefill(ChunkPrefill):
         t = self._t(T)
         S, plans, ov, sl, rb = T // t, self.plans[t], self.ov, self._sl, self.rb
 
-        def tok(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:  # (from token a on)
+        def tok(buf: str, a: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:  # (from token a on)
             return sl(buf, a * (row or rb[buf]), op, i=i)
 
         n_in = self._norm(t, "in", 1)
@@ -288,7 +297,7 @@ class SparkPrefill(ChunkPrefill):
         sl, rb, ds = self._sl, self.rb, self.ds
         n, plans = len(ds.cfg.taps), self.dplans[t]
 
-        def tok(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:
+        def tok(buf: str, a: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:
             return sl(buf, a * (row or rb[buf]), op, i=i)
 
         cb = max(self._c_slot(plans[(i, "fc")]) for i in range(n))
@@ -358,7 +367,7 @@ class SparkPrefill(ChunkPrefill):
         def vec(name: str) -> np.ndarray:
             return np.asarray(ov.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
 
-        def put(key: object, w1: str) -> None:
+        def put(key: str | tuple[int, str] | tuple[str, int], w1: str) -> None:
             o = self.np_off[key] // 2
             v = residual_params(None, vec(w1), 1.0, H)
             npb[o:o + v.size] = v.reshape(-1)

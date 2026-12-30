@@ -38,24 +38,27 @@ the last three valid tokens (GC: G's rows of the whole prompt chunk, a runtime o
 import math
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from artlite.array.model import Module
+from artlite.gguf_model import GGUFFile
+from artlite.iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
-from artlite.gguf_model import GGUFFile
+from artlite.iron.controlflow import forever_, range_
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.model_config import QwenConfig
 from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
@@ -66,10 +69,7 @@ from artlite.operators.design import (
     MAX_BD_ITER,
     TILE_BDS,
     check_bd_iterations,
-    div_i32,
-    range32,
     steps,
-    times_i32,
 )
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_elems, bf16_hilo, bf16_hilo_bits, mask64, regions
@@ -234,18 +234,18 @@ class GdnPrepOperator(ArtcOperator):
                 ArgSpec("in", (self.MASK_ELEMS,), bfloat16),
                 ArgSpec("out", (self.n_pr,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, lay = self.pfx, self.T, self.layout
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         W = self.workspace()
         kq = KP_BYTES // 2
-        b_ty, qb_ty, kb_ty = (np.ndarray[(n,), bf] for n in (B_ELEMS, QB_ELEMS, B_ELEMS - QB_ELEMS))
-        j_ty, ko_ty, qo_ty = (np.ndarray[(n,), bf] for n in (self.jobj, kq, self.jobj - kq))
-        ws_ty = np.ndarray[(W["size"] // 4,), np.dtype[np.int32]]
-        k_qinit = Kernel(f"{p}_qinit", "kernel.o", [qb_ty, ws_ty, np.int32, np.int32])
-        k_kinit = Kernel(f"{p}_kinit", "kernel.o", [kb_ty, ws_ty, np.int32, np.int32])
-        k_q = Kernel(f"{p}_qblock", "kernel.o", [qb_ty, ws_ty, qo_ty, np.int32, np.int32, np.int32])
-        k_k = Kernel(f"{p}_kblock", "kernel.o", [kb_ty, ws_ty, ko_ty, np.int32, np.int32])
+        b_ty, qb_ty, kb_ty = (array((n,), bf) for n in (B_ELEMS, QB_ELEMS, B_ELEMS - QB_ELEMS))
+        j_ty, ko_ty, qo_ty = (array((n,), bf) for n in (self.jobj, kq, self.jobj - kq))
+        ws_ty = array((W["size"] // 4,), np.int32)
+        k_qinit = Kernel(f"{p}_qinit", [qb_ty, ws_ty, np.int32, np.int32])
+        k_kinit = Kernel(f"{p}_kinit", [kb_ty, ws_ty, np.int32, np.int32])
+        k_q = Kernel(f"{p}_qblock", [qb_ty, ws_ty, qo_ty, np.int32, np.int32, np.int32])
+        k_k = Kernel(f"{p}_kblock", [kb_ty, ws_ty, ko_ty, np.int32, np.int32])
         i3 = [[ObjectFifo(b_ty, name=f"gp_i{c}_{kh}", depth=2) for kh in range(2)] for c in range(COLS)]
         i1 = [[i3[c][kh].cons().split([0, QB_ELEMS], tile=Tile(c, 1), depths=[2, 2], obj_types=[qb_ty, kb_ty],
                                       names=[f"gp_iq{c}_{kh}", f"gp_ik{c}_{kh}"]) for kh in range(2)]
@@ -257,7 +257,8 @@ class GdnPrepOperator(ArtcOperator):
         n_ch = T // C
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core_q(i_h, o_h, init, block, ws, kh, t_p):
+        def core_q(i_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, block: Kernel, ws: Buffer, kh: int,
+                   t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for k in range_(3):
                     b = i_h.acquire(1)
@@ -271,7 +272,8 @@ class GdnPrepOperator(ArtcOperator):
                         i_h.release(1)
                     o_h.release(1)
 
-        def core_k(i_h, o_h, init, block, ws, t_p):
+        def core_k(i_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, block: Kernel, ws: Buffer,
+                   t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for k in range_(3):
                     b = i_h.acquire(1)
@@ -290,18 +292,19 @@ class GdnPrepOperator(ArtcOperator):
             for kh in range(2):
                 workers.append(Worker(core_k, [i1[c][kh][1].cons(), o1[c][kh][0].prod(), k_kinit, k_k,
                                                Buffer(ws_ty, name=f"gp_wk{c}_{kh}"), p_t],
-                                      tile=Tile(c, 2 + 2 * kh), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + 2 * kh), stack_size=self.STACK,
                                       while_true=False))
                 workers.append(Worker(core_q, [i1[c][kh][0].cons(), o1[c][kh][1].prod(), k_qinit, k_q,
                                                Buffer(ws_ty, name=f"gp_wq{c}_{kh}"), kh, p_t],
-                                      tile=Tile(c, 3 + 2 * kh), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 3 + 2 * kh), stack_size=self.STACK,
                                       while_true=False))
         N, pitch = lay.N, lay.pitch
         n_cv, n_p, n_pr = arg_elems(self, 1), arg_elems(self, 2), arg_elems(self, 4)
         per = n_ch * self.jobj  # (a column's k head's records)
         n_g = T // 8
 
-        def seq(G, CV, P, M, PR, ih, oh):
+        def seq(G: RuntimeData, CV: RuntimeData, P: RuntimeData, M: RuntimeData, PR: RuntimeData,
+                ih: list[list[ObjectFifoHandle]], oh: list[list[ObjectFifoHandle]]) -> None:
             tg = TaskGroup()
             for c in range(COLS):
                 qkv = c * pitch + lay.off["qkv"]
@@ -322,11 +325,11 @@ class GdnPrepOperator(ArtcOperator):
                                                             [0, self.jobj, 64, 1]), group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(n_cv,), bf], np.ndarray[(n_p,), bf],
-                           np.ndarray[(self.MASK_ELEMS,), bf], np.ndarray[(n_pr,), bf],
+        rt = Runtime(seq, [array((T * N,), bf), array((n_cv,), bf), array((n_p,), bf),
+                           array((self.MASK_ELEMS,), bf), array((n_pr,), bf),
                            [[f.prod(tile=Tile(c, 0)) for f in fs] for c, fs in enumerate(i3)],
                            [[f.cons(tile=Tile(c, 0)) for f in fs] for c, fs in enumerate(o3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 _SCAN = templating.load("models/qwen35/gdn_prefill.scan.cc.jinja")
@@ -420,22 +423,22 @@ class GdnScanOperator(ArtcOperator):
                 ArgSpec("in", (COLS * self.dims.n_panels * PANEL // 2,), bfloat16),
                 ArgSpec("out", (self.T * self.hv * D,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, hc, lay = self.pfx, self.T, self.hc, self.layout
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         W = self.workspace()
         jobj = jobj_bytes(self.vh + self.tree) // 2
-        b_ty = np.ndarray[(jobj,), bf]
-        part_ty = np.ndarray[(PART,), bf]
-        quad_ty = np.ndarray[(4 * PART,), bf]
-        ws_ty = np.ndarray[(W["size"] // 4,), np.dtype[np.int32]]
-        S_ty = np.ndarray[(4 * PANEL // 4,), np.dtype[np.float32]]
-        k_vinit = Kernel(f"{p}_vinit", "kernel.o", [part_ty, ws_ty, np.int32])
-        k_sin = Kernel(f"{p}_sin", "kernel.o", [part_ty, S_ty, np.int32])
-        k_sout = Kernel(f"{p}_sout", "kernel.o", [S_ty, part_ty, np.int32])
-        k_chunk = Kernel(f"{p}_chunk", "kernel.o", [b_ty, part_ty, S_ty, ws_ty, part_ty, np.int32,
+        b_ty = array((jobj,), bf)
+        part_ty = array((PART,), bf)
+        quad_ty = array((4 * PART,), bf)
+        ws_ty = array((W["size"] // 4,), np.int32)
+        S_ty = array((4 * PANEL // 4,), np.float32)
+        k_vinit = Kernel(f"{p}_vinit", [part_ty, ws_ty, np.int32])
+        k_sin = Kernel(f"{p}_sin", [part_ty, S_ty, np.int32])
+        k_sout = Kernel(f"{p}_sout", [S_ty, part_ty, np.int32])
+        k_chunk = Kernel(f"{p}_chunk", [b_ty, part_ty, S_ty, ws_ty, part_ty, np.int32,
                                                     *([S_ty] if self.tree else [])])
-        k_post = Kernel(f"{p}_post", "kernel.o", [S_ty, S_ty, ws_ty]) if self.tree else None
+        k_post = Kernel(f"{p}_post", [S_ty, S_ty, ws_ty]) if self.tree else None
 
         b3 = [ObjectFifo(b_ty, name=f"gs_b{c}", depth=2) for c in range(COLS)]
         b1 = [b3[c].cons().forward(tile=Tile(c, 1), depth=2, name=f"gs_bm{c}") for c in range(COLS)]
@@ -448,7 +451,8 @@ class GdnScanOperator(ArtcOperator):
         n_ch = T // C
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(b_f, v_f, o_f, vinit, sin, sout, chunk, ws, S, t_p):
+        def core(b_f: ObjectFifoHandle, v_f: ObjectFifoHandle, o_f: ObjectFifoHandle, vinit: Kernel, sin: Kernel,
+                 sout: Kernel, chunk: Kernel, ws: Buffer, S: Buffer, t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for h in range_(hc):
                     for k in range_(2):
@@ -459,7 +463,7 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, S, k)
                         v_f.release(1)
-                    for _ in range_(n_ch) if t_p is None else range32(div_i32(t_p.read(), C)):
+                    for _ in range_(n_ch) if t_p is None else range_(t_p.read() // C):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)
@@ -472,7 +476,9 @@ class GdnScanOperator(ArtcOperator):
                         sout(S, o, k)
                         o_f.release(1)
 
-        def core_tree(b_f, v_f, o_f, vinit, sin, chunk, post, ws, S, Sp, t_p):
+        def core_tree(b_f: ObjectFifoHandle, v_f: ObjectFifoHandle, o_f: ObjectFifoHandle, vinit: Kernel, sin: Kernel,
+                      chunk: Kernel, post: Kernel, ws: Buffer, S: Buffer, Sp: Buffer,
+                      t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for h in range_(hc):
                     for k in range_(2):
@@ -483,7 +489,7 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, Sp, k)
                         v_f.release(1)
-                    for _ in range_(n_ch) if t_p is None else range32(div_i32(t_p.read(), C)):
+                    for _ in range_(n_ch) if t_p is None else range_(t_p.read() // C):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)
@@ -505,7 +511,6 @@ class GdnScanOperator(ArtcOperator):
                     args = [b1[c].cons(), v1[c][r].cons(), o1[c][r].prod(), k_vinit, k_sin, k_sout, k_chunk, ws, S, p_t]
                 workers.append(Worker(core_tree if self.tree else core, args,
                                       tile=Tile(c, 2 + r), stack_size=self.STACK,
-                                      dynamic_objfifo_lowering=True,
                                       while_true=False))
 
         N, pitch = lay.N, lay.pitch
@@ -514,7 +519,8 @@ class GdnScanOperator(ArtcOperator):
         per, pr_sub = sub_ch * jobj, COLS * 2 * sub_ch * jobj
         runs = [(t0, min(self.RUN, T - t0)) for t0 in range(0, T, self.RUN)]
 
-        def seq(PR, G, CV, P, GS, O, bh, vh, oh):
+        def seq(PR: RuntimeData, G: RuntimeData, CV: RuntimeData, P: RuntimeData, GS: RuntimeData, O: RuntimeData,
+                bh: list[ObjectFifoHandle], vh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             if p_t is not None:
                 sync_parameters()
             for h in range(hc):  # (a round on every column at once)
@@ -544,12 +550,12 @@ class GdnScanOperator(ArtcOperator):
                                                             [PART, 4 * PANEL // 2, 0, 1]), group=tg, wait=True)
                 tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_pr,), bf], np.ndarray[(T * N,), bf], np.ndarray[(n_cv,), bf],
-                           np.ndarray[(n_p,), bf], np.ndarray[(n_st,), bf], np.ndarray[(n_o,), bf],
+        rt = Runtime(seq, [array((n_pr,), bf), array((T * N,), bf), array((n_cv,), bf),
+                           array((n_p,), bf), array((n_st,), bf), array((n_o,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(v3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 
@@ -609,15 +615,15 @@ class GdnOutOperator(ArtcOperator):
                 ArgSpec("out", (self.ghdr_bytes // 2,), bfloat16),
                 ArgSpec("out", (panel_elems(T * hv * D),), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, hc, lay, hv, ch = self.pfx, self.T, self.hc, self.layout, self.hv, self.ch
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         U = 2 * self.OBJ  # (a unit: [o | z])
-        obj_ty, u_ty, uq_ty = (np.ndarray[(n,), bf] for n in (self.OBJ, U, 4 * U))
-        pan_ty, panq_ty = np.ndarray[(32 * PANEL_ELEMS,), bf], np.ndarray[(4 * 32 * PANEL_ELEMS,), bf]  # 32 panels
-        ws_ty = np.ndarray[(D + 8 * 256 + 4 * 256 + 512 + D // 32 * 32,), np.dtype[np.float32]]  # norm | y | silu(z) (bf16) | 1 / rms | norm hi / lo
-        k_norm = Kernel(f"{p}_norm", "kernel.o", [u_ty, ws_ty])
-        k_pair = Kernel(f"{p}_pair", "kernel.o", [u_ty, ws_ty, pan_ty])
+        obj_ty, u_ty, uq_ty = (array((n,), bf) for n in (self.OBJ, U, 4 * U))
+        pan_ty, panq_ty = array((32 * PANEL_ELEMS,), bf), array((4 * 32 * PANEL_ELEMS,), bf)  # 32 panels
+        ws_ty = array((D + 8 * 256 + 4 * 256 + 512 + D // 32 * 32,), np.float32)  # norm | y | silu(z) (bf16) | 1 / rms | norm hi / lo
+        k_norm = Kernel(f"{p}_norm", [u_ty, ws_ty])
+        k_pair = Kernel(f"{p}_pair", [u_ty, ws_ty, pan_ty])
         conv = ScratchpadParameter(CONV_OFF, np.int32) if self.gc_rows > 3 else None
         a3 = [ObjectFifo(uq_ty, name=f"go_a{c}", depth=2) for c in range(COLS)]
         a1 = [a3[c].cons().split([U * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4, obj_types=[u_ty] * 4,
@@ -631,13 +637,13 @@ class GdnOutOperator(ArtcOperator):
         per_core = n_g * npair // 4  # (T / 32 npair)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(a_h, c_h, norm, pair, ws, t_p):
+        def core(a_h: ObjectFifoHandle, c_h: ObjectFifoHandle, norm: Kernel, pair: Kernel, ws: Buffer,
+                 t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 a = a_h.acquire(1)
                 norm(a, ws)
                 a_h.release(1)
-                for _ in range_(per_core) if t_p is None else range32(times_i32(div_i32(t_p.read(), 32), npair)
-                                                                      if npair > 1 else div_i32(t_p.read(), 32)):
+                for _ in range_(per_core) if t_p is None else range_(t_p.read() // 32 * npair if npair > 1 else t_p.read() // 32):
                     a = a_h.acquire(1)
                     c = c_h.acquire(1)
                     pair(a, ws, c)
@@ -645,14 +651,16 @@ class GdnOutOperator(ArtcOperator):
                     a_h.release(1)
 
         workers = [Worker(core, [a1[c][r].cons(), c1[c][r].prod(), k_norm, k_pair, Buffer(ws_ty, name=f"go_ws{c}_{r}"), p_t],
-                          tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2 + r), stack_size=self.STACK, while_true=False)
                    for c in range(COLS) for r in range(4)]
         N = lay.N
         n_o, n_gc, n_p, n_hdr, n_a = (arg_elems(self, i) for i in (0, 2, 3, 4, 5))
         kb_row = hv * D // 8 * PANEL_ELEMS  # (bf16 of a token group's panels)
 
 
-        def seq(O, G, GC, P, GH, A, ah, ch_, dh, d1h):
+        def seq(O: RuntimeData, G: RuntimeData, GC: RuntimeData, P: RuntimeData, GH: RuntimeData, A: RuntimeData,
+                ah: list[ObjectFifoHandle], ch_: list[ObjectFifoHandle], dh: list[ObjectFifoHandle],
+                d1h: list[ObjectFifoHandle]) -> None:
             if conv is not None:
                 sync_parameters()
             tg = TaskGroup()
@@ -680,10 +688,10 @@ class GdnOutOperator(ArtcOperator):
                                                     [0, 16 * 16 * PANEL_ELEMS, kb_row, 1]), group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_o,), bf], np.ndarray[(T * N,), bf], np.ndarray[(n_gc,), bf],
-                           np.ndarray[(n_p,), bf], np.ndarray[(n_hdr,), bf], np.ndarray[(n_a,), bf],
+        rt = Runtime(seq, [array((n_o,), bf), array((T * N,), bf), array((n_gc,), bf),
+                           array((n_p,), bf), array((n_hdr,), bf), array((n_a,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(c3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(d3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(d1)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

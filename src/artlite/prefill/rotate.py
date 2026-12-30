@@ -30,13 +30,14 @@ its up ones ``rows[1]`` later, ``rows[0]`` a block's width): an item's L1 object
 are linear in it, not across blocks: a block's padding past its channels)."""
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ..array.model import Module
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Program, Runtime, RuntimeData, TaskGroup, Worker
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.design import COLS
@@ -119,22 +120,22 @@ class PrefillRotOperator(ArtcOperator):
                 ArgSpec("in", (self.copies * self.K // GROUP * OBJ // 2,), bfloat16),
                 ArgSpec("out", (self.out_copies * n,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, K, p, tok, gu, C = self.T, self.K, self.p, self.tok, self.gu, self.copies
         G, nb = K // GROUP, T // tok  # (groups, items per group)
-        u8, f32 = np.dtype[np.uint8], np.dtype[np.float32]
+        u8, f32 = np.uint8, np.float32
         ntg = tok // 8  # (token groups of an item)
         x_item = ntg * 16 * self.unit * 2  # (bytes)
         o_item = tok * 2 * GROUP if self.rows_out else ntg * 16 * 72 * (2 if self.hilo else 1)
-        x_ty, xc_ty = np.ndarray[(x_item,), u8], np.ndarray[(ROWS * x_item,), u8]
-        o_ty, oc_ty = np.ndarray[(o_item,), u8], np.ndarray[(ROWS * o_item,), u8]
-        r_ty = np.ndarray[(OBJ,), u8]
-        u_ty = np.ndarray[(GROUP * tok,), f32]
-        y_ty = np.ndarray[(ntg * 1024,), np.dtype[bfloat16]]  # (gu: the gates' activation)
+        x_ty, xc_ty = array((x_item,), u8), array((ROWS * x_item,), u8)
+        o_ty, oc_ty = array((o_item,), u8), array((ROWS * o_item,), u8)
+        r_ty = array((OBJ,), u8)
+        u_ty = array((GROUP * tok,), f32)
+        y_ty = array((ntg * 1024,), bfloat16)  # (gu: the gates' activation)
         gelu = gu and self.act != "silu"  # (its table's two copies, ``kmath.TABLES``)
-        lut_ty = np.ndarray[(kmath.TABLES[self.act].table_words().size,), np.dtype[np.uint32]] if gelu else None
+        lut_ty = array((kmath.TABLES[self.act].table_words().size,), np.uint32) if gelu else None
         act_ty = [lut_ty, lut_ty] if gelu else [np.int32]
-        k_rot = Kernel(f"{p}_rot", "kernel.o", [x_ty, r_ty, o_ty, u_ty, u_ty, *([y_ty, *act_ty] if gu else [])])
+        k_rot = Kernel(f"{p}_rot", [x_ty, r_ty, o_ty, u_ty, u_ty, *([y_ty, *act_ty] if gu else [])])
         n = self.n_rounds
         x3 = [ObjectFifo(xc_ty, name=f"pr_x{c}", depth=2) for c in range(COLS)]
         bc = nb >= COLS * ROWS  # (every core on one group at a time: the objects broadcast)
@@ -150,7 +151,8 @@ class PrefillRotOperator(ArtcOperator):
 
         t = max(nb // (COLS * ROWS), 1)  # (consecutive rounds of one group)
 
-        def core(x_f, r_f, o_f, rot, ua, ub, *y):
+        def core(x_f: ObjectFifoHandle, r_f: ObjectFifoHandle, o_f: ObjectFifoHandle, rot: Kernel, ua: Buffer,
+                 ub: Buffer, *y: Buffer) -> None:
             for _ in forever_():
                 for _ in range_(n // t):
                     if C > 1:  # (t = 1: the item's copies in turn, x held)
@@ -176,7 +178,7 @@ class PrefillRotOperator(ArtcOperator):
                                  *([Buffer(y_ty, name=f"pr_y{c}_{m}")] if gu else []),
                                  *[Buffer(lut_ty, name=f"pr_{t}{c}_{m}", initial_value=kmath.TABLES[self.act].table_words())
                                    for t in (("ta", "tb") if gelu else ())]],
-                          tile=Tile(c, 2 + m), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2 + m), stack_size=self.STACK, while_true=False)
                    for c in range(COLS) for m in range(ROWS)]
         # (bf16 elements: the input, its token group's row, a group's run of it in a token group; the output's; the
         # rotation objects)
@@ -209,6 +211,12 @@ class PrefillRotOperator(ArtcOperator):
                 return TensorAccessPattern((size,), base, [*dims, run // cut, cut], [*steps, cut, 1])
             return TensorAccessPattern((size,), base, [1, *dims, run], [0, *steps, 1])
 
+        def rounds(tap: TensorAccessPattern) -> list[TensorAccessPattern]:
+            """``tap`` in parts of at most 64 outer steps, a shim BD's iterations."""
+            step, sizes = tap.strides[0], tap.sizes
+            return [TensorAccessPattern(tap.tensor_dims, tap.offset + r * step, [min(64, sizes[0] - r), *sizes[1:]], tap.strides)
+                    for r in range(0, sizes[0], 64)]
+
         def ro_tap(c: int) -> TensorAccessPattern:
             """The objects [copy][group] of column c's rounds (broadcast: every core's), a round's copies in turn."""
             go = G * OBJ // 2
@@ -220,6 +228,7 @@ class PrefillRotOperator(ArtcOperator):
         def rows_taps(c: int) -> list[TensorAccessPattern]:
             """(rows) Column c's fills, one per column block: [round (repeat)][the column's 4 items' tokens][gate | up]
             [128] (a round's s = 32 / nb groups: the column's the s r + 4 c / nb-th)."""
+            assert self.rows is not None
             P, U = self.rows
             W, bg = COLS * P, K // COLS // GROUP  # (a row's elements; a block's groups)
             s = COLS * ROWS // nb
@@ -234,13 +243,15 @@ class PrefillRotOperator(ArtcOperator):
             assert sum(t.sizes[0] for t in out) == n, (c, [t.sizes for t in out])
             return out
 
-        def seq(X, RO, OUT, xh, rh, oh):
+        def seq(X: RuntimeData, RO: RuntimeData, OUT: RuntimeData, xh: list[ObjectFifoHandle],
+                rh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             tg = TaskGroup()
             for c in range(COLS):
                 if self.gu_split:  # (per token group the group's gate run, then its up run)
                     xh[c].fill(X, walk(c, nx, xr, xw // 2, 2, K // 8 * 64, inner=True), group=tg)
                 elif not self.rows:
-                    xh[c].fill(X, walk(c, nx, xr, xw), group=tg)
+                    for tap in rounds(walk(c, nx, xr, xw)):
+                        xh[c].fill(X, tap, group=tg)
                 if c < len(rh):
                     rh[c].fill(RO, ro_tap(c), group=tg)
                 if self.rows_out:
@@ -255,9 +266,9 @@ class PrefillRotOperator(ArtcOperator):
                     xh[c].fill(X, tap, group=tg)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(nx,), np.dtype[bfloat16]], np.ndarray[(nro,), np.dtype[bfloat16]],
-                           np.ndarray[(self.out_copies * no,), np.dtype[bfloat16]],
+        rt = Runtime(seq, [array((nx,), bfloat16), array((nro,), bfloat16),
+                           array((self.out_copies * no,), bfloat16),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(x3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(r3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

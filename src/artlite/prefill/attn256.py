@@ -49,23 +49,6 @@ import math
 from collections.abc import Iterable
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aiex import npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
-    Buffer,
-    Kernel,
-    ObjectFifo,
-    Program,
-    Runtime,
-    ScratchpadParameter,
-    TaskGroup,
-    Worker,
-    sync_parameters,
-)
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from artlite.decode import attn256 as AT
@@ -81,17 +64,35 @@ from artlite.operators.design import (
     MAX_INNER_WORDS,
     SHIM_QUEUE,
     check_bd_iterations,
-    plus_i32,
-    range32,
     steps,
     stream_walk,
-    times_i32,
 )
 from artlite.operators.fused import repeat
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.l1_layout import REGION, pin_l1_buffers
 from artlite.operators.util import Attr, arg_elems, bf16_hilo, cos_sin_rows, mask64, regions
 from artlite.prefill.gemm import Layout
+
+from ..array.model import Module
+from ..iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+    sync_parameters,
+)
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.registers import npu_write32
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 
 HD = AT.HD
 ND = AT.ND
@@ -293,28 +294,28 @@ class AttnPrepOperator(ArtcOperator):
             return {QA_CS_SWA: self.cs_row * r}
         return {QA_CS: 128 * r, QA_KV: GROUP // 2 * (p0 // 32)}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, qc, lay, gh, norms, GW = self.pfx, self.T, self.qc, self.layout, self.gh, self.norms, self.GW
         N, pitch = lay.N, lay.pitch
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         rq = 8 * (HD + GW) if gh else 8 * 2 * HD  # (a Q core's object: 8 rows of [q | gate], or [q] then the gates)
-        row_ty = np.ndarray[(rq,), bf]
-        kv_ty = np.ndarray[(8 * HD,), bf]  # 8 rows of a KV head
-        in_ty = np.ndarray[(qc * rq + 8 * HD,), bf]
-        inq_ty = np.ndarray[(qc * rq,), bf]  # (a column without a KV job)
+        row_ty = array((rq,), bf)
+        kv_ty = array((8 * HD,), bf)  # 8 rows of a KV head
+        in_ty = array((qc * rq + 8 * HD,), bf)
+        inq_ty = array((qc * rq,), bf)  # (a column without a KV job)
         jobs: dict[int, tuple[str, int]] = {  # ty: ignore[invalid-assignment]  # (the Nones are filtered out)
             c: self.kv_job(c) for c in range(COLS) if self.kv_job(c) is not None}
-        cs_ty = np.ndarray[(8 * self.cs_row,), bf]  # 8 positions x 2 rot fp32 (the norms: 512 fp32)
-        slot_ty = np.ndarray[(SLOT // 2,), bf]
-        qs_ty = np.ndarray[(qc * SLOT // 2,), bf]
-        vr_ty = np.ndarray[(AT.REC_V,), bf]  # (a pair of K or V records)
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        nrm_ty = np.ndarray[(2 * HD * 2,), bf]
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [nrm_ty, ws_ty]) if norms else None
-        k_q = Kernel(f"{p}_q", "kernel.o", [row_ty, cs_ty, ws_ty, slot_ty, *([np.int32] if gh else [])])
-        k_sg = None if gh else Kernel(f"{p}_sg", "kernel.o", [row_ty, ws_ty, slot_ty])
-        k_k = Kernel(f"{p}_k", "kernel.o", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
+        cs_ty = array((8 * self.cs_row,), bf)  # 8 positions x 2 rot fp32 (the norms: 512 fp32)
+        slot_ty = array((SLOT // 2,), bf)
+        qs_ty = array((qc * SLOT // 2,), bf)
+        vr_ty = array((AT.REC_V,), bf)  # (a pair of K or V records)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        nrm_ty = array((2 * HD * 2,), bf)
+        k_prm = Kernel(f"{p}_prm", [nrm_ty, ws_ty]) if norms else None
+        k_q = Kernel(f"{p}_q", [row_ty, cs_ty, ws_ty, slot_ty, *([np.int32] if gh else [])])
+        k_sg = None if gh else Kernel(f"{p}_sg", [row_ty, ws_ty, slot_ty])
+        k_k = Kernel(f"{p}_k", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
+        k_v = Kernel(f"{p}_v", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
         p_cs = ScratchpadParameter(QA_CS_SWA if self.kind == "swa" else QA_CS, np.int32)
         p_kv = None if self.staged else ScratchpadParameter(QA_KV, np.int32)
         n_tg = T // 8
@@ -335,7 +336,9 @@ class AttnPrepOperator(ArtcOperator):
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(a_h, b_h, o_h, prm, fn, ws, t_p, sg=None, head=None):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, prm: Kernel | None, fn: Kernel,
+                 ws: Buffer, t_p: ScratchpadParameter | None, sg: Kernel | None = None,
+                 head: int | None = None) -> None:
             for _ in forever_():
                 if prm is not None:  # (the norms: the first object)
                     n = b_h.acquire(1)
@@ -354,10 +357,13 @@ class AttnPrepOperator(ArtcOperator):
                     b_h.release(1)
                     a_h.release(1)
 
-        def core_q(a_h, b_h, o_h, prm, fn, sg, ws, head, t_p):
+        def core_q(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, prm: Kernel | None, fn: Kernel,
+                   sg: Kernel | None, ws: Buffer, head: int, t_p: ScratchpadParameter | None) -> None:
             core(a_h, b_h, o_h, prm, fn, ws, t_p, sg, head)
 
-        def core_v(a_h, b_h, o_h, prm, fn, ws, t_p):  # (a KV job: two token groups' records per object)
+        def core_v(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, prm: Kernel | None, fn: Kernel,
+                   ws: Buffer, t_p: ScratchpadParameter | None) -> None:
+            # (a KV job: two token groups' records per object)
             for _ in forever_():
                 if prm is not None:
                     n = b_h.acquire(1)
@@ -383,8 +389,7 @@ class AttnPrepOperator(ArtcOperator):
                     args = [a1[c][h].cons(), b[c].cons(), k[c].prod(), k_prm, k_k if jobs[c][0] == "k" else k_v, ws,
                             p_t]
                     fn = core_v
-                workers.append(Worker(fn, args, tile=Tile(c, 2 + h), stack_size=self.STACK,
-                                      dynamic_objfifo_lowering=True, while_true=False))
+                workers.append(Worker(fn, args, tile=Tile(c, 2 + h), stack_size=self.STACK, while_true=False))
         n_cs = arg_elems(self, 1)
         n_qs = arg_elems(self, 3 if norms else 2) if q else 0
         n_kv = arg_elems(self, len(self.get_arg_spec()) - 1)
@@ -392,11 +397,11 @@ class AttnPrepOperator(ArtcOperator):
         blk = 4 * self.qg * qc * SLOT // 2 * self.tg_slots  # (bf16 of a column's slots in a pass)
         hb, g2, o2 = self.head_bytes // 2, GROUP // 2, AT.OBJ_BYTES // 2
 
-        def seq(G, CS, *rest):
-            rest = list(rest)
-            NRM = rest.pop(0) if norms else None
-            QS = rest.pop(0) if q else None
-            KV, ahs, bhs, *more = rest
+        def seq(G: RuntimeData, CS: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
+            left = list(rest)
+            NRM = left.pop(0) if norms else None
+            QS = left.pop(0) if q else None
+            KV, ahs, bhs, *more = left
             ohs, khs = more if q else ([], more[0])
             ah, bh, oh, kh = dict(zip(cols, ahs)), dict(zip(cols, bhs)), dict(zip(o3, ohs)), dict(zip(k, khs))
             sync_parameters()
@@ -439,14 +444,14 @@ class AttnPrepOperator(ArtcOperator):
                 kh[c].drain(KV, tap, offset_parameter=p_kv, group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(n_cs,), bf],
-                           *([np.ndarray[(2 * HD * 2,), bf]] if norms else []),
-                           *([np.ndarray[(n_qs,), bf]] if q else []), np.ndarray[(n_kv,), bf],
+        rt = Runtime(seq, [array((T * N,), bf), array((n_cs,), bf),
+                           *([array((2 * HD * 2,), bf)] if norms else []),
+                           *([array((n_qs,), bf)] if q else []), array((n_kv,), bf),
                            [a3[c].prod(tile=Tile(c, 0)) for c in cols],
                            [b[c].prod(tile=Tile(c, 0)) for c in cols],
                            *([[o3[c].cons(tile=Tile(c, 0)) for c in cols]] if q else []),
                            [f.cons(tile=Tile(c, 0)) for c, f in k.items()]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 _ATTN = templating.load("artlite/prefill/attn256.cc.jinja")
@@ -464,16 +469,16 @@ def qsa_mask_bytes(windows: int) -> int:
     return windows * QSA_PITCH * QSA_WINDOW + SLOT // 2
 
 
-def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, window: int, nw: int,
-                 parameterized: bool) -> tuple[object, tuple[object, ...]]:
+def _pass_bounds(n_p: ScratchpadParameter, b: Val | int, qg: int, *, causal: bool, window: int, nw: int,
+                 parameterized: bool) -> tuple[Val | int, tuple[Val | int, ...]]:
     """Pass b's cache groups and, in a sliding-window layer, its last one (``ghi``), from ``n_p``: the groups before
     the chunk (non-causal: the prompt's). ``parameterized``: b is ``steps``' i32 loop value."""
     if parameterized:
-        bg = times_i32(b, qg) if qg > 1 else b
+        bg = b * qg if qg > 1 else b
         if not causal:
             return n_p.read(), ()
-        n = nw if window else (plus_i32(arith.addi(n_p.read(), bg), qg - 1) if qg > 1 else arith.addi(n_p.read(), bg))
-        ghi = (plus_i32(arith.addi(n_p.read(), bg), qg - 2),) if window else ()
+        n = nw if window else (n_p.read() + bg + (qg - 1) if qg > 1 else n_p.read() + bg)
+        ghi = (n_p.read() + bg + (qg - 2),) if window else ()
         return n, ghi
     n = (nw if window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
     ghi = (n_p.read() + b * qg + (qg - 2),) if window else ()
@@ -573,8 +578,9 @@ class PrefillAttnOperator(ArtcOperator):
 
     def _passes(self, n: int) -> Iterable[int]:
         """The passes of the runtime sequence's pass loop; with ``periodic``, their middle a periodic region
-        (``fused.repeat.periodic``) after the ``PASSES_IN_FLIGHT`` passes in which aiecc's queue model of the RunOp is
-        not yet steady, and before QSA's last 2 passes in a later window (the last has no next pass's Q slots)."""
+        (``fused.repeat.periodic``) after the ``PASSES_IN_FLIGHT`` passes in which the builder's queue model of the
+        RunOp is not yet steady, and before QSA's last 2 passes in a later window (the last has no next pass's Q
+        slots)."""
         if not self.periodic:
             return range(n)
         return repeat.periodic(n, head=PASSES_IN_FLIGHT, tail=2 if self.qsa == 2 else 0)
@@ -691,7 +697,7 @@ class PrefillAttnOperator(ArtcOperator):
         """(a sliding-window layer) Per KV head the copy path between the ring and the staging at column NPH h + 1 (its
         memtile's free input channels: the KV head's join is at NPH h; ``copy_column``): a cache object at a time, shim
         -> memtile -> shim (the fifos the sequence fills, and their forwards it drains)."""
-        obj = np.ndarray[(OBJ_ELEMS,), np.dtype[bfloat16]]
+        obj = array((OBJ_ELEMS,), bfloat16)
         cp = [ObjectFifo(obj, name=f"pa_cp{h}", depth=2) for h in range(self.kvh)]
         co = [cp[h].cons().forward(obj_type=obj, name=f"pa_co{h}", depth=2, tile=Tile(self.copy_column(h), 1))
               for h in range(self.kvh)]
@@ -701,7 +707,8 @@ class PrefillAttnOperator(ArtcOperator):
         """(a sliding-window layer) The column of KV head h's copy path."""
         return self.nph * h + 1
 
-    def _copy(self, KV: object, S: object, cph: list, coh: list, *, into_stage: bool) -> None:
+    def _copy(self, KV: RuntimeData, S: RuntimeData, cph: list[ObjectFifoHandle], coh: list[ObjectFifoHandle], *,
+              into_stage: bool) -> None:
         """(a sliding-window layer, in the runtime sequence) The window's history from the ring into the staging's head
         (``into_stage``), or the chunk's groups from the staging into the ring; awaited."""
         T, wg, kvh = self.T, self.window // 32, self.kvh
@@ -725,25 +732,25 @@ class PrefillAttnOperator(ArtcOperator):
                 chained_fill(coh[h], KV, parts, tg, wait=True)
         tg.finish()
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         if self.two:
             return self._two_artifact()
         p, T, qc, H, qg, R = self.pfx, self.T, self.qc, self.H, self.qg, self.R
-        bf = np.dtype[bfloat16]
-        q_ty = np.ndarray[(R * SLOT // 2,), bf]
-        kv_ty = np.ndarray[(SLOT // 2,), bf]  # a pair of K or V records, or a slot
-        o_ty = np.ndarray[(A_SET,), bf]  # 32 A panels
-        om_ty = np.ndarray[(4 * A_SET,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        pw_ty = np.ndarray[(PW // 4,), np.dtype[np.float32]]
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty])
-        k_qsel = Kernel(f"{p}_qsel", "kernel.o", [kv_ty, q_ty, np.int32, np.int32])
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, kv_ty, ws_ty, np.int32])
-        k_soft = Kernel(f"{p}_soft", "kernel.o", [ws_ty, pw_ty, np.int32, np.int32, np.int32,
+        bf = bfloat16
+        q_ty = array((R * SLOT // 2,), bf)
+        kv_ty = array((SLOT // 2,), bf)  # a pair of K or V records, or a slot
+        o_ty = array((A_SET,), bf)  # 32 A panels
+        om_ty = array((4 * A_SET,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        pw_ty = array((PW // 4,), np.float32)
+        k_init = Kernel(f"{p}_init", [ws_ty])
+        k_qsel = Kernel(f"{p}_qsel", [kv_ty, q_ty, np.int32, np.int32])
+        k_qk = Kernel(f"{p}_qk", [q_ty, kv_ty, ws_ty, np.int32])
+        k_soft = Kernel(f"{p}_soft", [ws_ty, pw_ty, np.int32, np.int32, np.int32,
                                                    *([np.int32] if self.window else [])])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [kv_ty, ws_ty, np.int32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, q_ty, np.int32, o_ty])
-        k_seg = Kernel(f"{p}_seg", "kernel.o", [kv_ty, ws_ty, np.int32]) if self.pack else None
+        k_pv = Kernel(f"{p}_pv", [kv_ty, ws_ty, np.int32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, q_ty, np.int32, o_ty])
+        k_seg = Kernel(f"{p}_seg", [kv_ty, ws_ty, np.int32]) if self.pack else None
         p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         causal, pack = self.causal, self.pack
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
@@ -756,14 +763,16 @@ class PrefillAttnOperator(ArtcOperator):
         # i: a K record, a V pair, a slot), joined by its memtile: one panel stream in the kernels' loops
         kv = [ObjectFifo(kv_ty, name=f"pa_kv{h}", depth=2) for h in range(n_kvh)]
         kv3 = [kv[h].prod().join([0, SLOT // 4], tile=Tile(nph * h, 1), depths=[2, 2],
-                                 obj_types=[np.ndarray[(SLOT // 4,), bf]] * 2, names=[f"pa_ks{h}_{i}" for i in range(2)])
+                                 obj_types=[array((SLOT // 4,), bf)] * 2, names=[f"pa_ks{h}_{i}" for i in range(2)])
                for h in range(n_kvh)]
         o3 = [ObjectFifo(om_ty, name=f"pa_o{c}", depth=2) for c in range(COLS)]
         o1 = [o3[c].prod().join([A_SET * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"pa_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         cp, co = self._copy_fifos() if self.window else ([], [])
 
-        def core(kv_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, qb, n_p, row, me, t_p, *seg):
+        def core(kv_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, qsel: Kernel, qk: Kernel, soft: Kernel,
+                 pv: Kernel, fin: Kernel, ws: Buffer, pw: Buffer, qb: Buffer, n_p: ScratchpadParameter,
+                 row: int | ScratchpadParameter | None, me: int, t_p: ScratchpadParameter | None, *seg: Kernel) -> None:
             for _ in forever_():
                 for b in steps(n_pass, t_p, 32 * qg):
                     for i in range_(n_q):
@@ -780,7 +789,7 @@ class PrefillAttnOperator(ArtcOperator):
                     n, ghi = _pass_bounds(n_p, b, qg, causal=causal, window=self.window, nw=self.nw,
                                           parameterized=t_p is not None)
                     last = row if causal or seg else row.read()
-                    for g in range32(n):
+                    for g in range_(n):
                         for k in range(2):
                             kr = kv_h.acquire(1)
                             qk(qb, kr, ws, k)
@@ -803,7 +812,7 @@ class PrefillAttnOperator(ArtcOperator):
                                  Buffer(ws_ty, name=f"pa_ws{c}_{r}"), Buffer(pw_ty, name=f"pa_pw{c}_{r}"),
                                  Buffer(q_ty, name=f"pa_qb{c}_{r}"), p_n, r if causal or pack else p_nk,
                                  (c % nph * 4 * qg + qg * r) * qc, p_t, *([k_seg] if pack else [])],
-                          tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2 + r), stack_size=self.STACK, while_true=False)
                    for c in range(COLS) for r in range(4)]
         n_qs, n_kv, n_a = (arg_elems(self, i) for i in range(3))
         ts = 1 if self.gh else 2  # (slots per head and token group: [Q | sigmoid(gate)], or Q alone)
@@ -811,12 +820,13 @@ class PrefillAttnOperator(ArtcOperator):
 
         n_seg = self.n_seg
 
-        def seq(QS, KV, A, *rest):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             if self.window:  # (the staging S, the copy paths' handles)
                 S, kvh, oh, cph, coh = rest
                 seg = []
             else:
                 *seg, kvh, oh = rest  # (packed: SEG)
+            assert isinstance(kvh, list) and isinstance(oh, list)
             sync_parameters()
             if any(a.startswith("ev_") for a in self.ablate):  # (the cores' counters: window cycles, lock stall)
                 for c in range(COLS):
@@ -873,14 +883,14 @@ class PrefillAttnOperator(ArtcOperator):
                 self._copy(KV, S, cph, coh, into_stage=False)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
-                           *([np.ndarray[(n_seg,), bf]] if pack else []),
-                           *([np.ndarray[(arg_elems(self, 3),), bf]] if self.window else []),
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
+                           *([array((n_seg,), bf)] if pack else []),
+                           *([array((arg_elems(self, 3),), bf)] if self.window else []),
                            [kv3[h][i].prod(tile=Tile(nph * h + i, 0)) for h in range(n_kvh) for i in range(2)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
                            *([[f.prod(tile=Tile(self.copy_column(h), 0)) for h, f in enumerate(cp)],
                               [f.cons(tile=Tile(self.copy_column(h), 0)) for h, f in enumerate(co)]] if self.window else [])])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(rt, workers=workers).resolve_program()
         lay = self.l1_layout()
         pin_l1_buffers(module, fifo=lambda name, depth: next((v for k, v in lay.items() if name.startswith(k)), None),
                        buffer=lambda name: next((v[0] for k, v in lay.items() if name.startswith(k)), None))
@@ -898,22 +908,22 @@ class PrefillAttnOperator(ArtcOperator):
         group 4 QG][head QC], from the pass-major QS), two slots an object, then the history and the chunk's groups
         before the pass's, then the halves of their sigmoid(gate) slots: each core copies its own pair (``qsel``)."""
         p, T, H, qc, qg, R = self.pfx, self.T, self.H, self.qc, self.qg, self.R
-        bf = np.dtype[bfloat16]
-        h_ty = np.ndarray[(SLOT // 2,), bf]  # (half a K or V object, the halves of two slots)
-        o_ty = np.ndarray[(A_SET,), bf]  # 32 A panels
-        om_ty = np.ndarray[(4 * A_SET,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        pw_ty = np.ndarray[(PW_TWO // 4,), np.dtype[np.float32]]
-        pf_ty = np.ndarray[(PF_TWO // 2,), bf]
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty])
-        k_qsel = Kernel(f"{p}_qsel", "kernel.o", [h_ty, ws_ty, np.int32, np.int32])  # (the Q slots: in the workspace)
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [h_ty, ws_ty])
-        k_soft = Kernel(f"{p}_soft", "kernel.o", [ws_ty, pw_ty, pf_ty, np.int32, np.int32, np.int32,
+        bf = bfloat16
+        h_ty = array((SLOT // 2,), bf)  # (half a K or V object, the halves of two slots)
+        o_ty = array((A_SET,), bf)  # 32 A panels
+        om_ty = array((4 * A_SET,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        pw_ty = array((PW_TWO // 4,), np.float32)
+        pf_ty = array((PF_TWO // 2,), bf)
+        k_init = Kernel(f"{p}_init", [ws_ty])
+        k_qsel = Kernel(f"{p}_qsel", [h_ty, ws_ty, np.int32, np.int32])  # (the Q slots: in the workspace)
+        k_qk = Kernel(f"{p}_qk", [h_ty, ws_ty])
+        k_soft = Kernel(f"{p}_soft", [ws_ty, pw_ty, pf_ty, np.int32, np.int32, np.int32,
                                                    *([np.int32] if self.window else [])])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [h_ty, ws_ty, pw_ty])  # (P: in the softmax's scratch)
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, np.int32, o_ty])
-        k_seg = Kernel(f"{p}_seg", "kernel.o", [h_ty, h_ty, ws_ty, np.int32]) if self.pack else None
-        k_mcopy = Kernel(f"{p}_mcopy", "kernel.o", [h_ty, ws_ty, np.int32]) if self.qsa else None
+        k_pv = Kernel(f"{p}_pv", [h_ty, ws_ty, pw_ty])  # (P: in the softmax's scratch)
+        k_fin = Kernel(f"{p}_fin", [ws_ty, np.int32, o_ty])
+        k_seg = Kernel(f"{p}_seg", [h_ty, h_ty, ws_ty, np.int32]) if self.pack else None
+        k_mcopy = Kernel(f"{p}_mcopy", [h_ty, ws_ty, np.int32]) if self.qsa else None
         p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         causal, pack, far = self.causal, self.pack, self.qsa >= 2
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
@@ -929,7 +939,7 @@ class PrefillAttnOperator(ArtcOperator):
         # joined by its memtile: one shim channel each paced the history's re-streams)
         kv = {hs: ObjectFifo(h_ty, name=f"pa_k{'ab'[hs[1]]}{hs[0]}", depth=2, to_stream=part_walk()) for hs in streams}
         kv3 = {hs: kv[hs].prod().join([0, SLOT // 4], tile=Tile(c, 1), depths=[2, 2],
-                                      obj_types=[np.ndarray[(SLOT // 4,), bf]] * 2,
+                                      obj_types=[array((SLOT // 4,), bf)] * 2,
                                       names=[f"pa_ks{hs[0]}_{hs[1]}_{i}" for i in range(2)])
                for hs, c in streams.items()}
         o3 = [ObjectFifo(om_ty, name=f"pa_o{c}", depth=2) for c in range(COLS)]
@@ -937,7 +947,8 @@ class PrefillAttnOperator(ArtcOperator):
                                 obj_types=[o_ty] * 4, names=[f"pa_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         cp, co = self._copy_fifos() if self.window else ([], [])
 
-        def group(a_h, b_h, qk, soft, pv, ws, pw, pf, diag, last, g, *ghi):
+        def group(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, qk: Kernel, soft: Kernel, pv: Kernel, ws: Buffer,
+                  pw: Buffer, pf: Buffer, diag: Val | int, last: Val | int, g: Val | int, *ghi: Val | int) -> None:
             """One cache group: its K object's scores, the softmax, its V object's P V."""
             ka = a_h.acquire(1)
             b_h.acquire(1)
@@ -951,7 +962,8 @@ class PrefillAttnOperator(ArtcOperator):
             a_h.release(1)
             b_h.release(1)
 
-        def masks(a_h, b_h, mcopy, ws, row):
+        def masks(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, mcopy: Kernel, ws: Buffer,
+                  row: int | ScratchpadParameter | None) -> None:
             """(QSA) A window's masks: the core's token group's from its object of the pair."""
             a = a_h.acquire(1)
             b_h.acquire(1)
@@ -959,7 +971,10 @@ class PrefillAttnOperator(ArtcOperator):
             a_h.release(1)
             b_h.release(1)
 
-        def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, t_p, *ext):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, qsel: Kernel,
+                 qk: Kernel, soft: Kernel, pv: Kernel, fin: Kernel, ws: Buffer, pw: Buffer, pf: Buffer,
+                 n_p: ScratchpadParameter, row: int | ScratchpadParameter | None, me: int,
+                 t_p: ScratchpadParameter | None, *ext: Kernel | ScratchpadParameter) -> None:
             seg = ext if pack else ()
             for _ in forever_():
                 for b in steps(n_pass, t_p, 32 * qg):
@@ -972,6 +987,7 @@ class PrefillAttnOperator(ArtcOperator):
                     if seg:  # (packed: the pass's SEG objects)
                         a = a_h.acquire(1)
                         bb = b_h.acquire(1)
+                        assert isinstance(seg[0], Kernel)
                         seg[0](a, bb, ws, row)
                         a_h.release(1)
                         b_h.release(1)
@@ -983,12 +999,12 @@ class PrefillAttnOperator(ArtcOperator):
                     last = row if causal or seg else row.read()
                     if self.qsa:  # (each window: its masks object pair, then its groups; the chunk's window last)
                         if far:  # (the full windows: no diagonal group)
-                            for _ in range32(ext[1].read()):
+                            for _ in range_(ext[1].read()):
                                 masks(a_h, b_h, ext[0], ws, row)
-                                for g in range32(QSA_WINDOW, unroll=False):
+                                for g in range_(QSA_WINDOW, unroll=False):
                                     group(a_h, b_h, qk, soft, pv, ws, pw, pf, 1 << 20, last, g)
                         masks(a_h, b_h, ext[0], ws, row)
-                    for g in range32(n):
+                    for g in range_(n):
                         group(a_h, b_h, qk, soft, pv, ws, pw, pf, n - 1 - g, last, g, *ghi)
                     for i in range_(0 if self.gh else n_q // 2):  # (the gates into the Q slots' buffer; GH: in them)
                         a = a_h.acquire(1)
@@ -1011,7 +1027,7 @@ class PrefillAttnOperator(ArtcOperator):
                                              p_nl if far else p_n, r if causal or pack else p_nk,
                                              (c % nph) * 4 + r, p_t, *([k_seg] if pack else []),
                                              *([k_mcopy] if self.qsa else []), *([p_kn] if far else [])],
-                                      tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + r), stack_size=self.STACK,
                                       while_true=False))
         n_qs, n_kv, n_a = (arg_elems(self, i) for i in range(3))
         hb, sl = self.head_bytes // 2, SLOT // 2
@@ -1019,7 +1035,7 @@ class PrefillAttnOperator(ArtcOperator):
         blk = 4 * qg * qc * SLOT // 2 * ts  # (a column's slots in a pass: per token group [its heads' Q | their sigmoid(gate)])
         n_seg = self.n_seg
 
-        def seq(QS, KV, A, *rest):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             if self.window:  # (the staging S, the copy paths' handles)
                 S, kvh, oh, cph, coh = rest
                 seg = []
@@ -1028,6 +1044,7 @@ class PrefillAttnOperator(ArtcOperator):
                 seg = []
             else:
                 *seg, kvh, oh = rest  # (packed: SEG)
+            assert isinstance(kvh, list) and isinstance(oh, list)
             sync_parameters()
             if any(a.startswith("ev_") for a in self.ablate):  # (the cores' counters: window cycles, lock stall)
                 for c in range(COLS):
@@ -1091,22 +1108,23 @@ class PrefillAttnOperator(ArtcOperator):
                 self._copy(KV, S, cph, coh, into_stage=False)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
-                           *([np.ndarray[(n_seg,), bf]] if pack else []),
-                           *([np.ndarray[(arg_elems(self, 3),), bf]] if self.window else []),
-                           *([np.ndarray[(self.bm_elems,), bf]] if self.qsa else []),
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
+                           *([array((n_seg,), bf)] if pack else []),
+                           *([array((arg_elems(self, 3),), bf)] if self.window else []),
+                           *([array((self.bm_elems,), bf)] if self.qsa else []),
                            [kv3[hs][i].prod(tile=Tile(c + i, 0)) for hs, c in streams.items() for i in range(2)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
                            *([[f.prod(tile=Tile(self.copy_column(h), 0)) for h, f in enumerate(cp)],
                               [f.cons(tile=Tile(self.copy_column(h), 0)) for h, f in enumerate(co)]] if self.window else [])])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(rt, workers=workers).resolve_program()
         lay = self.l1_layout()
         pin_l1_buffers(module, fifo=lambda name, depth: next((v for k, v in lay.items() if name.startswith(k)), None),
                        buffer=lambda name: next((v[0] for k, v in lay.items() if name.startswith(k)), None))
         return module
 
-    def _qsa_pass(self, b: int, QS: object, KV: object, BM: object, kvh: list, tp: TaskGroup, *, streams: dict,
-                  blk: int, ts: int, p_n: object, p_off: object, far: tuple | None) -> None:
+    def _qsa_pass(self, b: int, QS: RuntimeData, KV: RuntimeData, BM: RuntimeData, kvh: list[ObjectFifoHandle],
+                  tp: TaskGroup, *, streams: dict[tuple[int, int], int], blk: int, ts: int, p_n: ScratchpadParameter,
+                  p_off: ScratchpadParameter, far: tuple[ScratchpadParameter, ...] | None) -> None:
         """(QSA, in the two-stream runtime sequence) Pass b's fills of each stream part: its Q slots, per window its
         masks and its groups, the gate slots. A window's masks: an object of each stream, part i of stream s the
         [query 8][``QSA_WINDOW``] bytes of the pass's token group 2 s + i in BM, then junk (the shim reads each part in
@@ -1129,12 +1147,14 @@ class PrefillAttnOperator(ArtcOperator):
             return ChainPart(QS, TensorAccessPattern((n_qs,), q0, [1, nph * 4 * qg, qc, SLOT // 8],
                                                      [0, qc * SLOT // 2 * ts, SLOT // 2, 1]))
 
-        def masks(j: int, reps: int, prm: object = None) -> ChainPart:
+        def masks(j: int, reps: int, prm: ScratchpadParameter | None = None) -> ChainPart:
             """Part j's masks: token group j of the pass in window 0 (or ``prm``'s window), then the next windows'."""
             return ChainPart(BM, TensorAccessPattern((n_bm,), (32 * b + 8 * j) * W // 2, [reps, 2, ND // 4, 72],
                                                      [QSA_PITCH * W // 2, 72, 144, 1]), offset_parameter=prm)
 
-        def windows(part: tuple, tg: TaskGroup, *, reps: int, prm: object = None, at: tuple = (None, None)) -> None:
+        def windows(part: tuple[tuple[tuple[int, int], int], ObjectFifoHandle], tg: TaskGroup, *, reps: int,
+                    prm: ScratchpadParameter | None = None,
+                    at: tuple[ScratchpadParameter | None, ScratchpadParameter | None] = (None, None)) -> None:
             """A part's (((h, s), i), f) full windows from window 0 (``at``: the parameters of the first's offsets in BM
             and in the cache), ``reps`` of them (``prm``: its repeats less 1)."""
             ((h, s), i), f = part
@@ -1175,11 +1195,11 @@ class PrefillAttnOperator(ArtcOperator):
             pre.finish()
 
     def l1_layout(self) -> dict[str, list[int]]:
-        """Core byte addresses by 16 KB region (aiecc puts the stack at 0): 0 the K / V records, an output buffer and the
-        softmax's scratch, 1 the Q panels held through a pass, the other output buffer (and with o's second copy the
-        scores, m, l), 2 and 3 o (its two copies, else the workspace): QK streams Q (1) against K (0), PV V (0) from one
-        o copy into the other (two streams: their objects in regions 0 and 1). The 9B: all 64 KB, the 27B 61. The
-        pinned buffers' bounds and overlaps are checked where they are pinned (``pin_l1_buffers``)."""
+        """Core byte addresses by 16 KB region (``array.alloc`` puts the stack at 0): 0 the K / V records, an output
+        buffer and the softmax's scratch, 1 the Q panels held through a pass, the other output buffer (and with o's
+        second copy the scores, m, l), 2 and 3 o (its two copies, else the workspace): QK streams Q (1) against K (0),
+        PV V (0) from one o copy into the other (two streams: their objects in regions 0 and 1). The 9B: all 64 KB, the
+        27B 61. The pinned buffers' bounds and overlaps are checked where they are pinned (``pin_l1_buffers``)."""
         kv, o, q, w = SLOT, ND * PANEL_BYTES, self.R * SLOT, self.workspace()
         pw = self.STACK + 2 * kv + o
         if self.two:  # (the two streams' objects i in region i, b's after a's: the kernels read both from a's pointer, K in

@@ -44,6 +44,7 @@ from typing import Any
 import numpy as np
 
 from artlite.decode.image import Region, TileImage
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS, MAX_BD_STEP_WORDS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
@@ -231,7 +232,7 @@ class LfmPrefill(ChunkPrefill):
         self.nw = PA.PrepOperator.nw_bytes(s.hd)
         self.nw_off = {L: i * self.nw for i, L in enumerate(self.kv_layers)}
 
-    def _np(self, key: object, op: object) -> str:
+    def _np(self, key: str | tuple[int, str], op: ArtcOperator) -> str:
         o = self.np_off[key]
         return f"NP[{o}:{o + arg_bytes(op, 0)}]"
 
@@ -246,7 +247,7 @@ class LfmPrefill(ChunkPrefill):
         o, S, qt, pt = self.ops[t], T // t, self.ops[t].qt, self._pt(T)
         ov, s, sl, rb = self.ov, self.shape, self._sl, self.rb
 
-        def tok(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:  # (from token a on)
+        def tok(buf: str, a: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:  # (from token a on)
             return sl(buf, a * (row or rb[buf]), op, i=i)
 
         ry = 2 * COLS * o.d_pitch  # (bytes per token of Y and F at these operators' pitch: a norm block's rows)
@@ -327,7 +328,7 @@ class LfmPrefill(ChunkPrefill):
         def vec(name: str) -> np.ndarray:
             return np.asarray(ov.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
 
-        def put(key: object, wp: str | None, w1: str | None) -> None:
+        def put(key: str | tuple[int, str], wp: str | None, w1: str | None) -> None:
             o = self.np_off[key] // 2
             v = residual_params(None if wp is None else vec(wp), None if w1 is None else vec(w1), 1.0, H)
             npb[o:o + v.size] = v.reshape(-1)

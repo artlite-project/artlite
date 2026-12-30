@@ -22,9 +22,8 @@ queued fills on a channel stall the controller before the A fills are issued (a 
 import itertools
 from dataclasses import dataclass
 
-from aie.helpers.taplib import TensorAccessPattern
-
 from ..formats import FORMATS, KT, slot
+from ..iron.taplib import TensorAccessPattern
 from ..operators.design import MAX_BD_ITER, MAX_CHAIN_BDS, stream_walk
 from .geometry import U8_BRICK, Geometry, MemtileError
 
@@ -294,7 +293,7 @@ class Dataflow:
             step = 2 if geo.ptail or geo.dual else 1
             chains = None if geo.tail else self.b_chain(c)
             for b, (_, np_) in enumerate(geo.blocks):
-                bds = self._tail_bds(c, p0, np_) if geo.tail else chains[b]
+                bds = self._tail_bds(c, p0, np_) if chains is None else chains[b]
                 for q in range(np_ // step):
                     out += [(p0 + q * step, TensorAccessPattern(t.tensor_dims, t.offset + q * t.strides[0],
                                                                  [1, *t.sizes[1:]], [0, *t.strides[1:]])) for t in bds]
@@ -312,8 +311,8 @@ class Dataflow:
             if geo.hg > 1:  # (per pass: the header groups' units and the chunks' codes, ``_hg_bds``)
                 for p_ in range(p0, p0 + np_):
                     out += [(p_, t) for t in self._hg_bds(c, geo.pass_rt[p_], 1)]
-            elif geo.run > 1:  # (per pass: [unit][object][its tile][words], the tiles of an object back to back)
-                n = geo.run
+            elif geo.object_tiles > 1:  # (per pass: [unit][object][its tile][words], the tiles of an object back to back)
+                n = geo.object_tiles
                 out += [(p_, TensorAccessPattern(w_dims, base + geo.pass_rt[p_] // n * tw, [nsl, nt // n, n, sw],
                                                  [sw, tw, nsl * sw, 1])) for p_ in range(p0, p0 + np_)]
             elif nk == 1:
@@ -369,14 +368,14 @@ class Dataflow:
         w_dims = (1, geo.w_bytes // 2)
         assert max(n for _, n in geo.blocks) <= MAX_BD_ITER * (2 if geo.dual else 1)
         if geo.dual:  # (per pass pair, each part's chunks: a BD each, its row tiles ``dual`` on for the second)
-            assert g == nk and geo.run == 1 and geo.k_rep == 1
+            assert g == nk and geo.object_tiles == 1 and geo.k_rep == 1
             chains = [[TensorAccessPattern(w_dims, base + ((rt0 + part * geo.dual) * rs + k) * tw,
                                            [np_ // 2, nsl, nt, sw], [ps * rs * tw, sw, rs * tw, 1])
                        for part in range(2) for k in range(nk)] for rt0, np_ in geo.blocks]
             assert sum(map(len, chains)) <= MAX_CHAIN_BDS, "chained weight fills of more than MAX_CHAIN_BDS shim BDs"
             return chains
-        if geo.run > 1:  # (objects of run tiles: a BD per unit, [pass][object][its tile][words])
-            n = geo.run
+        if geo.object_tiles > 1:  # (objects of several tiles: a BD per unit, [pass][object][its tile][words])
+            n = geo.object_tiles
             return [[TensorAccessPattern(w_dims, base + rt0 // n * tw + u * sw, [np_, nt // n, n, sw],
                                          [ps // n * tw, tw, nsl * sw, 1]) for u in range(nsl)]
                     for rt0, np_ in geo.blocks]

@@ -157,7 +157,7 @@ class NpuInkling(OverlayModel):
     # The drafter's rows
     # ------------------------------------------------------------------
 
-    def _rows_of(self, S: int, logits: object = None) -> np.ndarray:
+    def _rows_of(self, S: int, logits: np.ndarray | Screened | None = None) -> np.ndarray:
         """The last step's taps (S, taps, hidden) fp32: the tap visits' residuals, then the final normed states (the
         head's inputs: its ``logits``' rows' where it has them, ``Screened``)."""
         ov = self.overlay
@@ -169,7 +169,7 @@ class NpuInkling(OverlayModel):
         return np.concatenate([ov.tap_rows(S), fin[:, None]], 1)
 
     @alone
-    def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | Screened | None:
+    def steps(self, tokens: list[int], *, logits: bool = True, **step: np.ndarray) -> np.ndarray | Screened | None:
         """(the step's taps wait for the drafter: ``_pend``)"""
         p = self.position
         out = super().steps(tokens, logits=logits, **step)

@@ -47,7 +47,7 @@ by build directory (named by content). A warm ledger costs the apps' constructio
 
 Weights (``rank``, ``chunk_weights``): a prefill chunk's items are static (``runlists``), and each item's design runs
 one pass of its cores' main loops, whose bounds and branches are constants or arithmetic on the chunk's scratchpad
-parameters: ``core_calls`` evaluates them (the MLIR's scf / arith ops) to the kernel calls of each core, times
+parameters: ``core_calls`` evaluates them (the design's statements) to the kernel calls of each core, times
 measure_ii's call cycles. Against the NPU's busy cycles per core (ACTIVE - LOCK_STALL - STREAM_STALL, every item alone)
 on Qwen3.5 9B's 1024-token chunk the sum of the cells' errors was 11% of the busy cycles, mostly the memory stalls the
 static cycles leave out. A kernel with unmarked branches (the prefill attentions: masked and unmasked blocks) costs its
@@ -67,6 +67,7 @@ import inspect
 import json
 import math
 import multiprocessing
+import operator
 import os
 import re
 import shutil
@@ -76,7 +77,7 @@ import threading
 import time
 import traceback
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -84,6 +85,7 @@ from typing import Any
 import pytest
 
 from artlite import cache, cxx_scan, parallel_compile, planning, portable
+from artlite.array import model as M
 from artlite.build_dir import CORES, DESIGN, KERNEL, Build
 from artlite.elf_parser import SHF_EXECINSTR, ObjectFile, read_object
 from artlite.measure_ii import call_cycles, measure
@@ -549,7 +551,7 @@ def record(apps: Iterable[str], *, log: bool = True, files: bool = False, worker
     files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out. When
     builds fail, the others still run, and one error names every app that failed.
     workers: processes that build the apps at once, the slowest of the last run first (``app_seconds.json`` in the
-    ledger's cache). Rendering a design (Python and aie.iron, which is not thread-safe) runs in its process's thread,
+    ledger's cache). Rendering a design (Python) runs in its process's thread,
     so one process renders one design at a time. Any change to the packages' sources makes every design render again
     (``render_cache``) even when its build is cached; the builds' lock files keep two processes from building one
     design twice."""
@@ -593,93 +595,56 @@ def record(apps: Iterable[str], *, log: bool = True, files: bool = False, worker
 
 # Weights: a prefill chunk's calls -----------------------------------------------------------------------------------
 
-_BIN = {
-    "arith.addi": lambda a, b: a + b, "arith.subi": lambda a, b: a - b, "arith.muli": lambda a, b: a * b,
-    "arith.divsi": lambda a, b: int(a / b) if b else None, "arith.divui": lambda a, b: a // b if b else None,
-    "arith.floordivsi": lambda a, b: a // b if b else None, "arith.ceildivsi": lambda a, b: -(-a // b) if b else None,
-    "arith.ceildivui": lambda a, b: -(-a // b) if b else None,
-    "arith.remsi": lambda a, b: a - b * int(a / b) if b else None, "arith.remui": lambda a, b: a % b if b else None,
-    "arith.maxsi": max, "arith.minsi": min, "arith.maxui": max, "arith.minui": min,
-    "arith.andi": lambda a, b: a & b, "arith.ori": lambda a, b: a | b, "arith.xori": lambda a, b: a ^ b,
-    "arith.shli": lambda a, b: a << b, "arith.shrsi": lambda a, b: a >> b, "arith.shrui": lambda a, b: a >> b,
-}
-_CMP = (lambda a, b: a == b, lambda a, b: a != b, lambda a, b: a < b, lambda a, b: a <= b, lambda a, b: a > b,
-        lambda a, b: a >= b, lambda a, b: a < b, lambda a, b: a <= b, lambda a, b: a > b, lambda a, b: a >= b)
-_CAST = {"arith.index_cast", "arith.index_castui", "arith.extsi", "arith.extui", "arith.trunci"}
+_VALUES: dict[str, Callable[..., int]] = {  # (``cores.OPERATIONS`` on numbers)
+    "add": operator.add, "sub": operator.sub, "mul": operator.mul, "and": operator.and_, "shr": operator.rshift,
+    "eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge,
+    "max": max, "min": min, "select": lambda c, a, b: a if c else b}
 _ITERATED = 1 << 16  # iterations walked one by one at most (a loop whose body's control depends on its index)
-
-
-def _int(attr: object) -> int | None:
-    s = str(attr)
-    if s in ("true", "false"):
-        return int(s == "true")
-    m = re.match(r"-?\d+", s)
-    return int(m.group(0)) if m else None
 
 
 class _Calls:
     """The kernel calls of one run of a core body (``core_calls``): ``calls`` per function, ``unknown`` the walks that
-    met control on a value unknown here (data, a call's result)."""
+    met control on a value unknown here (data)."""
 
     def __init__(self, params: dict[str, int]):
         self.params = params
         self.calls: Counter[str] = Counter()
         self.unknown = 0
 
-    def block(self, block: Any, env: dict, mult: int) -> None:
-        for op in block.operations:
-            self.op(op, env, mult)
+    def block(self, body: list[M.Statement], env: dict[str, int | None], mult: int) -> None:
+        def val(x: int | str) -> int | None:
+            return env.get(x) if isinstance(x, str) else x
 
-    def op(self, op: Any, env: dict, mult: int) -> None:
-        name = op.operation.name
-        val = env.get
-        if name == "arith.constant":
-            env[op.results[0]] = _int(op.attributes["value"])
-        elif name == "aiex.read_scratchpad_parameter":
-            env[op.results[0]] = self.params.get(str(op.attributes["parameter"]).lstrip("@"))
-        elif name in _BIN:
-            a, b = (val(x) for x in op.operands)
-            env[op.results[0]] = None if a is None or b is None else _BIN[name](a, b)
-        elif name in _CAST:
-            env[op.results[0]] = val(op.operands[0])
-        elif name == "arith.cmpi":
-            a, b = (val(x) for x in op.operands)
-            env[op.results[0]] = None if a is None or b is None else int(_CMP[_int(op.attributes["predicate"])](a, b))
-        elif name == "arith.select":
-            c, a, b = (val(x) for x in op.operands)
-            env[op.results[0]] = None if c is None else (a if c else b)
-        elif name == "func.call":
-            self.calls[str(op.attributes["callee"]).lstrip("@")] += mult
-        elif name == "scf.if":
-            c = val(op.operands[0])
-            if c is None:
-                self.unknown += 1
-            elif (region := op.regions[0 if c else 1]).blocks:
-                self.block(region.blocks[0], env, mult)
-        elif name == "scf.for":
-            self.loop(op, env, mult)
-        elif name == "scf.while":  # (a core's main loop, while (true): one run is one pass of its body)
-            before = op.regions[0].blocks[0]
-            ops = list(before.operations)
-            self.block(before, env, mult)
-            if len(ops) == 2 and val(ops[-1].operands[0]) == 1:
-                self.block(op.regions[1].blocks[0], env, mult)
-            else:
-                self.unknown += 1
-        for r in op.results:
-            env.setdefault(r, None)
+        for s in body:
+            match s:
+                case M.Let():
+                    args = [val(x) for x in s.args]
+                    known = [x for x in args if x is not None]
+                    env[s.var] = int(_VALUES[s.op](*known)) if len(known) == len(args) else None
+                case M.ReadParam():
+                    env[s.var] = self.params.get(s.param)
+                case M.Call():
+                    self.calls[s.function] += mult
+                case M.If():
+                    if (c := val(s.cond)) is None:
+                        self.unknown += 1
+                    else:
+                        self.block(s.then if c else s.orelse, env, mult)
+                case M.Forever():  # (a core's main loop: one run is one pass of its body)
+                    self.block(s.body, env, mult)
+                case M.For():
+                    self.loop(s, env, mult, (val(s.start), val(s.stop), val(s.step)))
 
-    def loop(self, op: Any, env: dict, mult: int) -> None:
-        lb, ub, step = (env.get(x) for x in op.operands[:3])
-        body = op.regions[0].blocks[0]
+    def loop(self, s: M.For, env: dict[str, int | None], mult: int, bounds: tuple[int | None, ...]) -> None:
+        lb, ub, step = bounds
         if lb is None or ub is None or not step:
             self.unknown += 1
             return
-        trips = max(0, -(-(ub - lb) // step))
+        trips = len(range(lb, ub, step))
         if not trips:
             return
         probe = _Calls(self.params)  # (the body once with an unknown index: its calls if its control does not need it)
-        probe.block(body, dict(env) | dict.fromkeys(body.arguments), 1)
+        probe.block(s.body, env | {s.var: None}, 1)
         if not probe.unknown:
             for f, n in probe.calls.items():
                 self.calls[f] += n * trips * mult
@@ -687,26 +652,18 @@ class _Calls:
             self.unknown += 1
         else:
             for i in range(lb, ub, step):
-                self.block(body, dict(env) | dict.fromkeys(body.arguments) | {body.arguments[0]: i}, mult)
+                self.block(s.body, env | {s.var: i}, mult)
 
 
-def core_calls(mlir: str, params: dict[str, int]) -> dict[str, dict[tuple[int, int], _Calls]]:
+def core_calls(design: M.Module, params: dict[str, int]) -> dict[str, dict[M.Tile, _Calls]]:
     """Per device of a design (a library's: one per distinct entry design) and core (column, row): the kernel calls of
     one run (``_Calls``), its loops' bounds and branches evaluated with the scratchpad ``params``."""
-    import aie.dialects.aie  # noqa: F401  (the dialects)
-    from aie.ir import Context, Location, Module
-
-    out: dict[str, dict[tuple[int, int], _Calls]] = {}
-    with Context(), Location.unknown():
-        for dev in Module.parse(mlir).body.operations:
-            if dev.operation.name != "aie.device":
-                continue
-            cores = out[str(dev.attributes["sym_name"]).strip('"')] = {}
-            for op in dev.regions[0].blocks[0].operations:
-                if op.operation.name == "aie.core":
-                    tile = op.operands[0].owner
-                    calls = cores[(_int(tile.attributes["col"]), _int(tile.attributes["row"]))] = _Calls(params)
-                    calls.block(op.regions[0].blocks[0], {}, 1)
+    out: dict[str, dict[M.Tile, _Calls]] = {}
+    for dev in design.devices:
+        cores = out[dev.name] = {}
+        for core in dev.cores:
+            cores[core.tile] = _Calls(params)
+            cores[core.tile].block(core.body, {}, 1)
     return out
 
 
@@ -748,7 +705,7 @@ def chunk_weights(b: AppBuild, tokens: int) -> ChunkWeights:
     lib = pf.lib
     with lib.build.files(DESIGN, KERNEL) as temps:
         with open(temps.design) as f:
-            mlir = f.read()
+            design = M.loads(f.read())
         with open(temps.source) as f:
             source = f.read()
     flags = {tuple(op.clang_flags) for op in lib.operators}.pop()
@@ -756,9 +713,9 @@ def chunk_weights(b: AppBuild, tokens: int) -> ChunkWeights:
     if "error" in res:
         raise RuntimeError(f"measure_ii failed on {lib.build.path}'s kernels: {res['error']}")
     fns = {f["sym"]: f for f in res["functions"]}
-    devices = core_calls(mlir, params)
-    # (entries of identical designs share the first one's device: main configures each entry's, in entry order)
-    device_of = re.findall(r"aiex\.configure @(\w+)", mlir)
+    devices = core_calls(design, params)
+    # (entries of identical designs share the first one's device)
+    device_of = [e.device for e in design.main.entries] if design.main is not None else []
     entry = {id(op): k for k, (op, *_) in enumerate(lib.runlist)}
 
     def closure(calls: Counter) -> Counter:

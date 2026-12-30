@@ -31,9 +31,9 @@ The idea in five points:
   <img alt="A classic design: the command processor writes main.pdi, the configuration, into the shim, memory and core tiles, then runs insts.bin; data flows from DDR through the shim and memory tiles into the core's data memory and back. In time, a new configuration before each run of another design" src="images/paging/classic.svg">
 </picture>
 
-An mlir-aie (IRON) design describes one operator. Peano compiles its C++ kernels, and aiecc places the design's
-workers on cores, routes its ObjectFifos through the stream switches and links one ELF per core. Two artifacts come
-out:
+A design (`artlite.iron`) describes one operator. Peano compiles its C++ kernels, and the array builder
+(`artlite.array`) places its buffers, routes its ObjectFifos through the stream switches and links one ELF per core.
+Two artifacts come out:
 
 - **the PDI**, the configuration of every tile it uses: each core's program memory (its ELF's code), its data memory,
   locks, DMA buffer descriptors (BDs), and the stream switches' routes;
@@ -87,7 +87,7 @@ The vision overlay's cores need 65 KB of code: the main loop with the GEMMs and 
 each the code of one kind of operation: attentions of several head sizes, the norms, the epilogues of particular
 GEMMs. An operation runs the code of one role, so a core never needs two roles at once. Each role becomes a page:
 
-- The **resident code** is aiecc's link of the core: the main loop, everything every operation needs, and the
+- The **resident code** is the build's link of the core: the main loop, everything every operation needs, and the
   **pager**, a small function that triggers a page load and waits for it. It stays in program memory for the life of
   the configuration.
 - The **slot** is the program memory after the resident code, about 7 KB here. The startup code, which runs once, lies at
@@ -103,7 +103,7 @@ The largest role, the attention with heads of 160 channels, fills the slot but f
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/paging/cores-dark.svg">
-  <img alt="The code of six paged cores against their 16 KB, resident code and pages to one scale: the vision overlay's 65 KB, Qwen4 35B-A3B's helper core 61 KB, the DiT overlay's 61 KB, Swift 1.5's main core 33 KB, Qwen4 35B-A3B's main core 30 KB, LFM3's attention core 21 KB" src="images/paging/cores.svg">
+  <img alt="The code of six paged cores against their 16 KB, resident code and pages to one scale: the vision overlay's 65 KB, Qwen4 35B-A3B's helper core 61 KB, the DiT overlay's 61 KB, Swift 1.5's main core 31 KB, Qwen4 35B-A3B's main core 28 KB, LFM3's attention core 22 KB" src="images/paging/cores.svg">
 </picture>
 
 Each overlay pages a different kind of code:
@@ -180,7 +180,7 @@ control header (a write, 1-4 words, an address) and the words. In order, the pac
 words of code per packet: 1.5 bytes on the wire per byte of code), the page's tables into data memory if it has any,
 the state words, the core's loop end register (the hazards below say why), and last the core's **wake lock**, which
 tells the core that its page is in. The figure shows a page in the two buffers of the core's input stream B, its **B
-slots**, to scale for the LayerNorm page of the vision overlay: 429 packets of code.
+slots**, to scale for the LayerNorm page of the vision overlay: 439 packets of code.
 
 ## Transport 1: the page in the core's input stream
 
@@ -306,7 +306,7 @@ Point). The self-DMA overlays need no prologue, since their pages travel with ev
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/paging/link-dark.svg">
-  <img alt="Left: the main loop, the GEMM, the matrix kernel and the pager call each other directly and are resident; the main loop reaches the norm and the attention, and the GEMM the GEGLU and GELU, only through state words, so they are the norm's and the attention's pages; the attention calls the resident matrix kernel. Right: aiecc's link has the resident code, then the startup code; each page's link has the same resident code, then the page at the slot" src="images/paging/link.svg">
+  <img alt="Left: the main loop, the GEMM, the matrix kernel and the pager call each other directly and are resident; the main loop reaches the norm and the attention, and the GEMM the GEGLU and GELU, only through state words, so they are the norm's and the attention's pages; the attention calls the resident matrix kernel. Right: the build's link has the resident code, then the startup code; each page's link has the same resident code, then the page at the slot" src="images/paging/link.svg">
 </picture>
 
 Pages come from the same C++ source and object file as the rest of the core's program. Calls through state words
@@ -315,12 +315,12 @@ what the core's control code reaches through ordinary calls is resident, and wha
 page's. A page may call resident code (the attention calls the GEMM's matrix kernel), but never the pager.
 `paging.link` builds the pages:
 
-1. aiecc links the core's ELF as usual. Its code up to the startup function `_main_init`, which runs once and is linked
-   last, is the resident code, and the slot starts at `_main_init`.
+1. The array builder links the core's ELF as usual (`array.link`). Its code up to the startup function `_main_init`,
+   which runs once and is linked last, is the resident code, and the slot starts at `_main_init`.
 2. For each page, `paging.link` copies `kernel.o`, renames the sections of the functions that only the page's entries
    reach (`.text.f` to `.ptxt.f`), and links the copy with a copy of the core's linker script that places those
    sections at the slot. Every page is a separate link.
-3. It checks the result against aiecc's:
+3. It checks the result against that link:
    - the resident code and data come out byte for byte the same, and on every core that shares the pages they lie at
      the same addresses;
    - every page fits between the slot and 16 KB;

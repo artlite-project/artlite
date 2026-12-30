@@ -56,31 +56,33 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T as IrT
-from aie.dialects.aiex import npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ...array.model import Module
+from ...iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
+    arith,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.registers import npu_write32
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...npu_regs import EVENT_LOCK_STALL, window_counter_writes
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, MAX_BD_ITER, ROWS, ceildiv_i32, div_i32, plus_i32, range32, times_i32
+from ...operators.design import COLS, MAX_BD_ITER, ROWS, ceildiv_i32
 from ...operators.fused import repeat
 from ...operators.kernel_source import kernel_prefix
 from ...operators.l1_layout import REGION, pin_l1_buffers, walk_parts
@@ -394,24 +396,24 @@ class GroupAttnOperator(ArtcOperator):
         """A stream's halves of a pass's gates."""
         return self._q_halves if self.shape.gp else 2 if self.shape.gate else 0
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, s, t, nb = self.pfx, self.shape, self.turns, self.nb
-        bf, i32 = np.dtype[bfloat16], np.int32
-        u_ty = np.ndarray[(OBJ // 2,), bf]
-        l3_ty = np.ndarray[((s.kp + 1) * BLOCK // 2,), bf]
-        q_ty = np.ndarray[(nb * s.qunit // 2,), bf]
-        out_ty = np.ndarray[(self._out_bytes // 2,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        o_ty = np.ndarray[(self._o_bytes // 4,), np.dtype[np.float32]]
-        pp_ty = out_ty if self._in_out else np.ndarray[(self._p_bytes // 2,), bf]
-        t_ty = out_ty if self._in_out else np.ndarray[(self._t_bytes // 2,), bf]
-        k_pick = Kernel(f"{p}_pick", "kernel.o", [u_ty, q_ty, i32, i32])
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty, o_ty, q_ty, pp_ty, t_ty, i32, i32, i32])
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, u_ty, ws_ty, i32, i32])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [u_ty, ws_ty, o_ty, i32, i32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, o_ty, q_ty, out_ty])
-        k_gate = Kernel(f"{p}_gate", "kernel.o", [u_ty, ws_ty, i32, i32]) if s.gate else None
-        k_sink = Kernel(f"{p}_sink", "kernel.o", [u_ty, ws_ty, i32, i32]) if s.sink else None
+        bf, i32 = bfloat16, np.int32
+        u_ty = array((OBJ // 2,), bf)
+        l3_ty = array(((s.kp + 1) * BLOCK // 2,), bf)
+        q_ty = array((nb * s.qunit // 2,), bf)
+        out_ty = array((self._out_bytes // 2,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        o_ty = array((self._o_bytes // 4,), np.float32)
+        pp_ty = out_ty if self._in_out else array((self._p_bytes // 2,), bf)
+        t_ty = out_ty if self._in_out else array((self._t_bytes // 2,), bf)
+        k_pick = Kernel(f"{p}_pick", [u_ty, q_ty, i32, i32])
+        k_init = Kernel(f"{p}_init", [ws_ty, o_ty, q_ty, pp_ty, t_ty, i32, i32, i32])
+        k_qk = Kernel(f"{p}_qk", [q_ty, u_ty, ws_ty, i32, i32])
+        k_pv = Kernel(f"{p}_pv", [u_ty, ws_ty, o_ty, i32, i32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, o_ty, q_ty, out_ty])
+        k_gate = Kernel(f"{p}_gate", [u_ty, ws_ty, i32, i32]) if s.gate else None
+        k_sink = Kernel(f"{p}_sink", [u_ty, ws_ty, i32, i32]) if s.sink else None
         p_fg, p_fo = ScratchpadParameter(self._pn(P_FG), i32), ScratchpadParameter(self._pn(P_FO), i32)
         p_t = ScratchpadParameter(self.t_param, i32) if self.t_param else None
         # (a stream's L1 objects of a pass's Q units, of its gates)
@@ -425,16 +427,19 @@ class GroupAttnOperator(ArtcOperator):
         l3 = {kx: ObjectFifo(l3_ty, name=f"ga_l{'ab'[kx[1]]}{kx[0]}", depth=2) for kx in streams}
         l1 = {kx: l3[kx].cons(depth=4).forward(tile=Tile(col[kx], 1), obj_type=u_ty, depth=2,
                                                name=f"ga_{'ab'[kx[1]]}{kx[0]}") for kx in streams}
-        o3 = [ObjectFifo(np.ndarray[(ROWS * self._out_bytes // 2,), bf], name=f"ga_o{c}", depth=2) for c in range(COLS)]
+        o3 = [ObjectFifo(array((ROWS * self._out_bytes // 2,), bf), name=f"ga_o{c}", depth=2) for c in range(COLS)]
         o1 = [o3[c].prod().join([self._out_bytes // 2 * r for r in range(ROWS)], tile=Tile(c, 1), depths=[1] * ROWS,
                                 obj_types=[out_ty] * ROWS, names=[f"ga_or{c}_{r}" for r in range(ROWS)])
               for c in range(COLS)]
 
-        def core(a_h, b_h, o_h, pick, init, qk, pv, fin, gate, sink, q, ws, wo, *rest):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, pick: Kernel, init: Kernel,
+                 qk: Kernel, pv: Kernel, fin: Kernel, gate: Kernel | None, sink: Kernel | None, q: Buffer, ws: Buffer,
+                 wo: Buffer, *rest: Buffer | ScratchpadParameter | int | None) -> None:
             *sc, fg, _fo, t_p, x, me, group, head, j_head = rest
+            assert isinstance(group, int)
 
             def own(n: int, fn: Kernel, to: Buffer, arg: int) -> None:  # (of n objects of the core's stream its own part)
-                for i in range32(n):
+                for i in range_(n):
                     u = (a_h.acquire(1), b_h.acquire(1))[x]
                     fn(u, to, i, arg)
                     a_h.release(1)
@@ -444,17 +449,17 @@ class GroupAttnOperator(ArtcOperator):
                 if s.sink:
                     own(s.objects * BLOCK // OBJ, sink, ws, head)
                 n_block = self.blocks if t_p is None else ceildiv_i32(t_p.read(), 8 * nb * t.groups)
-                for b in range32(n_block):
-                    for _turn in range32(t.turns, unroll=False) if t.turns > 1 else (0,):
+                for b in range_(n_block):
+                    for _turn in range_(t.turns, unroll=False) if t.turns > 1 else (0,):
                         own(n_q, pick, q, me)
                         out = o_h.acquire(1)
                         # (the parameters read after the dispatch's first object: the host wrote them before the fills)
-                        first = plus_i32(fg.read(), -1)  # (the pass's groups before the chunk's)
-                        last = arith.constant(IrT.i32(), self.T // s.pg) if t_p is None else div_i32(t_p.read(), s.pg)
-                        n = arith.addi(first, arith.minui(times_i32(plus_i32(b, 1), gc), last))
-                        init(ws, wo, q, *(sc or (out, out)), plus_i32(arith.addi(first, times_i32(b, gc)), group // m), n,
+                        first = fg.read() - 1  # (the pass's groups before the chunk's)
+                        last = self.T // s.pg if t_p is None else t_p.read() // s.pg
+                        n = first + arith.minimum((b + 1) * gc, last)
+                        init(ws, wo, q, *(sc or (out, out)), first + b * gc + group // m, n,
                              nb * (group % m))
-                        for g in range32(n):
+                        for g in range_(n):
                             for j in range(4):  # (the batches: a K object of one of the streams, hi + lo: of both)
                                 of = (a_h, b_h) if s.kp == 2 else (a_h, b_h)[j % 2:][:1]
                                 ks = [f.acquire(1) for f in of]
@@ -487,17 +492,18 @@ class GroupAttnOperator(ArtcOperator):
                 workers.append(Worker(core, [l1[k, 0].cons(depth=2), l1[k, 1].cons(depth=2), o1[c][r].prod(),
                                              k_pick, k_init, k_qk, k_pv, k_fin, k_gate, k_sink, *bufs, p_fg, p_fo, p_t,
                                              *divmod(i, SLOT // 2), group + g, first + head, head],
-                                      tile=Tile(c, 2 + r), stack_size=self._stack, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + r), stack_size=self._stack,
                                       while_true=False))
 
-        def seq(QS, KV, A, *rest):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             *sk, lh, oh = rest
+            assert isinstance(lh, list) and isinstance(oh, list)
             self._sequence(QS, KV, A, *sk, lh=dict(zip(streams, lh, strict=True)), oh=oh, p_fg=p_fg, p_fo=p_fo)
 
-        rt = Runtime(seq, [*(np.ndarray[(n,), bf] for n in (self.n_qs, self.n_kv, self.n_a, *([self.n_sk] * s.sink))),
+        rt = Runtime(seq, [*(array((n,), bf) for n in (self.n_qs, self.n_kv, self.n_a, *([self.n_sk] * s.sink))),
                            [l3[kx].prod(tile=Tile(col[kx], 0)) for kx in streams],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(rt, workers=workers).resolve_program()
         lay = self.l1_layout()
 
         def at(name: str) -> list[int] | None:
@@ -519,8 +525,9 @@ class GroupAttnOperator(ArtcOperator):
         short = self.T < self.tokens
         return repeat.periodic(self.blocks, head=2, tail=int(short)) if self.periodic else range(self.blocks)
 
-    def _sequence(self, QS: object, KV: object, A: object, SK: object = None, *, lh: dict, oh: list, p_fg: object,
-                  p_fo: object) -> None:
+    def _sequence(self, QS: RuntimeData, KV: RuntimeData, A: RuntimeData, SK: RuntimeData | None = None, *,
+                  lh: dict[tuple[int, int], ObjectFifoHandle], oh: list[ObjectFifoHandle], p_fg: ScratchpadParameter,
+                  p_fo: ScratchpadParameter) -> None:
         s, t, nb = self.shape, self.turns, self.nb
         n_qs, n_kv, n_a = self.n_qs, self.n_kv, self.n_a
         heads, uw, aw = COLS * s.qh, s.qunit // 2, PANEL // 2 * s.nd  # (bf16: a Q unit or gates, a unit of A)

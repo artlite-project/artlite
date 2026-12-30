@@ -72,10 +72,11 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
 
 - **Queue depth**: a DMA channel (shim or memtile) holds at most 4 queued tasks (`txn.QUEUE_DEPTH`) behind the one it
   runs (`Task_Queue_Size` counts the queued ones only: aie-rt's pending count adds the running one). A push onto a full
-  queue is dropped (aiecc polls `Task_Queue_Size` bit 22 before each shim push), so the sequencers poll the channel's
-  status for room first (memtile `0xA0660` / `0xA0680` + 4 ch, shim `txn.QUEUE_STATUS`). A BD is rewritten only once
-  its last task has completed: a poll that reads at most k - 1 queued proves all but the newest k pushed complete
-  (`txn.QUEUE_POLL`), so with as many BDs as the queue's depth a poll for room frees 2 tasks, not one.
+  queue is dropped (the builder's sequences poll `Task_Queue_Size` before a push where nothing proves a free slot:
+  `array.sequence`), so the sequencers poll the channel's status for room first (memtile `0xA0660` / `0xA0680` + 4 ch,
+  shim `txn.QUEUE_STATUS`). A BD is rewritten only once its last task has completed: a poll that reads at most k - 1
+  queued proves all but the newest k pushed complete (`txn.QUEUE_POLL`), so with as many BDs as the queue's depth a poll
+  for room frees 2 tasks, not one.
 - **Issue order decides deadlock.** The transaction stops at a full queue or at a BD still in use until a task
   completes, and a task completes only once the cores have consumed it. A wait must never depend on a task that is
   pushed after it:
@@ -116,9 +117,9 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
     again, so its state is double-buffered or put back;
   - until its last answer the host makes no call that waits for the running dispatch: another submit, or an unmap of
     memory the NPU reads (the driver waits for every running job).
-- **Tokens versus polls**: a memtile channel's task-complete tokens reach the firmware only if the design's (never
-  run) runtime sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on
-  another channel's token waits forever (`vision.array`, `decode.design`'s window probe). Wait for a channel by
+- **Tokens versus polls**: a memtile's task-complete tokens reach the firmware only if the design's (never run)
+  runtime sequence awaits a task on that memtile (`wait=True`): `array.lower` routes those tiles' alone, and a sync on
+  another memtile's token waits forever (`vision.array`, `decode.design`'s window probe). Wait for a channel by
   polling its status register rather than by a token: the hangs that killed the firmware waited on tokens, while TDRs
   inside polls have recovered. A task carries a token only where a wait uses it (one wait on a channel's last task
   covers the others; `Txn.set_token` patches the push). A wait takes the channel's next token, whichever task issued

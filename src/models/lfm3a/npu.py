@@ -96,7 +96,9 @@ class NpuAudio(MediaEncoder):
     def embeddings(self, samples: np.ndarray) -> np.ndarray:
         """A clip's samples (16 kHz mono float32) -> its rows' embeddings (rows, projection_dim)."""
         x = np.ascontiguousarray(samples, np.float32)
-        return self.results.get(digest(x), lambda: self.encoder(host.log_mel(x)))
+        encoder = self.encoder
+        assert encoder is not None  # (built: ``load``, or the caller's ``shared_device``)
+        return self.results.get(digest(x), lambda: encoder(host.log_mel(x)))
 
     def sequence(self, clip: str | bytes | np.ndarray) -> Sequence:
         """A clip (a file, its bytes or 16 kHz samples) as the language model's tokens."""

@@ -12,7 +12,7 @@
         name = "artlite";
         packages = [ pkgs.uv pkgs.cmake pkgs.pkg-config ];
         buildInputs = [ pkgs.libdrm ];
-        # The Python uv installs and the toolchain wheels' programs (Peano's clang, aie-opt, aiecc) are built for other
+        # The Python uv installs and the toolchain wheel's programs (Peano's clang, lld) are built for other
         # distributions: NixOS runs them through nix-ld (programs.nix-ld.enable = true), here on this shell's glibc
         # (the native module's) with the libraries the wheels link beyond it. uv's own Python only: a Nix-built one
         # would load the wheels' modules without nix-ld's libraries.

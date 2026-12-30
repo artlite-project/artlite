@@ -156,6 +156,7 @@ class Child:
                 self.loop.call_soon_threadsafe(fn, *args)
 
     def _messages(self) -> None:
+        assert self.proc.stdout is not None  # (a pipe)
         for line in self.proc.stdout:
             try:
                 message = json.loads(line)
@@ -167,6 +168,7 @@ class Child:
 
     def _log(self) -> None:
         level = logging.INFO
+        assert self.proc.stderr is not None  # (a pipe)
         for line in self.proc.stderr:
             line = line.rstrip("\n")
             if m := LOG_LINE.fullmatch(line):

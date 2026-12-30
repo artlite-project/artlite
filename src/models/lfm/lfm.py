@@ -141,7 +141,6 @@ class Lfm(Model):
     markers = QWEN_MARKERS
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = vl_npu.PROJECTORS + a_npu.PROJECTORS
-    _npu: NpuLfm | None
 
     def __init__(self, path: str, *, kv_k: str = "single", mmproj: str | None = None, image_min_tokens: int | None = None,
                  image_max_tokens: int | None = None):
@@ -241,6 +240,7 @@ class Lfm(Model):
             raise ValueError(f"{self.name}: speech output needs LFM3-Audio's mmproj (its speech generator)")
         if self._npu is None:
             raise ValueError(f"{self.name}: load the model first")
+        assert isinstance(self._npu, NpuLfm)  # (``load``'s)
         return self._npu
 
     def reply(self, tokens: list[int] | Sequence, *, mode: str, seed: int | None, max_tokens: int,
@@ -369,6 +369,6 @@ class Lfm(Model):
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuLfm:
         """(``sequences``: ``NpuLfm``'s)"""
-        self._npu = NpuLfm(self.gguf, capacity=capacity, kv_k=self.kv_k, prefill=prefill, weights=self.weights,
-                           readout=not self.generates, sequences=sequences)
-        return self._npu
+        self._npu = npu = NpuLfm(self.gguf, capacity=capacity, kv_k=self.kv_k, prefill=prefill, weights=self.weights,
+                                 readout=not self.generates, sequences=sequences)
+        return npu

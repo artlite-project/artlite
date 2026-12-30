@@ -15,13 +15,13 @@ namespace shim_xdna {
 
 namespace {
 
-// aiecc's values: the DPU kernel's id, its PDI's id and CDO group, the partition's QoS figures.
+// The values of MLIR-AIE's xclbins: the DPU kernel's id, its PDI's id and CDO group, the partition's QoS figures.
 constexpr uint64_t kDpuKernelId = 0x901, kPdiId = 0x1;
 constexpr uint32_t kPreCdoGroup = 0xC1, kOpsPerCycle = 2048;
 constexpr uint64_t kInferenceFingerprint = 23423, kPrePostFingerprint = 12345;
 constexpr uint16_t kColumns = 8;
 
-// The kernel's arguments (abi.h) as xclbinutil writes them from aiecc's kernel JSON.
+// The kernel's arguments (abi.h) as xclbinutil writes them.
 std::string kernel_metadata() {
   using namespace xrt_abi;
   std::string buffers;

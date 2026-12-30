@@ -46,9 +46,6 @@ residual core in the conv core's place, its objects (``M_CVOP``):
 """
 
 import numpy as np
-from aie.iron import Buffer, Kernel, ObjectFifo, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
 from artlite.decode import counts
@@ -67,6 +64,11 @@ from artlite.operators.design import COLS
 from artlite.operators.l1_layout import REGION
 from artlite.operators.util import Attr, regions
 from artlite.operators.words import WordMap
+
+from ...iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Worker
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.types import array
 
 HD, QH = 128, 8 * 128  # (a head's dims, the rows' stride of an octet)
 ND = HD // 8
@@ -248,30 +250,31 @@ class DFlashOperator(DecodeOverlayOperator):
 
     def _extra_workers(self, s: _Streams) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         p, P, sh = s.p, self.PREFIX, self.shape
-        bf, i32 = np.dtype[bfloat16], np.dtype[np.int32]
+        bf, i32 = bfloat16, np.int32
         x_ty, a_ty = s.x_ty, s.a_ty
         VW, AW = sh.conv_workspace(), sh.workspace()
-        vws_ty = np.ndarray[(VW["size"] // 4,), i32]
-        aws_ty = np.ndarray[(AW["size"] // 4,), i32]
-        mws_ty = np.ndarray[(self.workspace()["size"] // 4,), i32]
-        d_ty = np.ndarray[(sh.d_bytes // 2,), bf]
-        sq_ty = np.ndarray[(8 * self.slots,), np.dtype[np.float32]]
+        vws_ty = array((VW["size"] // 4,), i32)
+        aws_ty = array((AW["size"] // 4,), i32)
+        mws_ty = array((self.workspace()["size"] // 4,), i32)
+        d_ty = array((sh.d_bytes // 2,), bf)
+        sq_ty = array((8 * self.slots,), np.float32)
         i_v, i_a = VW["st"] // 4, AW["st"] // 4
-        k_vbegin = Kernel(f"{p}_vbegin", "kernel.o", [x_ty, vws_ty])
-        k_vobj = Kernel(f"{p}_vobj", "kernel.o", [x_ty, vws_ty])
-        k_vout = Kernel(f"{p}_vout", "kernel.o", [vws_ty, d_ty] if sh.spine else [vws_ty, d_ty, sq_ty])
-        k_abegin = Kernel(f"{p}_abegin", "kernel.o", [x_ty, aws_ty, mws_ty])
-        k_anb = Kernel(f"{p}_anb", "kernel.o", [aws_ty])
-        k_arope = Kernel(f"{p}_arope", "kernel.o", [x_ty, aws_ty])
-        k_anorm = Kernel(f"{p}_anorm", "kernel.o", [x_ty, aws_ty])
-        k_aq = Kernel(f"{p}_aq", "kernel.o", [x_ty, aws_ty, a_ty])
-        k_aopen = Kernel(f"{p}_aopen", "kernel.o", [aws_ty, a_ty])
-        k_aobj = Kernel(f"{p}_aobj", "kernel.o", [a_ty, aws_ty])
-        k_aend = Kernel(f"{p}_aend", "kernel.o", [aws_ty])
-        k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, s.r_ty])
-        k_aemit1 = Kernel(f"{p}_aemit1", "kernel.o", [aws_ty, s.r_ty, a_ty])
+        k_vbegin = Kernel(f"{p}_vbegin", [x_ty, vws_ty])
+        k_vobj = Kernel(f"{p}_vobj", [x_ty, vws_ty])
+        k_vout = Kernel(f"{p}_vout", [vws_ty, d_ty] if sh.spine else [vws_ty, d_ty, sq_ty])
+        k_abegin = Kernel(f"{p}_abegin", [x_ty, aws_ty, mws_ty])
+        k_anb = Kernel(f"{p}_anb", [aws_ty])
+        k_arope = Kernel(f"{p}_arope", [x_ty, aws_ty])
+        k_anorm = Kernel(f"{p}_anorm", [x_ty, aws_ty])
+        k_aq = Kernel(f"{p}_aq", [x_ty, aws_ty, a_ty])
+        k_aopen = Kernel(f"{p}_aopen", [aws_ty, a_ty])
+        k_aobj = Kernel(f"{p}_aobj", [a_ty, aws_ty])
+        k_aend = Kernel(f"{p}_aend", [aws_ty])
+        k_aemit = Kernel(f"{p}_aemit", [aws_ty, s.r_ty])
+        k_aemit1 = Kernel(f"{p}_aemit1", [aws_ty, s.r_ty, a_ty])
 
-        def conv_fn(x_f, d_f, vbegin, vobj, vout, ws, *sq):  # (the conv core, or the residual core: no sq)
+        def conv_fn(x_f: ObjectFifoHandle, d_f: ObjectFifoHandle, vbegin: Kernel, vobj: Kernel, vout: Kernel,
+                    ws: Buffer, *sq: Buffer) -> None:  # (the conv core, or the residual core: no sq)
             for _ in forever_():
                 x = x_f.acquire(1)
                 vbegin(x, ws)
@@ -288,7 +291,9 @@ class DFlashOperator(DecodeOverlayOperator):
                     vout(ws, d, *sq)
                     d_f.release(1)
 
-        def attn_fn(a_f, x_f, r_f, abegin, anb, arope, anorm, aq, aopen, aobj, aend, aemit, aemit1, ws, mws):
+        def attn_fn(a_f: ObjectFifoHandle, x_f: ObjectFifoHandle, r_f: ObjectFifoHandle, abegin: Kernel, anb: Kernel,
+                    arope: Kernel, anorm: Kernel, aq: Kernel, aopen: Kernel, aobj: Kernel, aend: Kernel, aemit: Kernel,
+                    aemit1: Kernel, ws: Buffer, mws: Buffer) -> None:
             for _ in forever_():
                 x = x_f.acquire(1)
                 abegin(x, ws, mws)
@@ -340,9 +345,9 @@ class DFlashOperator(DecodeOverlayOperator):
             vws = Buffer(vws_ty, name=f"{P}_vws{c}", initial_value=np.zeros(VW["size"] // 4, np.int32), tile=Tile(c, self.CONV_ROW))
             workers.append(Worker(conv_fn, [s.x_l1[c].cons(depth=1, **s.x_kw), d_fifos[c][1].prod(), k_vbegin, k_vobj, k_vout, vws,
                                             *([] if sh.spine else [s.sq[c]])],
-                                  tile=Tile(c, self.CONV_ROW), stack_size=V_STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                  tile=Tile(c, self.CONV_ROW), stack_size=V_STACK, while_true=False))
             aws = Buffer(aws_ty, name=f"{P}_aws{c}", initial_value=np.zeros(AW["size"] // 4, np.int32), tile=Tile(c, self.ATTN_ROW))
             workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=2), s.x_l1[c].cons(depth=1, **s.x_kw), s.r_fifos[c].prod(), k_abegin, k_anb,
                                             k_arope, k_anorm, k_aq, k_aopen, k_aobj, k_aend, k_aemit, k_aemit1, aws, s.ws[c]],
-                                  tile=Tile(c, self.ATTN_ROW), stack_size=STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                  tile=Tile(c, self.ATTN_ROW), stack_size=STACK, while_true=False))
         return workers, d_fifos

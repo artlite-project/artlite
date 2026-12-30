@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from .shape import Shape
 
 STACK = 2048  # a core's stack
-L1_LIMIT = L1_BYTES - 512  # a core's data memory for its buffers (a margin for aiecc's)
+L1_LIMIT = L1_BYTES - 512  # a core's data memory for its buffers (a margin for the builder's)
 OS = REGION // 4  # (floats from o's first copy to its second: a region apart)
 
 

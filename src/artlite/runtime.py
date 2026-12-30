@@ -114,15 +114,13 @@ class Program:
         self.context = None
         self._insts_buf = None
         self._watched: list[tuple[int, int, int]] = []  # (``watch``)
-        # (``overlay.OverlayDevice.stale``: the context\'s, so every device on it shares it)
+        # (``overlay.OverlayDevice.stale``: the context's, so every device on it shares it)
         self.overlay_stale = False
         # Profiling state (set by profiling_attach when ARTLITE_PROFILE on)
         self._prof_cfg = None
         self._prof_name = None
         self._prof_tiles_by_class: dict[str, list[tuple[int, int]]] = {}
         self._profilers: list = []
-        self._trace_raw = None
-        self._trace_seq = 0
         self._prof_dispatches = 0
 
     def profiling_attach(
@@ -182,28 +180,23 @@ class Program:
 
         cfg = self._prof_cfg
         if cfg is not None:
-            if cfg.mode == "trace":
-                self._trace_raw = dev.alloc_host_buffer(cfg.trace_size)
-                self._trace_raw.map()[:] = 0
-                self._trace_raw.sync_to_device()
-            else:
-                _PROF_CLASS_MODULES = {"core": ("core", "mem"), "mt": ("mt",), "sh": ("sh",)}
-                for cls, tiles in self._prof_tiles_by_class.items():
-                    readout = cfg.counter_readout(_PROF_CLASS_MODULES[cls])
-                    if not tiles or not readout:
-                        continue
-                    suffix = "" if cls == "core" else f"_{cls}"
-                    out = os.path.join(
-                        cfg.out_dir, f"{self._prof_name}{suffix}_counters.json"
-                    )
-                    prof = _native.Profiler(
-                        self.context,
-                        [(int(c), int(r)) for c, r in tiles],
-                        readout,
-                        out,
-                    )
-                    profiling.register_profiler(prof)
-                    self._profilers.append(prof)
+            _PROF_CLASS_MODULES = {"core": ("core", "mem"), "mt": ("mt",), "sh": ("sh",)}
+            for cls, tiles in self._prof_tiles_by_class.items():
+                readout = cfg.counter_readout(_PROF_CLASS_MODULES[cls])
+                if not tiles or not readout:
+                    continue
+                suffix = "" if cls == "core" else f"_{cls}"
+                out = os.path.join(
+                    cfg.out_dir, f"{self._prof_name}{suffix}_counters.json"
+                )
+                prof = _native.Profiler(
+                    self.context,
+                    [(int(c), int(r)) for c, r in tiles],
+                    readout,
+                    out,
+                )
+                profiling.register_profiler(prof)
+                self._profilers.append(prof)
         return self._kern
 
     def watch(self, words: Iterable[tuple[int, int, int]]) -> None:
@@ -220,7 +213,7 @@ class Program:
         No host<->device sync is performed. The DispatchError of a hang reports the array's state (``coredump``).
 
         Args:
-            *buffers: Buffer instances in MLIR sequence order, each at least its ArgSpec's
+            *buffers: Buffer instances in the order of the design's runtime sequence, each at least its ArgSpec's
                 size (the NPU writes past a smaller one into the host memory after it).
         """
         for i, (b, nbytes) in enumerate(zip(buffers, self._arg_bytes)):
@@ -237,8 +230,6 @@ class Program:
     def _dispatch(self, buffers: Sequence[Tensor]) -> None:
         kern = self.kernel()
         raw_bufs = [b._raw for b in buffers]
-        if self._prof_cfg is not None and self._prof_cfg.mode == "trace":
-            raw_bufs.append(self._trace_raw)
         if not self._profilers:
             kern.dispatch(self._insts_buf, raw_bufs)
         else:
@@ -256,15 +247,6 @@ class Program:
                 self._profilers[0].record("H clock MHz", self.device.clocks()[1])
                 for prof in self._profilers:
                     prof.sample()
-        if self._prof_cfg is not None and self._prof_cfg.mode == "trace":
-            # The hardware keeps writing trace packets past the previous run's
-            # data, so every dump is cumulative; the last dump is the complete
-            # timeline. Write to a single file per program.
-            path = os.path.join(self._prof_cfg.out_dir, f"{self._prof_name}.ttbin")
-            _native.dump_buffer(self._trace_raw, path)
-            if self._trace_seq == 0:
-                profiling.register_trace_dump(path, self.build)
-            self._trace_seq += 1
 
     def run(self, *inputs: np.ndarray) -> np.ndarray | tuple[np.ndarray, ...]:
         """Convenience: allocate outputs, sync, dispatch, read back.

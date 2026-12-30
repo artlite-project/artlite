@@ -41,22 +41,6 @@ Time (T = 1536 alone, at p0 = 64K / 123K): 31.79 / 58.38 ms (42.4 / 77.8 per 204
 """
 
 import numpy as np
-from aie.dialects.aiex import npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
-    Buffer,
-    Kernel,
-    ObjectFifo,
-    Program,
-    Runtime,
-    ScratchpadParameter,
-    TaskGroup,
-    Worker,
-    sync_parameters,
-)
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from artlite.decode.attn256 import AttnConfig
@@ -65,11 +49,30 @@ from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import panel_elems
 from artlite.operators.chain import ChainPart, chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER, range32, stream_walk
+from artlite.operators.design import COLS, MAX_BD_ITER, stream_walk
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.l1_layout import REGION, pin_l1_buffers
 from artlite.operators.util import Attr, arg_elems, mask64
 
+from ..array.model import Module
+from ..iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+    sync_parameters,
+)
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.registers import npu_write32
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 from .attn256 import A_SET, GROUP, HD, ND, OBJ_ELEMS, QA_N, QA_OFF, SLOT
 
 QG = 3  # token groups per core-equivalent of a pass (the prep's ``qg``): 4 x 3 x 8 = 96 queries per column
@@ -139,28 +142,28 @@ class SplitAttnOperator(ArtcOperator):
         assert p0 % 32 == 0
         return {QA_N: p0 // 32 + 1, QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, H, nph, kvh = self.pfx, self.T, self.H, self.nph, self.kvh
-        bf, f32 = np.dtype[bfloat16], np.dtype[np.float32]
-        h_ty = np.ndarray[(SL,), bf]  # (a stream's object: 4608 B)
-        ab_ty = np.ndarray[(AB_BYTES // 4,), f32]
-        o_ty = np.ndarray[(A_SET,), bf]  # (32 A panels)
-        oj_ty = np.ndarray[(2 * A_SET,), bf]  # (the column's two B cores' panels, joined)
-        wa_ty = np.ndarray[(WA["size"] // 4,), f32]
-        mb_ty = np.ndarray[(2 * R * 64,), f32]
-        o5_ty = np.ndarray[(2048,), f32]
-        wb_ty = np.ndarray[(WB["size"] // 4,), f32]
-        lp_ty = np.ndarray[(LP_BYTES // 4,), f32]
-        k_ainit = Kernel(f"{p}_ainit", "kernel.o", [mb_ty, o5_ty])
-        k_aqsel = Kernel(f"{p}_aqsel", "kernel.o", [h_ty, h_ty, wa_ty, np.int32, np.int32])
-        k_aqk = [Kernel(f"{p}_aqk{i}", "kernel.o", [h_ty, wa_ty, mb_ty]) for i in range(2)]
-        pf_ty = np.ndarray[(PF_BYTES // 2,), bf]
-        k_asoft = Kernel(f"{p}_asoft", "kernel.o", [wa_ty, mb_ty, ab_ty, pf_ty, np.int32, np.int32, np.int32])
-        k_binit = Kernel(f"{p}_binit", "kernel.o", [wb_ty, lp_ty, o5_ty])
-        k_bsoft = Kernel(f"{p}_bsoft", "kernel.o", [ab_ty, wb_ty, lp_ty, o5_ty])
-        k_bpv = Kernel(f"{p}_bpv", "kernel.o", [h_ty, wb_ty, lp_ty, o5_ty, np.int32])
-        k_bfin = Kernel(f"{p}_bfin", "kernel.o", [h_ty, h_ty, wb_ty, lp_ty, o5_ty, np.int32, np.int32])
-        k_bout = Kernel(f"{p}_bout", "kernel.o", [wb_ty, o5_ty, np.int32, o_ty])
+        bf, f32 = bfloat16, np.float32
+        h_ty = array((SL,), bf)  # (a stream's object: 4608 B)
+        ab_ty = array((AB_BYTES // 4,), f32)
+        o_ty = array((A_SET,), bf)  # (32 A panels)
+        oj_ty = array((2 * A_SET,), bf)  # (the column's two B cores' panels, joined)
+        wa_ty = array((WA["size"] // 4,), f32)
+        mb_ty = array((2 * R * 64,), f32)
+        o5_ty = array((2048,), f32)
+        wb_ty = array((WB["size"] // 4,), f32)
+        lp_ty = array((LP_BYTES // 4,), f32)
+        k_ainit = Kernel(f"{p}_ainit", [mb_ty, o5_ty])
+        k_aqsel = Kernel(f"{p}_aqsel", [h_ty, h_ty, wa_ty, np.int32, np.int32])
+        k_aqk = [Kernel(f"{p}_aqk{i}", [h_ty, wa_ty, mb_ty]) for i in range(2)]
+        pf_ty = array((PF_BYTES // 2,), bf)
+        k_asoft = Kernel(f"{p}_asoft", [wa_ty, mb_ty, ab_ty, pf_ty, np.int32, np.int32, np.int32])
+        k_binit = Kernel(f"{p}_binit", [wb_ty, lp_ty, o5_ty])
+        k_bsoft = Kernel(f"{p}_bsoft", [ab_ty, wb_ty, lp_ty, o5_ty])
+        k_bpv = Kernel(f"{p}_bpv", [h_ty, wb_ty, lp_ty, o5_ty, np.int32])
+        k_bfin = Kernel(f"{p}_bfin", [h_ty, h_ty, wb_ty, lp_ty, o5_ty, np.int32, np.int32])
+        k_bout = Kernel(f"{p}_bout", [wb_ty, o5_ty, np.int32, o_ty])
         p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         n_pass = T // PASS
         n_q = 2 * nph * R // 2  # (a pass's Q objects per K stream, and gate objects per V stream: 8 cores x 3)
@@ -180,7 +183,9 @@ class SplitAttnOperator(ArtcOperator):
         out1 = [out3[c].prod().join([A_SET * k for k in range(2)], tile=Tile(c, 1), depths=[1, 1], obj_types=[o_ty] * 2,
                                     names=[f"qs_ob{c}{k}" for k in range(2)]) for c in range(COLS)]
 
-        def a_core(k0, k1, abp, ainit, aqsel, aqk0, aqk1, asoft, wa, mb, o5r, pf, n_p, k, me):
+        def a_core(k0: ObjectFifoHandle, k1: ObjectFifoHandle, abp: ObjectFifoHandle, ainit: Kernel, aqsel: Kernel,
+                   aqk0: Kernel, aqk1: Kernel, asoft: Kernel, wa: Buffer, mb: Buffer, o5r: Buffer, pf: Buffer,
+                   n_p: ScratchpadParameter, k: int, me: int) -> None:
             for _ in forever_():
                 for b in range_(n_pass):
                     for i in range_(n_q):
@@ -191,7 +196,7 @@ class SplitAttnOperator(ArtcOperator):
                         k1.release(1)
                     ainit(mb, o5r)
                     n = n_p.read() + b * QG + (QG - 1)
-                    for g in range32(n):
+                    for g in range_(n):
                         x = k0.acquire(1)
                         aqk0(x, wa, mb)
                         k0.release(1)
@@ -202,12 +207,14 @@ class SplitAttnOperator(ArtcOperator):
                         asoft(wa, mb, o, pf, n - 1 - g, k, g)
                         abp.release(1)
 
-        def b_core(v0, v1, abc, outp, binit, bsoft, bpv, bfin, bout, wb, lp, o4, n_p, me):
+        def b_core(v0: ObjectFifoHandle, v1: ObjectFifoHandle, abc: ObjectFifoHandle, outp: ObjectFifoHandle,
+                   binit: Kernel, bsoft: Kernel, bpv: Kernel, bfin: Kernel, bout: Kernel, wb: Buffer, lp: Buffer,
+                   o4: Buffer, n_p: ScratchpadParameter, me: int) -> None:
             for _ in forever_():
                 for b in range_(n_pass):
                     binit(wb, lp, o4)
                     n = n_p.read() + b * QG + (QG - 1)
-                    for g in range32(n):
+                    for g in range_(n):
                         x = abc.acquire(1)
                         bsoft(x, wb, lp, o4)
                         abc.release(1)
@@ -238,20 +245,21 @@ class SplitAttnOperator(ArtcOperator):
                                                Buffer(wa_ty, name=f"qs_wa{c}{k}"), Buffer(mb_ty, name=f"qs_mb{c}{k}"),
                                                Buffer(o5_ty, name=f"qs_o5{c}{k}"), Buffer(pf_ty, name=f"qs_pf{c}{k}"),
                                                p_n, k, me],
-                                      tile=Tile(c, 3 + 2 * k), stack_size=STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 3 + 2 * k), stack_size=STACK,
                                       while_true=False))
                 workers.append(Worker(b_core, [l1[h, 2].cons(depth=1), l1[h, 3].cons(depth=1), ab[c, k].cons(),
                                                out1[c][k].prod(), k_binit, k_bsoft, k_bpv, k_bfin, k_bout,
                                                Buffer(wb_ty, name=f"qs_wb{c}{k}"), Buffer(lp_ty, name=f"qs_lp{c}{k}"),
                                                Buffer(o5_ty, name=f"qs_o4{c}{k}"), p_n, me],
-                                      tile=Tile(c, 2 + 2 * k), stack_size=STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + 2 * k), stack_size=STACK,
                                       while_true=False))
         n_qs, n_kv, n_a = (arg_elems(self, i) for i in range(3))
         hb = self.head_bytes // 2
         blk = 4 * QG * 2 * SL  # (bf16 of a column's slots in a pass: 12 token groups x [Q | gate])
         core_st = blk // 2  # (a pair's six token groups)
 
-        def seq(QS, KV, A, hs, oh):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, hs: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             if any(a.startswith("ev_") for a in self.ablate):  # (the cores' counters: window cycles, stalls)
                 for c in range(COLS):
@@ -295,10 +303,10 @@ class SplitAttnOperator(ArtcOperator):
                 tp.finish()
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
                            [l3[h, kind].prod(tile=Tile(nph * h + kind, 0)) for h in range(kvh) for kind in range(4)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(out3)]])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(rt, workers=workers).resolve_program()
         pin_l1_buffers(module, fifo=lambda name, depth: next((v for key, v in FIFO_L1.items() if name.startswith(key)), None),
                        buffer=lambda name: next((v for key, v in BUF_L1.items() if name.startswith(key)), None))
         return module

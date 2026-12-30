@@ -557,7 +557,7 @@ def test_chunk_t_devices() -> None:
     sizes = (256, 512, 1024)
     for make in (lambda T: GemmQOperator(M=T, **kw), lambda T: GemmQdOperator(M=T, mac_rows=3, m=64, **kw)):
         ops = [make(T) for T in sizes]
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, type(ops[0]).__name__
         assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
 
 

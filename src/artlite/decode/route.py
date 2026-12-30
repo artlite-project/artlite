@@ -221,11 +221,12 @@ def deal_table(work: tuple[int, ...]) -> np.ndarray:
     return np.pad(out, (0, DEAL_BYTES - out.size), constant_values=255)
 
 
-# the control packets' route on a shim's MM2S1 (stream-switch slave South 7; aiecc: slot 0, the X objects' id -> a low
-# arbiter -> North, the packet flows through the shim's switch on arbiters from 0 up, msels from 0 up; its control-packet
-# overlay: arbiter 5): slot 1 (CID) -> arbiter 4, msel 3 -> master Tile_Ctrl, packet mode, the header kept (AM029 PL_MODULE
-# Stream_Switch_*). A flow may share the arbiter (the shared A streams of a decode design's rounds take up to 5 arbiters in a
-# switch they pass), not its msel: the arbiter sends a packet of msel m to every master that enables m.
+# the control packets' route on a shim's MM2S1 (stream-switch slave South 7; the design's own: slot 0, the X objects'
+# id -> a low arbiter -> North; ``array.route`` gives the packet flows that start or end at the shim arbiters from 0 up,
+# its prioritized ones arbiter 5, those that pass none): slot 1 (CID) -> arbiter 4, msel 3 -> master Tile_Ctrl, packet
+# mode, the header kept (AM029 PL_MODULE Stream_Switch_*). No other stream may take the arbiter: a packet that waits
+# holds it, and where it waits for data that the control packets behind it push, both wait forever (a pair's shared x
+# waits for its cores, which wait for the next column's partials).
 SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL, CTL_ARB, CTL_MSEL = 0x3F294, 0x3F000, 4, 3
 SW_SLOTS = range(0x3F200, 0x3F400, 4)  # (the slave ports' slots)
 
@@ -237,15 +238,14 @@ def control_route(t: txn.Txn, col: int) -> None:
 
 
 def check_route(values: dict[int, int], cols: range) -> None:
-    """The configuration (``cdo.values``) leaves the control route's registers to ``control_route`` and no stream
-    on its arbiter and msel: the words of such a stream would reach TileControl."""
+    """The configuration (``cdo.values``) leaves the control route's registers to ``control_route`` and no stream on its
+    arbiter."""
     for c in cols:
         for reg in (SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL):
             assert txn.tile_address(c, 0, reg) not in values, f"column {c}: the configuration writes {reg:#x}"
         for reg in SW_SLOTS:
             v = values.get(txn.tile_address(c, 0, reg), 0)
-            assert not (v >> 8 & 1 and v & 7 == CTL_ARB and v >> 4 & 3 == CTL_MSEL), \
-                f"column {c}: {reg:#x} = {v:#x} on the control route's arbiter and msel"
+            assert not (v >> 8 & 1 and v & 7 == CTL_ARB), f"column {c}: {reg:#x} = {v:#x} on the control route's arbiter"
 
 
 def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray, *, E: int = 0,
@@ -289,7 +289,7 @@ def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: b
                          DEAL=DEAL_BYTES, bias=bias, KL=_lanes(top), XPAY=xpay)
 
 
-def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
+def render(p: str, consts: dict[str, int], *, experts: int, top: int, cols: int, a_packet: int | None = None,
            gating: str = "softmax", shared_gate: bool = True, units: int = 0, shared_exp: bool = False,
            a_chain: int = 1, bias: bool = False, scale: float = 1.0) -> str:
     """The routing kernel ``{p}_route`` (in the helper's anonymous namespace; the X object ``{p}_xo``, the main core's

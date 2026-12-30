@@ -54,7 +54,7 @@ settings.warn_unknown()
 Kernel = _native.Kernel
 Error = _native.Error
 DispatchError = _native.DispatchError
-HeapFullError = _native.HeapFullError  # ty: ignore[missing-attribute]  # (the build's stub omits it)
+HeapFullError = _native.HeapFullError
 Device = _native.Device
 
 __all__ = ["ArgDirection", "ArgSpec", "Device", "DispatchError", "Error", "HeapFullError", "Kernel",

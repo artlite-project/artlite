@@ -11,6 +11,8 @@ that is not in the vocabulary falls back to its ``<0xXX>`` byte tokens. Checked 
 import heapq
 import re
 
+import numpy as np
+
 from artlite.gguf_model import GGUFFile
 
 from ..detokenizer import DATA
@@ -27,7 +29,7 @@ class GemmaTokenizer:
     def __init__(self, gguf: GGUFFile):
         assert gguf.meta.get("tokenizer.ggml.model") == "gemma4", gguf.meta.get("tokenizer.ggml.model")
         self.tokens = gguf.strings("tokenizer.ggml.tokens")
-        self.types = gguf.meta["tokenizer.ggml.token_type"]
+        self.types: list[int] = np.asarray(gguf.meta["tokenizer.ggml.token_type"]).tolist()
         self.ids = {t: i for i, t in enumerate(self.tokens)}
         self.bos = int(gguf.meta["tokenizer.ggml.bos_token_id"])
         self._gguf = gguf

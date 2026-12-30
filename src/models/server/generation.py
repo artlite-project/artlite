@@ -202,7 +202,11 @@ class Generation:
             p, n = -(-at // group) * group, PIECE  # (an estimate from inside a group counts no chunk)
             if (s := npu.prompt_seconds(least, p)) is not None:
                 limit = max(PIECE_SECONDS, 1.25 * s)
-                while n > least and npu.prompt_seconds(n, p) > limit:
+                while n > least:
+                    t = npu.prompt_seconds(n, p)
+                    assert t is not None  # (``least`` tokens have an estimate)
+                    if t <= limit:
+                        break
                     n //= 2
             at = (at + n) // group * group
             if at >= end:

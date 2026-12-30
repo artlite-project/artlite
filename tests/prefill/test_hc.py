@@ -278,4 +278,4 @@ def test_shared_devices() -> None:
             *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, g_pass=176, panels=panels, rows=rows, t_param=SUB_T)
                for T in sizes] for panels, rows in ((1, False), (2, True), (0, True)))]
     for ops in sets:
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)

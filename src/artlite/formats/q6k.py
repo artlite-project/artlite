@@ -6,16 +6,23 @@ one 4-dimensional pattern.
 
 Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_d`` once per K chunk, ``_hdr_sb``, ``_dq``)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 from ..operators import templating
 from .common import (
     DqKernels,
+    KernelFn,
     Slot,
     TileFormat,
     collected_header,
     dq_kernel,
 )
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # GemmQd: the planar kernels
 _GEMM = templating.source("artlite/formats/q6k.gemm.cc.jinja")
@@ -30,18 +37,18 @@ class Q6KSlot(Slot):
                           ws_planes=2, dq_row_cycles=8.5, mmv="q6k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q6_K": _GEMM, "mmv/Q6_K": _MMV}
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the super-block's scales [kt][h][ii][g] bf16, then d [sb][g] fp32
         return {"ws": (1, 32 * op.n + 4 * op.nsb * op.n), "hb": (1, 4 * 4 * op.hdr_slot_words)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                   D_ty: MemType) -> DqKernels:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty)
         chunk = kernel("hdr_d", [hb_ty, ws_ty])  # d of the rows, once per K chunk
         return DqKernels(hdr=hdr, sb=sb, chunk=chunk, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True,
                          unit=False)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         """Where the header unit's parts land after the permutation ([h][j][row] chunks of 32 B = hj planes):
         d chunks n_d at rows R - n_d .. of hj_d, sc planes from hj_sc0 on."""
         R, nsb = op.R, op.nsb

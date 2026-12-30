@@ -18,9 +18,9 @@ import collections
 from collections.abc import Sequence
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
 
 from artlite import txn
+from artlite.iron.taplib import TensorAccessPattern
 
 SHIM_INNER_WORDS_MAX = 1023  # innermost wrap of a multi-dimensional BD, in words (10-bit wrap)
 MEMTILE_BD_BYTES_MAX = 512 * 1024 - 4  # one memtile BD: a 17-bit length in words (442 KB A strips run; a BD chain
@@ -32,7 +32,7 @@ SHIM_DIMS_MAX = 4  # 3 address dimensions + the repeat
 def walk_offsets(walk: TensorAccessPattern | None, length: int) -> np.ndarray:
     """Element offsets, in stream order, of a walk over an object of ``length`` elements (None:
     linear); -1 where the walk's padding inserts an element. A padded walk moves exactly its padded
-    sizes (mlir-aie sets such a BD's length to them, also below the object's: a partial read); an
+    sizes (``artlite.array`` sets such a BD's length to them, also below the object's: a partial read); an
     unpadded one the object (the outermost dimension keeps stepping)."""
     if walk is None:
         return np.arange(length)

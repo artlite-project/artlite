@@ -489,7 +489,7 @@ class AttentionSteps:
         t, words = st.patch, st.tr.words
 
         def at(rows: np.ndarray) -> int | np.ndarray:
-            return kv0 if np.ndim(kv0) == 0 else kv0[rows[:, SUB]]
+            return kv0[rows[:, SUB]] if isinstance(kv0, np.ndarray) and kv0.ndim else kv0
 
         self.patch_fills(words, t["f"], gr, at(t["f"]), t)
         self.patch_tails(words, t["t"], su, at(t["t"]))

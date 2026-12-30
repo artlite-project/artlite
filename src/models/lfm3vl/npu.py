@@ -40,7 +40,7 @@ from .host import MAX_TOKENS, Grid, image_pixels, token_bounds
 PROJECTORS = ("lfm3vl",)  # the mmproj projector types (``clip.projector_type``) of the encoder
 
 
-class NpuVision(NpuImageEncoder):
+class NpuVision(NpuImageEncoder[V.Encoder]):
     """The vision encoder and projector of an mmproj file (projector ``lfm3vl``) on the NPU; an image's merged tokens
     between ``min_tokens`` and ``max_tokens`` (llama.cpp's ``--image-min-tokens`` / ``--image-max-tokens``; default the
     mmproj's bounds, its ``image_min_pixels`` / ``image_max_pixels`` over 1024, the maximum at most llama.cpp's 4096:
@@ -50,7 +50,6 @@ class NpuVision(NpuImageEncoder):
     MODULES = ("models.lfm3vl.npu",)
     MOST_TOKENS = MAX_TOKENS  # (also a video's pairs' most)
     markup = ("<|vision_start|>", "<|vision_end|>")  # (around an image's tokens: llama.cpp's mtmd, the chat template's)
-    encoder: V.Encoder | None
 
     def __init__(self, path: str, *, min_tokens: int | None = None, max_tokens: int | None = None, load: bool = True):
         super().__init__(path)

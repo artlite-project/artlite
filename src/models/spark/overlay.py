@@ -180,7 +180,10 @@ class SparkOverlay(Attn256Overlay):
     def _load(self) -> None:
         """The norm weights (NORM), the attention layers' F_ATT objects (their kind; a full layer's: no window)."""
         norm = self.dev.view("NORM")
-        for (L, name), off in self.norm_off.items():
+        for key, off in self.norm_off.items():
+            assert isinstance(key, tuple)
+            L, name = key
+            assert isinstance(L, int)  # (the model's keys: a drafter's others have its own ``_load``)
             w = self.f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
             norm[off:off + 2 * self.H] = w.view(np.uint8)
         self.dev.flush("NORM")

@@ -482,7 +482,7 @@ class NpuDit:
                              fence_res=True)]
         return ops
 
-    def _op(self, g: G.Gemm, **kw: object) -> tuple:
+    def _op(self, g: G.Gemm, **kw: int | list[int] | None) -> tuple:
         """A GEMM's op: ("gemm", the GEMM, its ``issue`` addresses with its commands')."""
         return "gemm", g, kw | {"cmd": self._cmd(g)}
 

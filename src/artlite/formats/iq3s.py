@@ -30,12 +30,18 @@ magnitudes by 4x16 gathers of the nibble grid (unpacked), signed to q by ``vadds
 fp32 bits, K = 2^23 E + 128 M and K + M q lie in E's binade M q units of its last place apart, which is |S| q: their
 difference is exact, rounded once by the push into bfp16."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
 from .common import TAB, TAB_BYTES, DqKernels, KernelFn, Slot, TileFormat, unit_kernels, unit_windows
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 UNIT = 2304  # bytes of a super-block's unit (A + B)
 PART = 64  # rows of a k-tile that the prefill dequant expands at a time
@@ -79,7 +85,7 @@ class Iq3sSlot(Slot):
     def mmul_rows(self, fmt: str) -> int:
         return 32  # (the dequant's offsets, 9th bits and signs of d in blocks of 32 rows; the rows past the tiles d = 0)
 
-    def _ws(self, op: object) -> dict[str, int]:
+    def _ws(self, op: Geometry) -> dict[str, int]:
         """Byte offsets in the prefill dequant's scratch (``gemm/IQ3_S``'s): after the scales' exponents and
         significands (16 n) WM a part's signs (8 lists of 64 rows; between k-tiles the scale words, ``_sb``), WK a
         k-tile's 9th bits, WD the scales' signs (a bit a row); its size."""
@@ -88,13 +94,13 @@ class Iq3sSlot(Slot):
         WD = WK + 2 * op.n
         return {"WM": WM, "WK": WK, "WD": WD, "size": WD + 64}
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the scales, a part's signs, a k-tile's 9th bits, the scales' signs (``_ws``); hb: d; ex: a part's gather
         # offsets; the grid's two copies (in two 16 KB regions: ``gemm_qd``)
         return {"ws": (1, self._ws(op)["size"]), "hb": (1, max(2 * op.n, 64)), "ex": (1, 64 * min(op.nm, PART)),
                 "tab": (1, TAB_BYTES), "tabb": (1, TAB_BYTES)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         # (_sbp: d pairs; _mk: a tile's 9th bits in whole bytes; _of*: 32 rows' offsets at a time)
         assert op.R == 20 and op.n % 32 == 0 and op.nm % 32 == 0, (op.R, op.n, op.nm)
         # (_mk's gathers and the aligned stores: the weight objects and the scratch 64-byte aligned, as the dequantizing
@@ -102,7 +108,7 @@ class Iq3sSlot(Slot):
         assert op.unit_pitch % 64 == 0, op.unit_pitch
         return unit_kernels(op, kernel, **types, ex=64 * min(op.nm, PART), table=grid_halves())
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         R, UP, nm = op.R, op.unit_pitch, op.nm
         uw = unit_windows(R, op.tiles)
 

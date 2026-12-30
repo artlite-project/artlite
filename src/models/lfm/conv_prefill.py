@@ -15,24 +15,27 @@ parameter) the window's last 6 rows of valid tokens are kept, and go out at the 
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from artlite.array.model import Module
+from artlite.decode.protocol import XB, XPAY
+from artlite.iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
-from artlite.decode.protocol import XB, XPAY
+from artlite.iron.controlflow import forever_, range_
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.design import COLS
@@ -84,25 +87,26 @@ class ConvPrefillOperator(ArtcOperator):
     def params(n: int) -> dict[str, int]:
         return {P_CN: n}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, p, pitch, CH = self.T, self.p, self.pitch, CV.CH
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         ng = T // 8
-        r_ty = np.ndarray[(3 * XPAY // 2,), bf]
-        g_ty = np.ndarray[(8 * ROW,), bf]
-        o_ty = np.ndarray[(CH * 8 * 9 // 16,), bf]
-        h_ty = np.ndarray[(KEEP * CH,), bf]
-        st_ty = np.ndarray[(16,), np.dtype[np.int32]]
-        k_init = Kernel(f"{p}_cinit", "kernel.o", [r_ty, np.ndarray[(WIN * CH,), bf], st_ty, np.int32])
-        k_grp = Kernel(f"{p}_cgrp", "kernel.o", [g_ty, r_ty, np.ndarray[(WIN * CH,), bf],
-                                                np.ndarray[(8 * CH,), np.dtype[np.float32]], h_ty, o_ty, st_ty])
+        r_ty = array((3 * XPAY // 2,), bf)
+        g_ty = array((8 * ROW,), bf)
+        o_ty = array((CH * 8 * 9 // 16,), bf)
+        h_ty = array((KEEP * CH,), bf)
+        st_ty = array((16,), np.int32)
+        k_init = Kernel(f"{p}_cinit", [r_ty, array((WIN * CH,), bf), st_ty, np.int32])
+        k_grp = Kernel(f"{p}_cgrp", [g_ty, r_ty, array((WIN * CH,), bf),
+                                                array((8 * CH,), np.float32), h_ty, o_ty, st_ty])
         p_n = ScratchpadParameter(P_CN, np.int32)
         rf = [ObjectFifo(r_ty, name=f"lc_r{c}", depth=1) for c in range(COLS)]
         gf = [ObjectFifo(g_ty, name=f"lc_g{c}", depth=2) for c in range(COLS)]
         of = [ObjectFifo(o_ty, name=f"lc_o{c}", depth=2) for c in range(COLS)]
         hf = [ObjectFifo(h_ty, name=f"lc_h{c}", depth=1) for c in range(COLS)]
 
-        def core(r_f, g_f, o_f, h_f, cinit, cgrp, win, yt, st, pn):
+        def core(r_f: ObjectFifoHandle, g_f: ObjectFifoHandle, o_f: ObjectFifoHandle, h_f: ObjectFifoHandle,
+                 cinit: Kernel, cgrp: Kernel, win: Buffer, yt: Buffer, st: Buffer, pn: ScratchpadParameter) -> None:
             for _ in forever_():
                 r = r_f.acquire(1)
                 h = h_f.acquire(1)
@@ -117,17 +121,18 @@ class ConvPrefillOperator(ArtcOperator):
                 r_f.release(1)
 
         workers = [Worker(core, [rf[c].cons(), gf[c].cons(), of[c].prod(), hf[c].prod(), k_init, k_grp,
-                                 Buffer(np.ndarray[(WIN * CH,), bf], name=f"lc_win{c}"),
-                                 Buffer(np.ndarray[(8 * CH,), np.dtype[np.float32]], name=f"lc_yt{c}"),
+                                 Buffer(array((WIN * CH,), bf), name=f"lc_win{c}"),
+                                 Buffer(array((8 * CH,), np.float32), name=f"lc_yt{c}"),
                                  Buffer(st_ty, name=f"lc_st{c}", initial_value=np.zeros(16, np.int32)), p_n],
-                          tile=Tile(c, 2), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2), stack_size=self.STACK, while_true=False)
                    for c in range(COLS)]
         n_g, n_h, n_a = self.n_g, self.n_h, self.n_a
         rb, xb = CV.region_bytes() // 2, XB // 2
         ga = 8 * COLS * pitch  # (a token group's G elements)
         pa = 8 * self.hidden * 9 // 16  # (a token group's panels)
 
-        def seq(G, H, A, rh, gh, oh, hh):
+        def seq(G: RuntimeData, H: RuntimeData, A: RuntimeData, rh: list[ObjectFifoHandle], gh: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle], hh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -141,9 +146,9 @@ class ConvPrefillOperator(ArtcOperator):
                             group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_g,), bf], np.ndarray[(n_h,), bf], np.ndarray[(n_a,), bf],
+        rt = Runtime(seq, [array((n_g,), bf), array((n_h,), bf), array((n_a,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(rf)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(gf)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(of)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(hf)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

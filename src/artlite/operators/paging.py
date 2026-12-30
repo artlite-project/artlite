@@ -1,10 +1,10 @@
 """Code pages: core programs larger than the 16 KB of program memory, loaded by the cores themselves.
 
-A core's program is its resident code - aiecc's link of the core: the startup, its control code and every kernel
+A core's program is its resident code - the build's link of the core: the startup, its control code and every kernel
 function that reaches - and pages: code that only a page's entries reach, which the core loads into program memory at
 run time. ``link`` links each page at the slot, the end of the resident code, from a copy of the kernel object whose
 page sections are renamed (``.text.<f>`` -> ``.ptxt.<f>``) and placed there by the core's own linker script, and checks
-that the resident code and data come out as aiecc's, byte for byte, on every core that shares the pages. ``_main_init``
+that the resident code and data come out as that link's, byte for byte, on every core that shares the pages. ``_main_init``
 (the crt's startup function, run once before the core's main) is linked last: the slot starts at it.
 
 A page is control packets to the core's own TileControl (``Pager.stream``): its code at the slot, the pager's state
@@ -64,16 +64,15 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
-from aie.dialects._aie_enum_gen import WireBundle
-from aie.iron import PacketFlow
-from aie.iron.device import Tile
 
 from .. import txn
 from ..build_dir import CORES, KERNEL, Build, Core, Temps
 from ..elf_parser import SHF_ALLOC, SHF_EXECINSTR, ObjectFile, read_object
+from ..iron import PacketFlow
+from ..iron.device import Tile
 from ..npu_regs import CORE_LE, CORE_LE_RESET, CORE_TILE
 from . import objdump, templating, toolchain
-from .checks import CORE_FRAME, MAIN_INIT_FRAME, core_frames, stack_usage
+from .checks import MAIN_INIT_FRAME, core_frames, stack_usage
 from .fused.ctrlpkt import packets, parity
 from .kernel_source import MARK
 
@@ -224,33 +223,21 @@ def header(stream_id: int = LOOP_ID) -> int:
     return parity(stream_id)
 
 
-class _PageFlow(PacketFlow):
-    """A route of pages into a core's TileControl: they write its program memory, the pager's state words and its wake
-    lock, never its DMA, so IRON's refusal of a TileControl route into a tile with a TileDma program (a dispatch's
-    reconfiguration would rewrite that DMA) does not hold for it."""
-
-    def control_tiles(self) -> list[Tile]:
-        return []
-
-
 def loop_flow(tile: Tile) -> PacketFlow:
     """The self-DMA route of a core: its MM2S channel 1 into its own TileControl, stream ``LOOP_ID`` (the design gives
     that channel a static chain over the slots the pages arrive in)."""
-    return _PageFlow(LOOP_ID, tile, tile, src_port=WireBundle.DMA, src_channel=1,
-                     dst_port=WireBundle.TileControl, keep_pkt_header=True, name=f"pg_loop{tile.col}_{tile.row}")
+    return PacketFlow(LOOP_ID, tile, tile, src_channel=1, dst_port="TileControl", keep_pkt_header=True)
 
 
 def page_flow(mem: Tile, core: Tile, *, channel: int, stream_id: int) -> PacketFlow:
     """The memtile transport's route of a core's pages: its memtile's MM2S ``channel`` into its TileControl (the stored
     streams carry ``stream_id``: one per core of the column)."""
-    return _PageFlow(stream_id, mem, core, src_channel=channel, dst_port=WireBundle.TileControl, keep_pkt_header=True,
-                     name=f"pg_page{core.col}_{core.row}")
+    return PacketFlow(stream_id, mem, core, src_channel=channel, dst_port="TileControl", keep_pkt_header=True)
 
 
 def request_flow(core: Tile, mem: Tile, *, stream_id: int) -> PacketFlow:
     """The route of a core's page requests: its stream port into its memtile's TileControl."""
-    return PacketFlow(stream_id, core, mem, src_port=WireBundle.Core, src_channel=0, dst_port=WireBundle.TileControl,
-                      keep_pkt_header=True, name=f"pg_req{core.col}_{core.row}")
+    return PacketFlow(stream_id, core, mem, src_port="Core", dst_port="TileControl", keep_pkt_header=True)
 
 
 def request(*, stream_id: int, channel: int) -> tuple[int, int]:
@@ -403,11 +390,11 @@ def _data(obj: ObjectFile, name: str) -> bytes:
 
 
 def _same_kernels(ref: ObjectFile, other: ObjectFile, end: int, where: str) -> None:
-    """Two cores' resident code agrees below ``end``, except for each core's own control code (``core_<c>_<r>``) and their data."""
+    """Two cores' resident code agrees below ``end``, except for each core's own control code (``array.cores``) and their data."""
     def funcs(e: ObjectFile) -> dict[str, tuple[int, int]]:
         return {s.name: (s.value, s.size) for s in e.symbols if s.is_function and s.section_index and s.name}
     fa, fb = funcs(ref), funcs(other)
-    own = {n for n in list(fa) + list(fb) if re.fullmatch(r"core_\d+_\d+", n)}
+    own = {n for n in list(fa) + list(fb) if re.fullmatch(r"(\w+_)?core_\d+_\d+", n)}
     if {n: v for n, v in fa.items() if n not in own} != {n: v for n, v in fb.items() if n not in own}:
         raise PagingError(f"{where}: its kernel functions are not where the pages' core has them")
     ta, tb = bytearray(_data(ref, ".text")[:end]), bytearray(_data(other, ".text")[:end])
@@ -502,7 +489,7 @@ def _link(build: Build, temps: Temps, *, pages: dict[str, tuple[str, ...]], page
     usage = stack_usage(temps.object, temps.frames, calls={c: set(es) for c, es in linked_calls.items()}) \
         if os.path.exists(temps.frames) else {}
     need = max(usage.get(r, 0) for n in roots for r in many[n]) + \
-        core_frames(temps).get(f"{first.col},{first.row}", CORE_FRAME) + MAIN_INIT_FRAME
+        core_frames(temps)[first] + MAIN_INIT_FRAME
     if need > stack:
         raise PagingError(f"the core's deepest call with page entries needs {need} B of stack, the core has {stack}")
     with open(temps.script(first)) as f:
@@ -567,7 +554,7 @@ def _key(*args: object) -> str:
 
 def _without_start(e: ObjectFile, end: int) -> bytes:
     """The resident code below ``end`` but the crt's ``__start`` (its call of the startup code, moved in a page's link:
-    the core runs aiecc's)."""
+    the core runs its build's)."""
     t = bytearray(_data(e, ".text")[:end])
     v = e.address("__start")
     t[v:v + _size(e, "__start")] = bytes(_size(e, "__start"))
@@ -586,17 +573,16 @@ def _link_page(temps: Temps, core: Core, name: str, *, obj: ObjectFile, own: set
         at = obj.sections[s].name_offset
         assert raw[at:at + 6] == b".text.", obj.sections[s].name
         raw[at:at + 6] = b".ptxt."
-    m = re.search(r"INPUT\((\S*kernel\.o)\)", script)
     old = "     *(.text*)\n  } > program\n"
-    if m is None or old not in script:
-        raise PagingError("aiecc's linker script is not the form paging edits")
-    s = script.replace(m.group(0), "INPUT(page.o)")
+    if "INPUT(kernel.o)" not in script or old not in script:
+        raise PagingError("the core's linker script is not the form paging edits")
+    s = script.replace("INPUT(kernel.o)", "INPUT(page.o)")
     s = s.replace("MEMORY\n{\n", "MEMORY\n{\n   startup (RX) : ORIGIN = 0x8000, LENGTH = 0x1000\n")
     s = s.replace(old, "     *(EXCLUDE_FILE(*crt1.o) .text*)\n  } > program\n"
                   f"  .ptxt {slot:#x} : {{ KEEP(*(.ptxt.*)) }} > program\n"
                   "  .startup : { *crt1.o(.text*) } > startup\n")
     if "startup (RX)" not in s:
-        raise PagingError("aiecc's linker script is not the form paging edits")
+        raise PagingError("the core's linker script is not the form paging edits")
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, "page.o"), "wb") as f:
             f.write(raw)
@@ -604,7 +590,7 @@ def _link_page(temps: Temps, core: Core, name: str, *, obj: ObjectFile, own: set
             f.write(s)
         try:
             subprocess.run([toolchain.peano_tool("clang"), "-O2", "--target=aie2p-none-unknown-elf", "-fuse-ld=lld",
-                            temps.core_object(core), "-Wl,--gc-sections", "-Wl,--orphan-handling=error",
+                            temps.core_object, "-Wl,--gc-sections", "-Wl,--orphan-handling=error",
                             "-Wl,-T,page.ld", "-o", "page.elf"], cwd=work, check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
             err = _Overflow if "will not fit in region 'program'" in e.stderr else PagingError

@@ -3,12 +3,10 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace shim_xdna {
-struct bo;
 struct hw_ctx;
 }  // namespace shim_xdna
 
@@ -16,8 +14,8 @@ namespace artlite {
 
 /// NPU-side profiler for the AIE2P core-module performance counters.
 ///
-/// The counters themselves are programmed by control-code writes injected
-/// into the operator's MLIR at compile time (host register writes require
+/// The counters themselves are programmed by control-code writes in the
+/// operator's design (host register writes require
 /// root on amdxdna). This class only *reads* the counters after each
 /// dispatch through the context-scoped AMDXDNA_AIE_TILE_READ ioctl and
 /// appends Chromium-JSON counter ("C") events to the output file.
@@ -53,10 +51,5 @@ class Profiler {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
-
-/// Sync a buffer device->host and dump its full contents to a file.
-/// Used for stream-trace buffers; the dump is a raw little-endian byte
-/// image, later converted to Chromium JSON by artlite.profiling.
-void dump_bo(shim_xdna::bo& buf, std::string_view path);
 
 }  // namespace artlite

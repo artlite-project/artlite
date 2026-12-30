@@ -125,7 +125,7 @@ class Seq:
         self._prod = [0] * COLS  # producers pushed since the column's last gate
         self._par = [0] * ROWS  # per row: B objects, mod 2
         self._drains: dict[int, int] = {}  # col -> its last shim drain's push (waited for at the end)
-        self.tags: list[tuple[int, object]] = []  # (the word index of a tagged shim BD's address low word, the tag)
+        self.tags: list[tuple[int, str]] = []  # (the word index of a tagged shim BD's address low word, the tag)
         for c in range(COLS):
             for d in (txn.S2MM, txn.MM2S):
                 for ch in range(6):
@@ -281,7 +281,7 @@ class Seq:
             self._pushed(key, n)
 
     def _shim(self, col: int, d: int, op: int, address: int, nbytes: int, dims: tuple | None,
-              iteration: tuple[int, int] | None = None, tag: object = None, *, repeat: int = 1) -> int:
+              iteration: tuple[int, int] | None = None, tag: str | None = None, *, repeat: int = 1) -> int:
         key = (0, col, d, 0)
         k = self._slot(key, op) % txn.QUEUE_DEPTH
         bd = SHIM_BD_BASE[d] + k
@@ -370,10 +370,12 @@ class Seq:
             elif kind == "send":
                 self._task(c, txn.MM2S, ch, n, *chain(t, not free_sends, False), t.repeat)
             elif kind == "fill":
+                assert t.ddr is not None
                 self._task(c, txn.S2MM, 4, n, *chain(t, True, True), t.repeat)
                 self._prod[c] += t.repeat
                 self._shim(c, txn.MM2S, n, *t.ddr, repeat=t.repeat)
             else:
+                assert t.ddr is not None
                 self._task(c, txn.MM2S, 4, n, *chain(t, True, True), t.repeat)
                 self._prod[c] += t.repeat
                 self._drains[c] = self._shim(c, txn.S2MM, n, *t.ddr, repeat=t.repeat)

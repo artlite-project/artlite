@@ -48,7 +48,7 @@ class Apply:
     ntile: int = 1
     blk0: int = 0
     y_kb0: int = 0
-    y_np: int | None = None
+    y_np: int = 0  # (0: the column's token panels)
     gsize: int = 0
     ch_off: int = 0
     rec: int = 0

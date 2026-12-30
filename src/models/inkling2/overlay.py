@@ -78,6 +78,7 @@ from artlite.decode.attn import (
 )
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.design import BLEND_OBJECTS
+from artlite.decode.image import Region
 from artlite.decode.model import InputRegion, Snapshot
 from artlite.decode.protocol import (
     B_F32,
@@ -220,6 +221,7 @@ class InklingOverlay(AttentionOverlay):
     logits its block takes (``InklingImage``)."""
 
     CONFIG, IMAGE = InklingConfig, InklingImage
+    image: InklingImage
     AHEAD = True  # (the next step patched while one runs: ~1.2 ms a step off the host's path)
     CHAIN = 1
     SEQ = ("KV",)  # (a sequence's caches, raw rings, history windows and open records)
@@ -702,6 +704,7 @@ class InklingOverlay(AttentionOverlay):
         in its KV: the residual stream's step per part): per column its X object (patched per step: ``_set_parts``) and
         its drain, the 3 rows read and the part's (``PartBD``)."""
         dev, row = self.dev, 4 * self.h8
+        assert isinstance(st.subs, Subs)
         parts = st.subs.parts
         hf = st.__dict__.setdefault("hfills", [])
         for c in range(COLS) if fills else ():
@@ -829,7 +832,7 @@ class InklingOverlay(AttentionOverlay):
             seq.fill("X", c, self.dev.address("ACT", self.loadr + c * self.LOADS * SLOTS * XB), n * XB)
 
     @staticmethod
-    def outputs(r: object) -> int:
+    def outputs(r: Region) -> int:
         """A q / k / v phase's outputs per slot (bf16 elements: an fp32 row, ``BLOCK_FLAGS``' B_F32, two; a plane pair's
         fp32 sum, two)."""
         return sum(nv * (2 if BLOCK_FLAGS.get(b.name) == B_F32 else 1) for b, nv in zip(r.blocks, mp.valid_rows(r)))
@@ -857,6 +860,7 @@ class InklingOverlay(AttentionOverlay):
         sp, nq = packed_slots(st.S), self.q_heads * kind.hd
         rel = self.rel[self.layer(L)]
         efills = st.__dict__.setdefault("efills", [])
+        assert isinstance(st.subs, Subs)
         starts = np.cumsum((0, *st.subs.parts))
         for u, (a, n) in enumerate(subs):
             q = int(np.searchsorted(starts, a, side="right")) - 1  # (the sub-step's part: its sequence's raw rings)
@@ -927,7 +931,7 @@ class InklingOverlay(AttentionOverlay):
         arrays (built once per step plan)."""
         if "ink" not in st.__dict__:
             hf, ef = st.__dict__.get("hfills", ()), st.__dict__.get("efills", ())
-            st.ink = SimpleNamespace(
+            st.__dict__["ink"] = SimpleNamespace(
                 h_at=np.array([x for x, *_ in hf], np.int64),
                 h_off=np.array([self.hist[(v, i)] + c * self.HIST - (XB - XPAY) for _, v, i, c, _ in hf], np.int64),
                 h_part=np.array([q for *_, q in hf], np.int64),
@@ -935,7 +939,7 @@ class InklingOverlay(AttentionOverlay):
                 e_rel=np.array([self.dev.address("ACT", self.rel[self.layer(L)]) for _, L, _ in ef], np.int64),
                 e_kind=np.array([self.uses[L].kind for _, L, _ in ef], np.int64),
                 e_sub=np.array([u for *_, u in ef], np.int64))
-        return st.ink
+        return st.__dict__["ink"]
 
     def _more_bds(self, st: StepPlan) -> np.ndarray:
         f = self._ink_fills(st)
@@ -1056,7 +1060,7 @@ class InklingOverlay(AttentionOverlay):
         states the output mixes (the block states, then cur: the state array's 0 .. n - 1 after the last visit), e.g. the
         last row that a prompt's chunk leaves of them; the logits (vocab,) as a step's (``_logits``)."""
         assert self.lm_ok
-        n = self._mix(-1, "lm")[3][2]
+        n = self._lm_states()
         assert states.shape == (n, self.H), (states.shape, n)
         if self._metas_s != (1, self.start):
             self._metas(1)
@@ -1069,6 +1073,7 @@ class InklingOverlay(AttentionOverlay):
         x = np.zeros((n, packed_slots(1), self.H), np.float32)
         x[:, 0] = states
         self._write_array(x, list(range(n)))
+        assert self._q_out is not None  # (``lm_ok``)
         self._write_psums((self.after, "a"), x, self._q_out[None])
         self.ready()
         self.dev.dispatch(self._tr_lm)
@@ -1092,10 +1097,16 @@ class InklingOverlay(AttentionOverlay):
         self.write_states(states, bank)
         return self._run(S, position, logits)
 
+    def _lm_states(self) -> int:
+        """The states that the output mixes (``_mix``'s, of the LM head)."""
+        coef = self._mix(-1, "lm")[3]
+        assert coef is not None
+        return coef[2]
+
     def _lm_x(self, S: int) -> np.ndarray:
         """(the screened head's input: the output's mix of the last visit's states, from the state array; the head norms
         it, ``Screen.input``)"""
-        n = self._mix(-1, "lm")[3][2]
+        n = self._lm_states()
         x = self.states(n, S).astype(np.float64)  # (n, S, H)
         xs = x / np.sqrt((x * x).mean(-1, keepdims=True) + InklingConfig.MIX_EPS)
         sc = xs @ self._q_out / np.sqrt(self.H)

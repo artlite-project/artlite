@@ -51,8 +51,8 @@ struct XrtBackend final : KernelBackend {
   }
 
   // The NPU reaches only the XRT buffers its command lists, at most kMaxBuffers, even where the transaction holds the
-  // addresses. A transaction with DDR patches (aiecc's insts.bin: a patch takes the k-th argument's address) lists its
-  // data buffers themselves, in order, up to kMaxBuffers; any other (`resolved`: every address in the control code,
+  // addresses. A transaction with DDR patches (a design's insts.bin: a patch takes the k-th argument's address) lists
+  // its data buffers themselves, in order, up to kMaxBuffers; any other (`resolved`: every address in the control code,
   // or a host-built one without patches) lists their regions, each once, and then the process's other regions while
   // the command has room, the largest first: on Windows a buffer that only one of a model's contexts lists costs at
   // every turn of the contexts (its decode steps and its drafter's: Qwen3.8 27B with its DFlash2 drafter and a KV cache
@@ -62,7 +62,7 @@ struct XrtBackend final : KernelBackend {
     const bool patched = !resolved && ctrl_code.ddr_patched();
     const bool regions = !patched || data_bufs.size() > kMaxBuffers;
     if (regions && patched)
-      throw DispatchError(std::format("a transaction with DDR patches (aiecc's) takes at most {} buffers on XRT, not {}",
+      throw DispatchError(std::format("a transaction with DDR patches takes at most {} buffers on XRT, not {}",
                                       kMaxBuffers, data_bufs.size()));
     try {
       std::vector<xrt::bo*> args;

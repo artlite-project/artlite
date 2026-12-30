@@ -11,10 +11,16 @@ Prefill (``gemm/Q8_0``, GemmQd on units: ``Slot.unit_bytes``): the weight object
 in order; per sub-unit d expanded per lane ([row][k] = d[row]), per panel the codes to fp32 (exact) times d (exact),
 rounded once into bfp16 (bfp16(bf16(d) q))."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 from ..operators import templating
 from .common import DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # the decode GEMV (``decode.gemv``; the scale tables: ``mmv/dtab``)
 _MMV = templating.source("artlite/formats/q8.mmv.cc.jinja")
@@ -38,15 +44,15 @@ class Q8Slot(Slot):
         # (whole 16-row blocks; two weight objects of up to 8 sub-units in the dequantizing core's L1: 34 KB)
         return tiles * rows % 16 == 0 and tiles * rows <= 64
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the scale vectors of the unit ([row group][i][64] bf16); hb unused
         return {"ws": (1, 128 * op.TR), "hb": (1, 64)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert op.R % 8 == 0 and op.dq_halves == 1 and op.n == op.TR, "Q8_0: passes of whole 16-row blocks"
         return unit_kernels(op, kernel, **types)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         # (a tile's unit: its sub-units back to back, 2176 B each)
         assert op.unit_pitch == 272 * op.R, op.unit_pitch
         return {"UP": 2176, "T8": op.TR // 8}

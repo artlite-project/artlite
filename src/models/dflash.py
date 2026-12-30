@@ -232,8 +232,8 @@ class DFlashDrafting:
     def drop_carry(self) -> None:
         """The pending injection without the sibling branch's rows."""
         n = len(self.model.carry)
-        if self.inj is not None and self.inj.src:
-            inj = self.inj
+        inj = self.inj
+        if inj is not None and inj.src:
             self.inj = Injection(inj.S, inj.keep - n, inj.q, inj.src[:-n]) if inj.keep > n else None
 
     def block(self, token: int, k: int) -> list[int]:

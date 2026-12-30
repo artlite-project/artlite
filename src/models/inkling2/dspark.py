@@ -57,6 +57,7 @@ from artlite.decode import phases as mp
 from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.head import head_region
+from artlite.decode.image import Region
 from artlite.decode.model import InputRegion
 from artlite.decode.protocol import (
     C_LEN,
@@ -86,6 +87,7 @@ from artlite.operators.design import COLS
 from artlite.overlay import OverlayDevice, Sequence, Transaction
 
 from .dspark_image import DOWN_K, DSparkDecodeOperator, DSparkImage, ctx_norm, mask_rows, mix_weights
+from .overlay import InklingOverlay
 
 INJ = 10  # an injection's layer index: L + INJ (module docstring)
 WRAP = 32  # groups of a local layer's ring past that many groups of capacity (its window's 16, a block's 2 and more)
@@ -105,12 +107,13 @@ class DSparkOverlay(AttentionOverlay):
     ``prefill.InklingPrefill``); ``pad``: positions the caches' buffer extends past them (the prefill's slices)."""
 
     CONFIG, IMAGE = InklingDSparkConfig, DSparkImage
+    image: DSparkImage
     CHAIN = 1
     SEQ = ("KV",)
     upto = 0  # (tests: a block's first phases only)
     _injecting = False  # (an injection's step: ``ranges``)
 
-    def __init__(self, target: object, gguf: GGUFFile, *, wrap: int | None = None, pad: int = 0):
+    def __init__(self, target: InklingOverlay, gguf: GGUFFile, *, wrap: int | None = None, pad: int = 0):
         cfg = InklingDSparkConfig.from_gguf(gguf)
         tc = target.cfg
         if ((cfg.hidden, cfg.heads, cfg.kv_heads, cfg.head_dim) != (tc.hidden_size, tc.num_attention_heads,
@@ -168,7 +171,7 @@ class DSparkOverlay(AttentionOverlay):
     def _flags(self, L: int, name: str) -> int:
         return FLAGS[name]
 
-    def _region(self, L: int, name: str) -> object:
+    def _region(self, L: int, name: str) -> Region:
         """A phase's image region (an injection's ikv: its layer's; lm: the model's)."""
         if name == "lm":
             return self.lm
@@ -382,12 +385,13 @@ class DSparkOverlay(AttentionOverlay):
         if lm:
             self._fills(seq, "MW", [(self.lm, self.lm.col_bytes)])
 
-    def _fills(self, seq: Sequence, buf: str, runs: list[tuple[object, int]]) -> None:
+    def _fills(self, seq: Sequence, buf: str, runs: list[tuple[Region, int]]) -> None:
         for r, n in runs:
             for c in range(COLS):
                 seq.fill("A", c, self.dev.address(buf, r.offset + c * r.col_stride), n)
 
-    def _weights_first(self, seq: Sequence, ph: list[tuple[int, str]], i: int, run: object) -> None:
+    def _weights_first(self, seq: Sequence, ph: list[tuple[int, str]], i: int,
+                       run: Callable[[int], list[tuple[int, str]]]) -> None:
         if i == 0:
             self.weight_run(seq, run(0))
 

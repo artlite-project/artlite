@@ -12,13 +12,14 @@ from typing import ClassVar
 
 import numpy as np
 import pytest
-from aie.dialects._aie_enum_gen import DMAChannelDir
-from aie.helpers.taplib import TensorAccessPattern as TAP
-from aie.iron import Acquire, Bd, Buffer, DmaChannel, Flow, Kernel, Lock, Program, Release, Runtime, TileDma, Worker
-from aie.iron.device import NPU2, Tile
 
 from artlite import txn
+from artlite.array.model import MemType
 from artlite.build_dir import Build
+from artlite.iron import MM2S, S2MM, Bd, Buffer, DmaChannel, Flow, Kernel, Lock, Program, Runtime, TileDma, Worker
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern as TAP
+from artlite.iron.types import array
 from artlite.npu_regs import CORE, EVENT_INSTR_0, EVENT_INSTR_1, ctrl_word
 from artlite.operators import cdo, paging
 from artlite.operators.base import ArgDirection, ArgSpec, ArtcOperator
@@ -189,19 +190,20 @@ class PagingProbe(ArtcOperator):
     def check_endpoints(self, insts: np.ndarray) -> None:
         pass
 
-    def get_mlir_artifact(self):
-        i32 = np.dtype[np.int32]
+    def get_design(self):
+        i32 = np.int32
 
-        def ty(n: int) -> type[np.ndarray]:
-            return np.ndarray[(n,), i32]
-        k = Kernel(f"{P}_main", "kernel.o", [ty(NS * SW), ty(16), ty(16)])
+        def ty(n: int) -> MemType:
+            return array((n,), i32)
+
+        k = Kernel(f"{P}_main", [ty(NS * SW), ty(16), ty(16)])
         shims = [Tile(c, 0) for c in range(self.cols)]
         cores = [[Tile(c, r + 2) for r in range(ROWS)] for c in range(self.cols)]
         b = [Flow(shims[B_SHIM[r] % self.cols], [cores[c][r] for c in range(self.cols)], src_channel=1, name=f"pgt_b{r}")
              for r in range(ROWS)] if self.cols > 1 else \
             [Flow(shims[0], cores[0][r], src_channel=1 if r % 2 else 0, name=f"pgt_b{r}") for r in range(2)]
         flows = list(b)
-        dmas, workers = [], []
+        dmas, workers, rt_locks = [], [], []
         for c in range(self.cols):
             for r in range(ROWS if self.cols > 1 else 2):
                 t = cores[c][r]
@@ -212,17 +214,15 @@ class PagingProbe(ArtcOperator):
                 lf = Lock(t, lock_id=LF, init=0, name=f"pgt_lf{c}_{r}")
                 ls = Lock(t, lock_id=LS, init=0, name=f"pgt_ls{c}_{r}")
                 ld = Lock(t, lock_id=LD, init=0, name=f"pgt_ld{c}_{r}")
-                Lock(t, lock_id=LW, init=0, name=f"pgt_lw{c}_{r}")
+                rt_locks.append(Lock(t, lock_id=LW, init=0, name=f"pgt_lw{c}_{r}"))
 
                 def part(j: int) -> TAP:
                     return TAP((NS * SW,), j * SW, [SW], [1])
-                chans = [DmaChannel(DMAChannelDir.S2MM, b[r].endpoint(t),
-                                    [Bd(ring, tap=part(j), acquires=[Acquire(le)], releases=[Release(lf)])
-                                     for j in range(NS)])]
+                chans = [DmaChannel(S2MM, b[r].endpoint(t),
+                                    [Bd(ring, tap=part(j), acquire=le, release=lf) for j in range(NS)])]
                 if self.transport == "self":
                     flows.append(paging.loop_flow(t))
-                    chans.append(DmaChannel(DMAChannelDir.MM2S, 1, [Bd(ring, tap=part(j), acquires=[Acquire(ls)],
-                                                                       releases=[Release(ld)]) for j in range(NS)]))
+                    chans.append(DmaChannel(MM2S, 1, [Bd(ring, tap=part(j), acquire=ls, release=ld) for j in range(NS)]))
                 else:
                     mem = Tile(c, 1)
                     flows += [paging.page_flow(mem, t, channel=PCH, stream_id=PAGE_ID[r]),
@@ -232,10 +232,7 @@ class PagingProbe(ArtcOperator):
                 def fn(ri, rs, s, kk):
                     kk(ri, rs, s)
                 workers.append(Worker(fn, [ring, res, st, k], tile=t, stack_size=STACK, while_true=False))
-        if self.transport == "memtile":  # (the stores: reserved memtile bytes)
-            for c in range(self.cols):
-                Buffer(type=ty(STORE_BYTES // 4), tile=Tile(c, 1), name=f"pgt_store{c}", address=STORE)
-        ty_arg = np.ndarray[(1024,), i32]
+        ty_arg = array((1024,), i32)
 
         def seq(X, Y):
             for f in b:
@@ -245,7 +242,9 @@ class PagingProbe(ArtcOperator):
             rt.add_flow(f)
         for d in dmas:
             rt.add_tile_dma(d)
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        for lock in rt_locks:
+            rt.add_lock(lock)
+        return Program(rt, workers=workers).resolve_program()
 
 
 def _built(op: ArtcOperator) -> Build:

@@ -48,6 +48,7 @@ from typing import Any, ClassVar
 import numpy as np
 from ml_dtypes import bfloat16
 
+from ..operators.base import ArtcOperator
 from ..operators.design import COLS
 from ..operators.util import arg_bytes
 from . import attn as PA
@@ -268,7 +269,7 @@ class FlashMoePrefill(ChunkPrefill):
             at = next(reversed(self.sk.values()), (0, 0))[1]
             self.sk[L] = (at, at + 2 * self._attns(self._kind(L), self.sizes[0])[0].n_sk)
 
-    def _np(self, key: object) -> str:
+    def _np(self, key: str | tuple[int, str]) -> str:
         o = self.np_off[key]
         return f"NP[{o}:{o + 2 * self.H}]"
 
@@ -286,7 +287,7 @@ class FlashMoePrefill(ChunkPrefill):
         t = self._t(T)
         S, o, pt = T // t, self.sz[t], self._pt(T)
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]) + extra, op, i=i)
 
         ry, fp = o.rb_y, o.f_part
@@ -384,7 +385,7 @@ class FlashMoePrefill(ChunkPrefill):
 
         npb = dev.view("NP").view(np.uint16)
 
-        def put(key: object, name: str) -> None:
+        def put(key: str | tuple[int, str], name: str) -> None:
             o = self.np_off[key] // 2
             npb[o:o + H] = vec(name).astype(bfloat16).view(np.uint16)
 

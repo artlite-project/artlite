@@ -7,6 +7,8 @@ Components:
 - **artlite** - C++ library (Device, Buffer, HwContext, Kernel)
 - **artlite._native** - Python bindings via nanobind (C++ extension)
 - **artlite.operators** - Python AIE runtime compiler (JIT compilation, HIP RTC style)
+- **artlite.iron**, **artlite.array** - the front end the array designs are written in, and the array builder that
+  compiles them
 - **artlite**'s subsystems - what the models share: tile formats, GEMMs, the decode overlay, the prefill, MoE layers,
   the vision overlay, the DiT overlay
 - **models** - the models on the NPU ([Models](models/README.md)) and the tools `artlite-cli`, `artlite-server`,
@@ -20,11 +22,11 @@ Building: [Installation](install.md); tests and kernel tools: [Development](deve
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/design/architecture-dark.svg">
-  <img alt="Artlite's layers, top to bottom: the commands; the models; the subsystems they share; the overlay runtime and the operator framework, which builds with Peano and aiecc; the Python API; its C++ extension, beside which a C++ application uses the same C++ library; the library; its shim over the amdxdna driver, or over XRT, which runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU" src="images/design/architecture.svg">
+  <img alt="Artlite's layers, top to bottom: the commands; the models; the subsystems they share; the overlay runtime and the operator framework, which builds with Artlite's array builder and Peano; the Python API; its C++ extension, beside which a C++ application uses the same C++ library; the library; its shim over the amdxdna driver, or over XRT, which runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU" src="images/design/architecture.svg">
 </picture>
 
 A layer uses the ones under it, not only the next: the models build and dispatch operators themselves too. The dashed
-boxes are not Artlite's: the compilers, an application on the C++ library, XRT and Windows' driver.
+boxes are not Artlite's: the compiler, an application on the C++ library, XRT and Windows' driver.
 
 **Layer separation:**
 - **artlite namespace**: High-level wrappers for kernel dispatch
@@ -239,7 +241,7 @@ tested without an NPU with the host DMA model ``tests/dma_model.py`` (``tests/ge
 ## Kernel compilation pipeline
 
 Kernels are compiled at run time, as with NVRTC and HIPRTC, from sources generated for the task: each operator renders
-C++ specialized for its shapes, data formats and place on the array, plus an IRON design of the array's data movement.
+C++ specialized for its shapes, data formats and place on the array, plus a design of the array's data movement.
 oneDNN generates such kernels (brgemm, fused graph partitions) as machine code with xbyak; Artlite generates C++ and
 lets Peano optimize it, steered by hints chosen per loop.
 
@@ -247,29 +249,30 @@ lets Peano optimize it, steered by hints chosen per loop.
 artifacts that Artlite loads directly, cached per content hash in
 `~/.cache/artlite/tc-<toolchain>/rtc_<hash>/` (`artlite-cache path` prints the directory):
 
-- **PDI binary** (`main.pdi`) - the device image (CDOs wrapped by bootgen)
+- **PDI binary** (`main.pdi`) - the device image (the configuration's CDOs in a PDI)
 - **NPU instructions** (`insts.bin`) - shim DMA programming (uint32 arrays)
 
 They lie there compressed (`main.pdi.zst`), beside an archive of the compile's other files (`artlite-cache unpack`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/design/compilation-dark.svg">
-  <img alt="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.mlir; aiecc lowers the design and links the kernel into main.pdi and insts.bin, or a fused program's designs into one ELF" src="images/design/compilation.svg">
+  <img alt="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.json; the array builder lowers the design and links the kernel into main.pdi and insts.bin, or a fused program's designs into one ELF" src="images/design/compilation.svg">
 </picture>
 
 1. `get_kernel_src()` renders `kernel.cc`: C++ from the Jinja2 templates, each name resolved to
    `<stem>_<name>_<hash of its code>`, `operators.h` as a precompiled header. Peano compiles it to `kernel.o`:
    `clang++ -O2 -std=c++20 --target=aie2p-none-unknown-elf`.
-2. `get_mlir_artifact()` renders `design.mlir`, the IRON design (`aie.iron`) that links `kernel.o`. aiecc lowers it while
-   the kernel compiles, then links the cores and writes both artifacts:
-   `aiecc --get-pdi --get-npu-insts --peano=<llvm-aie> --pdi-name=main.pdi --npu-insts-name=insts.bin`.
+2. `get_design()` writes the design with `artlite.iron`, saved as `design.json`. While the kernel compiles, the array
+   builder (`artlite.array`) lowers its FIFOs to locks, buffer descriptors and channels, routes the switches and writes
+   the cores' control code (`cores.cc`, which Peano compiles). Then, with the sizes of the static data in `kernel.o`,
+   it places the buffers, links each core's program and writes both artifacts.
 
 `artlite.Program` loads them.
 
 A fused program (`FusedOperator`, `Library`) builds its designs into one ELF the same way, its operators' kernels as
 one `kernel.cc`: a section per operator, each definition once (a name is a hash of its code, so the same helper of two
-operators, or of two configurations of one, is one function; a section lists what it shares with earlier ones). The C++ test build
-(`tests/csrc/CMakeLists.txt`) runs the same `aiecc` step through its `add_aie_target()` function.
+operators, or of two configurations of one, is one function; a section lists what it shares with earlier ones). The
+C++ test build (`tests/csrc/CMakeLists.txt`) builds its design with `tests/csrc/data/addone.py`.
 
 The first run of a model compiles its designs, from seconds to a few minutes per model (Stable Diffusion's UNet
 program: about 2 minutes); later runs load them from the cache (`ARTLITE_CACHE_DIR` moves it; its layout and
@@ -362,11 +365,11 @@ Measured and rejected:
 - Command chains, queues, fences: every dispatch depends on host results of the previous one;
   the driver rejects fences.
 - CLFLUSHOPT instead of CLFLUSH: same speed on Zen 5 (~92 GB/s dirty, ~120 GB/s clean).
-- Configuration as control packets (`aiecc --load-pdi-to-ctrl-pkt`, the ELF's `.ctrldata`
-  patched like a data buffer): runs correctly on a small design, but its overlay takes shim
-  MM2S channels the prefill operators use ("requires at least 3 MM2S channels"), and it streams
-  the configuration on every dispatch where an unchanged PDI load is skipped. What works
-  instead: a route of our own only while a library configuration loads
+- Configuration as control packets over a control overlay (the ELF's `.ctrldata` patched like a
+  data buffer): runs correctly on a small design, but the overlay takes shim MM2S channels the
+  prefill operators use (it needs 3), and it streams the configuration on every dispatch where an
+  unchanged PDI load is skipped. What works instead: a route of our own only while a library
+  configuration loads
   (`fused.ctrlpkt`), the design's own ports written after it.
 - The decode overlay's transactions as ELF commands on the prefill library's context:
   no PDI reload before them (the 2.2 ms after a prefill: the firmware reloads a context's PDI before a

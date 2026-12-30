@@ -132,8 +132,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   both of each core's input channels are taken (A, X). **What works** (`decode.design` "Broadcast inputs", 8-slot
   designs): packet-switching the memtile -> cores segments, so that a core's X channel takes a column's objects and a
   phase's input as a packet flow from one shim to all X consumers. This saves 3 ms per step at every S on the 27B. The
-  flows share receivers, so aiecc requires `--allow-deadlock-prone-routing`; that is correct here because a broadcast
-  fill follows a sync that drained the previous phase, and a step's first phase stays local.
+  flows share receivers, so the router refuses them without `Program(shared_receivers=True)`; that is correct here
+  because a broadcast fill follows a sync that drained the previous phase, and a step's first phase stays local.
 - **A core's X at depth 1 adds the object's DMA to its work.** The next object cannot arrive while the core holds the
   current one: 544 cycles per 4352 B object on top of the strip. At 8 rows per k block, `down` takes twice as many
   objects (+1.4 ms per step on the 27B from S 4 to S 5). Depth 2 on a main core took ~2 ms off the 27B's step at every S.
@@ -303,13 +303,13 @@ offsets), see aie2p-coding `reference/dma.md`. For speed:
   (`(a // 8, 2 n, a // 8, n_sb * a // 4)`-style dims) instead of n_sb tasks.
 - **Runtime-variable lengths cost nothing**: the firmware applies a scratchpad `length_parameter` at dispatch (256 fills
   per token showed no measurable cost).
-- **Several cores into one S2MM channel**: in out-of-order mode (IRON `DmaChannel(out_of_order=True)`, where each
-  sender's BD inserts a header naming the receive BD), 4 cores sent into one memtile S2MM at 7.98 B/cycle with exact
+- **Several cores into one S2MM channel**: in out-of-order mode (each sender's BD inserts a header naming the receive
+  BD; `artlite.iron`'s `DmaChannel` has no such mode), 4 cores sent into one memtile S2MM at 7.98 B/cycle with exact
   results, freeing three channels. A task is a packet count (1-256; Start_BD_ID is ignored), so re-arm it every round
   (start queue word `(packets - 1) << 16`); the receive BDs' count locks are 6-bit.
 - **Zero compression**: memtile MM2S compresses and S2MM decompresses, and core tiles support it too. It is enabled by
-  channel control bit 4 and BD bit 31 (memtile word 4) in host-built BDs, since mlir-aie does not expose it. Format: per
-  64-byte block, two 32-bit nonzero-byte masks (one per 32-byte half), followed by the nonzero bytes, padded to a
+  channel control bit 4 and BD bit 31 (memtile word 4) in host-built BDs, which the array builder does not set. Format:
+  per 64-byte block, two 32-bit nonzero-byte masks (one per 32-byte half), followed by the nonzero bytes, padded to a
   multiple of 8 bytes. A decompressing memtile S2MM writes faster than its stream delivers: one shim channel delivered
   15.5 / 20.9 / 28.3 GB/s of payload at 50 / 75 / 90% zero bytes (11.4 GB/s uncompressed). Quantized weights have < 1%
   zero bytes (compression makes them 1.125x larger), so only zero-rich data gains.
@@ -375,11 +375,9 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
 - **An ELF's control code must fit its device's 64 MB heap** (each `FusedOperator` opens a separate device): a
   multi-design runlist inlines ~0.25 MB of configuration per entry (qwen35 prefill: 310 entries = 79.6 MB, failing with
   `CREATE_BO ... Resource temporarily unavailable`). For long programs, use `fused.Library` (each design once) and
-  `Library.run`, which assembles the program on the host and dispatches it in pieces. (A single aiecc ELF of thousands
-  of entries is no alternative: aiecc's time grows superlinearly, to 14 min for 1216 entries.)
+  `Library.run`, which assembles the program on the host and dispatches it in pieces.
 - **Count a layer-major program's design switches.** Every change of design is a ConfigureOp (above): the Gemma prefill
-  switches design 12 times per layer (a 1152-token chunk has 279 configurations, ~4% of its time). The per-design PDIs
-  of a library ELF are among its build's files (`design.mlir.prj/op<N>_<Class>.pdi`; `artlite-cache unpack BUILD`).
+  switches design 12 times per layer (a 1152-token chunk has 279 configurations, ~4% of its time).
 - **Static buffers are rewritten on every reconfiguration** (`.bss` zero-fill and tables travel in the PDI): with
   blockwrites (~1.5 µs per KB; an overlay, a `FusedOperator`), 8 KB x 8 cores adds 80 µs; a library sends them in its
   control packets (`fused.ctrlpkt`: a GDN operator's SiLU table copies, 100 KB on 32 cores, ~150 -> ~5 µs). Use worker
@@ -388,8 +386,9 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
 - **Library entries of one array design share one compiled device** (`fused.Library`: an overlay's operators differ
   only in their runtime sequences), so one design is compiled, not one per entry. Runtime-task BD ids are numbered per
   device, so pin the static design's memtile BD ids (`Bd(bd_id=)`): variants of a design must configure identically.
-- **A ConfigureOp's single writes cost as much as its program memory.** aiecc's expansion writes, per core, every lock
-  value (0 after the reset), the DMA channels' and the core's reset pulses, and each stream switch port individually:
+- **A ConfigureOp's single writes cost as much as its program memory.** The expanded configuration
+  (`array.config.expanded`) writes, per core, every lock value (0 after the reset), the DMA channels' and the core's
+  reset pulses, and each stream switch port individually:
   ~2500 operations for a 32-core design. `fused.prune.prune` drops what the PDI load's array reset
   already holds and writes a tile's ports as one blockwrite per range (Llama 3B chunk of 1024 tokens: 512K -> 222K
   configuration operations, 362 -> 341 ms, bit-identical). `fused.ctrlpkt` sends each core's program and data memory,

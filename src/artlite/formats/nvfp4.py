@@ -24,10 +24,16 @@ per super-block (``_nv_ss``).
 Prefill (``gemm/NVFP4``, GemmQd on super-block units): per unit the scales of the pass's rows as bf16 [k-tile 4][tile][16-k
 group 4][row 16] (``_sb``), per k-tile a loop over its panels: v as bf16, w = d v rounded once into bfp16 (``_dq``)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 from ..operators import templating
 from .common import DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 _SCALE_MUL_CXX = "0x1p116f"  # (a scale code's bf16 bits b << 4 times this: its value)
 
@@ -51,14 +57,14 @@ class Nvfp4Slot(Slot):
     def pass_tiles(self, fmt: str, rows: int, tiles: int) -> bool:
         return tiles <= 8
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         return {"ws": (1, 32 * op.n), "hb": (1, 64)}  # (ws: the unit's scales d, 16 per row, bf16)
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert op.R == 16 and op.unit_pitch % 64 == 0, (op.R, op.unit_pitch)
         return unit_kernels(op, kernel, **types)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         return {"UP": op.unit_pitch, "SCALE_MUL": _SCALE_MUL_CXX}
 
     # the decode GEMV

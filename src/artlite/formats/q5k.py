@@ -8,19 +8,27 @@ Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_sb``, ``_dq`` with its constan
 a ``Region.qt`` input's tail tile holds a super-block of each row tile of its group, their records moved to the rows of
 super-block 0 (``_hqt``)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 from ml_dtypes import bfloat16
 
+from ..iron.types import array
 from ..operators import templating
 from .common import (
     DqKernels,
+    KernelFn,
     Slot,
     TileFormat,
     collected_header,
     dq_kernel,
 )
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # GemmQd: the 6-bit scale expansion (``gemm/scales6``) and the planar kernels
 _GEMM = templating.source("artlite/formats/q5k.gemm.cc.jinja")
@@ -58,20 +66,20 @@ class Q5KSlot(Slot):
     def hdr_direct(self, fmt: str, nsb: int) -> bool:
         return True  # (the scale planes)
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the super-block's scales [16-row block][A | B][group 8][row 16] bf16; hb: the 4 header slots; ex: dq's
         # constants
         return {"ws": (1, 32 * op.n), "hb": (1, 4 * 4 * op.hdr_slot_words), "ex": (1, dq_table().nbytes)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                   D_ty: MemType) -> DqKernels:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty)
         table = dq_table()
-        ex_ty = np.ndarray[table.shape, np.dtype[np.int32]]
+        ex_ty = array(table.shape, np.int32)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty]), collect=True,
                          unit=False, ex_ty=ex_ty, ex_init=table, qt=kernel("hqt", [hb_ty]) if op.qt else None)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         return {"qt": int(bool(op.qt))}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:

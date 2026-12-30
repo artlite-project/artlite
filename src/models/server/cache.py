@@ -178,8 +178,11 @@ class PromptCache:
         if seconds is None:
             return k
         for p in e.checkpoints:
-            if k - RERUN <= p < k and (s := self.npu.resume_seconds(n - p, p)) < seconds:
-                best, seconds = p, s
+            if k - RERUN <= p < k:
+                s = self.npu.resume_seconds(n - p, p)
+                assert s is not None  # (a model that estimates one position estimates all)
+                if s < seconds:
+                    best, seconds = p, s
         return best
 
     def keeps(self, ids: list[int] | Sequence) -> int:

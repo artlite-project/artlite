@@ -33,7 +33,7 @@ from .host import MAX_TOKENS, MERGE, PATCH, grid, image_pixels
 PROJECTORS = ("inkling2v",)  # the mmproj projector types (``clip.projector_type``) of the encoder
 
 
-class NpuVision(NpuImageEncoder):
+class NpuVision(NpuImageEncoder[V.Encoder]):
     """The vision encoder and projector of an mmproj file (projector ``inkling2v``) on the NPU; an image of at most
     ``max_tokens`` merged tokens (llama.cpp's ``--image-max-tokens``; default 4096, llama.cpp's), larger ones resized
     (``host.target_size``)."""
@@ -42,7 +42,6 @@ class NpuVision(NpuImageEncoder):
     MODULES = ("models.inkling2v.npu",)
     MOST_TOKENS, CLS_SLOTS = MAX_TOKENS, 1
     markup = ("<|content_image|>", "")  # (before an image's tokens: llama.cpp's mtmd, the chat template's)
-    encoder: V.Encoder
 
     def __init__(self, path: str, *, max_tokens: int | None = None):
         super().__init__(path)

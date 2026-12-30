@@ -17,12 +17,29 @@ all fall on one DRAM channel (the interleave below 4 KB), larger rows on several
 from typing import NamedTuple
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.dataflow.objectfifo import ObjectFifoHandle
-from aie.iron.device import NPU2, Tile
 
 from . import txn
+from .array.model import Module
+from .iron import (
+    MM2S,
+    S2MM,
+    Bd,
+    Buffer,
+    DmaChannel,
+    Flow,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    TaskGroup,
+    TileDma,
+    Worker,
+)
+from .iron.device import Tile
+from .iron.taplib import TensorAccessPattern
+from .iron.types import array
 from .operators import templating
 from .operators.base import ArgSpec, ArtcOperator
 from .operators.design import COLS
@@ -53,14 +70,14 @@ class ClockProbeOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.WORDS,), np.int32), ArgSpec("out", (self.WORDS,), np.int32)]
 
-    def get_mlir_artifact(self) -> Module:
-        t = np.ndarray[(self.WORDS,), np.dtype[np.int32]]
+    def get_design(self) -> Module:
+        t = array((self.WORDS,), np.int32)
         cols, rows = (range(COLS), range(2, 6)) if self.load else (range(1), range(2, 3))
         n_in = [ObjectFifo(t, name=f"n{c}", depth=1) for c in cols]
         n_out = ObjectFifo(t, name="c", depth=1)
-        d_ty = np.ndarray[(LOAD_BYTES + 1024,), np.dtype[np.int8]]
-        spin = Kernel(f"{P}_spin", "kernel.o", [t, t])
-        load = Kernel(f"{P}_load", "kernel.o", [t, d_ty, t])
+        d_ty = array((LOAD_BYTES + 1024,), np.int8)
+        spin = Kernel(f"{P}_spin", [t, t])
+        load = Kernel(f"{P}_load", [t, d_ty, t])
 
         def core(i: ObjectFifoHandle, o: ObjectFifoHandle, k: Kernel) -> None:
             k(i.acquire(1), o.acquire(1))
@@ -85,7 +102,7 @@ class ClockProbeOperator(ArtcOperator):
                 data = Buffer(d_ty, name=f"d{c}_{r}", initial_value=np.concatenate(
                     [rng.integers(-128, 128, LOAD_BYTES, np.int8), np.zeros(1024, np.int8)]))
                 workers.append(Worker(busy, [n_in[c].cons(), o, load, data], tile=Tile(c, r)))
-        fills, drain = [f.prod() for f in n_in], n_out.cons()
+        fills, drain = [f.prod(tile=Tile(c, 0)) for c, f in zip(cols, n_in)], n_out.cons(tile=Tile(0, 0))
 
         def seq(a: object, b: object, handles: object) -> None:
             tg = TaskGroup()
@@ -95,7 +112,7 @@ class ClockProbeOperator(ArtcOperator):
             tg.finish()
 
         rt = Runtime(seq, [t, t, [*fills, drain]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 SINK_WORDS = 16384  # (64 KB per memtile buffer)
@@ -108,41 +125,33 @@ class DmaProbeOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (1024,), np.int32), ArgSpec("out", (1024,), np.int32)]
 
-    def get_mlir_artifact(self) -> str:
-        mt = f"memref<{SINK_WORDS}xi32>"
-        lines = ["module {", "  aie.device(npu2) {"]
+    def get_design(self) -> Module:
+        t = array((SINK_WORDS,), np.int32)
+        flows, dmas = {}, []
         for c in range(COLS):
-            lines += [f"    %s{c} = aie.tile({c}, 0)", f"    %m{c} = aie.tile({c}, 1)"]
-        for c in range(COLS):
-            for k in range(2):
-                lines.append(f"    aie.flow(%s{c}, DMA : {k}, %m{c}, DMA : {k})")
-                lines.append(f"    aie.flow(%m{c}, DMA : {k}, %s{c}, DMA : {k})")
-        for c in range(COLS):
-            for nm in ("snk0", "snk1", "src0", "src1"):
-                lines.append(f"    %{nm}_{c} = aie.buffer(%m{c}) {{sym_name = \"{nm}_{c}\"}} : {mt}")
-            lines.append(f"    %md{c} = aie.memtile_dma(%m{c}) {{")
-            chans = [("S2MM", 0, "snk0"), ("S2MM", 1, "snk1"), ("MM2S", 0, "src0"), ("MM2S", 1, "src1")]
-            for j, (d, k, nm) in enumerate(chans):  # (each BD chains to itself without locks: free-running)
-                nxt = f"^s{j + 1}" if j + 1 < len(chans) else "^end"
-                lines += [f"      %d{j} = aie.dma_start({d}, {k}, ^b{j}, {nxt})", f"    ^b{j}:",
-                          f"      aie.dma_bd(%{nm}_{c} : {mt})", f"      aie.next_bd ^b{j}", f"    {nxt}:"]
-            lines += ["      aie.end", "    }"]
-        for c in range(COLS):
-            lines += [f"    aie.shim_dma_allocation @r0_{c} (%s{c}, MM2S, 0)",
-                      f"    aie.shim_dma_allocation @r1_{c} (%s{c}, MM2S, 1)",
-                      f"    aie.shim_dma_allocation @w0_{c} (%s{c}, S2MM, 0)",
-                      f"    aie.shim_dma_allocation @w1_{c} (%s{c}, S2MM, 1)"]
-        lines.append("    aie.runtime_sequence(%in: memref<1024xi32>, %out: memref<1024xi32>) {")
-        for c in range(COLS):  # (one small task per channel: the shim allocations' users)
-            for k, (nm, arg) in enumerate([("r0", "%in"), ("r1", "%in"), ("w0", "%out"), ("w1", "%out")]):
-                tok = ", issue_token = true" if nm[0] == "w" else ""
-                lines.append(f"      aiex.npu.dma_memcpy_nd ({arg}[0, 0, 0, {128 * k}][1, 1, 1, 64][0, 0, 0, 1]) "
-                             f"{{id = {k} : i64, metadata = @{nm}_{c}{tok}}} : memref<1024xi32>")
-        for c in range(COLS):
-            for nm in ("w0", "w1"):
-                lines.append(f"      aiex.npu.dma_wait {{symbol = @{nm}_{c}}}")
-        lines += ["    }", "  }", "}"]
-        return "\n".join(lines) + "\n"
+            shim, mem = Tile(c, 0), Tile(c, 1)
+            channels = []
+            for k in range(2):  # (each BD follows itself without locks: free-running)
+                flows["r", k, c] = Flow(shim, mem, src_channel=k, dst_channel=k, name=f"r{k}_{c}")
+                flows["w", k, c] = Flow(mem, shim, src_channel=k, dst_channel=k, name=f"w{k}_{c}")
+                channels += [DmaChannel(S2MM, flows["r", k, c].endpoint(mem), [Bd(Buffer(t, name=f"snk{k}_{c}", tile=mem))]),
+                             DmaChannel(MM2S, flows["w", k, c].endpoint(mem), [Bd(Buffer(t, name=f"src{k}_{c}", tile=mem))])]
+            dmas.append(TileDma(mem, channels))
+
+        def seq(src: RuntimeData, dst: RuntimeData) -> None:  # (one small task per shim channel)
+            for (side, k, _), flow in flows.items():
+                tap = TensorAccessPattern((1024,), 128 * k, [64], [1])
+                if side == "r":
+                    flow.fill(src, tap)
+                else:
+                    flow.drain(dst, tap, wait=True)
+
+        rt = Runtime(seq, [array((1024,), np.int32)] * 2)
+        for flow in flows.values():
+            rt.add_flow(flow)
+        for dma in dmas:
+            rt.add_tile_dma(dma)
+        return Program(rt).resolve_program()
 
     def check_endpoints(self, insts: np.ndarray) -> None:
         """The compiled sequence uses every column's four shim channels (``OverlayDevice``'s check)."""

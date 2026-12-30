@@ -2,13 +2,14 @@
 (module docstring of ``prefill.norm``)."""
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, Program, Runtime, RuntimeData, TaskGroup, Worker
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.design import COLS, MAX_BD_STEP_WORDS, stream_walk
@@ -94,20 +95,20 @@ class ResidualNormOperator(ArtcOperator):
         specs.append(ArgSpec("out", (T * self.out_pitch * self.unit // 64,), bfloat16))
         return specs
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, E, p, mode, nd = self.T, self.E, self.p, self.mode, max(self.deltas, 1)
         ch, n_kc = self.ch, RCH
         n_gs = [len(range(c, T // 8, self.cols)) for c in range(self.cols)]  # (core c: token groups c, c + cols, ..)
-        bf = np.dtype[bfloat16]
-        xc_ty = np.ndarray[(2 * 8 * ch,), bf]  # a chunk of x (8 tokens x ch fp32)
-        dc_ty = np.ndarray[(nd * 8 * ch,), bf]  # a chunk of d ([delta][8 tokens][ch] bf16) or of the parameters
-        pan_ty = np.ndarray[(ch // 8 * self.unit,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 2,), bf]
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [dc_ty, ws_ty, np.int32])
-        k_ss = Kernel(f"{p}_ss", "kernel.o", [xc_ty if mode == "in" else dc_ty, ws_ty, np.int32])
-        k_upd = Kernel(f"{p}_upd", "kernel.o", [xc_ty, dc_ty, ws_ty, xc_ty] + ([pan_ty] if mode == "plain" else [])
+        bf = bfloat16
+        xc_ty = array((2 * 8 * ch,), bf)  # a chunk of x (8 tokens x ch fp32)
+        dc_ty = array((nd * 8 * ch,), bf)  # a chunk of d ([delta][8 tokens][ch] bf16) or of the parameters
+        pan_ty = array((ch // 8 * self.unit,), bf)
+        ws_ty = array((self.workspace()["size"] // 2,), bf)
+        k_prm = Kernel(f"{p}_prm", [dc_ty, ws_ty, np.int32])
+        k_ss = Kernel(f"{p}_ss", [xc_ty if mode == "in" else dc_ty, ws_ty, np.int32])
+        k_upd = Kernel(f"{p}_upd", [xc_ty, dc_ty, ws_ty, xc_ty] + ([pan_ty] if mode == "plain" else [])
                        + [np.int32]) if mode != "in" else None
-        k_pan = Kernel(f"{p}_pan", "kernel.o", [xc_ty] + ([dc_ty] if mode in ("post", "add") else [])
+        k_pan = Kernel(f"{p}_pan", [xc_ty] + ([dc_ty] if mode in ("post", "add") else [])
                        + [ws_ty, pan_ty, np.int32]) if mode != "plain" else None
         # replays per group: (x, d)
         x_rep, d_rep = {"in": (2, 1), "post": (2, 3), "plain": (1, 2), "add": (2, 2)}[mode]
@@ -116,9 +117,9 @@ class ResidualNormOperator(ArtcOperator):
             """A group object of k blocks of [8 tokens][n] through the memtile, sent ``rep`` times as chunks
             [kc][block k][8 tokens][n / n_kc]."""
             ch = n // n_kc
-            l2 = ObjectFifo(np.ndarray[(k * 8 * n,), bf], name=f"{name}{c}", depth=2)
+            l2 = ObjectFifo(array((k * 8 * n,), bf), name=f"{name}{c}", depth=2)
             walk = stream_walk(k * 8 * n, [(n_kc, ch), (k, 8 * n), (8, n), (ch, 1)])
-            return l2, l2.cons().forward(obj_type=np.ndarray[(k * 8 * ch,), bf], name=f"{name}1{c}", depth=2,
+            return l2, l2.cons().forward(obj_type=array((k * 8 * ch,), bf), name=f"{name}1{c}", depth=2,
                                           tile=Tile(c, 1), to_stream=walk, repeat_count=rep if rep > 1 else None)
 
         xf = [replayed("gnx", c, 2 * E, 1, x_rep) for c in range(self.cols)]
@@ -126,12 +127,13 @@ class ResidualNormOperator(ArtcOperator):
         of = [ObjectFifo(xc_ty, name=f"gno{c}", depth=2) for c in range(self.cols)] if mode != "in" else []
         pf = [ObjectFifo(pan_ty, name=f"gnp{c}", depth=2) for c in range(self.cols)]
 
-        def core(x_f, d_f, p_f, prm, ss, ws, *rest):
-            rest = list(rest)
-            n_g = rest.pop()
-            upd = rest.pop(0) if mode != "in" else None
-            pan = rest.pop(0) if mode != "plain" else None
-            o_f = rest.pop(0) if mode != "in" else None
+        def core(x_f: ObjectFifoHandle, d_f: ObjectFifoHandle, p_f: ObjectFifoHandle, prm: Kernel, ss: Kernel,
+                 ws: Buffer, *rest: Kernel | ObjectFifoHandle | int) -> None:
+            more = list(rest)
+            n_g = more.pop()
+            upd = more.pop(0) if mode != "in" else None
+            pan = more.pop(0) if mode != "plain" else None
+            o_f = more.pop(0) if mode != "in" else None
             for _ in forever_():
                 for rep in range(d_rep):  # (the parameters: d's first object, as often as d's groups are replayed)
                     for kc in range_(n_kc):
@@ -147,6 +149,7 @@ class ResidualNormOperator(ArtcOperator):
                             ss(v, ws, kc)
                             a_f.release(1)
                     if mode != "in":
+                        assert isinstance(upd, Kernel) and isinstance(o_f, ObjectFifoHandle)
                         for kc in range_(n_kc):  # pass B
                             x = x_f.acquire(1)
                             d = d_f.acquire(1)
@@ -161,6 +164,7 @@ class ResidualNormOperator(ArtcOperator):
                             d_f.release(1)
                             x_f.release(1)
                     if mode != "plain":
+                        assert isinstance(pan, Kernel)
                         for kc in range_(n_kc):  # pass C
                             x = x_f.acquire(1)
                             pn = p_f.acquire(1)
@@ -179,8 +183,7 @@ class ResidualNormOperator(ArtcOperator):
             args += [k for k in (k_upd, k_pan) if k is not None]
             if mode != "in":
                 args.append(of[c].prod())
-            workers.append(Worker(core, [*args, n_gs[c]], tile=Tile(c, 2), stack_size=self.STACK,
-                                  dynamic_objfifo_lowering=True, while_true=False))
+            workers.append(Worker(core, [*args, n_gs[c]], tile=Tile(c, 2), stack_size=self.STACK, while_true=False))
 
         n = 2 * T * E  # (x in bf16 units)
         dp, ed = self.d_pitch, COLS * self.d_pitch
@@ -191,11 +194,12 @@ class ResidualNormOperator(ArtcOperator):
         p_h = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(pf)]
         cols, op_, u = self.cols, self.out_pitch, self.unit
 
-        def seq(*a):
+        def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
             if mode == "in":
                 P, X, XN, xh, dh, ph = a
             else:
                 P, X, D, XO, XN, xh, dh, ph, oh = a
+            assert isinstance(xh, list) and isinstance(dh, list) and isinstance(ph, list)
             tg = TaskGroup()
             for c in range(cols):
                 n_g = n_gs[c]
@@ -205,6 +209,7 @@ class ResidualNormOperator(ArtcOperator):
                 xh[c].fill(X, TensorAccessPattern((n,), 16 * E * c, [1, n_g, 16 * E // 1024, 1024],
                                                   [0, 16 * cols * E, 1024, 1]), group=tg)
                 if mode != "in":
+                    assert isinstance(oh, list)
                     # d: [group][delta][8 tokens x 8 column blocks][E / 8] (row stride 8 d_pitch = 8 blocks)
                     dh[c].fill(D, TensorAccessPattern((self.n_delta,), 8 * ed * c, [n_g, nd, 8 * COLS, E // COLS],
                                                       [8 * cols * ed, self.d_stride, dp, 1]), group=tg)
@@ -215,9 +220,9 @@ class ResidualNormOperator(ArtcOperator):
                             group=tg, wait=True)
             tg.finish()
 
-        types = [np.ndarray[(8 * E,), bf], np.ndarray[(n,), bf]]
+        types = [array((8 * E,), bf), array((n,), bf)]
         if mode != "in":
-            types += [np.ndarray[(self.n_delta,), bf], np.ndarray[(n,), bf]]
-        types.append(np.ndarray[(T * self.out_pitch * u // 64,), bf])
+            types += [array((self.n_delta,), bf), array((n,), bf)]
+        types.append(array((T * self.out_pitch * u // 64,), bf))
         rt = Runtime(seq, [*types, x_h, d_h, p_h, *([o_h] if mode != "in" else [])])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

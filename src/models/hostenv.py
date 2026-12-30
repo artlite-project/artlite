@@ -58,7 +58,7 @@ def cpu_name() -> str:
 
 
 def stale_toolchain() -> str | None:
-    """What differs when the installed AIE toolchain (mlir_aie, llvm_aie) is not the one the checkout's pyproject.toml
+    """What differs when the installed AIE toolchain (llvm_aie: Peano) is not the one the checkout's pyproject.toml
     pins (a ``git pull`` without updating the venv: designs compile with another toolchain, and a measurement is not
     this commit's), else None. Without a checkout (an installed wheel): the pins of the installed artlite."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "pyproject.toml")
@@ -69,7 +69,7 @@ def stale_toolchain() -> str | None:
         deps = importlib.metadata.requires("artlite") or []
     stale = []
     for dep in deps:
-        if pin := re.match(r"(mlir_aie|llvm_aie)\s*==\s*([^\s;]+)", dep.strip()):
+        if pin := re.match(r"(llvm_aie)\s*==\s*([^\s;]+)", dep.strip()):
             try:
                 have = importlib.metadata.version(pin[1])
             except importlib.metadata.PackageNotFoundError:
@@ -92,9 +92,11 @@ def xrt_smi(*args: str) -> str | None:
     fails."""
     smi = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "AMD", "xrt-smi.exe")
     smi = smi if os.path.exists(smi) else backend.xrt_tool("xrt-smi")
-    try:  # (no ``xrt-smi``, smi None: the TypeError)
+    if smi is None:
+        return None
+    try:
         return subprocess.run([smi, *args], capture_output=True, text=True, timeout=60, check=True).stdout
-    except (OSError, TypeError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):
         return None
 
 

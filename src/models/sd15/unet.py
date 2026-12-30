@@ -201,6 +201,7 @@ def resnet_bands(bd: Builder, w: dict, p: str, x: DTensor, *, cout: int, time_bi
         if b < nb - 1:
             h.store(bd, b, hb, defer=False)
     free(bd, p1)
+    assert h.rec is not None and hb.rec is not None  # (``h.store``'s and the conv's with stats)
     h.rec += hb.rec
     p2 = norm(h, p + "norm2.", cout, last=hb)
     out = DTensor(lv, cout, name)
@@ -280,12 +281,13 @@ def upsample_bands(bd: Builder, w: dict, p: str, x: Tensor, *, stats: tuple[int,
 def skip_bands(bd: Builder, x: DTensor, *, name: str, st: tuple[int, int]) -> DTensor:
     """A banded level's tensor as a skip: x with GroupNorm records in its concatenation's group space (st = (group size,
     channel offset)): a copy op per band."""
-    out = DTensor(x.lv, x.C, x.name, rec=[])
+    recs: list[Records] = []
+    out = DTensor(x.lv, x.C, x.name, rec=recs)
     for c0 in range(0, x.C, 640):  # (in parts of 640 channels: a band's C tiles and their panels in the memtile)
         n = min(640, x.C - c0)
         for b in range(x.lv.nb):
             t = x.load(bd, b, c0, n)
-            out.rec += copy_stats(bd, t, name=f"{name}.st{c0}", st=(st[0], st[1] + c0), band=b)
+            recs += copy_stats(bd, t, name=f"{name}.st{c0}", st=(st[0], st[1] + c0), band=b)
             free(bd, t)
     return out
 

@@ -67,6 +67,7 @@ from .attn import (
     U,
     score_bits,
 )
+from .image import TileImage
 from .model import CacheRows, InputRegion, ModelOverlay, Snapshot
 from .protocol import (
     C_LEN,
@@ -163,7 +164,7 @@ class AttentionOverlay(ModelOverlay):
     OPS: ClassVar[tuple[str, ...]] = ("att",)  # the phases of the operator cores (the others are GEMV phases)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, kv_k: str,
-                 weights: WeightBuffer | None, image: object = None, sequences: int = 1):
+                 weights: WeightBuffer | None, image: TileImage | None = None, sequences: int = 1):
         self.kp = kv.kv_precision(kv_k)
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
         self.G = self.kp + 1  # (cache objects per group)
@@ -648,13 +649,13 @@ class AttentionOverlay(ModelOverlay):
                 if not m and not before:  # (from the ring: the rows before p, or those of the step's positions too)
                     use = self.uses[L]
                     self.vrings[q.seq].check(use.ring, q.position, q.position if use.source == L else q.position + q.n)
-        act, words = self.dev.view("ACT").view(np.int32), []  # ty: ignore[invalid-assignment]  # (the name reused)
+        act, written = self.dev.view("ACT").view(np.int32), []
         for L, a, ma in changes:  # (the F_ATT objects of the sub-steps from slot a on)
             for h in range(self.kv_heads):
-                words.append((self.att_reg[(L, h)] + a * XB) // 4 + M_ATREC)
-                act[words[-1]] = ma
+                written.append((self.att_reg[(L, h)] + a * XB) // 4 + M_ATREC)
+                act[written[-1]] = ma
             self._trec[(L, a)] = ma
-        self.dev.flush_lines("ACT", 4 * np.array(words, np.int64))  # (the words' lines in one call)
+        self.dev.flush_lines("ACT", 4 * np.array(written, np.int64))  # (the words' lines in one call)
         return True
 
     def _ran(self, p: int, S: int, seq: int | None = None) -> None:

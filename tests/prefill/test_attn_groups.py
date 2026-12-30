@@ -354,7 +354,7 @@ def test_shared_devices(k: str) -> None:
     for ops in ([_attn(k, T, 4096, t_param="pa_t", periodic=True) for T in (128, 256, 2048)],
                 [_attn(k, T, 4096, part=1, t_param="pa_t", periodic=True) for T in (256, 2048)],
                 [_prep(k, T, 4096, t_param="pp_t") for T in (128, 256, 1024)]):
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0]._ctor
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, ops[0]._ctor
 
 
 @pytest.mark.parametrize(("per", "n_h"), [(1, 2), (1, 3), (1, 4), (2, 4), (2, 8), (2, 12), (4, 8), (4, 16), (4, 24)])

@@ -18,7 +18,7 @@ check and the dispatches it decides.
 The design's operator (``OverlayOperator``) names its streams: ``ENDPOINTS`` (stream -> (direction, shim
 channel)), ``BD_BASE`` (stream -> the first of the shim BDs its transfers use in turn: 16 BDs per shim tile;
 ``BD_COUNT``: how many, default txn.QUEUE_DEPTH), ``PACKET`` (stream -> the packet id of its transfers on a
-packet-switched channel), and checks with ``check_endpoints`` that aiecc gave each stream the channel it names.
+packet-switched channel), and checks with ``check_endpoints`` that the design gave each stream the channel it names.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 import numpy as np
 
 from . import _native, admission, backend, coredump, planning, portable, txn
-from ._native import Buffer, Device, DispatchError, HeapFullError  # ty: ignore[missing-module-member]  # (not stubbed)
+from ._native import Buffer, Device, DispatchError, HeapFullError
 from .build_dir import Build
 
 if TYPE_CHECKING:
@@ -450,7 +450,7 @@ class Sequence:
         for k, i in p.restarts.items():
             self._restarts.setdefault(k, op + i)
         for k, q in p.queued:
-            old = queued.get(k)
+            old = queued.get(k, [])
             queued[k] = [e if e is None else op + e if e >= 0 else old[e] for e in q]
         self._bds, self._array_tasks = p.rest
         for r, added in zip(rows, p.rows, strict=True):
@@ -737,6 +737,7 @@ class OverlayDevice:
 
     def wait(self) -> None:
         """Wait for the submitted transaction (``submit``), polling near its end as ``dispatch`` does."""
+        assert self._submitted is not None, "no submitted transaction"
         transaction, t0, queued = self._submitted
         self._submitted = None
         try:
@@ -768,9 +769,8 @@ class OverlayDevice:
     def _note(self, e: DispatchError, transaction: Transaction, *, what: str = "a transaction") -> None:
         """Add where the firmware was to a DispatchError (``txn.hang_note``): in the transaction ``transaction`` (a
         step's, or the prologue's). Never raises: a note failing would mask the error."""
-        # (errors.cpp sets the error's ``health``: the stub does not declare it)
         try:
-            e.add_note(txn.hang_note(transaction.words, e.health, what=what))  # ty: ignore[missing-attribute]
+            e.add_note(txn.hang_note(transaction.words, e.health, what=what))
         except Exception as note_error:  # noqa: BLE001 (the dispatch's error is the one to see)
             e.add_note(f"(no transaction position: {note_error!r})")
 

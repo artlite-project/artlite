@@ -49,9 +49,13 @@ from artlite.prefill import pace as pacing
 
 if TYPE_CHECKING:
     from artlite.decode.image import Region
+    from artlite.moe.gather import CombineOperator
     from artlite.moe.plan import Plan
+    from artlite.moe.slot_rot import SlotRotOperator
     from artlite.operators.base import ArgSpec
+    from artlite.operators.fused.elf import FusedElf
     from artlite.operators.fused.program import Item
+    from artlite.overlay import OverlayDevice
     from artlite.prefill.chunks import ChunkPrefill
 
     from ..npu_model import NpuModel
@@ -172,7 +176,8 @@ class Trace:
     def _operator(self, block: int) -> Any:
         return self.lib.runlist[self.lib._asm.blocks[block].entry][0]
 
-    def _streams(self, name: str, op: Any, work: Any, *, dev: object, lib: object, **kw: Any) -> None:
+    def _streams(self, name: str, op: GatherNormOperator | ExpertGemmOperator | CombineOperator | SlotRotOperator,
+                 work: Plan | np.ndarray, *, dev: OverlayDevice, lib: FusedElf, **kw: int | np.ndarray | None) -> None:
         """(``MoEPrefill._streams``, and the host's checksums)"""
         moe = self.moe
         assert moe is not None
@@ -256,7 +261,7 @@ def file_lines(path: str) -> list[str]:
 
 def build_lines(pf: ChunkPrefill) -> list[str]:
     """The prefill's build: SHA-256 of its files (the kernels' source without what differs by platform: the separators
-    in its comments' paths, line ends), and the tool that packed its ELF on Windows."""
+    in its comments' paths, line ends)."""
     build = pf.lib.build
     assert build is not None, "a compiled prefill"
     out = [f"build {build.name}, backend {backend.NAME}"]
@@ -268,10 +273,8 @@ def build_lines(pf: ChunkPrefill) -> list[str]:
     with build.files(DESIGN, KERNEL) as temps:
         files = [read(path) for path in (temps.design, temps.source, temps.object)]
     files += [(name, build.read(name)) for name in build.outputs]
-    if os.name == "nt" and (tool := backend.xrt_tool("aiebu-asm")):
-        files.append(read(tool))
     for name, data in files:
-        if name.endswith((".mlir", ".cc")):
+        if name.endswith((".json", ".cc")):
             data = data.replace(b"\r\n", b"\n")
         if name.endswith(".cc"):
             data = data.replace(b"\\", b"/")

@@ -56,7 +56,7 @@ def test_switch(root: str, name: str) -> None:
     on = {f"ARTLITE_{name}": "1"} if name else {}
     if name == "PROFILE":
         on["ARTLITE_PROFILE_DIR"] = os.path.join(root, "profile")
-    keeps = name in ("SAVE_TEMPS", "LOG_COMMANDS", "PROFILE")
+    keeps = name in ("SAVE_TEMPS", "LOG_COMMANDS")
     made = []
     for cached in (False, True):
         r = _run(root, size, **on)
@@ -68,7 +68,7 @@ def test_switch(root: str, name: str) -> None:
         assert ("clang++" in r.stderr) == (name == "LOG_COMMANDS" and not cached), r.stderr
         assert ("II" in r.stdout) == (name == "MEASURE_II"), r.stdout
         if keeps:
-            assert set(b.outputs) | {"kernel.cc", "design.mlir", "build.log"} <= set(os.listdir(b.temps))
+            assert set(b.outputs) | {"kernel.cc", "design.json", "build.log"} <= set(os.listdir(b.temps))
         made.append((b.path, b.info()["created"], os.stat(os.path.join(b.path, b.outputs[0] + ".zst")).st_mtime_ns))
         b.pack()
         for f in os.listdir(b.asm) if os.path.isdir(b.asm) else ():
@@ -78,7 +78,7 @@ def test_switch(root: str, name: str) -> None:
 
 @pytest.mark.parametrize(("tool", "change", "error"), [
     ("clang", 'src = op.get_kernel_src; op.get_kernel_src = lambda: src() + "\\n#error boom\\n"', "boom"),
-    ("aiecc", 'type(op).AIECC_FLAGS = ("--no-such-flag",)', "no-such-flag")])
+    ("clang", "from artlite.array import link; link.TARGET = 'no-such-target'", "no-such-target")])
 def test_failed_build(root: str, tmp_path: Path, tool: str, change: str, error: str) -> None:
     """The error names the directory with the compile's files, whose log has the command and its output, and the command
     that bundles them for a report."""
@@ -90,13 +90,13 @@ def test_failed_build(root: str, tmp_path: Path, tool: str, change: str, error: 
     assert b.info()["state"] == State.FAILED and f"artlite-cache bundle {b.name}" in r.stderr
     with open(temps.log) as f:
         log = f.read()
-    assert error in log and tool in log and "[exit code 1]" in log and "llvm_aie" in log
+    assert error in log and tool in log and ("[exit code 1]" in log or "(rc=1)" in log) and "llvm_aie" in log
     out = subprocess.run([sys.executable, "-m", "models.cache", "bundle", b.name], cwd=tmp_path, capture_output=True, text=True,
                          env={**os.environ, "ARTLITE_CACHE_DIR": root}, check=True).stdout
     assert f"{b.name}.tgz" in out
     with tarfile.open(tmp_path / f"{b.name}.tgz") as tar:
         texts = {m.name: tar.extractfile(m).read().decode() for m in tar}
-    assert set(texts) == {f"{b.name}/{n}" for n in ("entry.json", "build.log", "kernel.cc", "design.mlir")}
+    assert set(texts) == {f"{b.name}/{n}" for n in ("entry.json", "build.log", "kernel.cc", "design.json")}
     assert not any(os.path.expanduser("~") in t for t in texts.values())
     assert json.loads(texts[f"{b.name}/entry.json"])["state"] == "failed"
 
@@ -104,7 +104,7 @@ def test_failed_build(root: str, tmp_path: Path, tool: str, change: str, error: 
 def test_killed_build(root: str) -> None:
     """A process killed while it builds leaves its files plain; the next one builds the design again."""
     stop = "from artlite.operators import checks; import os, signal; " \
-           "checks.check = lambda **kw: os.kill(os.getpid(), signal.SIGKILL)"
+           "checks.check_stack = lambda **kw: os.kill(os.getpid(), signal.SIGKILL)"
     r = _run(root, 131072, change=stop)
     assert r.returncode == -9, r
     b = next(Build(os.path.join(tc, n)) for tc in [os.path.join(root, d) for d in os.listdir(root) if d.startswith("tc-")]

@@ -73,7 +73,7 @@ class DwConv:
         """img: the device address of the rows' [command | taps] pairs (2 Q bytes each)."""
         return {r: RowOps(runs=[(img + 2 * r * D.Q, 2 * D.Q)], b_objects=2, parity=False, role=Role.D) for r in range(ROWS)}
 
-    def strip_fill(self, p: int, part: str, addr: int, tag: object = None) -> MemTask:
+    def strip_fill(self, p: int, part: str, addr: int, tag: str | None = None) -> MemTask:
         """A strip fill of half p, 4 executions (a core row each): part "mid" (every class, strip cy 0), "up" (classes 2,
         3: the window row above), "down" (classes 0, 1: the row below); from the DDR address ``addr`` of the strip's first
         window's first class's row-0 block in a DDR image [window][class 4][1280] bf16, per execution row r's block (80

@@ -1,18 +1,18 @@
 """``artlite.operators.l1_layout`` on small designs (no NPU): the memtile rings of ``ring_pools`` and the dealt rows of
-``interleave_pools``, run as MLIR-AIE lowers them (``pin_l1_buffers``' placement checks: ``tests/test_txn.py``)."""
+``interleave_pools``, run as the lowered design's BDs and locks say (``pin_l1_buffers``' placement checks:
+``tests/test_txn.py``)."""
 
-import re
 from dataclasses import dataclass
 
 import numpy as np
 import pytest
-from aie.ir import Location, Module
-from aie.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import range_
-from aie.iron.dataflow import objectfifo
-from aie.iron.device import NPU2, Tile
-from aie.passmanager import PassManager
 
+from artlite.array import model as M
+from artlite.array.lower import lower
+from artlite.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from artlite.iron.controlflow import range_
+from artlite.iron.device import Tile
+from artlite.iron.types import array
 from artlite.operators.design import stream_walk
 from artlite.operators.l1_layout import interleave_pools, ring_pools
 
@@ -21,15 +21,15 @@ PART = 256
 ROW = 8  # elements of a part's row (``_dealt``)
 
 
-def _module(parts: int, repeat: int) -> Module:
+def _module(parts: int, repeat: int) -> M.Module:
     """A shim's objects of ``parts`` parts of PART elements into a memtile, each part re-laid (``WALK``) and sent to a core
     of its own ``repeat`` times (one part: the whole object, broadcast to two cores)."""
-    obj, l1 = (np.ndarray[(n,), np.dtype[np.int32]] for n in (parts * PART, PART // 8))
+    obj, l1 = (array((n,), np.int32) for n in (parts * PART, PART // 8))
     a = ObjectFifo(obj, name="a", depth=1, from_stream_per_cons=stream_walk(PART, WALK))
     split = a.cons().split([PART * r for r in range(parts)], tile=Tile(0, 1), depths=[2] * parts, obj_types=[l1] * parts,
                            names=[f"a1_{r}" for r in range(parts)], repeat_counts=[repeat] * parts) if parts > 1 else \
         [a.cons().forward(obj_type=l1, name="a1", depth=2, tile=Tile(0, 1), repeat_count=repeat)] * 2
-    take = Kernel("take", "kernel.o", [l1])
+    take = Kernel("take", [l1])
 
     def core(f: object, k: object) -> None:
         for _ in range_(4):
@@ -42,14 +42,14 @@ def _module(parts: int, repeat: int) -> Module:
         tg.finish()
 
     rt = Runtime(seq, [obj, a.prod(tile=Tile(0, 0))])
-    return Program(NPU2(), rt, workers=[Worker(core, [f.cons(), take], tile=Tile(0, 2 + r))
+    return Program(rt, workers=[Worker(core, [f.cons(), take], tile=Tile(0, 2 + r))
                                         for r, f in enumerate(split)]).resolve_program()
 
 
-def _dealt(parts: int, rows: int, depth: int) -> Module:
+def _dealt(parts: int, rows: int, depth: int) -> M.Module:
     """A shim's objects through a memtile to ``parts`` cores, a part of ``rows`` rows of ROW elements each, which leaves it
     in half rows, column by column; and the cores' parts back through it into the shim's objects."""
-    obj, l1 = (np.ndarray[(n,), np.dtype[np.int32]] for n in (parts * rows * ROW, rows * ROW))
+    obj, l1 = (array((n,), np.int32) for n in (parts * rows * ROW, rows * ROW))
     a, b = (ObjectFifo(obj, name=n, depth=depth) for n in "ab")
     at = [rows * ROW * r for r in range(parts)]
     walk = [stream_walk(rows * ROW, [(2, ROW // 2), (rows, ROW), (ROW // 2, 1)])] * parts
@@ -57,7 +57,7 @@ def _dealt(parts: int, rows: int, depth: int) -> Module:
                            names=[f"a1_{r}" for r in range(parts)], to_stream=walk)
     join = b.prod().join(at, tile=Tile(0, 1), depths=[2] * parts, obj_types=[l1] * parts,
                          names=[f"b1_{r}" for r in range(parts)], from_stream=walk)
-    copy = Kernel("copy", "kernel.o", [l1, l1])
+    copy = Kernel("copy", [l1, l1])
 
     def core(i: object, o: object, k: object) -> None:
         for _ in range_(4):
@@ -72,7 +72,7 @@ def _dealt(parts: int, rows: int, depth: int) -> Module:
         tg.finish()
 
     rt = Runtime(seq, [obj, obj, a.prod(tile=Tile(0, 0)), b.cons(tile=Tile(0, 0))])
-    return Program(NPU2(), rt, workers=[Worker(core, [split[r].cons(), join[r].prod(), copy], tile=Tile(0, 2 + r))
+    return Program(rt, workers=[Worker(core, [split[r].cons(), join[r].prod(), copy], tile=Tile(0, 2 + r))
                                         for r in range(parts)]).resolve_program()
 
 
@@ -86,42 +86,22 @@ class Bd:
     release: tuple[str, int]
 
 
-def _lowered(module: Module) -> tuple[dict[tuple[str, int], list[Bd]], dict[str, int]]:
+def _lowered(module: M.Module) -> tuple[dict[tuple[str, int], list[Bd]], dict[str, int]]:
     """The BDs of the memtile's channels, each in the order of its loop, and the locks' initial values."""
-    with module.context, Location.unknown():
-        PassManager.parse("builtin.module(aie.device(aie-objectfifo-allocate,aie-objectfifo-lower-dmas))").run(
-            module.operation)
-    text = str(module)
-    locks = {n: int(v) for n, v in re.findall(r"(%[\w]+) = aie\.lock\(%mem_tile_0_1[^{]*\{init = (\d+)", text)}
-    body = text[text.index("aie.memtile_dma("):]
-    body = body[:body.index("\n    }")]
-    const = {n: int(v) for n, v in re.findall(r"(%\w+) = arith\.constant (\d+) : i32", body)}
-    starts = {f"^{b}": (d, int(c)) for d, c, b in re.findall(r"aie\.dma_start\((MM2S|S2MM), (\d+), \^(\w+),", body)}
-    blocks = {}
-    for label, code in re.findall(r"(\^bb\d+):[^\n]*\n(.*?)(?=\n\s*\^bb|\Z)", body, re.DOTALL):
-        bd = re.search(r"aie\.dma_bd\((%\w+) : memref<[^>]*> offset = (\d+) len = (\d+)"
-                       r"(?: sizes = \[([\d, ]+)\] strides = \[([\d, ]+)\])?", code)
-        if bd is None:
-            continue
-        uses = [(n, const[v]) for n, v in re.findall(r"aie\.use_lock\((%\w+), \w+, (%\w+)\)", code)]
-        at = np.arange(int(bd[3]))
-        if bd[4]:
-            sizes, strides = ([int(x) for x in g.split(",")] for g in (bd[4], bd[5]))
-            at = (np.indices(sizes).reshape(len(sizes), -1).T * strides).sum(1)
-            assert at.size == int(bd[3])
-        (acq, rel) = uses
-        blocks[label] = Bd(bd[1], acq, int(bd[2]) + at, rel), re.search(r"aie\.next_bd (\^\w+)", code)[1]
-    chains = {}
-    for first, channel in starts.items():
-        chain, label = [], first
-        while True:
-            bd, nxt = blocks[label]
-            chain.append(bd)
-            label = nxt
-            if label == first:
-                break
-        chains[channel] = chain
-    return chains, locks
+    (device,) = lower(module).devices
+    chains: dict[tuple[str, int], list[Bd]] = {}
+    for chain in (c for c in device.chains if c.tile == (0, 1)):
+        assert isinstance(chain.channel, int) and [bd.next for bd in chain.bds] == [*range(1, len(chain.bds)), 0]
+        bds = chains[chain.dir, chain.channel] = []
+        for bd in chain.bds:
+            assert bd.acquire is not None and bd.release is not None and bd.acquire[2]
+            at = np.arange(bd.length)
+            if bd.walk is not None:
+                sizes, strides = zip(*bd.walk)
+                at = (np.indices(sizes).reshape(len(sizes), -1).T * strides).sum(1)
+                assert at.size == bd.length
+            bds.append(Bd(bd.buffer, bd.acquire[:2], bd.offset + at, bd.release))
+    return chains, {k.name: k.init for k in device.locks if k.tile == (0, 1)}
 
 
 @pytest.mark.parametrize(("parts", "repeat", "pieces"), [(3, 8, 4), (3, 1, 2), (2, 52, 4), (3, 5, 1), (1, 32, 4)])
@@ -207,17 +187,3 @@ def test_interleave_pools(parts: int, rows: int, depth: int) -> None:
             done[k] += 1
             moved[k] += b.at.size
         assert locks == init
-
-
-@pytest.mark.parametrize("emits", [None, 4, 16])
-def test_padded_walk_size(emits: int | None) -> None:
-    """The relaxed walk-size check (``design.install_iron_patches``) of a padded walk: whole objects of it pass, and so
-    does a walk over a link's stream, for which IRON gives no object size (None)."""
-    walk = stream_walk(8, [(2, 4), (4, 1)], pad=[(0, 0), (0, 4)])
-    objectfifo._check_walk_size(walk, [8], emits, "a walk")
-
-
-def test_padded_walk_size_refuses() -> None:
-    walk = stream_walk(8, [(2, 4), (4, 1)], pad=[(0, 0), (0, 4)])
-    with pytest.raises(ValueError, match="emits 16 elements"):
-        objectfifo._check_walk_size(walk, [8], 5, "a walk")

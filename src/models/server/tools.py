@@ -38,6 +38,7 @@ OpenAI's custom tools (text in a grammar's form: ``Custom``) are functions of on
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import json
 import math
@@ -847,7 +848,7 @@ class GemmaValue:
         self.i = m.end()
         return json.loads(m.group())
 
-    def dict(self) -> dict[str, object]:
+    def dict(self) -> builtins.dict[str, object]:
         s = self.s
         assert s[self.i] == "{"
         self.i += 1

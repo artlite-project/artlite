@@ -29,11 +29,9 @@ output chunk ``OCH`` bytes: a band's bfp16 panels of a pass (16 tokens x 128 cha
 tile (8 tokens x 128 channels, two 64-channel halves of 1024 B, each then 128 B of padding).
 """
 
-from aie.dialects._aie_enum_gen import DMAChannelDir
-from aie.helpers.taplib import TensorAccessPattern as TAP
-from aie.iron import Acquire, Bd, Buffer, DmaChannel, Flow, Lock, Release, TileDma
-from aie.iron.device import Tile
-
+from ..iron import MM2S, S2MM, Bd, Buffer, DmaChannel, Flow, Lock, TileDma
+from ..iron.device import Tile
+from ..iron.taplib import TensorAccessPattern as TAP
 from ..operators.design import ROWS
 from ..vision.array import B_SHIM, STACK, ArrayDesign  # noqa: F401 (B_SHIM: the host side's too)
 from . import core
@@ -127,16 +125,16 @@ class DitDesign(ArrayDesign):
         af, aa, bf, bb, of, oo, _, _, ps, pd, _ = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
                                                    for i, (n, v) in enumerate(inits))
         return TileDma(t, [
-            DmaChannel(DMAChannelDir.S2MM, a.endpoint(t),
-                       [Bd(ab, tap=part(AB[n], A_OBJ), acquires=[Acquire(af)], releases=[Release(aa)])
+            DmaChannel(S2MM, a.endpoint(t),
+                       [Bd(ab, tap=part(AB[n], A_OBJ), acquire=af, release=aa)
                         for n in ("a0", "a1")]),
-            DmaChannel(DMAChannelDir.S2MM, b.endpoint(t),
-                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(bf)], releases=[Release(bb)])
+            DmaChannel(S2MM, b.endpoint(t),
+                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquire=bf, release=bb)
                         for n in ("b0", "b1") for h in (0, 1)]),
-            DmaChannel(DMAChannelDir.MM2S, o.endpoint(t),
-                       [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquires=[Acquire(oo)],
-                           releases=[Release(of)]) for n in ("o0", "o1")]),
-            DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's B slots, held by the core: ``paging.loop_flow``)
-                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(ps)], releases=[Release(pd)])
+            DmaChannel(MM2S, o.endpoint(t),
+                       [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquire=oo,
+                           release=of) for n in ("o0", "o1")]),
+            DmaChannel(MM2S, 1,  # (a page's B slots, held by the core: ``paging.loop_flow``)
+                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquire=ps, release=pd)
                         for n in ("b0", "b1") for h in (0, 1)]),
         ])

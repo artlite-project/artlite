@@ -88,5 +88,6 @@ def source_files(*modules: str) -> list[str]:
     out = []
     for m in import_closure(*modules):
         p = module_path(m)
+        assert p is not None, m  # (``import_closure``: modules with sources)
         out += [p, *sorted(glob.glob(os.path.splitext(glob.escape(p))[0] + ".*.jinja"))]
     return out

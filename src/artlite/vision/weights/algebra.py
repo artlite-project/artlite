@@ -12,6 +12,7 @@ takes either, a tensor as an in-memory source.
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import math
 from collections.abc import Sequence
@@ -21,6 +22,8 @@ from typing import NamedTuple, overload
 import numpy as np
 
 KINDS = ("F32", "F16", "BF16", "Q8_0", "EYE")
+
+type Index = slice | int | Sequence[int] | np.ndarray  # (a selection of rows or channels)
 
 
 @dataclass(eq=False)
@@ -69,7 +72,7 @@ def _same(a: np.ndarray | None, b: np.ndarray | None) -> bool:
     return (a is None) == (b is None) and (a is None or np.array_equal(a, b))
 
 
-def _index(key: object, n: int) -> np.ndarray:
+def _index(key: Index, n: int) -> np.ndarray:
     """A row or channel selection (a slice, or indices: a sequence or array) as int64 indices into n."""
     if isinstance(key, slice):
         return np.arange(n, dtype=np.int64)[key]
@@ -124,7 +127,7 @@ class Wt:
         return Wt(tuple(p._replace(cols=np.where(flat >= 0, p.cols[flat], -1)) for p in self.parts),
                   (self.shape[0], len(idx)) + self.shape[2:])
 
-    def __getitem__(self, key: object) -> Wt:
+    def __getitem__(self, key: Index | tuple[Index, ...]) -> Wt:
         """Rows (``w[rows]``), channels (``w[:, ch]``), spatial positions (``w[:, :, y, x]``: ints)."""
         key = key if isinstance(key, tuple) else (key,)
         w = self
@@ -133,9 +136,9 @@ class Wt:
         if len(key) > 1 and not (isinstance(key[1], slice) and key[1] == slice(None)):
             w = w.take_cols(_index(key[1], w.shape[1]))
         if len(key) > 2:  # (fixed spatial positions: the columns of them)
-            sp = w.shape[2:]
-            assert len(key) == 2 + len(sp) and all(isinstance(i, int) for i in key[2:]), key
-            at = int(np.ravel_multi_index(tuple(key[2:]), sp))
+            sp, pos = w.shape[2:], tuple(i for i in key[2:] if isinstance(i, int))
+            assert len(key) == 2 + len(sp) == 2 + len(pos), key
+            at = int(np.ravel_multi_index(pos, sp))
             k = w.inner
             sel = np.arange(w.shape[1]) * k + at
             w = Wt(tuple(p._replace(cols=p.cols[sel]) for p in w.parts), w.shape[:2])
@@ -145,7 +148,7 @@ class Wt:
         """The matrix as (rows, the rest): a conv's (N, C, kh, kw) as (N, C kh kw)."""
         return Wt(self.parts, (self.shape[0], math.prod(self.shape[1:])))
 
-    def __mul__(self, s: float) -> Wt:
+    def __mul__(self, s: builtins.float) -> Wt:  # (``float``: the method above)
         return Wt(tuple(p._replace(scale=float(np.float32(p.scale) * np.float32(s))) for p in self.parts), self.shape)
 
     __rmul__ = __mul__

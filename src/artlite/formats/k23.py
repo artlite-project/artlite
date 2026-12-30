@@ -10,10 +10,16 @@ header word-major too (row-direct, ``hdr_direct``) in slice-sized units from bef
 lane (``al::rep8``) and computes
 w = S (128 + q) + C, rounded once to bfp16 (Q2_K 9, Q3_K 10 cycles per row and k-tile)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 from ..operators import templating
-from .common import DqKernels, Slot, collected_header, dq_kernel
+from .common import DqKernels, KernelFn, Slot, collected_header, dq_kernel
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # GemmQd (prefill): the planar kernels both formats share (``gemm/Q2_K``, ``gemm/Q3_K`` include them)
 _GEMM = templating.source("artlite/formats/k23.gemm.cc.jinja")
@@ -31,7 +37,7 @@ class K23Slot(Slot):
 SLOT = K23Slot()
 
 
-class PlanarK23:
+class PlanarK23(Slot):
     """GemmQd hooks of the Q2_K / Q3_K slots (their ``gemm/<fmt>`` kernels include ``gemm/k23``): header units read
     through the planar gather (row-direct: word-major), ``_hcp`` collects them, ``_hdr_sb`` computes a super-block's
     scales (``ws_bytes`` per 8-row block); and their decode GEMV's hooks (``mmv/k23``: the realignment)."""
@@ -52,7 +58,7 @@ class PlanarK23:
     def hdr_direct(self, fmt: str, nsb: int) -> bool:
         return True
 
-    def _words(self, op: object) -> dict[str, object]:
+    def _words(self, op: Geometry) -> dict[str, int]:
         """Words per k-tile W and per slice cw, header words nw, skipped words before the header (whole k-tile slots
         are not collected) and hpad, the junk words hb starts with."""
         f = self.format(op.fmt)
@@ -60,15 +66,15 @@ class PlanarK23:
         skip = op.hdr_skip // (4 * op.R)
         return {"W": W, "cw": 4 * W, "nw": nw, "skip": skip, "hpad": skip % W}
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         w = self._words(op)
         # ws: the super-block's scales; hb: the header words [word][g]
         return {"ws": (1, self.ws_bytes * op.n // 8), "hb": (1, 4 * (w["nw"] + w["hpad"]) * op.n)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                   D_ty: MemType) -> DqKernels:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty, unit=True)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True, unit=True)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
-        return self._words(op)
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
+        return {**self._words(op)}

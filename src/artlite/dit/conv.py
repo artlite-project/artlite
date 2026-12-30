@@ -35,7 +35,7 @@ from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
 from ..operators.kmath import SILU
 from ..txn import HardwareLimitError
-from ..vision.weights import as_wt
+from ..vision.weights import Wt, as_wt
 from ..vision.weights.jobs import _runs
 from . import core as K
 from . import design as D
@@ -272,7 +272,8 @@ class Conv:
         """A slice's weight image: its k-tiles' slots of a strip."""
         return self.nkt * D.Q
 
-    def jobs(self, w: object, images: list[tuple[str, int]], *, wx: object = None) -> list[tuple]:
+    def jobs(self, w: Wt | np.ndarray, images: list[tuple[str, int]], *,
+             wx: Wt | np.ndarray | None = None) -> list[tuple]:
         """The weight jobs of W (``Wt`` or array (cout, cin, k, k)) and the shortcut's Wx ((cout, cx, 1, 1)) into the
         slices' images (name, byte offset): a slot per k-tile, [pass][row tap][chunk][column tap], then the shortcut's
         chunks; 128 rows (the slice's 96 output channels, 32 zero)."""

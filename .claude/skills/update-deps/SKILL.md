@@ -1,51 +1,53 @@
 ---
 name: update-deps
-description: Upgrade Artlite's pinned mlir-aie and llvm-aie (Peano) toolchain wheels to the latest nightly builds, relock with uv, reinstall, and verify. Use when asked to update/bump/upgrade the toolchain, mlir-aie, llvm-aie, Peano, aiecc, or nightly wheels, or when a fix is known to exist only in a newer toolchain build.
+description: Upgrade Artlite's pinned llvm-aie (Peano) toolchain wheel to the latest nightly build, relock with uv, reinstall, and verify. Use when asked to update/bump/upgrade the toolchain, llvm-aie, Peano or the nightly wheel, or when a fix is known to exist only in a newer toolchain build.
 ---
 
 # Update toolchain dependencies
 
-One command performs the whole upgrade (fetch the latest wheels → rewrite the pins in `pyproject.toml` → `uv lock` →
-`uv sync` → verify the installed versions and `import artlite._native`):
+One command performs the whole upgrade (fetch the latest wheel → rewrite the pin in `pyproject.toml` → `uv lock` →
+`uv sync` → verify the installed version and `import artlite._native`):
 
 ```bash
 python .claude/skills/update-deps/update_deps.py
 ```
 
 Run it from the repo root. Useful flags:
-- `--check` — only print pinned vs. latest versions; changes nothing. Use this first if the user only asked whether
-  updates exist.
-- `--no-sync` — update the pins and `uv.lock` but do not install.
+- `--check` — only print the pinned vs. the latest version; changes nothing. Use this first if the user only asked
+  whether updates exist.
+- `--no-sync` — update the pin and `uv.lock` but do not install.
 
 The script exits non-zero on any failure (no wheels matched, `uv lock` / `uv sync` failed, installed version
 mismatch, import failure). Report its output to the user; do not retry blindly.
 
 ## After a successful update
 
-- No cache clearing is needed: the new wheels get a new toolchain directory in the cache (`tc-<id>/`, named by the
-  wheels' contents), so kernels recompile automatically. `artlite-cache clean --other-toolchains` removes the old
+- No cache clearing is needed: the new wheel gets a new toolchain directory in the cache (`tc-<id>/`, named by the
+  wheel's contents), so kernels recompile automatically. `artlite-cache clean --other-toolchains` removes the old
   wheels' directories.
-- `requires-python` in `pyproject.toml` ends below the first Python version without an `mlir_aie` wheel (uv picks the
-  newest allowed Python). Raise it when the new wheels add a Python version, then run `uv lock`.
-- Run the survey: `python -m tests.schedule_ledger record` builds every app's designs with the new wheels (~12 minutes
-  cold with `-j 10`) and prints what changed against the committed baseline, worst first: loops that lost pipelining,
+- `requires-python` in `pyproject.toml` ends below the first Python version not tried (uv picks the newest allowed
+  Python). To raise it, try the version and run `uv lock`.
+- Run `pytest tests/test_app_lowering.py` (no NPU): every app's designs through the array builder's stages but the
+  compiler's.
+- Run the survey: `python -m tests.schedule_ledger record` builds every app's designs with the new wheel (minutes when
+  cold) and prints what changed against the committed baseline, worst first: loops that lost pipelining,
   higher II / NS / spills, function cycles and bytes, and cores with less than 256 B free. A design that does not build
   stops no other build, but the run then ends with an error that names each failed app and its cause, and prints and
   writes no comparison: fix those designs and run again (the finished builds are cached), or name the other apps
   (`record APP ...`). Act on each entry: fix a kernel (first compile the loop without its pragmas, each alone and all
   together: a pragma chosen for the old compiler can be what costs cycles with the new one; then run `variant_search`
-  for a hint the new compiler needs) or a design that the new mlir-aie refuses; `rank APP` tells whether a slower loop
+  for a hint the new compiler needs); `rank APP` tells whether a slower loop
   carries weight in a prefill chunk. In the cores with little room left, weigh every function that grew (the
   comparison's "bytes up" entries; `python -m tests.program_memory APP --row R` lists what a core row holds, by size)
-  against the cycles it won. Then run `record --update` and commit the refreshed baseline together with the pins; its
+  against the cycles it won. Then run `record --update` and commit the refreshed baseline together with the pin; its
   diff shows the bump's effect on every shipped kernel. Run benchmarks only for the models whose ranked loops changed.
 - Run `pytest tests -m smoke` (one NPU case per component, plus the apps' full designs and ledgers), not the full
   suite unless asked.
 - Refit the build memory model, which admits builds by the free memory when `ARTLITE_COMPILE_JOBS` is unset: run
-  `python -m tests.build_memory` (aiecc on cached designs of several sizes, at `-j 1` and at the CPU count) and raise
-  `artlite/admission.py`'s `AIECC_BASE`, `AIECC_PER_MLIR_BYTE`, `CORE_COMPILE` and `CORE_PER_MLIR_BYTE` wherever a
-  measured peak exceeds the model's estimate (the -j 1 peaks fit aiecc's terms, the growth to the CPU count the core
-  compiles').
+  `python -m tests.build_memory` (builds of cached designs of several sizes, at one link and at the CPU count) and raise
+  `artlite/admission.py`'s `BUILD_BASE`, `BUILD_PER_DESIGN_BYTE` and `LINK` wherever a measured peak exceeds the
+  model's estimate (the one-link peaks fit `BUILD_BASE` and `BUILD_PER_DESIGN_BYTE`, the growth to the CPU count
+  `LINK`).
 - Regenerate the issue-slot and shared-port tables of `variant_search` and the `ARTLITE_MEASURE_II` report from the
   new llvm-aie commit: `python -m artlite.gen_isa_tables`. It reads the `.td` files of the wheel's commit from the
   `../llvm-aie` checkout (run `git -C ../llvm-aie fetch` when the checkout lacks that commit) and uses its
@@ -55,11 +57,16 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
 - Commit. The diff should usually contain `pyproject.toml`, `uv.lock` and `tests/schedule_ledger.jsonl` (plus
   `src/artlite/aie2p_isa.py`).
 
+## The AIE API headers
+
+`src/artlite/include/aie_api/` is a copy of Xilinx/aie_api (the commit: `docs/development.md` "References"), only the
+files that `operators.h` includes for AIE2P. A new Peano rarely needs another one. To take one (a fix, a builtin that
+Peano renamed): copy the same files from the new commit, add the files that `clang++ -M` then misses,
+write the commit into `docs/development.md`, and run the survey above.
+
 ## Gotchas
 
-- Wheels come from the GitHub release pages listed in `[tool.uv] find-links` (`mlir-aie` `latest-wheels-5`,
-  `llvm-aie` `nightly`). mlir-aie occasionally moves its rolling wheels to the next numbered tag, and the old tag stops
-  getting builds. The script stops when that next tag exists; point `SOURCES` and `find-links` at it. If the script
+- The wheels come from the GitHub release page listed in `[tool.uv] find-links` (`llvm-aie` `nightly`). If the script
   finds no matches, the page layout has changed.
 - llvm-aie's 4th version component is `YYYYMMDDNN`. It advances nightly even when the commit hash does not, so a "new"
   version may contain no compiler changes.
@@ -77,9 +84,7 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
 - A wheel with an llvm-aie fix that Artlite works around retires the workaround in the same commit, with its notes (in
   aie2p-coding section 9, in the skills that give op counts, and in the comment at each site). The notes name no PR:
   compile a probe of a few lines per note with both wheels to see which still hold.
-- Check that every flag Artlite passes still exists: `toolchain.CORE_LLC_FLAGS`, the designs' `AIECC_FLAGS`, and the
-  loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an IR pass;
-  they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads
+- Check that every flag Artlite passes still exists: the `-mllvm` flags of `clang_flags`, `array.cores.BRANCH_LOOP`
+  and the loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an
+  IR pass; they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads
   differently.
-- mlir-aie moves passes between anchors (for example, `aie-place-tiles` runs per module, not per device). Artlite's
-  own pass pipelines are in `operators/l1_layout.py` and `profiling.py`.

@@ -134,6 +134,8 @@ class ChunkPrefill:
     HALTS: ClassVar[bool] = False  # a chunk stops at its synced host steps where ``halt`` raises: chunks of seconds
     CARRIED: tuple[str, ...] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
     # copy of each per chunk of a group (``together``)
+    layers: Sequence[int]  # (the layers a chunk runs: the model's)
+    kv_layers: Collection[int]  # (the layers whose caches a chunk writes: the model's)
     CFG_S: ClassVar[float]  # the time model's constants (``_layer_static``): a ConfigureOp,
     WEIGHT_S: ClassVar[float]  # a byte of a layer's weights per sub-chunk
 
@@ -182,7 +184,7 @@ class ChunkPrefill:
         self.runlists |= {("tree", T): self._runlist_of(T, tree=True) for T in self.tree_sizes}
         self.runlists |= {("ring", T): self._runlist_of(T, packed=True, ring=True)  # ty: ignore[unknown-argument]
                           for T in self.ring_sizes}  # (ring_sizes: a model's whose ``_runlist_of`` takes ring)
-        self.runlists |= self._more_runlists()
+        self.runlists |= self._more_runlists().items()
         self._sizes()
         self.lib = Library(self.NAME, (op for rl in self.runlists.values() for op, *_ in rl),
                            pieces_kept=self.PIECES_KEPT)

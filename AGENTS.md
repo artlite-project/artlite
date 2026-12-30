@@ -2,11 +2,11 @@
 
 Artlite is an inference engine for the NPU of AMD Ryzen AI processors: language, vision and speech models and image
 generators, served through `artlite-cli`, `artlite-bench` and `artlite-server`. Each operator renders Jinja2 C++
-kernel templates specialized for its shapes plus an IRON (`aie.iron`) array design, which Peano and MLIR-AIE compile
-at run time ("RTC"). Python packages: `artlite` (the bindings `artlite._native`, the operator framework, the
-subsystems the models share) and `models` (`src/models/`). The C++ runtime (`csrc/`) talks to the `amdxdna` driver
-directly (no xclbin), or through XRT on Windows (`ARTLITE_BACKEND=xrt` on Linux: `docs/install.md`). Target: AIE2P
-(NPU2) only (Strix Point, Strix Halo, Krackan), all znver5: `csrc/` may use AVX-512.
+kernel templates specialized for its shapes plus an array design (`artlite.iron`), which Peano and Artlite's array
+builder (`artlite.array`) compile at run time ("RTC"). Python packages: `artlite` (the bindings `artlite._native`, the
+operator framework, the subsystems the models share) and `models` (`src/models/`). The C++ runtime (`csrc/`) talks to
+the `amdxdna` driver directly (no xclbin), or through XRT on Windows (`ARTLITE_BACKEND=xrt` on Linux:
+`docs/install.md`). Target: AIE2P (NPU2) only (Strix Point, Strix Halo, Krackan), all znver5: `csrc/` may use AVX-512.
 
 ## Rules
 
@@ -57,7 +57,7 @@ uv pip install --no-build-isolation --no-deps -ve .          # rebuild after csr
 artlite-cli -m <org>/<repo>/<file>.gguf -p "..." -n 100      # run a model (NPU)
 artlite-bench -m <org>/<repo>/<file>.gguf -p 512,4096 -n 128 # its speeds, as llama-bench (NPU)
 artlite-server -m <org>/<repo>/<file>.gguf                   # OpenAI API + web chat on :8080 (NPU)
-ARTLITE_SAVE_TEMPS=1 CMD                                     # keep the kernels, MLIR, ELFs, logs of CMD's designs plain
+ARTLITE_SAVE_TEMPS=1 CMD                                     # keep the kernels, designs, ELFs and logs of CMD plain
 artlite-cache unpack BUILD                                   # the same for one build of the cache (rtc_<key>, fused_<key>)
 pytest tests/<package>/test_<module>.py -k <config-id>       # needs the NPU; whole-model tests need --run-slow
 pytest tests -m smoke                                        # after a change: ~1 min with cached designs (NPU)
@@ -78,7 +78,8 @@ Module by module, with how the models run on the NPU: `docs/code-map.md` (a new 
 | `csrc/` | the C++ runtime and the host's hot code (weight packers, dequantization, sampling, BPE); `bindings/`, `shim_xrt/` |
 | `src/artlite/` | the runtime's Python side: `settings.py`, `backend.py`, transactions and overlays, model files, `coredump.py`, `measure_ii/`, `variant_search/` |
 | `src/artlite/operators/` | the operator framework, `kmath/`, `paging.py` (code pages), `fused/` (several designs in one ELF) |
-| `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h` |
+| `src/artlite/{iron,array}/` | the front end the array designs are written in; the array builder that compiles them |
+| `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h`, `aie_api/` |
 | `src/artlite/{formats,gemm,decode,prefill,moe,vision,dit}/` | the subsystems the models share |
 | `src/models/<model>/` | a package per language model (GGUF architecture), media encoder, speech or image model |
 | `src/models/server/`, `src/models/*.py` | `artlite-server`; what the models share and the commands |

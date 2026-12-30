@@ -46,7 +46,7 @@ from ..operators.util import rup
 from ..overlay import OverlayDevice, Piece, Sequence, Transaction, Transactions, WeightBuffer
 from ..txn import HardwareLimitError
 from . import phases as mp
-from .design import WIN_FLOATS
+from .design import WIN_FLOATS, DecodeOverlayOperator
 from .head import LogitsOrder
 from .image import Region, TileImage
 from .protocol import (
@@ -104,6 +104,7 @@ def paged_formats(gguf: GGUFFile, fmts: set[str], *, wide: bool = False, rot: bo
         nbytes = dict.fromkeys(fmts, 0)
         for _, qtype, _, n in gguf.tensor_info.values():
             if has_tile_format(qtype) and tile_format(qtype) in nbytes:
+                assert n is not None  # (a type with a tile format: its tensors' sizes are known)
                 nbytes[tile_format(qtype)] += n
     return tuple(sorted(sorted(fmts, key=lambda f: -nbytes[f])[1:]))
 
@@ -256,6 +257,12 @@ class ModelOverlay:
     # ``load``)
     expert_pool: Any = None
     mailbox: Any = None
+    # a model's overlay sets: its design, the residual-slice objects' offset in ACT, the positions its caches hold and
+    # the positions after which the attention's sub-steps repeat
+    op: DecodeOverlayOperator
+    loadr: int
+    max_positions: int
+    period: int
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, weights: WeightBuffer | None,
                  image: TileImage | None = None, sequences: int = 1):
@@ -314,6 +321,10 @@ class ModelOverlay:
         fp32 in payloads, ``_write_loadr``)."""
         return 16 * 4 * (self.H // COLS) // XPAY if self.SLOTS == 16 else self.SLOTS
 
+    def _input(self, L: int) -> tuple[int, str]:
+        """The phase that reads layer L's input (L = -1: the LM head)."""
+        raise NotImplementedError
+
     def _tap(self, L: int) -> tuple[int, str]:
         """The input region whose x is layer L's tap (``tap_x``): its first phase's (for a rotated overlay, a separate plain
         copy: ``decode.rotated``)."""
@@ -340,7 +351,7 @@ class ModelOverlay:
             out.append(self.dev.view("ACT")[off:off + n].view(np.uint16).reshape(-1, sp, 8))
         return out
 
-    def phase_rows(self, phase: tuple[int, str], sp: int, rows: object) -> np.ndarray:
+    def phase_rows(self, phase: tuple[int, str], sp: int, rows: slice | range | list[int]) -> np.ndarray:
         """The rows (slots) ``rows`` of a phase's plain input x of sp slots a k block: (len(rows), K) bf16 bits, copies."""
         v = np.concatenate(self.phase_bits(phase, sp))[:, rows]
         return np.ascontiguousarray(v.transpose(1, 0, 2)).reshape(v.shape[1], -1)
@@ -934,16 +945,17 @@ class ModelOverlay:
             assert all(q.n > 0 and 0 <= q.seq < self.sequences for q in parts), parts
             position = parts
 
+        # (from here on a position is a tuple exactly when the step has parts)
         def subs(at: int | tuple[Part, ...]) -> tuple:
-            return self.subs(at, S) if parts is None else self._join(at)
+            return self._join(at) if isinstance(at, tuple) else self.subs(at, S)
 
         def state(at: int | tuple[Part, ...], ahead: bool = False) -> tuple:
-            if parts is None:
+            if not isinstance(at, tuple):
                 return self._ahead_state() if ahead else self._ring_state()
             return tuple(self._ring_state(q.seq) for q in at)
 
         def patch(st: Any, at: int | tuple[Part, ...], ahead: bool = False) -> bool:
-            if parts is None:
+            if not isinstance(at, tuple):
                 return self._set_position(st, at, ahead=True) if ahead else self._set_position(st, at)
             return self._set_parts(st, at, ahead=ahead)
 
@@ -972,16 +984,16 @@ class ModelOverlay:
 
             self.mailbox.run(st.tr, S, rerun)
         try:
-            if parts is None:
+            if isinstance(position, tuple):
+                for q in position:
+                    self._ran(q.position, q.n, q.seq)
+                nxt_at = tuple(Part(q.seq, q.position + q.n, q.n) for q in position)
+            else:
                 self._ran(position, S)
                 nxt_at = position + S
-            else:
-                for q in parts:
-                    self._ran(q.position, q.n, q.seq)
-                nxt_at = tuple(Part(q.seq, q.position + q.n, q.n) for q in parts)
-            runs = ((nxt_at, S),) if parts is None else tuple((q.position, q.n) for q in nxt_at)
+            runs = tuple((q.position, q.n) for q in nxt_at) if isinstance(nxt_at, tuple) else ((nxt_at, S),)
             if self.AHEAD and all(p + n <= self.max_positions for p, n in runs):
-                variant = self._variant_ahead(nxt_at, S) if parts is None else self._variant()
+                variant = self._variant() if isinstance(nxt_at, tuple) else self._variant_ahead(nxt_at, S)
                 nkey = StepKey(S, logits, variant, subs(nxt_at), 1 - b)
                 nxt = self._transaction(nkey)
                 if patch(nxt, nxt_at, ahead=True):

@@ -431,5 +431,5 @@ class Encoder(W.WindowEncoder):
             if done is not None:
                 yield done.result()
 
-    def shift(self, tag: object, lay: W.Layout) -> int:
+    def shift(self, tag: str, lay: W.Layout) -> int:
         return conv_shift(str(tag), lay.gw)

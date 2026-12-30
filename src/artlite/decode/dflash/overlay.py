@@ -45,7 +45,7 @@ from ml_dtypes import bfloat16
 from artlite import _native
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT
-from artlite.decode.design import rows_bytes
+from artlite.decode.design import DecodeOverlayOperator, rows_bytes
 from artlite.decode.head import HeadTable
 from artlite.decode.image import Region
 from artlite.decode.model import InputRegion, ModelOverlay, paged_formats
@@ -179,6 +179,9 @@ class DFlashTarget(Protocol):
     sequences: int
     screen: Screen | None  # (its screened LM head's host side)
 
+    @property
+    def op(self) -> DecodeOverlayOperator: ...
+
     def tap_regions(self, L: int) -> list[tuple[int, int]]: ...
 
     def drafter_view(self) -> Any: ...
@@ -247,6 +250,7 @@ class DFlashOverlay(ModelOverlay):
 
     def region(self, L: int, name: str) -> Region:
         if name == "ikv":
+            assert isinstance(self.image, DFlashImage | DSpineImage)  # (``IMAGE``'s)
             return self.image.ikv[L]
         return self.head if name == "lm" else self.image.region(L, name)
 
@@ -442,7 +446,8 @@ class DFlashOverlay(ModelOverlay):
         return [(rg.off, gr.meta.view(np.uint8)) for (L, name), regs in self.inp.items() if name in ("fc", "ikv")
                 for rg, gr in zip(regs, self._groups(L, name, S), strict=True)]
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int, norm: object = None) -> None:
+    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int,
+                 norm: str | tuple[int, str] | None = None) -> None:
         """The A fills of a phase's K group gi: its norm-weight objects (``norm``: NORM's key), its tiles."""
         dev, (L, name) = self.dev, phase
         region = self.region(L, name)
@@ -541,7 +546,7 @@ class DFlashOverlay(ModelOverlay):
             seq.drain("C", c, self.dev.address("ACT", self._cvin(L, b, c) + XB + 4 * META), 2 * self.SLOTS * dr,
                       (C_LEN // 2, self.SLOTS, dr // 2, C_LEN // 2))
 
-    def _phase_in(self, seq: Sequence, phase: tuple[int, str], norm: object = None) -> None:
+    def _phase_in(self, seq: Sequence, phase: tuple[int, str], norm: str | tuple[int, str] | None = None) -> None:
         """A phase's weights, its inputs after the drains so far."""
         for gi, rg in enumerate(self.inp[phase]):
             self._weights(seq, phase, gi, norm)
@@ -691,6 +696,7 @@ class DFlashOverlay(ModelOverlay):
         words = st.tr.words
         kv0, T = self.dev.address("KV"), self.T
         t = st.patch
+        assert t is not None
         self.nobjs = [0, 0]
         if p is not None and len(t["r"]):
             r = t["r"]
@@ -1013,7 +1019,8 @@ class DSpineOverlay(DFlashOverlay):
     # The transaction
     # ------------------------------------------------------------------
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int, norm: object = None) -> None:
+    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int,
+                 norm: str | tuple[int, str] | None = None) -> None:
         """The A fills of a phase's K group gi: its row windows' memtile tasks, its norm-weight objects (normed, ``norm``:
         NORM's key: every group, its k range's), its tiles."""
         region = self.region(*phase)
@@ -1036,8 +1043,8 @@ class DSpineOverlay(DFlashOverlay):
             else:
                 seq.fill("X", BC_COL, self.dev.address("ACT", at), n, d, packet=BC_ID)
 
-    def _phase_in(self, seq: Sequence, phase: tuple[int, str], norm: object = None, *, S: int = 16, local: bool = False,
-                  x: tuple[int, str] | None = None) -> None:
+    def _phase_in(self, seq: Sequence, phase: tuple[int, str], norm: str | tuple[int, str] | None = None, *,
+                  S: int = 16, local: bool = False, x: tuple[int, str] | None = None) -> None:
         """A phase: per K group its weights, its inputs after the drains so far (``x``: those of another phase's x)."""
         for gi, rg in enumerate(self.inp[phase]):
             self._weights(seq, phase, gi, norm)

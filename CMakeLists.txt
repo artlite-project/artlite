@@ -34,7 +34,7 @@ if(NOT WIN32)
 endif()
 if(WIN32 OR ARTLITE_XRT)
   # XRT's headers and xrt_coreutil from $XILINX_XRT (on Windows set for the build only: set at run time, XRT looks for
-  # its driver library there), else the system's; its directory is recorded in the module for its tools (aiebu-asm)
+  # its driver library there), else the system's; its directory is recorded in the module for its tools (xrt-smi)
   find_path(XRT_INCLUDE_DIR xrt/xrt_device.h HINTS "$ENV{XILINX_XRT}/include" /opt/xilinx/xrt/include)
   find_library(XRT_COREUTIL_LIBRARY xrt_coreutil HINTS "$ENV{XILINX_XRT}/lib" /opt/xilinx/xrt/lib)
   if(XRT_INCLUDE_DIR AND XRT_COREUTIL_LIBRARY)
@@ -122,6 +122,7 @@ nanobind_add_stub(
     PYTHON_PATH $<TARGET_FILE_DIR:_native>
     DEPENDS _native
     MARKER_FILE "${CMAKE_SOURCE_DIR}/src/artlite/py.typed"
+    PATTERN_FILE "${CMAKE_SOURCE_DIR}/csrc/bindings/native.pat"
 )
 
 # --- C++ tests (opt-in) ---

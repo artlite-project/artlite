@@ -32,7 +32,7 @@ def _local(fn: Fn) -> str:
     return fn.name.removeprefix(KM + "_")
 
 
-def _take(what: str, fn: Fn | None, default: Fn, **need: object) -> tuple[Fn, str]:
+def _take(what: str, fn: Fn | None, default: Fn, **need: str | int | set[str] | None) -> tuple[Fn, str]:
     """The function a composite calls for ``what``: ``fn`` (a caller's, e.g. one its template already defines) or
     ``default``, checked against what the composite needs (``func``, ``lanes``, ``params``; a set: any of its values);
     and the suffix it adds to the composite's name (none for the default)."""
@@ -104,8 +104,10 @@ def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inl
     check("lanes", lanes, LANES)
     t0 = expneg(lanes, exp_fn=exp_fn)
     t, ttag = _take("expneg_fn", expneg_fn, t0, func="expneg", lanes=lanes)
-    if t.params["exp_fn"].name != t0.params["exp_fn"].name:
-        raise ValueError(f"kmath: {func} expneg_fn = {t.name}: not of exp_fn {t0.params['exp_fn'].name}")
+    e, e0 = t.params["exp_fn"], t0.params["exp_fn"]
+    assert isinstance(e, Fn) and isinstance(e0, Fn)  # (``expneg``'s params)
+    if e.name != e0.name:
+        raise ValueError(f"kmath: {func} expneg_fn = {t.name}: not of exp_fn {e0.name}")
     # (out of line: the constants after expneg's call built where used)
     r, rtag = _take("recip_fn", recip_fn, recip(lanes, steps=0), func="recip", lanes=lanes, domain={"unit", "normal"})
     etag = "" if exp_fn is None else _take("exp_fn", exp_fn, exp2(lanes, prec="fp32"))[1]

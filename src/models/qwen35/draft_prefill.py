@@ -21,26 +21,34 @@ Buffers of the drafter's device by "D" + their name (``buffers``): its weight im
 model's W), its KV cache DKV.
 """
 
+from __future__ import annotations
+
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.operators.design import COLS
+from artlite.overlay import OverlayDevice
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
 from artlite.prefill.chunks import SUB_T, heads_ref
-from artlite.prefill.drafter import DrafterPrefill
+from artlite.prefill.drafter import DrafterPrefill, Item, Slice, Tok
 from artlite.prefill.norm import PrefillNormOperator
 
 from .draft import QwenDraft
+
+if TYPE_CHECKING:
+    from .overlay import QwenOverlay
+    from .prefill import QwenPrefill
 
 
 class DraftPrefill(DrafterPrefill):
     """The records of ``draft``'s cache for chunks of ``sizes`` (sub-chunks of at most ``sub``) of the prefill of the
     model ``prefill`` (its GEMM objects, its prep operators)."""
 
-    def __init__(self, draft: QwenDraft, prefill: object):
+    def __init__(self, draft: QwenDraft, prefill: QwenPrefill):
         self.d, self.pf = draft, prefill
         cfg, img, H = draft.cfg, draft.image, draft.H
         self.L, self.H, self.eps = draft.L, H, cfg.rms_norm_eps
@@ -100,14 +108,14 @@ class DraftPrefill(DrafterPrefill):
     def _w(self, g: PG.Gemm) -> str:
         return f"{self.wbuf}[{g.w_off}:{g.w_off + g.op.w_bytes}]"
 
-    def start_items(self, T: int, tok: object) -> list[tuple]:
+    def start_items(self, T: int, tok: Tok) -> list[Item]:
         """A chunk's first items (PX: the embeddings): enorm(emb) into PEH. ``tok(buf, j, op, i=, row=, extra=)``:
         the prefill's sub-chunk slices."""
         t = self.pf._t(T)
         ne = self.ops[t].ne
         return [(ne, tok("PX", j, ne, i=0), self._norm(0), tok("PEH", j, ne, i=2)) for j in range(T // t)]
 
-    def end_items(self, T: int, tok: object, sl: object) -> list[tuple]:
+    def end_items(self, T: int, tok: Tok, sl: Slice) -> list[Item]:
         """A chunk's last items (PX: the last layer's output): the records (module docstring)."""
         t = self.pf._t(T)
         S, o, row = T // t, self.ops[t], self.row
@@ -143,7 +151,7 @@ class DraftPrefill(DrafterPrefill):
         """Slots k .. k + n - 1 of PDN: [enorm | the model's output_norm | hnorm | attn_norm] (H bf16 each)."""
         return f"PDN[{2 * self.H * k}:{2 * self.H * (k + n)}]"
 
-    def static(self, dev: object, ov: object) -> None:
+    def static(self, dev: OverlayDevice, ov: QwenOverlay) -> None:
         """PDN's weights and the drafter's q / k norms in PQN (``QwenPrefill._bind``)."""
         d, b = self.d, f"blk.{self.L}."
         w = [d.f32(b + "nextn.enorm.weight"), ov.f32("output_norm.weight"), d.f32(b + "nextn.hnorm.weight"),
@@ -156,7 +164,7 @@ class DraftPrefill(DrafterPrefill):
         dev.view("PQN")[o:o + qn.nbytes] = qn.view(np.uint8)
         dev.flush("PQN")
 
-    def before(self, dev: object, p0: int, T: int) -> None:
+    def before(self, dev: OverlayDevice, p0: int, T: int) -> None:
         """The carry (row 0 of DY's second region) of a chunk at p0: the last chunk's, zeros at 0."""
         if p0 == 0:
             self.carry[:] = 0
@@ -178,7 +186,7 @@ class DraftPrefill(DrafterPrefill):
         c[:, :self.H // COLS] = (self._w_h @ x).astype(bfloat16).reshape(COLS, -1)
         self.carry[:] = c.view(np.uint8).reshape(-1)
 
-    def after(self, dev: object, p0: int, n: int, T: int) -> None:
+    def after(self, dev: OverlayDevice, p0: int, n: int, T: int) -> None:
         """The next chunk's carry: this one's projection of its last valid row's h; the drafter's cache records of the
         chunk's last record are its (the next step's ring from its V panels: ``attn_steps.AttentionSteps``'s ``_rings_from_prefill``)."""
         o = self.row * (self.R0 + n)

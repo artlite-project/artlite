@@ -150,10 +150,6 @@ Related skills: **aie-kernel-loops** (every kernel loop's source rules), **npu-o
 - There is no native bf16 mmul: `aie::mmul<*,8,8,bfloat16>` lowers to elementwise-emulated intrinsics (II 34 for a
   4-MAC k-step loop). The hardware 8x8x8 path is bfp16ebs8 (`mac_8x8_8x8T`), as used by the GEMMs (`gemm/mac.py`).
   [measured, `artlite.measure_ii`, ATB]
-- IRON's bf16 `kernels.mm(...)` uses the `(4, 8, 8)` mmul geometry on AIE2P; with
-  `emulate_bf16_mmul_with_bfp16=True` it switches to `(8, 8, 8)`. [mlir-aie `python/iron/kernels/linalg.py`]
-- Use `kernels.mm(...).mac_dims` instead of hardcoding the tiling: the returned `ExternalFunction` knows the layout the
-  compiled kernel expects. [mlir-aie `programming_guide/iron_configuration.md`]
 - An operand assembled for an `mmul` must be written in the exact layout the `mmul` expects; otherwise the consumer
   falls back to scalar byte copies. [mlir-aie `skills/aie-kernel-opt`]
 - GEMM tiling has four levels: the AIE API intrinsic tile `r x s x t` (8x8x8 for `bfp16ebs8`), the L1 kernel tile
@@ -215,7 +211,7 @@ Silent wrong results:
 - **A rolled `extract<8>(h)` loop stored the wrong lanes** (in addition to compiling to a switch): unroll lane loops.
 - **`aie::shuffle_up / down*` of a 2048-bit vector** returns an uninitialized vector, with no diagnostic, unless the
   shift is the native length known at compile time (`shuffle_down`: for every shift). This is aie_api #18, fixed by its
-  PR #19 but not yet in mlir-aie: shift 1024-bit halves instead.
+  PR #19 but not yet in `include/aie_api`: shift 1024-bit halves instead.
   At any width, the lowest n lanes of `aie::shuffle_up(v, n)` are not zeros (they come from the shift's other
   register): use `shuffle_up_fill` with a zero vector, or `shuffle_up_rotate` (Q8_0H's centering panels,
   `formats/q4.mm.cc.jinja`).
@@ -269,9 +265,9 @@ Address spaces and layout:
   (`_sp_start_value_DM_stack` + `. += <size>`). Measure a kernel's per-function usage with `ARTLITE_MEASURE_II=1`
   (`stack N B` per function), with `-fstack-size-section` + `llvm-readelf <o> --stack-sizes`, or from the
   `paddxm [sp], #<offset>` prolog in the assembly. The static maximum is a lower bound. Every compile's `checks.py`
-  compares the deepest call chain plus the frame of aiecc's core function (64-128 B) with `stack_size` (a kernel that
-  needed exactly `stack_size` still zeroed parts of a workspace); a decode GEMV dispatcher's code pages count as its
-  callees.
+  compares the deepest kernel call chain plus the frames of the core's control code and of its startup (64 B) with
+  `stack_size` (a kernel that needed exactly `stack_size` still zeroed parts of a workspace); a decode GEMV
+  dispatcher's code pages count as its callees.
 - A frame is mostly spills: a loop that holds 64-lane values (bfp16 panels, 64-lane accumulators) across iterations
   spills them (Q4_K's 8-slot offsets, holding four sum panels over a loop of row groups, take 1.6 KB; one loop over
   (row group, super-block) that pops each one's panels takes 256 B). Where L1 is tight, size the stack to the deepest
@@ -306,17 +302,18 @@ Address spaces and layout:
 
 Debugging a hang or wrong output on the NPU: the npu-debugging skill.
 
-- The compile cache key (`docs/development.md`, Operators) covers the rendered sources, flags, design MLIR,
-  `operators.h` and the toolchain versions; in-place edits of installed toolchain headers are not detected, so set
-  `ARTLITE_IGNORE_CACHE=1`.
-- A build's `build.log` holds the exact `clang++` / `aiecc` invocations and their output (`artlite-cache unpack BUILD`,
-  or `ARTLITE_SAVE_TEMPS=1` on a run); `ARTLITE_LOG_COMMANDS=1` prints them as they run.
+- The compile cache key (`docs/development.md`, Operators) covers the rendered sources, flags, the design
+  (`design.json`'s text), the kernels' headers, the array builder's modules and the toolchain (its own directory);
+  in-place edits of installed toolchain headers are not detected, so set `ARTLITE_IGNORE_CACHE=1`.
+- A build's `build.log` holds the exact `clang++` invocations, their output and the array builder's report
+  (`artlite-cache unpack BUILD`, or `ARTLITE_SAVE_TEMPS=1` on a run); `ARTLITE_LOG_COMMANDS=1` prints the commands as
+  they run.
 - Bring designs up incrementally: one block / layer at a time, then the host handoff between dispatches, then the
   whole chain. [mlir-aie `skills/aie-hw-bringup`]
 - Before blaming the compiler, rule out the stack (section 10), the layout (`tests/dma_model.py`) and the DMA
   patterns. When a stored value reads back as the buffer's initial value, check the store's address in the `.s` file.
-- Program memory overflow (`_XAie_LoadProgMemSection: Overflow of program memory`, or "section '.text' will not fit
-  in region 'program'"): see aie-kernel-perf-optimization section 5.
+- Program memory overflow (the link's "section '.text' will not fit in region 'program'"): see
+  aie-kernel-perf-optimization section 5.
 
 ## 15. Performance reference points
 

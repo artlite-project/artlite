@@ -348,6 +348,12 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
                                   "gin_q": "attn_qkv", "gin_z": "attn_gate", "gdn_out": "ssm_out", "gate": "ffn_gate",
                                   "up": "ffn_up", "down": "ffn_down"}[name] + ".weight"
 
+    def _rotation(self, name: str) -> Rotation:
+        """(PARO) The input rotation of the file's linear ``name``."""
+        t = self.gguf.tensor(name)
+        assert isinstance(t, ParoTensor), name
+        return t.rot()
+
     def moe_folded(self, layer: int) -> list[str]:
         """(PARO) An MoE layer's blocks of moe_in that read its copy x' (the experts' gate / up rotation, the FFN norm's
         weight folded in) as substitutes (``_own``, until the caller drops them): the router's and the shared expert's
@@ -357,7 +363,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         the file holds them (quantized: the fold is within bf16's rounding of the norm's weights)."""
         b = f"blk.{layer}."
         g = self._vec(b + "post_attention_norm.weight")
-        rot = Rotation.identity(g.size) if self.identity else self.gguf.tensor(b + "ffn_gate_exps.weight").rot()
+        rot = Rotation.identity(g.size) if self.identity else self._rotation(b + "ffn_gate_exps.weight")
         inverse = copy_inverse(rot, g)
         names = []
         for n in ("ffn_gate_inp", "ffn_gate_inp_shexp", "ffn_gate_shexp", "ffn_up_shexp"):
@@ -381,7 +387,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         plane of bfp16 is 1-4% off on the folded rows, whose channels the rotation mixes: a slice of 34 tokens up to the
         first attention layer 2.5% off at most with a beta of one plane, 0.7% on average)."""
         b = f"blk.{layer}."
-        inverse = copy_inverse(self.gguf.tensor(b + "attn_gate.weight").rot(), self._vec(b + "attn_norm.weight"))
+        inverse = copy_inverse(self._rotation(b + "attn_gate.weight"), self._vec(b + "attn_norm.weight"))
         names = []
         for n in ("ssm_alpha", "ssm_beta"):
             name = f"{b}{n}.weight"

@@ -40,7 +40,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--refresh-refs", action="store_true",
                      help="recompute the cached CPU references of the slow tests (tests/refs/)")
     parser.addoption("--dump-designs", metavar="DIR", default=None,
-                     help="instead of compiling and running, render every operator's kernel source and MLIR design "
+                     help="instead of compiling and running, render every operator's kernel source and array design "
                           "into DIR (index.jsonl: test -> designs; the tests are skipped there). Diff two dumps to "
                           "check that a refactoring leaves the designs unchanged. The tests run in "
                           "ARTLITE_COMPILE_JOBS processes.")
@@ -177,7 +177,7 @@ _stale_smoke: list[str] = []
 
 # Parallel compilation ---------------------------------------------------------------------------
 # Planning subprocesses run the selected tests (nothing built, no NPU; ARTLITE_COMPILE_JOBS processes, each a
-# contiguous chunk of the tests of about equal time: rendering runs on one thread per process) and stream their designs to a background
+# contiguous chunk of the tests of about equal time: rendering is Python) and stream their designs to a background
 # build queue (artlite.precompile, ARTLITE_COMPILE_JOBS at a time) while the tests run here: their compile()
 # finds the cache, or waits for the build of the same design in progress.
 
@@ -355,8 +355,8 @@ _shard = _Shard()
 
 
 def _dump_in_processes(session: pytest.Session, out: str) -> None:
-    """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
-    not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
+    """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering is Python: one design at a time per
+    process), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
     skipped. The chunks take about equal time by the tests' seconds in the last runs (``_test_record``:
     ``test_app_designs`` builds a whole app per test), the longest first. A chunk starts once its peak (its tests'
     largest in the last runs, ``_Shard``) and the running chunks' fit in the memory free at the start less
@@ -453,23 +453,23 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
 
 
 def _dump(out: str, op: object) -> None:
-    """An operator's kernel source and MLIR, or a fused ELF's (its translation unit and fused design)."""
+    """An operator's kernel source and design, or a fused ELF's (its translation unit and fused design)."""
     from artlite.operators.fused.elf import FusedElf
 
     if isinstance(op, FusedElf):
         spec = op.build_spec()
-        src, mlir = spec.source or "", spec.mlir
+        src, text = spec.source or "", spec.design
     else:
         ks = op.kernel_source()
-        src, mlir = ks.text if ks is not None else "", op.mlir_text()
-    name = f"{type(op).__name__}_{hashlib.sha256((src + mlir).encode()).hexdigest()[:16]}"
+        src, text = ks.text if ks is not None else "", op.design_text()
+    name = f"{type(op).__name__}_{hashlib.sha256((src + text).encode()).hexdigest()[:16]}"
     with _dump_state["lock"]:
-        for ext, text in ((".cc", src), (".mlir", mlir)):
+        for ext, content in ((".cc", src), (".json", text)):
             path = os.path.join(out, name + ext)
             if not os.path.exists(path):  # (named by content; another process may write it at once: replaced whole)
                 tmp = f"{path}.{os.getpid()}.tmp"
                 with open(tmp, "w") as f:
-                    f.write(text)
+                    f.write(content)
                 os.replace(tmp, path)
         with open(os.path.join(out, "index.jsonl"), "a") as f:
             f.write(json.dumps({"test": _dump_state["test"], "op": type(op).__name__, "design": name}) + "\n")

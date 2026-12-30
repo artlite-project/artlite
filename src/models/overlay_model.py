@@ -201,6 +201,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         cal = next((x for x in (self, *self.lanes) if x._t_row and x._kept_at), None)
         if cal is None or not r.step_s:
             return True
+        assert self.BLOCK_MARGIN is not None  # (a block drafter's: ``share``)
         return sum(cal._kept_at[:k]) * r.step_s > self.BLOCK_MARGIN * n * cal._t_row
 
     @property
@@ -412,7 +413,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     def top_k(self, token: int, k: int, penalties: Penalties | None = None) -> tuple[np.ndarray, np.ndarray]:
         """(from the overlay's bf16 logits: the soft cap on the candidates alone)"""
         self._generating()
-        raw = self.steps([token])[0]
+        out = self.steps([token])
+        assert out is not None  # (logits=True)
+        raw = out[0]
         return top_logits(raw, k, self.softcap) if penalties is None else penalties.top(raw, k, self.softcap)
 
     def stale(self) -> None:
@@ -594,6 +597,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             if self.saves and self.on_saved is not None and readout is None else []
         while i < len(tokens):
             if wanted and wanted[0] == self.position:
+                assert self.on_saved is not None  # (``wanted``)
                 self.on_saved(self.checkpoint())
                 del wanted[0]
             stop = wanted[0] - self.position if wanted else len(tokens)  # (the tokens to the next of them)
@@ -614,7 +618,10 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                     n += 1
                 last = logits and i + n == len(tokens)
                 o = self.steps(tokens[i:i + n], logits=last or not steps)  # (a readout's rows: the LM head's input)
-                out = self.cap(o[-1]) if last else None
+                out = None
+                if last:
+                    assert o is not None  # (``logits``)
+                    out = self.cap(o[-1])
                 if readout is not None:
                     readout.take(i, n, lambda j, k: np.stack([self.overlay.hidden(-1, s) for s in range(j, j + k)]))
                 i += n
@@ -659,6 +666,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             self.position += k
             i += k
             for c in inside:  # (before anything else runs on the device)
+                assert self.on_saved is not None  # (``wanted``)
                 self.on_saved(self._saved(c))
                 wanted.remove(c)
             if progress is not None:

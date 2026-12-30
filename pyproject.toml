@@ -10,11 +10,10 @@ description = "Inference engine for the NPU of AMD Ryzen AI processors"
 readme = "README.md"
 license = "LGPL-2.1-or-later AND Apache-2.0 AND GPL-2.0-only WITH Linux-syscall-note"  # csrc/shim_xdna: its LICENSE
 license-files = ["LICENSE", "csrc/shim_xdna/LICENSE"]
-requires-python = ">=3.12,<3.15"  # the pinned mlir_aie's wheels: 3.12-3.14
+requires-python = ">=3.12,<3.15"  # (3.15: not tried)
 # Everything artlite-cli, artlite-server (its web chat included), artlite-bench and artlite-probe run on; tools for
 # working on Artlite are the dev group.
 dependencies = [
-    "mlir_aie==1.5.1.dev82+g242d498",
     "llvm_aie==23.0.0.2026122301+a4c2bbf4",
     "numpy>=2",  # NEP 50 promotion: the host's float32 arithmetic stays float32
     "ml-dtypes>=0.4",  # (the first built for numpy 2)
@@ -69,7 +68,6 @@ wheel.packages = ["src/artlite", "src/models"]
 [tool.uv]
 python-downloads = "automatic"  # uv's default, for `uv venv --managed-python` where a distribution's uv turns it off
 find-links = [
-    "https://github.com/Xilinx/mlir-aie/releases/expanded_assets/latest-wheels-5",
     "https://github.com/Xilinx/llvm-aie/releases/expanded_assets/nightly",
 ]
 # uv sync rebuilds the native module when its sources change (the editable install keeps the Python files in place)
@@ -98,8 +96,8 @@ force-exclude = true  # (so that the format exclusion also holds for files named
 [tool.ruff.lint]
 # ruff's default rule set (pyflakes, bugbear, pyupgrade, isort, pylint errors, ...) plus checks of AGENTS.md rules,
 # each clean on the whole tree: `ruff check` reports only what a change introduced. Not checked, since the tree
-# does not follow them: line length (E501), fully unannotated functions (IRON worker / sequence callbacks),
-# positional parameters beyond 3 (PLR0917: public signatures, positional IRON callbacks).
+# does not follow them: line length (E501), fully unannotated functions (the designs' worker and sequence callbacks),
+# positional parameters beyond 3 (PLR0917: public signatures, those callbacks' positional parameters).
 extend-select = [
     "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",  # see flake8-annotations
     "E711", "E712", "E713", "E714", "E721",  # comparisons with None / True, `not in`, type()
@@ -112,14 +110,15 @@ suppress-none-returning = true  # (but `-> None` is not required)
 mypy-init-return = true
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"iron".msg = "never import IRON operators: Artlite operators are self-contained (aie.iron is fine)"
+"iron".msg = "never import IRON operators: Artlite operators are self-contained (artlite.iron is its own)"
 "torch".msg = "production code imports no torch: numpy and ml_dtypes on the host (tests/ may use torch)"
 
 [tool.ruff.format]
 exclude = ["*"]  # the tree is not uniformly formatted: `ruff format` must not rewrite whole files
 
 [tool.ty.src]
-include = ["src"]  # (the tests annotate parameters and fixtures `object`, replace attributes and pass fakes)
+include = ["src", "tests/array_builder", "tests/iron"]  # (the other tests annotate parameters and fixtures `object`,
+# replace attributes and pass fakes)
 
 [tool.ty.terminal]
 error-on-warning = true
@@ -132,23 +131,11 @@ blanket-ignore-comment = "error"  # a `ty: ignore` names its rule
 # Not checked, since the tree does not follow them:
 missing-union-attribute = "ignore"  # attributes that are None until `load` or `compile` sets them (`overlay.dev`)
 invalid-argument-type = "ignore"  # the same, parameters annotated `object`, a StrEnum's value as a plain string
-no-matching-overload = "ignore"  # (this one and the next four: attributes None until set, `object`, IR values)
-not-callable = "ignore"
-not-iterable = "ignore"
-not-subscriptable = "ignore"
-unsupported-operator = "ignore"
-invalid-type-form = "ignore"  # aie.iron's array types: np.ndarray[(n,), np.dtype[bf16]]
-incompatible-mutable-override = "ignore"  # a narrower type of a base's attribute (an encoder's class, `_npu`)
 
 [[tool.ty.overrides]]
 include = ["src/artlite/archive.py"]
 rules = { import-not-found = "ignore" }  # (backports.zstd, which only Python before 3.14 has)
 
 [[tool.ty.overrides]]
-# The NPU designs' packages: mixins that read the attributes of the class they are mixed into, operators whose geometry's
-# fields are set as properties (`gemm.geometry.expose`), values annotated `object`
-include = [
-    "src/artlite/decode", "src/artlite/formats", "src/artlite/gemm", "src/artlite/moe", "src/artlite/operators",
-    "src/artlite/prefill", "src/models/inkling2", "src/models/qwen35", "src/models/spark",
-]
-rules = { missing-attribute = "ignore" }
+include = ["src/artlite/array", "src/artlite/iron"]  # (the array builder and its front end: every rule ty has)
+rules = { all = "error" }

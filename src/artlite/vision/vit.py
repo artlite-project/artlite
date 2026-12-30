@@ -29,7 +29,7 @@ not help.
 """
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass
 from typing import overload
 
@@ -140,7 +140,7 @@ def vec(get: Callable[[str], Wt | np.ndarray], name: str, n: int) -> np.ndarray:
     return pad(values(get(name)).reshape(-1), n)
 
 
-def kinds_of(names: object, layers: int, probe: str) -> tuple[str, ...]:
+def kinds_of(names: Container[str], layers: int, probe: str) -> tuple[str, ...]:
     """The layers' kinds ("conv", "attn") of an mmproj's tensor names: a layer il is a conv layer where the tensor
     ``probe.format(il=il)`` is there."""
     return tuple("conv" if probe.format(il=il) in names else "attn" for il in range(layers))

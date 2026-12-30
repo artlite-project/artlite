@@ -19,11 +19,11 @@ from the file a window at a time, and the tools' load line ends with both figure
 | the locked-memory limit unlimited | the driver pins the NPU's buffers (a model's weights: GBs) within `ulimit -l`, which is 8 MB on many distributions: below |
 | libdrm | the runtime's build links it (`pkg-config libdrm`; the package `libdrm-dev`, on Fedora `libdrm-devel`) |
 | CMake 3.20 or newer, a C++23 compiler that knows Zen 5 (`-march=znver5`: GCC 14+, Clang 19+) | the runtime and its Python bindings |
-| Python 3.12 to 3.14 (the toolchain wheels' versions), [uv](https://docs.astral.sh/uv/) | uv downloads this Python and installs everything else into a venv |
+| Python 3.12 to 3.14 (the toolchain wheel's versions), [uv](https://docs.astral.sh/uv/) | uv downloads this Python and installs everything else into a venv |
 | FFmpeg (optional) | videos in prompts ([LFM3-VL, LFM3-Omni](models/lfm3.md#videos)): `ffmpeg` and `ffprobe` on PATH read their frames and soundtrack, with llama.cpp's commands (llama.cpp's video input needs them too); without them a video is an error that names them |
 
-`uv sync` installs the AIE toolchains (mlir-aie, Peano) into the venv; XRT and Vitis are not needed. llguidance
-(structured output) comes as a wheel for Linux and Windows: no Rust toolchain.
+`uv sync` installs the AIE toolchain (Peano: the `llvm_aie` wheel) into the venv; XRT and Vitis are not needed.
+llguidance (structured output) comes as a wheel for Linux and Windows: no Rust toolchain.
 
 If `ulimit -l` prints a number, not `unlimited`, raise the limit (Artlite raises its soft limit up to the hard limit,
 which only root can raise), then log in again:
@@ -51,9 +51,9 @@ uv sync --no-dev                            # Artlite (scikit-build-core builds 
 `--managed-python` takes a Python that uv downloads. The distribution's works too where it is 3.12 to 3.14 and its
 headers are installed (`python3-dev`, on Fedora `python3-devel`).
 
-After a `git pull`, run `uv sync --no-dev` again: a commit may pin other toolchain wheels, and uv rebuilds the native
+After a `git pull`, run `uv sync --no-dev` again: a commit may pin another toolchain wheel, and uv rebuilds the native
 module when `csrc/` changed. `artlite-cli`, `artlite-server`, `artlite-bench`, `artlite-probe` and the tests warn when
-the venv's `mlir_aie` or `llvm_aie` is not the version `pyproject.toml` pins; the tools warn, and the tests do not
+the venv's `llvm_aie` is not the version `pyproject.toml` pins; the tools warn, and the tests do not
 start, when the native module is not built from the checkout's `csrc/` (a build records the hash of its sources).
 
 ### Development
@@ -68,7 +68,8 @@ uv pip install --no-build-isolation --no-deps -ve .   # the rebuild
 ```
 
 - `--no-deps`: without it uv reinstalls `llvm_aie` every time (its wheel's tags make uv take it for outdated). The
-  cached designs survive a reinstall: the cache is keyed by the wheels' contents ([Build cache](#build-cache)).
+  cached designs survive a reinstall: the cache is keyed by the toolchain wheel's contents
+  ([Build cache](#build-cache)).
 - `--no-build-isolation`: builds against the venv's nanobind, so its headers stay for IDEs (an isolated build
   removes them afterwards).
 
@@ -83,7 +84,7 @@ uv venv --managed-python && source .venv/bin/activate
 uv sync --no-dev
 ```
 
-The Python that uv installs and the toolchain wheels' programs (Peano's `clang`, `aie-opt`) are built for other
+The Python that uv installs and the toolchain wheel's programs (Peano's `clang` and `lld`) are built for other
 distributions: NixOS runs them through nix-ld, `programs.nix-ld.enable = true;` in the system's configuration. The
 device's group and the locked-memory limit are set there too: `users.users.<name>.extraGroups = [ "render" ];`,
 `security.pam.loginLimits = [ { domain = "*"; type = "-"; item = "memlock"; value = "unlimited"; } ];`.
@@ -96,13 +97,13 @@ differs from Linux:
 | | |
 |---|---|
 | NPU driver | the Ryzen AI driver 32.0.203.304 or newer (Task Manager > Performance > NPU shows it) |
-| XRT | its headers, `xrt_coreutil.lib` and `aiebu-asm.exe` in one directory (usually `C:\Xilinx\XRT`): an XRT 2.21 build or SDK, version 2.21 or newer (`xrt_windows_sdk.zip` of [XRT's release 2.21.75](https://github.com/Xilinx/XRT/releases/tag/2.21.75) holds them in `xrt_sdk\xrt`) |
+| XRT | its headers and `xrt_coreutil.lib` in one directory (usually `C:\Xilinx\XRT`): an XRT 2.21 build or SDK, version 2.21 or newer (`xrt_windows_sdk.zip` of [XRT's release 2.21.75](https://github.com/Xilinx/XRT/releases/tag/2.21.75) holds them in `xrt_sdk\xrt`) |
 | C++ compiler | MSVC 2022 (Build Tools, "Desktop development with C++"), C++23 (`/std:c++latest`) |
 | CMake, Python, uv | as above |
 
-The build finds XRT through `XILINX_XRT`, and the module it builds remembers that directory for `aiebu-asm` (aiecc
-packs fused ELFs with it; mlir-aie's Windows wheels lack it). Set `XILINX_XRT` for the build only: while it is set,
-XRT looks for its driver library there, and every run fails with `No such library '...\xrt_core.dll'`.
+The build finds XRT through `XILINX_XRT`, and the module it builds remembers that directory for XRT's tools
+(`xrt-smi`). Set `XILINX_XRT` for the build only: while it is set, XRT looks for its driver library there, and every
+run fails with `No such library '...\xrt_core.dll'`.
 
 ```powershell
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # once: PowerShell then runs the venv's activate script
@@ -122,8 +123,8 @@ inside a request's JSON.
   `artlite-bench` measures the mode that is set. On a Strix Point laptop (driver 32.0.20102.3930) `default` and
   `performance` ran the array at its top clock alike; `turbo` cut the dispatch round trip from 94 to 58 us;
   `balanced` runs the array at 1267 MHz, `powersaver` at 800 (`artlite-probe`).
-- A hardware context opens from an xclbin that the runtime builds around the program's PDI in memory (aiecc's
-  sections): programs are built as on Linux.
+- A hardware context opens from an xclbin that the runtime builds around the program's PDI in memory: programs are
+  built as on Linux.
 - A fused ELF's control program (fused operators, the prefill's library programs) runs as a transaction of the
   context's kernel: its addresses are resolved on the host as on Linux, PDI loads included, and its DDR patches become
   no-ops (the firmware would take their addresses from the command's buffers).
@@ -147,8 +148,7 @@ inside a request's JSON.
   `xrt-smi examine -r aie-partitions`) and run between Artlite's dispatches, which loses the state an overlay keeps on
   the array (its code pages). Its prologue therefore reloads that state before each of its dispatches, queued right
   ahead of the dispatch (~1 ms each on Krackan Point); on Linux it runs only after another context or an idle gap.
-- Not available: the profiler's register reads (counters; traces work) and `Device.clocks()`, `busy_ns()`
-  (they return 0).
+- Not available: register reads (profiling counters) and `Device.clocks()`, `busy_ns()` (they return 0).
 - The planning step of the tests and `python -m artlite.precompile` work as on Linux.
 
 ### The XRT backend on Linux
@@ -179,11 +179,11 @@ it); later runs load them. Stable Diffusion's UNet and VAE decoder and the visio
 keep their built dispatches there (a few MB per model, the latest build only). No weights are cached: every load converts
 them from the model's files.
 
-The cache holds a directory per toolchain, `tc-<id>/`, named by the contents of the installed llvm-aie and mlir-aie
-wheels, and `common/` for what no toolchain builds (math tables, the server's model index and web UI, the prefill's
-pace calibration). A design's build is keyed by its content only, so reinstalling the same wheels or moving the cache
+The cache holds a directory per toolchain, `tc-<id>/`, named by the contents of the installed llvm-aie wheel, and
+`common/` for what no toolchain builds (math tables, the server's model index and web UI, the prefill's
+pace calibration). A design's build is keyed by its content only, so reinstalling the same wheel or moving the cache
 keeps every build. A build directory holds the design's compressed outputs and, packed in one archive (`temps.tar.zst`),
-every file of its compile: the kernels, the MLIR, the cores' ELFs and `build.log`. The largest, a prefill program's,
+every file of its compile: the kernels, the design, the cores' ELFs and `build.log`. The largest, a prefill program's,
 takes 5 MB. `artlite-cache unpack BUILD` restores the files; `ARTLITE_SAVE_TEMPS=1` keeps those of every design a
 command uses plain and prints where they are.
 

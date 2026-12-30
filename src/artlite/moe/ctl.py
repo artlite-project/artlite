@@ -6,8 +6,8 @@ of chunks, each at data-dependent addresses.
 A column's packet-switched MM2S channel carries its control blocks (stream id ``CID``, routed to the shim's TileControl:
 ``ROUTE``) between its data (id ``XID``; ``PAIR``: data for two columns). Block 0 is the runtime sequence's own fill of
 the control argument: its BD stamps the first stream header (the block's words begin with its first packet's control
-header) and IRON fills move whole objects of the channel's ObjectFifo (block 0 padded by idempotent rewrites,
-``padding``). Block 0 starts block 1; block k >= 1 writes the BDs of its tasks (whole: two packets each,
+header) and the sequence's fills move whole objects of the channel's ObjectFifo (block 0 padded by idempotent
+rewrites, ``padding``). Block 0 starts block 1; block k >= 1 writes the BDs of its tasks (whole: two packets each,
 ``bd_packets``; or their address words), pushes them, then writes block k + 1's BD (no packet header: its words carry
 their stream headers) and pushes it. The channel's FIFO order makes block k + 1 run after the tasks block k queued on it.
 
@@ -18,11 +18,11 @@ sequence's BDs encode them (``txn.Txn.shim_bd``). A layer's streams, thousands o
 
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
 
 from .. import _native, txn
 from ..decode.route import CTL_ARB, CTL_MSEL
 from ..gemm.weight_stream import STREAM_IDS
+from ..iron.taplib import TensorAccessPattern
 from ..npu_regs import SHIM_TILE
 from ..operators.fused.ctrlpkt import parity, slot
 

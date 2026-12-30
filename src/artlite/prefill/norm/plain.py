@@ -3,13 +3,25 @@
 from typing import TYPE_CHECKING
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators.design import COLS, steps
 
 if TYPE_CHECKING:
@@ -22,21 +34,21 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     T, add = op.T, op.add
     EMB, p = op.E, op.p
     n_g = T // (8 * op.cols)  # token groups per core
-    bf = np.dtype[bfloat16]
+    bf = bfloat16
     CH = op.ch
-    chunk_ty = np.ndarray[(8 * CH,), bf]
-    grp_ty = np.ndarray[(8 * EMB,), bf]
+    chunk_ty = array((8 * CH,), bf)
+    grp_ty = array((8 * EMB,), bf)
     nl = 2 if op.lo else 1  # (lo: the chunk's hi panels, then its lo panels)
     U = op.unit
-    pan_ty = np.ndarray[(nl * CH // 8 * U,), bf]  # CH / 8 panels of 72 B (bf16 blocks: 128 B)
-    w_ty = np.ndarray[(EMB,), bf]
-    st_ty = np.ndarray[(256 + 64,), np.dtype[np.float32]]
+    pan_ty = array((nl * CH // 8 * U,), bf)  # CH / 8 panels of 72 B (bf16 blocks: 128 B)
+    w_ty = array((EMB,), bf)
+    st_ty = array((256 + 64,), np.float32)
     E = EMB
-    k_w = Kernel(f"{p}_w", "kernel.o", [chunk_ty, w_ty])
-    k_a = (Kernel(f"{p}_a", "kernel.o", [chunk_ty, chunk_ty, grp_ty, st_ty, np.int32]) if add else
-           Kernel(f"{p}_a0p", "kernel.o", [chunk_ty, w_ty, grp_ty, st_ty, np.int32]) if op.pre else
-           Kernel(f"{p}_a0", "kernel.o", [chunk_ty, grp_ty, st_ty, np.int32]))
-    k_b = Kernel(f"{p}_bl" if op.lo else f"{p}_b", "kernel.o", [grp_ty, w_ty, st_ty, pan_ty, np.int32])
+    k_w = Kernel(f"{p}_w", [chunk_ty, w_ty])
+    k_a = (Kernel(f"{p}_a", [chunk_ty, chunk_ty, grp_ty, st_ty, np.int32]) if add else
+           Kernel(f"{p}_a0p", [chunk_ty, w_ty, grp_ty, st_ty, np.int32]) if op.pre else
+           Kernel(f"{p}_a0", [chunk_ty, grp_ty, st_ty, np.int32]))
+    k_b = Kernel(f"{p}_bl" if op.lo else f"{p}_b", [grp_ty, w_ty, st_ty, pan_ty, np.int32])
     pre, P, col = op.pre, op.out_pitch, op.out_col
 
     xf = [ObjectFifo(chunk_ty, name=f"pn_x{c}", depth=2) for c in range(op.cols)]
@@ -46,7 +58,8 @@ def plain_design(op: "PrefillNormOperator") -> Module:
 
     p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
 
-    def core(x_f, p_f, kw, ka, kb, wb, st, t_p, *rest):
+    def core(x_f: ObjectFifoHandle, p_f: ObjectFifoHandle, kw: Kernel, ka: Kernel, kb: Kernel, wb: Buffer, st: Buffer,
+             t_p: ScratchpadParameter | None, *rest: ObjectFifoHandle | Buffer) -> None:
         if add:
             d_f, o_f = rest
         elif pre:
@@ -109,11 +122,12 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     ps = 1 if E // 64 * U <= 2046 else 2  # (a group's row in pieces: a shim BD's inner dimension <= 1023 words)
     wr = min(1024, E & -E)  # (the weights' fill in rows: E whole ones)
 
-    def seq(*a):
+    def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
         if add:
             x, d, w, xo, xn, xh, ph, dh, oh = a
         else:
             x, w, xn, xh, ph = a
+        assert isinstance(xh, list) and isinstance(ph, list)
         tg = TaskGroup()
         for c in range(op.cols):
             # (a shim BD's inner dimension is <= 1023 words: rows of <= 512 words below)
@@ -121,6 +135,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
             xh[c].fill(w, TensorAccessPattern((nw,), 0, [1, 1, nw // wr, wr], [0, 0, wr, 1]), group=tg)
             xh[c].fill(x, grp(c), group=tg)
             if add:
+                assert isinstance(dh, list) and isinstance(oh, list)
                 dh[c].fill(d, dgrp(c), group=tg)
                 oh[c].drain(xo, TensorAccessPattern((n,), 8 * E * c, [1, n_g, 8 * E // 1024, 1024],
                                                     [0, 8 * op.cols * E, 1024, 1]), group=tg, wait=True)
@@ -136,9 +151,9 @@ def plain_design(op: "PrefillNormOperator") -> Module:
                         group=tg, wait=True)
         tg.finish()
 
-    vt = np.ndarray[(n,), bf]
-    types = [vt] + ([np.ndarray[(nd,), bf]] if add else []) + [np.ndarray[((2 if pre else 1) * E,), bf]]
+    vt = array((n,), bf)
+    types = [vt] + ([array((nd,), bf)] if add else []) + [array(((2 if pre else 1) * E,), bf)]
     types += [vt] if add else []
-    types.append(np.ndarray[((2 if op.lo else 1) * T * P // 64 * U,), bf])
+    types.append(array(((2 if op.lo else 1) * T * P // 64 * U,), bf))
     rt = Runtime(seq, [*types, x_h, p_h, *([d_h, o_h] if add else [])])
-    return Program(NPU2(), rt, workers=workers).resolve_program()
+    return Program(rt, workers=workers).resolve_program()

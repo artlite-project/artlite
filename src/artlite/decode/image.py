@@ -308,6 +308,8 @@ class TileImage:
 
     STAGING = True  # (an expert pool's staging area: module docstring)
     order: np.ndarray | None = None  # (the LM row of each token id when they are not in id order)
+    cfg: Any  # (the model's config, a class of its package in ``models``: set by the model's subclass)
+    layers: list[int]  # (the layers it lays out: the model's subclass sets them)
 
     def __init__(self, gguf: GGUFFile, *, kc: int, payload: int, tile_bytes: int, vocab: int,
                  max_rows: dict[str, int] | None = None, column_major: bool = False, tails: frozenset[str] = frozenset(),
@@ -609,7 +611,7 @@ class TileImage:
         while i < len(made):  # (a batch: blocks until their computed tensors reach COMPUTED_BYTES)
             names: list[str] = []
             j = i
-            while j < len(made) and (j == i or sum(self.gguf.tensor_info[t][3] for t in names) < COMPUTED_BYTES):
+            while j < len(made) and (j == i or sum(self.gguf.tensor_info[t][3] or 0 for t in names) < COMPUTED_BYTES):
                 names += [t for t in made[j][1].tensors if self._computed(t) and t not in names]
                 j += 1
             self._own.update({t: self.gguf.tensor(t) for t in names})

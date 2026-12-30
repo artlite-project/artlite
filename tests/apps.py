@@ -7,7 +7,8 @@ MTP drafter file, the app's default: the design runs the drafter's formats too; 
 with its MTP block and with its DFlash2 drafter (also unsloth's UD-IQ4_XS: gate and up in two formats); the dense
 Qwen3.5 / 3.6 files' models of several sequences (-np8); Qwen4's decode overlay (hyper-connections, the Engram) with its
 MTP block, without a drafter, and with its DFlash2 drafter (also UD-Q4_K_XL's: down tiles of fewer than 16 rows at 8
-slots); Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and Q4_K_M images; the readout models' (no LM head, the prefill's packed chunks): Qwen3-Embedding-4B, MOSS-Image's text encoder
+slots); Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and Q4_K_M images; the readout models' (no LM
+head, the prefill's packed chunks): Qwen3-Embedding-4B and Qwen3-Reranker-0.6B, MOSS-Image's text encoder
 (Qwen3.5-9B's checkpoint), the decision models d3-lite (non-causal), Kev-4B and d1-2B (LFM3, non-causal);
 Spark-X2.6-4B with its DSpark drafter; Flint with its DFlash2 drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M,
 and of 8 sequences without its drafter; MiniCPM5's decode overlay), the vision overlay (the Stable Diffusion UNet's and
@@ -357,6 +358,8 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     # a generative model of Qwen3-Embedding-4B's shapes (Qwen3-4B's), and the readout model
     "qwen3-embedding-4B-Q4_K_M": _llama(qwen3_gguf("embedding-4B"), "hilo"),
     "qwen3-embedding-4B-Q4_K_M-readout": _llama(qwen3_gguf("embedding-4B"), "hilo", readout=True),
+    # (its prefill attention: rings over the memory tiles, which the 4B's 32 queries do not take)
+    "qwen3-reranker-0.6B-Q8_0": _llama(qwen3_gguf("reranker-0.6B"), "hilo", readout=True),
     "qwen3-0.6B-PARO": _llama(checkpoint("qwen3-0.6B-paro"), "hilo"),
     "qwen3.5-0.8B-PARO": (checkpoint("qwen3.5-0.8B-paro"), _qwen),
     "qwen3.6-35B-A3B-PARO": (checkpoint("qwen3.6-35B-A3B-paro"), _qwen),

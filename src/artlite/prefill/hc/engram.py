@@ -31,12 +31,24 @@ Numerics: the sums in fp32 of bf16 products (x gamma in fp32, as hi + lo); the g
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -92,22 +104,23 @@ class EngramSumsOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SUMS.render(p=self.p, C=CH)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, H, hc, p = self.T, self.H, self.hc, self.p
         n_g = T // 8
-        bf = np.dtype[bfloat16]
-        in_ty = np.ndarray[(GQ_ELEMS,), bf]  # (x, key, value of 8 tokens; the gamma object)
-        out_ty = np.ndarray[(64,), bf]  # (a group's 4 x 8 sums, fp32)
-        g_ty = np.ndarray[(CH,), np.dtype[np.float32]]
-        k_g = Kernel(f"{p}_gam", "kernel.o", [in_ty, g_ty])
-        k_s = Kernel(f"{p}_sums", "kernel.o", [in_ty, g_ty, out_ty])
+        bf = bfloat16
+        in_ty = array((GQ_ELEMS,), bf)  # (x, key, value of 8 tokens; the gamma object)
+        out_ty = array((64,), bf)  # (a group's 4 x 8 sums, fp32)
+        g_ty = array((CH,), np.float32)
+        k_g = Kernel(f"{p}_gam", [in_ty, g_ty])
+        k_s = Kernel(f"{p}_sums", [in_ty, g_ty, out_ty])
         cores = [(c, h) for c in range(COLS) for h in range(2)]
         fi = {k: ObjectFifo(in_ty, name=f"es_i{k[0]}_{k[1]}", depth=2) for k in cores}
         fo = {k: ObjectFifo(out_ty, name=f"es_o{k[0]}_{k[1]}", depth=2) for k in cores}
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_o, kg, ks, g, t_p):
+        def core(f_i: ObjectFifoHandle, f_o: ObjectFifoHandle, kg: Kernel, ks: Kernel, g: Buffer,
+                 t_p: ScratchpadParameter | None) -> None:
             a = f_i.acquire(1)
             kg(a, g)
             f_i.release(1)
@@ -122,7 +135,8 @@ class EngramSumsOperator(ArtcOperator):
         N = COLS * self.e_pitch
         n_x, n_e, n_s = T * hc * H, T * N, 2 * COLS * hc * T * 4
 
-        def seq(X, EK, EV, GQ, ES, ih, oh):
+        def seq(X: RuntimeData, EK: RuntimeData, EV: RuntimeData, GQ: RuntimeData, ES: RuntimeData,
+                ih: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             tg = TaskGroup()
             for i, (c, h) in enumerate(cores):
                 ih[i].fill(GQ, TensorAccessPattern((COLS * hc * GQ_ELEMS,), (c * hc + h) * GQ_ELEMS,
@@ -135,13 +149,13 @@ class EngramSumsOperator(ArtcOperator):
                             group=tg, wait=True)
             tg.finish()
 
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, [fi[k].prod(tile=Tile(k[0], 0)) for k in cores],
                            [fo[k].cons(tile=Tile(k[0], 0)) for k in cores]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
-def _part(src: object, n: int, off: int, n_g: int, N: int) -> ChainPart:
+def _part(src: RuntimeData, n: int, off: int, n_g: int, N: int) -> ChainPart:
     """(a chained fill's part: 8 rows of CH from ``off`` of a buffer of row N per token group)"""
     return ChainPart(src, TensorAccessPattern((n,), off, [n_g, 1, 8, CH], [8 * N, 0, N, 1]))
 
@@ -177,32 +191,34 @@ class EngramCombineOperator(ArtcOperator):
         return _COMB.render(p=self.p, C=CH, H=self.H, eps=repr(float(np.float32(self.eps))), EN_AT=EN_AT, HIST=HIST,
                             TAPS=TAPS)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, H, hc, p = self.T, self.H, self.hc, self.p
         n_g = T // 8
-        bf, f32, i32 = np.dtype[bfloat16], np.dtype[np.float32], np.dtype[np.int32]
-        in_ty = np.ndarray[(OBJ // 2,), bf]
-        out_ty = np.ndarray[(8 * CH,), bf]  # (x' of 8 tokens; the ring's 4 rows)
-        w_ty = np.ndarray[((TAPS + 1) * CH,), f32]
-        ring_ty = np.ndarray[(HIST * CH,), f32]
-        row_ty = np.ndarray[(CH,), f32]
-        st_ty = np.ndarray[(16,), i32]
-        sc_ty = np.ndarray[(64,), f32]
-        tb_ty = np.ndarray[(CH,), bf]
+        bf, f32, i32 = bfloat16, np.float32, np.int32
+        in_ty = array((OBJ // 2,), bf)
+        out_ty = array((8 * CH,), bf)  # (x' of 8 tokens; the ring's 4 rows)
+        w_ty = array(((TAPS + 1) * CH,), f32)
+        ring_ty = array((HIST * CH,), f32)
+        row_ty = array((CH,), f32)
+        st_ty = array((16,), i32)
+        sc_ty = array((64,), f32)
+        tb_ty = array((CH,), bf)
         tab = SILU.table_words()
-        tab_ty = np.ndarray[(tab.size,), np.dtype[np.uint32]]
-        k_w = Kernel(f"{p}_w", "kernel.o", [in_ty, w_ty, st_ty, np.int32])
-        k_h = Kernel(f"{p}_h", "kernel.o", [in_ty, ring_ty])
-        k_g = Kernel(f"{p}_grp", "kernel.o", [in_ty, out_ty, w_ty, ring_ty, row_ty, sc_ty, st_ty, row_ty, row_ty,
+        tab_ty = array((tab.size,), np.uint32)
+        k_w = Kernel(f"{p}_w", [in_ty, w_ty, st_ty, np.int32])
+        k_h = Kernel(f"{p}_h", [in_ty, ring_ty])
+        k_g = Kernel(f"{p}_grp", [in_ty, out_ty, w_ty, ring_ty, row_ty, sc_ty, st_ty, row_ty, row_ty,
                                                tb_ty, tb_ty, tab_ty, tab_ty])
-        k_e = Kernel(f"{p}_end", "kernel.o", [ring_ty, st_ty, out_ty, np.int32])
+        k_e = Kernel(f"{p}_end", [ring_ty, st_ty, out_ty, np.int32])
         cores = [(c, h) for c in range(COLS) for h in range(2)]
         fi = {k: ObjectFifo(in_ty, name=f"ec_i{k[0]}_{k[1]}", depth=2) for k in cores}
         fo = {k: ObjectFifo(out_ty, name=f"ec_o{k[0]}_{k[1]}", depth=2) for k in cores}
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_o, kw, kh, kg, ke, w, ring, junk, sc, st, y, z, tb, ts, ta, tb2, t_p):
+        def core(f_i: ObjectFifoHandle, f_o: ObjectFifoHandle, kw: Kernel, kh: Kernel, kg: Kernel, ke: Kernel,
+                 w: Buffer, ring: Buffer, junk: Buffer, sc: Buffer, st: Buffer, y: Buffer, z: Buffer, tb: Buffer,
+                 ts: Buffer, ta: Buffer, tb2: Buffer, t_p: ScratchpadParameter | None) -> None:
             a = f_i.acquire(1)
             kw(a, w, st, T if t_p is None else t_p.read())
             f_i.release(1)
@@ -232,7 +248,8 @@ class EngramCombineOperator(ArtcOperator):
         N = COLS * self.e_pitch
         n_x, n_e, n_s, n_w = T * hc * H, T * N, 2 * COLS * hc * T * 4, COLS * hc * SLOT // 2
 
-        def seq(X, E, ES, W, XO, WO, ih, oh):
+        def seq(X: RuntimeData, E: RuntimeData, ES: RuntimeData, W: RuntimeData, XO: RuntimeData, WO: RuntimeData,
+                ih: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             tg = TaskGroup()
             for i, (c, h) in enumerate(cores):
                 s0 = (c * hc + h) * SLOT // 2  # (the core's slot)
@@ -246,10 +263,10 @@ class EngramCombineOperator(ArtcOperator):
                             wait=True)
             tg.finish()
 
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, [fi[k].prod(tile=Tile(k[0], 0)) for k in cores],
                            [fo[k].cons(tile=Tile(k[0], 0)) for k in cores]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 # ----------------------------------------------------------------------

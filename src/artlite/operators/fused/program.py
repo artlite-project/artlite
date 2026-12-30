@@ -1,7 +1,8 @@
 """Programs assembled on the host from a library ELF's control program (``Library``; no device here).
 
-aiecc lowers a library's runlist to one block per entry: a ConfigureOp (an expanded PDI load: the array reset and its
-design's configuration, ending with the cores' enables) and a RunOp. A program lists items, each an entry with the
+A library's control program (``array.sequence.main_program``) has one block per entry: a ConfigureOp (an expanded PDI
+load: the array reset and its design's configuration, ending with the cores' enables) and a RunOp (the entry's runtime
+sequence). A program lists items, each an entry with the
 device addresses of its arguments; ``Assembler.assemble`` writes the items' RunOps with those addresses, an entry's
 configuration only where the previous item is of another design:
 
@@ -54,6 +55,8 @@ if TYPE_CHECKING:
 # Bytes of a program's piece (a dispatch: ``Library.run``) at most: the process's two piece BOs share its device heap
 # with the PDIs (smaller on a heap that cannot grow: ``library.Pieces``)
 PIECE_BYTES = 24 << 20
+_CORE_CONTROL = CORE_TILE.control[0]
+_MEM_BD_WORDS = (MEM_TILE.bds[1] - MEM_TILE.bds[0]) // 4
 
 
 Item = tuple[int, Sequence[int]]  # (entry, the device addresses of its arguments)
@@ -118,10 +121,10 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
          ) -> tuple[np.ndarray, np.ndarray, list[Block], list[np.ndarray]]:
     """A library ELF's control program (patched, 32-bit words) -> its header, its preamble (the operations before the
     first PDI load: the scratchpad's creation), one ``Block`` per entry and the two PDI loads its configurations
-    alternate between; the load that aiecc appends to a sequence of an odd number of configurations (so that it ends
-    on the PDI opposite its first, which the next dispatch's first load must not skip) left out. ``bds``: its data
+    alternate between; the load that the builder appends to a program of an odd number of configurations (so that it
+    ends on the PDI opposite its first, which the next dispatch's first load must not skip) left out. ``bds``: its data
     BDs, ``slots``: where the ELF placed each entry's arguments. Its DDR patches go, and the no-ops XRT's form puts in
-    their place (``txn.without_ddr_patches``): aiebu made each patch a relocation of the BD before it, which the host
+    their place (``txn.without_ddr_patches``): the ELF makes each patch a relocation of the BD before it, which the host
     resolves and the firmware skips (0.018 us each, as 12 no-ops on XRT 0.35 us). The RunOps' parameter syncs into the
     cores become host writes (``bdelide.host_params``), and their periodic regions are written out (``repeat.unroll``)."""
     keep = np.ones(len(code), bool)
@@ -137,9 +140,9 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
     def enables(a: int, b: int) -> list[int]:
         """The operations of ops[a:b] that enable a core."""
         return [i for i in range(a, b) if ops[i][1] == txn.OP_MASKWRITE
-                and code[starts[i] + 2] & 0xFFFFF == CORE_TILE.control[0] and code[starts[i] + 4] & 1]
+                and code[starts[i] + 2] & 0xFFFFF == _CORE_CONTROL and code[starts[i] + 4] & 1]
 
-    if len(loads) > 2 and not enables(loads[-2], loads[-1]):  # (aiecc's parity load: docstring)
+    if len(loads) > 2 and not enables(loads[-2], loads[-1]):  # (the builder's parity load: docstring)
         cut = loads[-2]
         ops, starts = ops[:cut], starts[:cut + 1]
         loads[-2:] = [cut]
@@ -186,7 +189,7 @@ class Assembler:
         configuration with the array reset)."""
         self.header, self.preamble, self.blocks, self.loadpdi = _cut(code, bds, slots)
         # (the PDI load of the next configuration with the reset, the other most likely the firmware's last; the first:
-        # the second, as aiecc starts)
+        # the second, as the control program starts)
         self.parity = 1
         self.item_ops: list[int] = []  # (the last ``assemble``'s operation count through the end of each of its items)
         self.params = np.zeros((0, 2), np.int64)  # (the last ``assemble``'s core parameter words: ``assemble``)
@@ -308,7 +311,7 @@ class Assembler:
             stop = (qp.cores - qe.tiles) | set(crossers) | {t for t, _ in locks if t in qp.cores}
             t = txn.Txn()
             for c, r in sorted(stop):
-                t.write32(txn.tile_address(c, r, CORE_TILE.control[0]), CORE_CONTROL_RESET)
+                t.write32(txn.tile_address(c, r, _CORE_CONTROL), CORE_CONTROL_RESET)
             for (c, r), k in sorted(locks):
                 for v in (ctrlpkt.LOCK_FLUSH, 0):
                     t.write32(txn.tile_address(c, r, ctrlpkt.LOCKS[2][0] + 16 * k), v)
@@ -347,7 +350,7 @@ class Assembler:
         parts, n_ops, prev = [self.header, self.preamble], len(self.preamble) // 4, None  # (CREATE_SCRATCHPAD: 4 words)
         self.item_ops = ends = []
         size, params = self.header.size + self.preamble.size, []
-        state = np.full((64, (MEM_TILE.bds[1] - MEM_TILE.bds[0]) // 4), -1, np.int64)  # (per column: the BDs held)
+        state = np.full((64, _MEM_BD_WORDS), -1, np.int64)  # (per column: the BDs held)
         ports: dict[int, dict[int, int]] = {}  # (the port configurations since the last array reset, per tile)
         conf: tuple[int, bool] | None = None  # (the last configuration's entry, whether with the reset: ``_trim``)
         ids: set[tuple[int, int, int]] = set()  # (the shim channels' controller ids since the last array reset)

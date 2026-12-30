@@ -11,22 +11,23 @@ Metadata words of the model cores (``M_MODEL`` on): ``words.py``.
 
 import functools
 from collections.abc import Callable
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, Lock, ObjectFifo, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from artlite.array.model import MemType, Module
 from artlite.decode import attn256 as AT
 from artlite.decode import gemv
 from artlite.decode.attn256_design import Attn256DecodeOperator
 from artlite.decode.design import _Streams
 from artlite.decode.protocol import C_LEN, MAX_K, META, SLOTS, XPAY
+from artlite.iron import Buffer, Kernel, Lock, ObjectFifo, ObjectFifoHandle, Worker
+from artlite.iron.controlflow import forever_, range_
+from artlite.iron.device import Tile
+from artlite.iron.types import array
 from artlite.operators import kmath
-from artlite.operators.design import COLS, range32
+from artlite.operators.design import COLS
 
 from . import gdn as GD
 from .words import F_GDN, FLAGS, GDN_IN, M_HPAN
@@ -37,21 +38,21 @@ class _ChunkwiseKit(NamedTuple):
     index in it and the makers of its X kernels and D kernels."""
 
     gw: dict[str, int]
-    gws_ty: Any
-    d_ty: Any
+    gws_ty: MemType
+    d_ty: MemType
     i_g: int
     kx: Callable[[str], Kernel]
     kd: Callable[[str], Kernel]
 
 
-def _take(x_f: ObjectFifo, ws: Buffer, k: Kernel) -> None:
+def _take(x_f: ObjectFifoHandle, ws: Buffer, k: Kernel) -> None:
     """An X object into the workspace."""
     x = x_f.acquire(1)
     k(x, ws)
     x_f.release(1)
 
 
-def _emit(d_f: ObjectFifo, ws: Buffer, k: Kernel) -> None:
+def _emit(d_f: ObjectFifoHandle, ws: Buffer, k: Kernel) -> None:
     """A D object out of the workspace."""
     d = d_f.acquire(1)
     k(ws, d)
@@ -127,7 +128,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
             gdn = ""
         elif self.slots == 16:
             gdn = self.gdn.render(p, skip=self.phase_skip())
-        elif self.gdn.slots == 8:
+        elif isinstance(self.gdn, GD.Gdn8):
             gdn = self.gdn.render(p, skip=self.phase_skip(), page=self.model_page if self.model_pages else 0)
         else:
             gdn = self.gdn.render(p, skip=self.phase_skip())
@@ -153,24 +154,26 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         """The token-by-token GDN cores (``gdn``): the step's message on M, per conv pair its objects, its k history, per
         pair of v heads its 32 state panels."""
         p, P, gdn = s.p, self.PREFIX, self.gdn
-        bf, i32 = np.dtype[bfloat16], np.dtype[np.int32]
+        bf, i32 = bfloat16, np.int32
         x_ty, c_ty = s.x_ty, s.c_ty
         gr = self.GDN_ROW
         GW = gdn.workspace()
-        gws_ty = np.ndarray[(GW["size"] // 4,), i32]
-        d_ty = np.ndarray[(GD.D_BYTES // 2,), bf]
+        gws_ty = array((GW["size"] // 4,), i32)
+        d_ty = array((GD.D_BYTES // 2,), bf)
         i_g = GW["st"] // 4
-        k_gbegin = Kernel(f"{p}_gbegin", "kernel.o", [x_ty, gws_ty])
-        k_gmsg = Kernel(f"{p}_gmsg", "kernel.o", [c_ty, gws_ty])
-        k_gconv = Kernel(f"{p}_gconv", "kernel.o", [x_ty, gws_ty, d_ty])
-        k_gkold = Kernel(f"{p}_gkold", "kernel.o", [x_ty, gws_ty])
-        k_gknew = Kernel(f"{p}_gknew", "kernel.o", [gws_ty, d_ty])
-        k_gdl = Kernel(f"{p}_gdl", "kernel.o", [x_ty, gws_ty])
-        k_gpanel = Kernel(f"{p}_gpanel", "kernel.o", [x_ty, gws_ty, d_ty])
-        k_gdlout = Kernel(f"{p}_gdlout", "kernel.o", [gws_ty, d_ty])
-        k_gout = Kernel(f"{p}_gout", "kernel.o", [gws_ty, d_ty])
+        k_gbegin = Kernel(f"{p}_gbegin", [x_ty, gws_ty])
+        k_gmsg = Kernel(f"{p}_gmsg", [c_ty, gws_ty])
+        k_gconv = Kernel(f"{p}_gconv", [x_ty, gws_ty, d_ty])
+        k_gkold = Kernel(f"{p}_gkold", [x_ty, gws_ty])
+        k_gknew = Kernel(f"{p}_gknew", [gws_ty, d_ty])
+        k_gdl = Kernel(f"{p}_gdl", [x_ty, gws_ty])
+        k_gpanel = Kernel(f"{p}_gpanel", [x_ty, gws_ty, d_ty])
+        k_gdlout = Kernel(f"{p}_gdlout", [gws_ty, d_ty])
+        k_gout = Kernel(f"{p}_gout", [gws_ty, d_ty])
 
-        def gdn_fn(x_f, m_f, d_f, gbegin, gmsg, gconv, gkold, gknew, gdl, gpanel, gdlout, gout, ws):
+        def gdn_fn(x_f: ObjectFifoHandle, m_f: ObjectFifoHandle, d_f: ObjectFifoHandle, gbegin: Kernel, gmsg: Kernel,
+                   gconv: Kernel, gkold: Kernel, gknew: Kernel, gdl: Kernel, gpanel: Kernel, gdlout: Kernel,
+                   gout: Kernel, ws: Buffer) -> None:
             def conv2() -> None:  # two conv objects, their histories in one D object
                 d = d_f.acquire(1)
                 for _ in range_(2):
@@ -204,7 +207,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                             x = x_f.acquire(1)
                             gdl(x, ws)
                             x_f.release(1)
-                            for _ in range32(32, unroll=False):
+                            for _ in range_(32, unroll=False):
                                 x = x_f.acquire(1)
                                 d = d_f.acquire(1)
                                 gpanel(x, ws, d)
@@ -223,12 +226,12 @@ class QwenDecodeOperator(Attn256DecodeOperator):
             workers.append(Worker(gdn_fn, [s.x_l1[c].cons(depth=1, **s.x_kw), s.m_fifos[c].cons(), d_fifos[c][1].prod(), k_gbegin,
                                            k_gmsg, k_gconv, k_gkold, k_gknew, k_gdl, k_gpanel, k_gdlout, k_gout,
                                            gws],
-                                  tile=Tile(c, gr), stack_size=self.GDN_STACK, dynamic_objfifo_lowering=True,
+                                  tile=Tile(c, gr), stack_size=self.GDN_STACK,
                                   while_true=False))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         self._gws, self._tabs = {}, []  # (made per program: ``_gws_of``, ``_gdn8_workers``)
-        return super().get_mlir_artifact()
+        return super().get_design()
 
     def _pins(self) -> dict[str, int]:
         """(and an 8-slot GDN core's helper scratch: a branching step's branch, ``gdn.HS8_AT``)"""
@@ -242,27 +245,27 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         """Column c's GDN workspace (chunkwise; the helper's ``_help`` of 8 slots takes it too)."""
         if c not in self._gws:
             GW = self.gdn.workspace()
-            self._gws[c] = Buffer(np.ndarray[(GW["size"] // 4,), np.dtype[np.int32]], name=f"{self.PREFIX}_gws{c}",
+            self._gws[c] = Buffer(array((GW["size"] // 4,), np.int32), name=f"{self.PREFIX}_gws{c}",
                                   initial_value=np.zeros(GW["size"] // 4, np.int32), tile=Tile(c, self.GDN_ROW))
         return self._gws[c]
 
     def _help(self, c: int) -> tuple[Kernel, Buffer]:
         """The helper's GDN work: ``hgdn`` on column c's GDN workspace."""
         GW = self.gdn.workspace()
-        k = Kernel(f"{self.pfx}_hgdn", "kernel.o", [np.ndarray[(GW["size"] // 4,), np.dtype[np.int32]],
-                                                    np.ndarray[(self.xp_bytes,), np.dtype[np.uint8]]])
+        k = Kernel(f"{self.pfx}_hgdn", [array((GW["size"] // 4,), np.int32),
+                                                    array((self.xp_bytes,), np.uint8)])
         return k, self._gws_of(c)
 
     def _chunkwise_kit(self, s: _Streams) -> _ChunkwiseKit:
         """The types and kernel makers a chunkwise GDN core shares (``gdn``'s workspace, its D object, the X kernels'
         and D kernels' signatures)."""
         gw = self.gdn.workspace()
-        gws_ty = np.ndarray[(gw["size"] // 4,), np.dtype[np.int32]]
-        d_ty = np.ndarray[(GD.D_BYTES // 2,), np.dtype[bfloat16]]
+        gws_ty = array((gw["size"] // 4,), np.int32)
+        d_ty = array((GD.D_BYTES // 2,), bfloat16)
         x_ty, p = s.x_ty, s.p
         return _ChunkwiseKit(gw, gws_ty, d_ty, gw["st"] // 4,
-                             lambda n: Kernel(f"{p}_{n}", "kernel.o", [x_ty, gws_ty]),
-                             lambda n: Kernel(f"{p}_{n}", "kernel.o", [gws_ty, d_ty]))
+                             lambda n: Kernel(f"{p}_{n}", [x_ty, gws_ty]),
+                             lambda n: Kernel(f"{p}_{n}", [gws_ty, d_ty]))
 
     def _add_chunkwise_workers(self, s: _Streams, workers: list[Worker], d_fifos: list[tuple[int, ObjectFifo]],
                                fn: Callable, ks: list[Kernel], kit: _ChunkwiseKit, *, msg: bool) -> None:
@@ -276,8 +279,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                                 Lock(Tile(c, self.GDN_ROW), lock_id=GD.L_HDONE, init=0, name=f"{P}_hdone{c}")]
             args = [s.x_l1[c].cons(depth=1, **s.x_kw), *([s.m_fifos[c].cons()] if msg else []), d_fifos[c][1].prod(), *ks,
                     self._gws_of(c), *self._gtabs(c)]
-            workers.append(Worker(fn, args, tile=Tile(c, self.GDN_ROW), stack_size=self.GDN_STACK,
-                                  dynamic_objfifo_lowering=True, while_true=False))
+            workers.append(Worker(fn, args, tile=Tile(c, self.GDN_ROW), stack_size=self.GDN_STACK, while_true=False))
 
     def _gdn8_workers(self, s: _Streams, workers: list[Worker], d_fifos: list[tuple[int, ObjectFifo]]) -> None:
         """The GDN cores of an 8-slot design (``gdn``'s "8 slots"): per step (after the header) per k head its q block (its
@@ -288,12 +290,14 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         x_ty, i_g, kx, kd, gws_ty = s.x_ty, kit.i_g, kit.kx, kit.kd, kit.gws_ty
         assert self.GWS8_AT + kit.gw["size"] <= GD.HS8_AT and GD.HS8_AT + self.hs_bytes <= GD.SILU_TAB[1] - 0x70000, kit.gw
         assert GD.HB["size"] <= self.hs_bytes
-        ks = [kx("gbegin"), kx("gw"), kx("gconv"), kx("gk"), kx("gvr"), Kernel(f"{p}_gwait", "kernel.o", [gws_ty]),
-              Kernel(f"{p}_gpanel", "kernel.o", [x_ty, gws_ty, kit.d_ty]), kx("gpanel0"), kd("ghq"), kd("ghv"), kd("ghv2"),
+        ks = [kx("gbegin"), kx("gw"), kx("gconv"), kx("gk"), kx("gvr"), Kernel(f"{p}_gwait", [gws_ty]),
+              Kernel(f"{p}_gpanel", [x_ty, gws_ty, kit.d_ty]), kx("gpanel0"), kd("ghq"), kd("ghv"), kd("ghv2"),
               kd("gout")]
         nv = gdn.hc // 2
 
-        def gdn_fn(x_f, d_f, gbegin, gw, gconv, gk, gvr, gwait, gpanel, gpanel0, ghq, ghv, ghv2, gout, ws, *_tabs):
+        def gdn_fn(x_f: ObjectFifoHandle, d_f: ObjectFifoHandle, gbegin: Kernel, gw: Kernel, gconv: Kernel, gk: Kernel,
+                   gvr: Kernel, gwait: Kernel, gpanel: Kernel, gpanel0: Kernel, ghq: Kernel, ghv: Kernel, ghv2: Kernel,
+                   gout: Kernel, ws: Buffer, *_tabs: Buffer) -> None:
             take, emit = functools.partial(_take, x_f, ws), functools.partial(_emit, d_f, ws)  # (a D object from the workspace)
 
             for _ in forever_():
@@ -302,7 +306,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                     x_f.acquire(1)
                     x_f.release(1)
                 for _ in range_(ws[i_g + GD.G_ON]):  # (after the header: ``gbegin``)
-                    for _ in range32(2, unroll=False):  # the k heads
+                    for _ in range_(2, unroll=False):  # the k heads
                         take(gw)  # q
                         take(gconv)
                         emit(ghq)
@@ -311,7 +315,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                         take(gk)
                         emit(ghv)
                         emit(ghv2)
-                        for _ in range32(nv, unroll=False):  # its v heads
+                        for _ in range_(nv, unroll=False):  # its v heads
                             take(gw)
                             take(gconv)
                             take(gvr)
@@ -333,7 +337,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
     def _gtabs(self, c: int) -> list[Buffer]:
         """Column c's SiLU table copies in the GDN core's memory (used through their addresses only)."""
         P = self.PREFIX
-        self._tabs += [Buffer(np.ndarray[(1600 // 4,), np.dtype[np.uint32]], name=f"{P}_gtab{c}_{i}", tile=Tile(c, self.GDN_ROW),
+        self._tabs += [Buffer(array((1600 // 4,), np.uint32), name=f"{P}_gtab{c}_{i}", tile=Tile(c, self.GDN_ROW),
                               address=a - 0x70000, initial_value=kmath.SILU.table_words()) for i, a in enumerate(GD.SILU_TAB)]
         return self._tabs[-2:]
 
@@ -345,12 +349,15 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         kit = self._chunkwise_kit(s)
         x_ty, i_g, kx, kd, gws_ty = s.x_ty, kit.i_g, kit.kx, kit.kd, kit.gws_ty
         assert self.GWS8_AT + kit.gw["size"] <= GD.SILU_TAB[1] - 0x70000, kit.gw
-        ks = [kx("gbegin"), Kernel(f"{p}_gmsg", "kernel.o", [s.c_ty, gws_ty]), kx("gq"), kx("gqw"), kx("gk"), kx("gv"), kx("gvh"),
-              kx("gxy"), Kernel(f"{p}_gsolve", "kernel.o", [gws_ty]), Kernel(f"{p}_gupd", "kernel.o", [x_ty, gws_ty, kit.d_ty]),
+        ks = [kx("gbegin"), Kernel(f"{p}_gmsg", [s.c_ty, gws_ty]), kx("gq"), kx("gqw"), kx("gk"), kx("gv"), kx("gvh"),
+              kx("gxy"), Kernel(f"{p}_gsolve", [gws_ty]), Kernel(f"{p}_gupd", [x_ty, gws_ty, kit.d_ty]),
               kd("ghq"), kd("ghk"), kd("gvhout"), kd("gout")]
         nv = gdn.hc // 2
 
-        def gdn_fn(x_f, m_f, d_f, gbegin, gmsg, gq, gqw, gk, gv, gvh, gxy, gsolve, gupd, ghq, ghk, gvhout, gout, ws, *_tabs):
+        def gdn_fn(x_f: ObjectFifoHandle, m_f: ObjectFifoHandle, d_f: ObjectFifoHandle, gbegin: Kernel, gmsg: Kernel,
+                   gq: Kernel, gqw: Kernel, gk: Kernel, gv: Kernel, gvh: Kernel, gxy: Kernel, gsolve: Kernel,
+                   gupd: Kernel, ghq: Kernel, ghk: Kernel, gvhout: Kernel, gout: Kernel, ws: Buffer,
+                   *_tabs: Buffer) -> None:
             take, emit = functools.partial(_take, x_f, ws), functools.partial(_emit, d_f, ws)  # (a D object from the workspace)
 
             for _ in forever_():
@@ -363,16 +370,16 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                     gmsg(m, ws)
                     m_f.release(1)
                 for _ in range_(ws[i_g + GD.G_ON]):
-                    for _ in range32(2, unroll=False):  # the k heads
+                    for _ in range_(2, unroll=False):  # the k heads
                         take(gq)
                         take(gqw)
                         emit(ghq)
                         take(gk)
                         emit(ghk)
-                        for _ in range32(nv, unroll=False):  # its v heads
+                        for _ in range_(nv, unroll=False):  # its v heads
                             take(gv)
                             take(gvh)
-                            for _ in range32(16, unroll=False):
+                            for _ in range_(16, unroll=False):
                                 x = x_f.acquire(1)
                                 gxy(x, ws)
                                 for _ in range_(ws[i_g + GD.G_NPD]):  # (1: the step ends its block, the panel's update out)

@@ -1,6 +1,6 @@
 """NPU transactions (the ``insts.bin`` format) built on the host.
 
-aiecc lowers an operator's runtime sequence to a transaction: a list of register
+``artlite.array.sequence`` lowers an operator's runtime sequence to a transaction: a list of register
 writes and waits that the NPU firmware executes for one dispatch. A design whose
 cores interpret their inputs (the Gemma decode overlay) is sequenced at run time
 instead: the host writes the transaction of every dispatch itself - which shim DMA
@@ -8,7 +8,7 @@ reads and writes to issue, in which order, how long - so one compiled design run
 any number of phases, tokens or variants without a recompile or a second hardware
 context.
 
-:class:`Txn` encodes the operations (word layout: mlir-aie ``aie/Runtime/TxnEncoding.h``).
+:class:`Txn` encodes the operations (word layout: MLIR-AIE's ``aie/Runtime/TxnEncoding.h``).
 The shim DMA helpers write a buffer descriptor with the final device address (no
 firmware address patch) and push it on a channel's task queue; ``sync`` waits for
 the task-complete tokens of channels whose tasks were pushed with ``token=True``.
@@ -21,17 +21,16 @@ Rules of the shim DMA (AM029, NOC module):
 - a BD may walk DDR in three dimensions (``dims``): gathering a stream from strips
   of several buffers (MM2S) or scattering one over them (S2MM).
 
-Memory-tile DMA (AM029 MEMORY_TILE_MODULE; the words aiecc writes for its runtime tasks):
+Memory-tile DMA (AM029 MEMORY_TILE_MODULE; the words of the runtime sequences' tasks):
 - 48 BDs of 8 words at 0xA0000 + 32 bd, by channel parity (even channels BDs 0-23, odd 24-47; a next-BD id is
   absolute); 6 S2MM and 6 MM2S channels, control at 0xA0600 + 8 c (S2MM) / 0xA0630 + 8 c (MM2S), the start queue at
   + 4 (``mem_push``: BD | (repeat - 1) << 16 | token << 31);
 - a BD's base is a word address in the tile's 1.5 MB view: the west neighbour's memory from 0, the tile's own from
   ``MEM_OWN``, the east neighbour's from ``MEM_EAST`` (channels 0-3 only); lock ids likewise: west 0-63, own 64-127,
   east 128-191 (``mem_lock``); 4 dimensions (d0..d2 with wraps, d3 a stride) and an iteration;
-- a BD's lock acquire is "greater or equal" (subtracting the value) or "equal"; a release needs no acquire (aiecc's
-  verifier wants both or neither; the hardware does not);
+- a BD's lock acquire is "greater or equal" (subtracting the value) or "equal"; a release needs no acquire;
 - an S2MM channel ignores TLAST by default: a BD's length decides, whatever the sender's BD sizes;
-- every memory tile's task-complete tokens go to controller ``MEM_CONTROLLER_ID`` (as aiecc routes them).
+- every memory tile's task-complete tokens go to controller ``MEM_CONTROLLER_ID`` (``artlite.array.lower``).
 """
 
 from __future__ import annotations
@@ -79,7 +78,7 @@ SHIM_BDS = 16
 QUEUE_DEPTH = 4  # tasks a channel queues (behind the one it runs)
 QUEUE_POLL = (0x780000, 0x700000, 0x600000)  # (status bits a poll waits to read as zero so that all but the newest
 # k = 0, 1, 2 tasks pushed are complete: not running and none queued, none queued, at most one queued)
-CONTROLLER_ID = 15  # the firmware's task-complete-token controller (as aiecc sets it)
+CONTROLLER_ID = 15  # the firmware's task-complete-token controller (the designs' channels: ``artlite.array.lower``)
 
 # memory tile (row 1; its registers: ``npu_regs.MEM_TILE``)
 MEM_BD0, MEM_S2MM_CTRL, MEM_MM2S_CTRL, MEM_LOCK0 = (MEM_TILE.bds[0], MEM_TILE.dma[0], MEM_TILE.mm2s_ctrl,

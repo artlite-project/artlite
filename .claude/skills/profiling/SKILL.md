@@ -1,32 +1,30 @@
 ---
 name: profiling
-description: NPU-side profiling of Artlite RTC operators — hardware performance counters around kernel event0()/event1() markers and stream-traced event timelines, dumped to Chromium JSON (Perfetto) with minimal runtime overhead. Use when measuring on-tile cycles of AIE kernels, DMA stalls, or event-level timelines.
+description: NPU-side profiling of Artlite — hardware performance counters around kernel event0()/event1() markers in RTC operators, dumped to Chromium JSON (Perfetto), and the overlays' dispatch timeline (artlite.timeline). Use when measuring on-tile cycles of AIE kernels, DMA stalls, or where an overlay step's time goes.
 ---
 
 # NPU Profiling in Artlite
 
-There are two mechanisms, both controlled by environment variables. Both dump **Chromium JSON**, which you can load
-in https://ui.perfetto.dev or `perfetto`, or grep.
+Two tools: counters for RTC operators (environment variables, dumped as **Chromium JSON**, which you can load in
+https://ui.perfetto.dev or `perfetto`, or grep), and the timeline for the overlays' dispatches.
 
-Fused operators and libraries (`operators/fused/`) and the overlays (host-built transactions with no MLIR runtime
-sequence) bypass the hook. An overlay's dispatches are profiled by `python -m artlite.timeline -- COMMAND`: the
+Fused operators and libraries (`operators/fused/`) and the overlays (host-built transactions with no design runtime
+sequence) bypass the counter hook. An overlay's dispatches are profiled by `python -m artlite.timeline -- COMMAND`: the
 firmware's timeline per phase with each phase's bytes, the cores' stalls, PC ranges and calls by function name, the
 shims' channel stalls. A library's items are counted by hand, one item per dispatch. Both, and the rules for
 attributing the counts (stalled acquires, code pages, the build's addresses): aie-kernel-perf-optimization
 `reference/measuring.md` "Per-core event windows and counters".
 
-## Modes
-
-### 1. `counters` (default) — event0()/event1() cycle counters
+## event0()/event1() cycle counters
 
 Kernels emit pulses on the core events `INSTR_EVENT_0` (0x21 = 33) / `INSTR_EVENT_1` (0x22 = 34) through the
-`event0()` / `event1()` intrinsics. At compile time Artlite places the design with aie-opt, then injects
-`aiex.npu.write32` ops into the runtime sequence that program each core tile's 4 performance counters
-(`Performance_Control0/1` at 0x31500/0x31504, values at 0x31520..0x3152C). After every sampled dispatch the C++
-runtime (`artlite._native.Profiler`) reads the counters through the context-scoped `AMDXDNA_AIE_TILE_READ` ioctl and
-appends Chromium "C" counter events to `$ARTLITE_PROFILE_DIR/<OpClass>_<key>_counters.json`. The ioctl needs no root,
-but only xdna-driver's module provides it: with Linux's in-tree driver and with the XRT backend, counters raise
-`NotImplementedError` (traces work everywhere).
+`event0()` / `event1()` intrinsics. The build puts register writes in front of the operator's runtime sequence
+(`profiling.inject_perf_counters`) that program each core tile's 4 performance counters (`Performance_Control0/1` at
+0x31500/0x31504, values at 0x31520..0x3152C). After every sampled dispatch the C++ runtime
+(`artlite._native.Profiler`) reads the counters through the context-scoped `AMDXDNA_AIE_TILE_READ` ioctl and appends
+Chromium "C" counter events to `$ARTLITE_PROFILE_DIR/<OpClass>_<key>_counters.json`. The ioctl needs no root, but only
+xdna-driver's module provides it: with Linux's in-tree driver and with the XRT backend, counters raise
+`NotImplementedError`.
 
 Values are **per-dispatch deltas** of cumulative counters. For example, the sum of all `event0→event1` window cycles
 since the previous sample, divided by the event0 count, gives the average kernel-call cycles within the window.
@@ -35,50 +33,14 @@ The same file has a `host` process with three tracks per sampled dispatch: `disp
 driver's fdinfo busy time from mailbox send to response; wall - busy is the host's submit and wake-up time; Linux's
 in-tree driver reports no busy time, so this track reads 0 there) and `H clock MHz` (as reported by the driver).
 
-Use `trace` instead when you need per-call waveforms or DMA-stream timing detail.
-
-### 2. `trace` — stream-switched event timeline
-
-This mode uses mlir-aie's trace flow (`aie.iron.Program.enable_trace`): every traced core streams timestamped events
-over the stream switches into a DDR buffer, which is appended as an extra runtime-sequence argument. The C++ side
-(`_native.dump_buffer`) dumps the buffer per dispatch to `.ttbin`, and at process exit
-`aie.utils.trace.parse.parse_trace` converts it to Chromium JSON using the build's
-`temps/design.mlir.prj/input_with_addresses.mlir` (profiling builds add aiecc `--dump-intermediates` and keep their
-files plain).
-
-Limitations (validated on hardware):
-- **Routing**: each traced core needs a trace packet flow to a shim DMA, and an inter-tile link carries at most 4
-  southbound streams. A design that already saturates a hop (a memtile join of 4 core rows uses 4/4 southbound
-  channels) fails routing in trace mode ("Unable to find a legal routing", `aie-create-pathfinder-flows`), and
-  multi-column data + trace mixes conflict too. In those cases, use counters mode or trace a reduced design: one
-  column (`num_columns=1`) or fewer core rows (`rows=`; 2 or 1 rows per column leave ≥ 2 southbound channels free).
-  This works for up to ~8 traced workers, after which the 4-rule packet slots on some slave ports run out
-  (`ARTLITE_PROFILE_TILES="first:N"` with N ≤ 8 and a trace buffer of ≥ 1 MiB). Alternatively, use
-  `ARTLITE_PROFILE_LATERAL=1`.
-- At most ≈ 28 tiles can be traced (5-bit packet ids); select them with `ARTLITE_PROFILE_TILES`.
-- The shim writes the 32-byte trace packets in 64-byte bursts (BD burst length 64, the minimum). When the stream ends
-  on an odd packet, the last packet never reaches DDR, so the last dispatch's final events are missing in about 1 of
-  2 runs.
-- The buffer accumulates across dispatches (same BD), so the single `.ttbin` dump per program contains all runs; each
-  run's events carry that run's timestamps (the timer resets every run).
-
 ## Environment variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ARTLITE_PROFILE` | unset | `1`/`counters`/`trace`; unset/`0`/`off` disables profiling (zero cost, no hook installed) |
+| `ARTLITE_PROFILE` | unset | `1`/`counters`; unset/`0`/`off` disables profiling (zero cost, no hook installed) |
 | `ARTLITE_PROFILE_DIR` | `./artlite_profile` | output directory |
-| `ARTLITE_PROFILE_COUNTERS` | `33:34,34:33,33:33,34:34` | perf-counter `start:stop` pairs. Core module: max 4. The prefix `m:` selects the core tile's **memory module** (max 2) for DM bank conflicts / DMA events, `mt:` the **memory tile** (row 1, max 4), and `sh:` the **shim/PL tile** (row 0, max 2); each class dumps to a separate file (`_mt_counters.json` / `_sh_counters.json`). Event **names** from the matching enum (CoreEvent / MemEvent / MemTileEvent / ShimTileEvent) are accepted. Fewer pairs mean less readback overhead |
+| `ARTLITE_PROFILE_COUNTERS` | `33:34,34:33,33:33,34:34` | perf-counter `start:stop` pairs. Core module: max 4. The prefix `m:` selects the core tile's **memory module** (max 2) for DM bank conflicts / DMA events, `mt:` the **memory tile** (row 1, max 4), and `sh:` the **shim/PL tile** (row 0, max 2); each class dumps to a separate file (`_mt_counters.json` / `_sh_counters.json`). Event **names** (`artlite.npu_events`) are accepted. Fewer pairs mean less readback overhead |
 | `ARTLITE_PROFILE_SAMPLE_EVERY` | `1` | sample counters every Nth dispatch; the deltas cover the N preceding dispatches |
-| `ARTLITE_PROFILE_TRACE_SIZE` | `4194304` | trace buffer bytes per program (trace mode) |
-| `ARTLITE_PROFILE_EVENTS` | mlir-aie defaults | comma-separated list for `coretile_events`: names from `aie.utils.trace.events.CoreEvent` or hex. Defaults: INSTR_EVENT_0/1, INSTR_VECTOR, MEMORY_STALL, STREAM_STALL, LOCK_STALL, PORT_RUNNING_0/1 |
-| `ARTLITE_PROFILE_TILES` | `all` | traced workers: `all`, `first:N`, or a list of pinned tiles `col,row;col,row` (trace mode; `col,row` needs operators that pin their worker tiles) |
-| `ARTLITE_PROFILE_LATERAL` | `0` | `1`: pre-lower the trace with `aie-insert-trace-flows{lateral-routing=true}`, which routes it to a spare shim column (requires an unused column) |
-| `ARTLITE_PROFILE_DISTRIBUTE` | `0` | `1`: split traces across the shim's 2 S2MM channels (halves the bandwidth per channel; the trace buffer must hold 2x) |
-| `ARTLITE_PROFILE_CONVERT` | `1` | `0`: skip the automatic .ttbin→.json conversion at exit |
-
-Manual conversion: `python -m artlite.profiling dump.ttbin <temps>/design.mlir.prj/input_with_addresses.mlir`
-(`<temps>`: what `artlite-cache unpack BUILD` prints)
 
 Counter limits come from aie-codegen's AIE2P map (mlir-aie's
 `third_party/aie-codegen/aie-regdb/globalparams/xaie2pgbl_params.h`): memtiles have 4 counters and shims 2 (AM029's
@@ -91,7 +53,7 @@ Counter limits come from aie-codegen's AIE2P map (mlir-aie's
 
 ## Performance overhead (measured on Strix Point, NPU2)
 
-Counters mode, per sampled dispatch:
+Per sampled dispatch:
 
 ```
 cost ≈ 20 us x num_core_tiles x num_counter_pairs   (one firmware round trip per read; serialized,
@@ -119,25 +81,17 @@ Measured on a 32-core bf16 x bfp16 GEMM (2048x512x1024), per-dispatch median:
   (`SAMPLE_EVERY = loop length`) or subtract the readback before calling the remainder "overhead" or "waiting for
   data". Window-internal metrics (busy cycles, counts, vector instructions) are unaffected.
 
-Trace mode costs one C++ buffer dump of `TRACE_SIZE` bytes per dispatch (~1 ms per 4 MB), and the trace streams share
-stream-switch and NoC bandwidth with the data, so do not trust bandwidth timings measured in trace mode.
-
-## Usage examples
+## Usage example
 
 ```bash
 source .venv/bin/activate  # in the repo root
 
 # Counter profile a kernel (event0/event1 windows), ~95% less overhead than
 # per-dispatch sampling:
-ARTLITE_PROFILE=1 ARTLITE_PROFILE_COUNTERS=33:34,34:33 \
-  ARTLITE_PROFILE_SAMPLE_EVERY=10 \
-  pytest -s "tests/operators/test_fused.py::TestFusedOperator::test_silu_add"
-
-# Full waveform trace of a single-column GELU kernel (then open the .json in
-# Perfetto — synthesized X slices = named kernel windows):
-ARTLITE_PROFILE=trace ARTLITE_PROFILE_TRACE_SIZE=262144 \
+ARTLITE_PROFILE=1 ARTLITE_PROFILE_COUNTERS=33:34,34:33 ARTLITE_PROFILE_SAMPLE_EVERY=10 \
   python -c "import numpy as np; from ml_dtypes import bfloat16; from tests.operators.elementwise import GeluOperator; \
-             GeluOperator(size=65536, tile_size=1024).compile().run(np.zeros(65536, bfloat16))"
+             op = GeluOperator(size=65536, tile_size=1024).compile(); \
+             [op.run(np.zeros(65536, bfloat16)) for _ in range(100)]"
 ```
 
 Kernel side: put `event0();` / `event1();` around the code of interest. The GELU / SiLU harnesses in
@@ -145,7 +99,7 @@ Kernel side: put `event0();` / `event1();` around the code of interest. The GELU
 under `ablate=("ev_...",)`, the vision and DiT cores under `win=`). In an operator with several kernel calls per step, put
 `event0()` at the start of one kernel and `event1()` at the end of another to time the whole step (GemmQ:
 `GemmQOperator(ablate=("ev_kt",))`, also `"ev_dq"` / `"ev_mm"`); the per-window average is then 33:34 / 33:33.
-Counter labels in the JSON come from `aie.utils.trace.events.CoreEvent` names for known ids.
+Counter labels in the JSON come from `artlite.npu_events` names for known ids.
 
 ## Interpreting the output
 
@@ -163,44 +117,27 @@ Counter labels in the JSON come from `aie.utils.trace.events.CoreEvent` names fo
   In turbo the counters keep counting between dispatches, so the idle counter captures host gaps; with clock gating
   on (every other power mode) the array's clock stops between dispatches and they barely count there.
 - In Perfetto, each tile shows as a process (`tile(c,r)`) and each counter as a track (e.g.
-  `INSTR_EVENT_0->INSTR_EVENT_1 cycles`); trace mode adds "X" kernel-window slices named after the kernel function.
+  `INSTR_EVENT_0->INSTR_EVENT_1 cycles`).
 - Column indices in the counter output are design-absolute; the runtime translates them through the context's
   `partition_start_col()`.
 
 ### Event catalog
 
-The events worth counting or tracing, per module (core, memory, shim, memory tile), with their ids:
-`reference/events.md`.
-
-### Trace JSON: use the synthesized slices
-
-Raw INSTR_EVENT_0/1 events are 1-cycle B/E pulses, which look empty in Perfetto. `convert_trace_dump` (and therefore
-the atexit conversion) appends **"X" complete slices** from each INSTR_EVENT_0 to the following INSTR_EVENT_1, named
-after the tile's kernel functions (parsed from the placed MLIR), with the args `cycles`, `tile` and `window_class`.
-When a tile runs two kernels with clearly separated durations (e.g. a long matmul and a short zero-fill), the slices
-get `window_class = "zero/init (short)" / "compute (long)"`.
-
-Analysis helpers (`import artlite.profile_analysis`):
-- `synthesize_kernel_slices(events, kernel_names_by_tile(mlir))`
-
-`parse_trace` timestamps are in **AIE cycles** (not us); the cores run at 1.81 GHz in turbo (the reported `h_clock`
-is a lagging average).
+The events worth counting, per module (core, memory, shim, memory tile), with their ids: `reference/events.md`.
 
 ## Files
 
 - `src/artlite/profiling.py` — the configuration (`ProfileConfig.from_env`, parsed once per process, so set the
-  environment before the first compile; a malformed variable raises an error that names it), MLIR injection, the IRON
-  hook, and exit-time trace conversion (`convert_trace_dump`).
+  environment before the first compile; a malformed variable raises an error that names it) and the counter writes.
 - `src/artlite/npu_regs.py` — the performance-counter registers of the four tile modules (core, memory, memtile, shim)
   and their control words; a design that programs counters itself (`window_counter_writes`) takes them from there.
-- `csrc/artlite/profiler.{h,cpp}` — `artlite::Profiler` (context-scoped counter reads + Chromium JSON writer) and
-  `dump_bo`.
+- `src/artlite/npu_events.py` — the event names and ids of the four modules.
+- `csrc/artlite/profiler.{h,cpp}` — `artlite::Profiler` (context-scoped counter reads + Chromium JSON writer).
 - `csrc/shim_xdna/hwctx.{h,cpp}` — `hw_ctx::read_aie_reg` (`AMDXDNA_AIE_TILE_READ`) and `partition_start_col` (the
   device-wide READ/WRITE_AIE_REG ioctls return EOPNOTSUPP, and SET_STATE is root-only).
-- `src/artlite/operators/build.py` — compile-time integration; the cache key includes all profiling parameters.
-- `src/artlite/profile_analysis.py` — slice synthesis + counter summaries.
+- `src/artlite/operators/build.py` — compile-time integration; the cache key includes the counters.
+- `src/artlite/timeline.py` — the overlays' timeline.
 - Tests: `tests/test_profiling.py`.
 
 Reference docs: AM027 §"Profiling (Performance Counters)", AM029 CORE_MODULE `Performance_Control0..2` /
-`Performance_Counter0..3`, mlir-aie `programming_guide/section-4/section-4b/README.md`,
-`mlir_aie/python/aie/utils/trace/` (parse.py, setup.py, events/).
+`Performance_Counter0..3`.

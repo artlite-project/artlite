@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 
 from .app_base import sse
 from .context import ApiContext
@@ -104,7 +105,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         except (AssertionError, ValueError) as e:  # (no python-multipart, or not a multipart body)
             raise bad_request(f"a transcription takes a multipart form: {e}") from None
         f = form.get("file")
-        if f is None or not hasattr(f, "read"):
+        if not isinstance(f, UploadFile):
             raise bad_request("No input file found for transcription")
         data = await f.read()
         get = lambda k, d="": str(form.get(k) or d)

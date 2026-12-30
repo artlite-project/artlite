@@ -29,11 +29,9 @@ code the cores load themselves (``paging``): the host puts a role's page into a 
 needs it there (``seq``), so every row runs every role.
 """
 
-from aie.dialects._aie_enum_gen import DMAChannelDir
-from aie.helpers.taplib import TensorAccessPattern as TAP
-from aie.iron import Acquire, Bd, Buffer, DmaChannel, Flow, Lock, Release, TileDma
-from aie.iron.device import Tile
-
+from ..iron import MM2S, S2MM, Bd, Buffer, DmaChannel, Flow, Lock, TileDma
+from ..iron.device import Tile
+from ..iron.taplib import TensorAccessPattern as TAP
 from . import core
 from .array import B_SHIM, STACK, ArrayDesign  # noqa: F401 (B_SHIM: the host side's too)
 
@@ -106,16 +104,16 @@ class VisionDesign(ArrayDesign):
         ps, pd = lock("ps", L_SEND, 0), lock("pd", L_DONE, 0)
         lock("pw", L_WAKE, 0)
         return TileDma(t, [
-            DmaChannel(DMAChannelDir.S2MM, a.endpoint(t),
-                       [Bd(r23, tap=part(R23[n] + h * 0x4000, A_OBJ // 2), acquires=[Acquire(ah if h else af)],
-                           releases=[Release(aa if h else ah)]) for n in ("a0", "a1") for h in range(2)]),
-            DmaChannel(DMAChannelDir.S2MM, b.endpoint(t),
-                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(bf)], releases=[Release(bb)])
+            DmaChannel(S2MM, a.endpoint(t),
+                       [Bd(r23, tap=part(R23[n] + h * 0x4000, A_OBJ // 2), acquire=ah if h else af,
+                           release=aa if h else ah) for n in ("a0", "a1") for h in range(2)]),
+            DmaChannel(S2MM, b.endpoint(t),
+                       [Bd(r23, tap=part(R23[n], Q), acquire=bf, release=bb)
                         for n in ("b0", "b1")]),
-            DmaChannel(DMAChannelDir.MM2S, o.endpoint(t),
-                       [Bd(bufs["out"], tap=TAP((NO * OSL // 4,), k * OSL // 4, [OCH // 4], [1]), acquires=[Acquire(oo)],
-                           releases=[Release(of)]) for k in range(NO)]),
-            DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's slots, held by the core: ``paging.loop_flow``)
-                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(ps)], releases=[Release(pd)])
+            DmaChannel(MM2S, o.endpoint(t),
+                       [Bd(bufs["out"], tap=TAP((NO * OSL // 4,), k * OSL // 4, [OCH // 4], [1]), acquire=oo,
+                           release=of) for k in range(NO)]),
+            DmaChannel(MM2S, 1,  # (a page's slots, held by the core: ``paging.loop_flow``)
+                       [Bd(r23, tap=part(R23[n], Q), acquire=ps, release=pd)
                         for n in ("b0", "b1")]),
         ])

@@ -57,11 +57,11 @@ class Run:
     def again(self, before: Run) -> Run:
         """This RunOp as it runs right after ``before``, a RunOp of the same design: a poll for a free slot in the
         channel's task queue before each shim task push (the previous run's unawaited tasks may still be queued, and a
-        push onto a full queue is dropped; aiecc inserts these polls where its queue model cannot rule that out), and
-        without its writes of the cores' parameter words (``params``) that ``before`` left with the same slot's value: a
-        dispatch has one value per slot. Entries of one design may read different parameters into one word (the parts of
-        a chunk's attention: ``prefill.attn.GroupAttnOperator``). The parameter syncs' lock writes stay: a core that
-        waits for its parameters per item takes one per run."""
+        push onto a full queue is dropped; ``array.sequence`` inserts these polls where its queue proof state cannot
+        rule that out), and without its writes of the cores' parameter words (``params``) that ``before`` left with the
+        same slot's value: a dispatch has one value per slot. Entries of one design may read different parameters into
+        one word (the parts of a chunk's attention: ``prefill.attn.GroupAttnOperator``). The parameter syncs' lock
+        writes stay: a core that waits for its parameters per item takes one per run."""
         if (out := self._again.get(before.slots)) is None:
             out = self._again[before.slots] = self._after(before.slots)
         return out
@@ -93,9 +93,10 @@ class Run:
 
     @functools.cached_property
     def controller_ids(self) -> tuple[frozenset[tuple[int, int, int]], Run]:
-        """Its maskwrites of a shim DMA channel's controller id ((register, value, mask): aiecc's before the channel's
-        tasks, ``txn.CONTROLLER_ID`` in every design), and this RunOp without them, for a program that wrote them since
-        the array reset (no configuration writes those registers, nor do control packets: ``Assembler``)."""
+        """Its maskwrites of a shim DMA channel's controller id ((register, value, mask): the builder's before the
+        channel's token pushes, ``txn.CONTROLLER_ID`` in every design), and this RunOp without them, for a program that
+        wrote them since the array reset (no configuration writes those registers, nor do control packets:
+        ``Assembler``)."""
         w, keep, ids = self.words, np.ones(len(self.words), bool), set()
         for p, op in self.ops:
             if op == txn.OP_MASKWRITE and txn.address_row(reg := int(w[p + 2])) == 0 and reg & 0xFFFFF in _SHIM_CTRL \
@@ -128,10 +129,11 @@ class Run:
 
 
 def host_params(run: Run) -> Run:
-    """``run`` with each sync of a core's parameter word (aiecc's: a write32 of 0, then the firmware's add of the value
-    from the scratchpad, ``txn.OP_UPDATE``, which reads the host's scratchpad: ~0.17 us, against 0.04 for a write32)
-    as one write32 whose value the host writes at each dispatch (``params``: ``Library``): the slot's scratchpad word
-    (the parameter's value << 2, ``ParameterScratchpad``), which the update leaves in the core's word."""
+    """``run`` with each sync of a core's parameter word (the builder's: a write32 of 0, then the firmware's add of
+    the value from the scratchpad, ``txn.OP_UPDATE``, which reads the host's scratchpad: ~0.17 us, against 0.04 for a
+    write32) as one write32 whose value the host writes at each dispatch (``params``: ``Library``): the slot's
+    scratchpad word (the parameter's value << 2, ``ParameterScratchpad``), which the update leaves in the core's
+    word."""
     ops, w = run.ops, run.words
     keep, params = np.ones(len(w), bool), []
     for (p, op), (q, nxt) in itertools.pairwise(ops):
@@ -166,6 +168,7 @@ class _BdUnits:
 
 
 def _bd_units(run: np.ndarray, ops: list[tuple[int, int]]) -> _BdUnits:
+    bds = MEM_TILE.bds
     ends = [p for p, _ in ops[1:]] + [len(run)]
     start, end, nops, first, col, reg, val = [], [], [], [], [], [], []
     k = 0
@@ -173,7 +176,7 @@ def _bd_units(run: np.ndarray, ops: list[tuple[int, int]]) -> _BdUnits:
         p, op = ops[k]
         addr = int(run[p + 2]) if op == txn.OP_BLOCKWRITE else 0
         if (op != txn.OP_BLOCKWRITE or txn.address_row(addr) != 1
-                or not MEM_TILE.bds[0] <= addr & 0xFFFFF < MEM_TILE.bds[1]):
+                or not bds[0] <= addr & 0xFFFFF < bds[1]):
             k += 1
             continue
         n = ends[k] - p - 4
@@ -193,7 +196,7 @@ def _bd_units(run: np.ndarray, ops: list[tuple[int, int]]) -> _BdUnits:
         iterated = vals.get(addr + 4 * MEM_TILE.iteration_word, 0) & MEM_TILE.iteration_mask
         for r, v in vals.items():
             col.append(r >> 25)
-            reg.append(((r & 0xFFFFF) - MEM_TILE.bds[0]) // 4)
+            reg.append(((r & 0xFFFFF) - bds[0]) // 4)
             val.append(-1 if iterated else v)
         k = j
     keys = list(zip(col, reg))

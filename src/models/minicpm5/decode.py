@@ -36,7 +36,7 @@ class MiniCPM5DecodeOperator(AttentionDecodeOperator):
     PAGES = True  # (the attention cores' kernels: 32 rows, the chain's merge, the gate)
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn,
-                 moe: tuple[int, int], scale: float, **options: object):
+                 moe: tuple[int, int], scale: float, **options: tuple):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
                          packed=True, tok=True, moe=moe, max_k=MAX_K, gating="sigmoid", shared_gate=False, bias=True,

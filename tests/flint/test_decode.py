@@ -9,7 +9,12 @@
   the last one ran (rejected drafts);
 - several sequences on one device, alternated and in joint steps: every slot the logits of its sequence alone, bit for
   bit, with linear caches and with the sliding-window caches as rings, one sequence across the wrap.
+
+Each on the official file, where it is here, and on random weights in its header (``random_gguf``: layers 0 .. 5, the
+first experts of a layer) with random inputs.
 """
+
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -24,6 +29,7 @@ from models.tokenizer import BpeTokenizer
 from ..common import essay
 from ..model_files import require
 from ..numerics import rel
+from ..random_model import random_gguf
 from . import ref
 
 VOCAB = 1024
@@ -32,16 +38,30 @@ TOL = 0.03  # (relative rms error of the logits: bfp16 x panels, bf16 sums, the 
 # routing flips a near-tied expert up to ~6%: the 95th percentile and the median are held)
 
 
-@pytest.fixture(scope="module")
-def flint() -> tuple[GGUFFile, FlintConfig]:
+class Model(NamedTuple):
+    g: GGUFFile
+    cfg: FlintConfig
+    random: bool
+
+    def inputs(self, n: int) -> np.ndarray:
+        """The embeddings of n tokens of an essay (random weights: random rows)."""
+        if self.random:
+            return np.random.default_rng(1).standard_normal((n, self.cfg.hidden_size), np.float32)
+        ids = BpeTokenizer(self.g).encode(essay("apple.txt"))[:n]
+        return self.g.rows("token_embd.weight", np.asarray(ids)).astype(np.float32)
+
+
+@pytest.fixture(scope="module", params=["official", "random"])
+def flint(request: pytest.FixtureRequest) -> Model:
     path = flint_gguf()
-    require(path)
+    if request.param == "random":
+        path = random_gguf(path, types={r"_exps|_shexp|ffn_(gate|up|down)\.|attn_(q|k|v|output)\.|^output\.": "Q4_1_64"},
+                           fill=r"^blk\.[0-5]\.|^output", experts=(256, 32),
+                           around={r"(attn|ffn|output)_norm\.": 0.2, r"_[qk]_norm\.": 1.0})
+    else:
+        require(path)
     g = GGUFFile(path)
-    return g, FlintConfig.from_gguf(g)
-
-
-def _ids(g: GGUFFile, n: int) -> list[int]:
-    return BpeTokenizer(g).encode(essay("apple.txt"))[:n]
+    return Model(g, FlintConfig.from_gguf(g), request.param == "random")
 
 
 def _run(ov: FlintOverlay, x: np.ndarray, steps: tuple[int, ...]) -> np.ndarray:
@@ -59,11 +79,9 @@ def _run(ov: FlintOverlay, x: np.ndarray, steps: tuple[int, ...]) -> np.ndarray:
 @pytest.mark.parametrize(("layers", "n", "kv_k", "steps"),
                          [([5], 40, "single", STEPS), ([0, 1, 2, 3, 4, 5], 600, "hilo", STEPS)],
                          ids=["moe-full-single", "six"])
-def test_flint_overlay_layers(flint: tuple[GGUFFile, FlintConfig], layers: list[int], n: int, kv_k: str,
-                              steps: tuple[int, ...]) -> None:
-    g, cfg = flint
-    ids = _ids(g, n)
-    x = g.rows("token_embd.weight", np.asarray(ids)).astype(np.float32)
+def test_flint_overlay_layers(flint: Model, layers: list[int], n: int, kv_k: str, steps: tuple[int, ...]) -> None:
+    g, cfg = flint.g, flint.cfg
+    x = flint.inputs(n)
     h, pos = x.copy(), np.arange(n)
     for L in layers:
         out = ref.layer(g, cfg, L, h, pos, q8=False)
@@ -91,13 +109,13 @@ def _sizes(n: int, steps: tuple[int, ...]) -> list[int]:
     return out
 
 
-def test_flint_overlay_steps(flint: tuple[GGUFFile, FlintConfig]) -> None:
+def test_flint_overlay_steps(flint: Model) -> None:
     """Steps of 1 .. 4 slots give the logits of steps of one, bit for bit (a dense and an MoE layer); so do steps that
     continue from fewer slots than the last one ran (a generation's rejected drafts: the slots past the accepted ones hold
     other tokens)."""
-    g, _ = flint
-    ids = _ids(g, 60)
-    x = g.rows("token_embd.weight", np.asarray(ids)).astype(np.float32)
+    g, n_all = flint.g, 60
+    x = flint.inputs(2 * n_all)  # (the second half: rejected drafts' tokens)
+    x, others = x[:n_all], x[n_all:]
     ov = FlintOverlay(g, layers=[1, 2], vocab=VOCAB, max_positions=512)
     ov.load()
     one = _run(ov, x, (1,))
@@ -106,11 +124,11 @@ def test_flint_overlay_steps(flint: tuple[GGUFFile, FlintConfig]) -> None:
     ov.reset()
     rng = np.random.default_rng(0)
     p = 0
-    while p < len(ids):
-        n = min(int(rng.integers(1, 5)), len(ids) - p)
+    while p < n_all:
+        n = min(int(rng.integers(1, 5)), n_all - p)
         acc = int(rng.integers(1, n + 1))
         xs = x[p:p + n].copy()
-        xs[acc:] = g.rows("token_embd.weight", rng.integers(0, 150000, n - acc)).astype(np.float32)
+        xs[acc:] = others[rng.integers(0, n_all, n - acc)]
         got = np.asarray(ov.step(xs, p), np.float32)
         assert np.array_equal(got[:acc], one[p:p + acc]), p
         p += acc
@@ -118,19 +136,15 @@ def test_flint_overlay_steps(flint: tuple[GGUFFile, FlintConfig]) -> None:
 
 @pytest.mark.parametrize(("layers", "wrap", "lengths"), [([1, 2], 0, (72, 72, 72)), ([2, 3], 9, (640, 150, 40))],
                          ids=["linear", "ring"])
-def test_flint_overlay_sequences(flint: tuple[GGUFFile, FlintConfig], layers: list[int], wrap: int,
-                                 lengths: tuple[int, ...]) -> None:
+def test_flint_overlay_sequences(flint: Model, layers: list[int], wrap: int, lengths: tuple[int, ...]) -> None:
     """Three sequences on one device (``FlintOverlay(sequences=3)``: separate texts at separate positions) give,
     slot by slot, the logits of each sequence alone in steps of one, bit for bit: alternated (``select``: a step of 1 ..
     4 slots of one, then of the next) and in joint steps (``step``'s parts: slots dealt at random, a sequence's second
     slot too, one sequence joining later; an MoE layer runs the union of the slots' experts). "ring": the
     sliding-window caches as rings of 9 groups (576 positions), the first sequence across the wrap while the others
     are before it."""
-    g, _ = flint
-    nseq = len(lengths)
-    ids = _ids(g, sum(lengths))
-    offs = np.cumsum([0, *lengths])
-    xs = [g.rows("token_embd.weight", np.asarray(ids[offs[s]:offs[s + 1]])).astype(np.float32) for s in range(nseq)]
+    g, nseq = flint.g, len(lengths)
+    xs = np.split(flint.inputs(sum(lengths)), np.cumsum(lengths)[:-1])
     ov = FlintOverlay(g, layers=layers, vocab=VOCAB, max_positions=1024, wrap=wrap, sequences=nseq)
     ov.load()
     want = []

@@ -68,41 +68,41 @@ movement, **aie-kernel-perf-optimization**.
   a separate name or, where its value is fixed, no parameter at all. A missed reader fails only where the plan puts a
   small chunk near the caches' end: the slice tests call `tests.common.check_param_ranges` (every size's values at
   every start the planner allows, against the library's `params.txt`).
-  A library's runtime sequence reads at most 32 parameters (aiecc refuses more), so names per size run out fast
-  (Qwen4's 11 sizes reached 80): pad instead, and give per-size data a pitch that does not depend on the size (QSA's
-  masks at 4096 tokens a window, so a window's offset is one parameter).
+  A library's runtime sequence reads at most 32 parameters (the firmware's state table), so names per size
+  run out fast (Qwen4's 11 sizes reached 80): pad instead, and give per-size data a pitch that does not depend on the
+  size (QSA's masks at 4096 tokens a window, so a window's offset is one parameter).
 - **No design depends on the capacity** (`-c`): an argument read at runtime positions (a cache, QSA's keys and masks)
   is declared for the model's context (`ArgSpec(bound=True)`, `chunks.positions_bound`), its pitches and counts are
   fixed or parameters, and the buffers behind it are sized for the capacity (`_own_sizes`), so one library serves every
   `-c` up to the context (`Library.items` checks no bound argument's size). Work whose count grows with the position
   past what a BD's iteration counts (64) is a repeat region (`fused.repeat`: QSA's bands of 64 full windows), which
   each program puts as many times as its chunk needs (`Library.items(repeats=)`, the key's copies: `_repeats`): a
-  design per count made Qwen4's library grow with the capacity (108 MB of MLIR at 40K positions, 184 MB at 1M).
+  design per count made Qwen4's library grow with the capacity.
 - **A device per chunk size only where the data movement differs**: an operator whose design depends on T only through
   its cores' loop counts reads them from `CHUNK_T` (`prefill.chunks`: the program's T, which the model's `params` sets;
   the operator declares it in `item_params`, and `ChunkPrefill._reads_chunk_t` checks that every item reads it as its
   chunk's T, never a sub-chunk's): `t_param` on the attention, QSA, GDN scan and combine operators, `mc_param` /
-  `mc_unit` on GEMMs (`ceildiv_i32` for a unit below the MAC step, `div_i32` for powers of two). An operator of a
+  `mc_unit` on GEMMs (`ceildiv_i32` for a unit below the MAC step, `//` for powers of two). An operator of a
   sub-chunk reads `SUB_T` instead (the sub-chunk's t: the norms, the HC operators, GDN's prep and out, AttnPrep,
   Engram, DFlashPrep; `ChunkPrefill.chunk_params` sets both). Its sizes then share one device while each keeps its own
-  runtime sequence (BDs, lengths, addresses), and the outputs stay bit-identical. A parameter is not free: mlir-aie
+  runtime sequence (BDs, lengths, addresses), and the outputs stay bit-identical. A parameter is not free: the builder
   syncs each one a core reads in every RunOp (a write, the firmware's `update_from_scratchpad` at ~0.17 µs and a lock
   release: +5-10 µs an item for the HC, GDN and norm operators at 256 tokens), which `Library` turns into a write32 of
   the value (`bdelide.host_params`). Where BD counts or memtile walks change with T (a `repeatCount`, a pool size),
   give the sizes separate T-groups, not a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices
-  (121 MB of MLIR, a 312 s cold build) against 126 (79 MB, 127 s) at the same speed.
+  against 126 at the same speed.
 - **Long runtime-sequence loops are periodic regions** (`fused.repeat.periodic`; `periodic=True` where a library builds
-  the operator): aiecc lowers the loop's head, two periods and its tail, and the library's cut writes out the copies
-  between (`repeat.unroll`: copy j = copy 0 + j times the difference of copies 1 and 0, in the words and the BDs'
-  offsets), so the RunOps the NPU runs stay word for word. The attention's pass loop and the GEMMs' token-chunk loops
-  (one region per pass with `w_res`) took Qwen4 + DFlash2's library from 79 to 36 MB of MLIR and its cold build from
-  77 to 45 s. The head must hold the iterations in which aiecc's queue model of the RunOp is not yet steady: the model
-  carries the unawaited pushes of the library's earlier entries (the GEMMs' A and B fills are never awaited), so its
-  queue-room polls and held BD ids settle after a number of iterations that depends on the entries before, not on the
-  operator's form. The attention settles after `PASSES_IN_FLIGHT` passes; a GEMM head of 2 was enough in Qwen4's
-  library but not in 12 other apps' (the same form passed in one library and failed in another), 3 still not in four,
-  4 in all. The cut asserts that the two copies are one period apart, so a head too short fails at the library's
-  load, never on the NPU: check a new head or loop with `tests/txn_dump.py --libraries` over every library app.
+  the operator): the design's sequence holds the loop's head, two periods and its tail, and the library's cut writes
+  out the copies between (`repeat.unroll`: copy j = copy 0 + j times the difference of copies 1 and 0, in the words and
+  the BDs' offsets), so the RunOps the NPU runs stay word for word. The attention's pass loop and the GEMMs' token-chunk
+  loops (one region per pass with `w_res`) are such regions. The head must hold the iterations in which the builder's
+  queue model of the RunOp (`array.sequence`) is not yet steady: the model carries the unawaited pushes of the library's
+  earlier entries (the GEMMs' A and B fills are never awaited), so its queue-room polls and held BD ids settle after a
+  number of iterations that depends on the entries before, not on the operator's form. The attention settles after
+  `PASSES_IN_FLIGHT` passes; a GEMM head of 2 was enough in Qwen4's library but not in 12 other apps' (the same form
+  passed in one library and failed in another), 3 still not in four, 4 in all. The cut asserts that the two copies are
+  one period apart, so a head too short fails at the library's load, never on the NPU: check a new head or loop with
+  `tests/txn_dump.py --libraries` over every library app.
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
   caches (also used for sliding windows, after a guard of one window) keep the window reads at one BD per pass.

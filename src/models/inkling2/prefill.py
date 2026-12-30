@@ -79,7 +79,7 @@ import functools
 import itertools
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
-from typing import Self
+from typing import Protocol, Self
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -88,6 +88,7 @@ from artlite import _native
 from artlite.gguf_model import tensor_f32
 from artlite.model_config import InklingConfig
 from artlite.moe.expert_gemm import CHUNK
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes, rup
 from artlite.prefill import attn as PA
@@ -185,6 +186,13 @@ class _Slice(str):
         return out
 
 
+class _Tok(Protocol):
+    """A token buffer's slice from its row of sub-chunk (or row item) j for an operator's argument i
+    (``InklingPrefill._runlist_of``'s; ``row``: bytes per token, ``extra``: bytes past that row)."""
+
+    def __call__(self, buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0) -> str: ...
+
+
 class InklingPrefill(ChunkPrefill):
     """The prefill of an overlay's visits in chunks of the sizes ``CHUNKS`` (module docstring); ``run`` runs one.
     ``dspark``: the drafter whose records the chunks write (its local layers' ring: ``ring``'s, its caches
@@ -275,6 +283,7 @@ class InklingPrefill(ChunkPrefill):
                 else:
                     w = (x.loop - 1) % 2
                     bank = [f"M{w}", f"X{w}"]
+                    assert prelude is not None  # (pass 0's first visit set it)
                     cur, blocks = prelude[0], list(prelude[1])
             if x.loop >= 1:
                 bank = [f"M{(x.loop - 1) % 2}", f"X{(x.loop - 1) % 2}"]
@@ -391,7 +400,7 @@ class InklingPrefill(ChunkPrefill):
                     out[(T, L, n)] = wp
         return out
 
-    def _gemm_items(self, T: int, L: int, name: str, *, tok: object, a: str, c: str, row: int = 0,
+    def _gemm_items(self, T: int, L: int, name: str, *, tok: _Tok, a: str, c: str, row: int = 0,
                     extra: int = 0) -> list[tuple]:
         """Layer L's GEMMs of projection ``name`` over a chunk of T: one item each over the chunk where it has a plan at
         T (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: the input's and output's buffers (``extra``: the
@@ -516,7 +525,7 @@ class InklingPrefill(ChunkPrefill):
                 o = rup(o + size[name], 4096)
             self.pool_bytes = max(self.pool_bytes, o)
 
-    def _sl(self, buf: str, off: int, op: object, *, i: int) -> str:
+    def _sl(self, buf: str, off: int, op: ArtcOperator, *, i: int) -> str:
         """(the slices of a buffer that lies in another: ``place``)"""
         buf, o = self._buf(buf)
         return ChunkPrefill._sl(buf, o + off, op, i=i)
@@ -560,7 +569,7 @@ class InklingPrefill(ChunkPrefill):
         t = self._t(T)
         S, o = T // t, self.sz[t]
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0, n: int = t) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0, n: int = t) -> str:
             return _Slice(sl(buf, j * n * (row or self.rb[buf]) + extra, op, i=i), j * n)
 
         ro = self.row_ops[self._row_t(T)]
@@ -579,6 +588,7 @@ class InklingPrefill(ChunkPrefill):
                 if w.bank != bank:  # (a pass's first visit: the coefficients of all its messages)
                     bank = w.bank
                     rl += self._bank(o, S, tok, bank=bank)
+                assert bank is not None  # (a visit with messages has a bank)
                 m, c0 = o.message, coef_offset(self._loop_layers().index(L))
                 rl += [(m, tok(bank[0], jj, m, i=0), tok(bank[1], jj, m, i=1), tok("CF", jj, m, i=2, extra=c0),
                         *(tok(b, jj, m, i=i + k, extra=k * T * self.rb[b]) for i, b in ((3, "MS"), (7, "MP"))
@@ -651,14 +661,14 @@ class InklingPrefill(ChunkPrefill):
         """The mix of ``states``, the first ``fin`` of them finished, with Q queries, and the buffers it reads them from."""
         return r.mix(len(states), fin, Q), [_fin(s) for s in states[:fin]] + states[fin:]
 
-    def _bank(self, o: SimpleNamespace, S: int, tok: object, *, bank: list[str]) -> list[tuple]:
+    def _bank(self, o: SimpleNamespace, S: int, tok: _Tok, *, bank: list[str]) -> list[tuple]:
         """The coefficients CF of a pass's messages from its bank (module docstring)."""
         q0 = self.phys[self._loop_layers()[0]] * self.qr_w + 4 * 4 * self.H  # (a layer's message queries: its rows 4 .. 7)
         q = f"QR[{q0}:{q0 + arg_bytes(o.score, 2)}]"
         return [(o.score, tok(bank[0], jj, o.score, i=0), tok(bank[1], jj, o.score, i=1), q, tok("PS", jj, o.score, i=3))
                 for jj in range(S)] + [(o.coef, tok("PS", jj, o.coef, i=0), tok("CF", jj, o.coef, i=1)) for jj in range(S)]
 
-    def _control(self, rl: list[tuple], r: SimpleNamespace, T: int, tok: object, v: int, s: str, xs: str, out: str, *,
+    def _control(self, rl: list[tuple], r: SimpleNamespace, T: int, tok: _Tok, v: int, s: str, xs: str, out: str, *,
                  normed: bool = False) -> str:
         """Visit v's controller of stream s on the rows xs (the down halves, xs's on its norm without weights, the visit's
         message's on its panels, then the blend) into the rows ``out``; returns ``out``. ``normed``: XN0 already holds
@@ -675,7 +685,7 @@ class InklingPrefill(ChunkPrefill):
                 r.tok("MS", jj, bl, i=3, extra=si * T * self.rb["MS"]), wsl, r.tok(out, jj, bl, i=5)) for jj in r.items]
         return out
 
-    def _ffn(self, rl: list[tuple], r: SimpleNamespace, tok: object, v: int, T: int) -> tuple[int, int, str]:
+    def _ffn(self, rl: list[tuple], r: SimpleNamespace, tok: _Tok, v: int, T: int) -> tuple[int, int, str]:
         """Visit v's FFN (module docstring) after its attention's residual; returns its host steps' mark (the visit, the
         gathered norm's item, which the first one precedes and the second one follows, the FFN input's rows)."""
         x, w, sl = self.vis[v], self.walk[v], self._sl
@@ -697,7 +707,7 @@ class InklingPrefill(ChunkPrefill):
         rl.append((rs, sl("DL", 0, rs, i=0), sl(cur, 0, rs, i=1), self._tp(L, 1, rs), hist, sl(cur, 0, rs, i=4)))
         return mark
 
-    def _drafter_items(self, S: int, t: int, tok: object, r: SimpleNamespace) -> list[tuple]:
+    def _drafter_items(self, S: int, t: int, tok: _Tok, r: SimpleNamespace) -> list[tuple]:
         """The drafter's records of a chunk of S sub-chunks of t (module docstring): per layer its mix normed (``r``: the
         row items), its ikv GEMMs, its prep into its cache (a sub-chunk's groups apart)."""
         ds, d, H = self.ds, self.dsz[t], self.H
@@ -718,7 +728,7 @@ class InklingPrefill(ChunkPrefill):
                            f"DNW[{nw}:{nw + arg_bytes(pr, 4)}]"))
         return rl
 
-    def _kv(self, v: int, op: object) -> str:
+    def _kv(self, v: int, op: InkPrepOperator | PA.InkGroupAttnOperator) -> str:
         """Visit v's caches as the KV argument of the prep / attention ``op``: from its kv0 before the cache (a full
         visit's 16 groups: the near part's reads before group 0, skipped)."""
         ov = self.ov

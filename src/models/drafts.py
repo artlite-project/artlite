@@ -191,7 +191,9 @@ class Planner:
         if not known:
             return self.cost[S - 1]
         s = min(known, key=lambda s: abs(s - (S - 1)))
-        return t[s] * self.cost[S - 1] / self.cost[s]
+        ts = t[s]
+        assert ts is not None  # (``known``)
+        return ts * self.cost[S - 1] / self.cost[s]
 
     def chain(self, m: int, k: int, agree: int) -> np.ndarray:
         """Per draft of k context drafts after a match of m tokens whose occurrences agree as ``agree``: how often it

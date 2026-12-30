@@ -22,15 +22,21 @@ A core's half tile (two super-blocks) takes ~2300 cycles. The table (``grid_word
 resident or written by the format's page (``decode.design``'s tables); the panel loop takes its two copies as pointer
 parameters (llvm-aie gives the gathers a memory operand only then)."""
 
+from __future__ import annotations
+
 from functools import partial
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 from ml_dtypes import bfloat16
 
 from ..operators import templating
 from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels, unit_windows
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 
 def grid_words() -> np.ndarray:
@@ -97,22 +103,22 @@ class Iq3Slot(Slot):
         # group; MMUL columns <= 128)
         return tiles <= 6
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: S, the signs (_sb: first the sign / scale words), a k-tile's index lists (``gemm/IQ3_XXS``'s head
         # comment); hb: d; the grid table's two copies (in two 16 KB regions: ``gemm_qd``)
         return {"ws": (1, 64 * op.n), "hb": (1, max(2 * op.n, 64)), "tab": (1, GEMM_TAB), "tabb": (1, GEMM_TAB)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert 16 < op.R <= 24 and op.n % 16 == 0 and op.nm % 16 == 0, (op.R, op.n)  # (3 row groups)
         return unit_kernels(op, kernel, **types, table=gemm_words())
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         U, I, S, _ = self.unit(op.R)
         return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "size": 64 * op.n,
                 "windows": partial(self._windows, op), "mask": unit_windows(op.R, op.tiles)["mask"]}
 
     @staticmethod
-    def _windows(op: object, e: int, step: int, streams: int
+    def _windows(op: Geometry, e: int, step: int, streams: int
                  ) -> tuple[list[list[SimpleNamespace]], list[list[tuple[int, int, int]]]]:
         """The compaction of the pass's rows of e bytes (tile t's from t times the unit pitch on) into 64-byte lines:
         per load FIFO (``streams``: about as many loads each) its windows of 64 bytes of the tiles, per line the

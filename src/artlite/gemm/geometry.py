@@ -1,9 +1,9 @@
 """GemmQ's / GemmQd's geometry: what a GEMM's shape, tile format and options make of its passes, tiles and C objects.
 
 ``GemmSpec`` is the request (the operators' keyword arguments, documented there); ``Geometry.variants`` derives from it,
-as host arithmetic (nothing here builds MLIR), every size the data movement (``dataflow``), the L1 buffers and the kernels
-are written from: the weight fills' units, the MMUL columns, the C objects' rows, the K chunk groups. A geometry is
-frozen: the operator picks the tokens per core row ``m`` (the largest that fits L1, ``with_m``) and, where whole-line
+as host arithmetic (nothing here builds a design), every size the data movement (``dataflow``), the L1 buffers and the
+kernels are written from: the weight fills' units, the MMUL columns, the C objects' rows, the K chunk groups. A geometry
+is frozen: the operator picks the tokens per core row ``m`` (the largest that fits L1, ``with_m``) and, where whole-line
 drains are possible, one of the two drain variants, and keeps the chosen geometry as ``op.geo`` (whose fields the
 operator reads as its own attributes).
 """
@@ -12,6 +12,7 @@ import dataclasses
 import itertools
 import operator
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from ..formats import FORMATS, GU_WINDOW, KT, gu_tiles, gu_window, slot
 from ..operators.design import COLS, MAX_INNER_WORDS
@@ -262,7 +263,7 @@ class Geometry:
     pt_part: int  # (>= 0: ``ptail``'s row tiles of that parity alone: every pass a pair's even, or odd, row tiles)
     dual: int  # (> 0: passes in pairs, the second's ``pass_rt`` this many on (pt_part: tiles, else row tiles): another
     # region's, on A's second half; C = act(first) second, ``GemmSpec.dual``)
-    run: int  # tiles of an image object (tile_bytes): back to back from its start (``GemmSpec.run``)
+    object_tiles: int  # tiles of an image object (tile_bytes): back to back from its start (``GemmSpec.run``)
     qt: tuple[tuple[int, int, int], ...]  # (a ``decode.image.Region.qt`` region) per image block (first row tile, first
     # tile, row tiles): its row tiles in groups of ``qg`` sharing their tail tile (``tile``, ``tail_unit``)
     KA: int  # A's columns
@@ -671,7 +672,7 @@ class Geometry:
             w_skip=hdr_skip, hg=hg,
             us=us, dequant=dequant, ws_planes=FORMATS[fmt].ws_planes, pair=pair, tq=tq, tiles=tiles, TR=TR,
             blocks=blocks, pass_step=step, pass_rt=pass_rt, region_rt=region_rt, n_kc=n_kc, kc_group=kc_group, rt_stride=rt_stride,
-            tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
+            tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, object_tiles=spec.run, qt=spec.qt,
             KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, dq_halves=dq_halves,
             n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
@@ -746,6 +747,108 @@ class L1Plan:
     b_depth: tuple[int, ...] = (B_DEPTH,)
     pingpong: bool = False
     csplit: int = 0
+
+
+if TYPE_CHECKING:
+
+    class GeometryAttrs:
+        """``Geometry``'s fields and properties as ``GemmQOperator`` has them (``expose``), declared for the type
+        checker; not ``blocks``, which is also a method's name (``moe.expert_gemm.ExpertGemmOperator.blocks``)."""
+
+        fmt: str
+        R: int
+        M: int
+        K: int
+        N: int
+        kc: int
+        nrows: int
+        tile_bytes: int
+        col_bytes: int
+        passes: int
+        out_cols: tuple[tuple[int, ...], ...]
+        silu: bool
+        act: str
+        c_bfp16: bool
+        ablate: tuple[str, ...]
+        k_rep: int
+        c_pairs: bool
+        G: int
+        pace: int | None
+        mc_param: str
+        mc_unit: int
+        dq_core: bool
+        planar: bool
+        nsb: int
+        units: int
+        slice: int
+        hdr_units: int
+        hdr_skip: int
+        w_skip: int
+        hg: int
+        us: int
+        dequant: bool
+        ws_planes: int
+        pair: bool
+        tq: int
+        tiles: int
+        TR: int
+        pass_step: int
+        pass_rt: tuple[int, ...]
+        region_rt: int
+        n_kc: int
+        kc_group: int
+        rt_stride: int
+        tail: int
+        ptail: bool
+        pt_part: int
+        dual: int
+        object_tiles: int
+        qt: tuple[tuple[int, int, int], ...]
+        KA: int
+        a_k0: int
+        a_K: int
+        overrun: int
+        w_bytes: int
+        halves: int
+        dq_halves: int
+        n_read: int
+        n: int
+        nm: int
+        c_pack: bool
+        slots: int
+        vp: int
+        n_out: int
+        n_c: int
+        carry: tuple[tuple[int, int], ...] | None
+        win: int
+        c_parts: int
+        c_panels: int
+        a_split: int
+        c_u8: bool
+        w_res: bool
+        m: int
+        up: Geometry | None
+        # (properties)
+        weights: tuple[Geometry, ...]
+        window: int
+        mc: int
+        c_tail: int
+        hdr_direct: bool
+        unit_pitch: int
+        b_l1_words: int
+        fill_units: tuple[int, int]
+        n_full: int
+        k_tiles: int
+        qg: int
+        qt_groups: int
+        hdr_groups: list[tuple[int, int]]
+        hdr_runs: list[tuple[int, int]]
+        pass_fill_words: int
+        hdr_plane0: int
+        hdr_slot_words: int
+
+else:
+    GeometryAttrs = object
 
 
 def expose(cls: type, source: type, via: str) -> None:

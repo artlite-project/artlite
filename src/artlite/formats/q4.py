@@ -13,18 +13,25 @@ header, read as a slice-sized unit: Q4_0's and Q4_1_64's from 1 KB before the ti
 pair), any other (14 or 32 rows, or 512 columns) GemmQd's planar gather (the nibbles as 4 planes [row][step][32 B];
 Gemma's 512-column Q4_0 tiles of 32 rows: one header unit per 4 K chunks, ``GemmQOperator.hg``)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
 from .common import (
     DqKernels,
+    KernelFn,
     Slot,
     TileFormat,
     collected_header,
     dq_kernel,
 )
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 # GemmQ / GemmQd: the scale header's de-interleave and the tile-major dequant, or the planar kernels
 _GEMM = templating.source("artlite/formats/q4.gemm.cc.jinja")
@@ -71,21 +78,21 @@ class Q4Slot(Slot):
     def tile_major(self, fmt: str, rows: int, kc: int) -> bool:
         return rows == 16 and kc == 1024
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         if not op.planar:
             return super().qd_scratch(op)
         # ws: the super-block's scales [group 8][d | m][g] bf16; hb: the header units' slots
         return {"ws": (1, 32 * op.n), "hb": (1, op.hdr_units * 4 * 4 * op.b_l1_words)}
 
-    def qd_kernels(self, op: object, kernel: object, *, B_l1_ty: object, ws_ty: object, hb_ty: object,
-                   D_ty: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
+                   D_ty: MemType) -> DqKernels:
         if not op.planar:
             return super().qd_kernels(op, kernel, B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
         # the slots of every header unit collected, then expanded per super-block
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty, unit=True, chunk=op.hg > 1)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True, unit=True)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         if op.planar and op.nsb == 2:  # (the header rows of a 512-column tile: whole unit rows of 128 B, 32-row blocks)
             assert op.hdr_skip % 128 == 0 and op.R % 32 == 0, (op.hdr_skip, op.R)
             assert op.hg == 1 or (op.R == 32 and op.us == 2 and op.fmt == "Q4_0"), (op.hg, op.R, op.us)

@@ -15,6 +15,7 @@ from ..operators.design import COLS, ROWS
 from ..overlay import OverlayDevice, Streamed, Transaction
 from ..vision.array import link_pages
 from ..vision.images import ImageStore
+from ..vision.weights.algebra import Wt
 from ..vision.weights.jobs import job_arrays, pack_arrays
 from . import attn as A
 from . import conv as C
@@ -25,6 +26,10 @@ from .pieces import Pieces, replay, symbols
 from .seq import DitSeq, ShimTask, Task
 
 VALUES = {"vk", "st_rbs", "fence", "fence_res"}  # (the ops' ``issue`` keywords that are no addresses)
+
+# (a value of an ``issue`` keyword: a device address, several by core row or slice, or by role or command key; a
+# number of ``VALUES``)
+type Keyword = int | list[int] | dict[int, int] | dict[tuple[int, int, int], int]
 
 
 def pages(build: Build) -> paging.Pager:
@@ -73,7 +78,7 @@ class DitDevice(ImageStore):
         return ([self.address(name, 2 * r * D.Q) for r in range(ROWS)],
                 [self.address(name, (2 * r + 1) * D.Q) for r in range(ROWS)])
 
-    def conv_weights(self, name: str, c: C.Conv, w: object, *, wx: object = None) -> list[int]:
+    def conv_weights(self, name: str, c: C.Conv, w: Wt | np.ndarray, *, wx: Wt | np.ndarray | None = None) -> list[int]:
         """W (cout, cin, k, k) (and the shortcut's Wx) packed into the slices' weight images ``name``_i: their device
         addresses."""
         for i in range(c.s):
@@ -82,7 +87,7 @@ class DitDevice(ImageStore):
         pack_arrays(job_arrays(jobs, self.span), self.dev.view)
         return [self.address(f"{name}_{i}") for i in range(c.s)]
 
-    def weights(self, name: str, g: G.Gemm, w: object) -> list[int]:
+    def weights(self, name: str, g: G.Gemm, w: Wt | np.ndarray) -> list[int]:
         """W (N, K) packed into the core rows' weight images ``name``_r (headers zero): their device addresses."""
         for r in range(ROWS):
             self.alloc(f"{name}_{r}", g.w_bytes())
@@ -192,8 +197,8 @@ class Dispatch:
                 self.s.core(c, r, b=2)
         self.page = name
 
-    def _op(self, kind: int, op: G.Gemm | A.Attn | A.VAttn | C.Conv, addrs: dict[str, object],
-            issue: Callable[[dict[str, object]], None]) -> None:
+    def _op(self, kind: int, op: G.Gemm | A.Attn | A.VAttn | C.Conv, addrs: dict[str, Keyword],
+            issue: Callable[[dict[str, Keyword]], object]) -> None:
         """An op of the command ``kind`` at ``addrs`` (its ``issue``'s keywords): its page, then its tasks."""
         if not self.REPLAY:
             self._page(kind)
@@ -247,24 +252,25 @@ class Dispatch:
     def _load(self) -> None:
         """``s`` in the state of the ops so far."""
         if not self._loaded:
+            assert self._at is not None  # (a replay set it)
             self.s.load(self.pieces.state(self._at[0])[0], self._at[1])
             self._loaded = True
 
-    def gemm(self, g: G.Gemm, **addrs: object) -> None:
+    def gemm(self, g: G.Gemm, **addrs: Keyword) -> None:
         self._op(g.kind, g, addrs, lambda at: g.issue(self.s, par=self.par, **at))
 
-    def attn(self, a: A.Attn, **addrs: object) -> None:
+    def attn(self, a: A.Attn, **addrs: Keyword) -> None:
         self._op(K.K_ATTN, a, addrs, lambda at: a.issue(self.s, par=self.par, **at))
 
-    def vattn(self, a: A.VAttn, **addrs: object) -> None:
+    def vattn(self, a: A.VAttn, **addrs: Keyword) -> None:
         """The VAE decoder's attention (``attn.VAttn.issue``)."""
         self._op(K.K_VATT, a, addrs, lambda at: self._counted(a, at))
 
-    def conv(self, c: C.Conv, **addrs: object) -> None:
+    def conv(self, c: C.Conv, **addrs: Keyword) -> None:
         """A convolution or a group norm (``conv.Conv.issue``)."""
         self._op(c.kind, c, addrs, lambda at: self._counted(c, at))
 
-    def _counted(self, op: A.VAttn | C.Conv, addrs: dict[str, object]) -> None:
+    def _counted(self, op: A.VAttn | C.Conv, addrs: dict[str, Keyword]) -> None:
         """An op whose ``issue`` leaves the cores' A / B parity to its counts (``ab``)."""
         op.issue(self.s, **addrs)
         na, nb = op.ab()

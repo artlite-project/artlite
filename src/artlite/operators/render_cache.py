@@ -1,8 +1,8 @@
 """The render manifest: compile an operator whose build is cached without rendering it.
 
-``compile()`` / ``compile_all`` must render an operator (``build_spec``: Python and aie.iron) to find its build's
-cache key, and for a FusedOperator of many designs that costs seconds even when everything is built (the 27B qwen35
-prefill ELFs: 11.7 s). The manifest (``render/<key>.json`` in the toolchain's cache directory, ``artlite.cache``)
+``compile()`` / ``compile_all`` must render an operator (``build_spec``: Python and ``artlite.iron``) to find its
+build's cache key, and for a FusedOperator of many designs that costs seconds even when everything is built (the 27B
+qwen35 prefill ELFs: 11.7 s). The manifest (``render/<key>.json`` in the toolchain's cache directory, ``artlite.cache``)
 maps a key of what a render depends on to the build it produced:
 
 - an ArtcOperator: its class (module, qualified name) and constructor arguments (``ArtcOperator.__new__`` records

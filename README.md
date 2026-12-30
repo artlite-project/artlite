@@ -110,9 +110,9 @@ Each [model's page](docs/models/README.md) charts its files, drafters and longer
   <img alt="The host builds each operator's design once and caches it, packs the GGUF file's weights into DRAM at start, and hands the driver a transaction every step; the driver configures the NPU and runs the transactions, and the NPU's eight columns stream the weights and the KV cache from DRAM through one port of 57 GB/s" src="docs/images/design/how-it-works.svg">
 </picture>
 
-Each operator renders a C++ kernel and an IRON design of the array's data movement for its shapes. Peano (LLVM for AI
-Engine) and aiecc compile them once, and the build cache keeps the result. At load, the weights are packed into one
-buffer in DRAM. Every step runs as a transaction, built once and patched for the step, which goes to the NPU through the
+Each operator renders a C++ kernel and a design of the array's data movement for its shapes. Peano (LLVM for AI
+Engine) and Artlite's array builder compile them once, and the build cache keeps the result. At load, the weights are
+packed into one buffer in DRAM. Every step runs as a transaction, built once and patched for the step, which goes to the NPU through the
 `amdxdna` driver (through XRT on Windows). A decode step runs on an overlay design whose cores take their work from
 headers in their input streams, and a prompt runs as chunk programs assembled from a library of compiled designs. On
 Strix Halo all of the NPU's memory traffic shares one port of 57 GB/s, which sets the pace of text generation.

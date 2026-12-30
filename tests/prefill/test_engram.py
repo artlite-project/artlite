@@ -168,4 +168,4 @@ def test_shared_devices() -> None:
     kw = {"e_pitch": 5 * CH + 64, "val_off": HC * CH, "H": H, "hc": HC, "t_param": SUB_T}
     for ops in ([E.EngramSumsOperator(T=T, key_off=0, **kw) for T in (64, 128, 256)],
                 [E.EngramCombineOperator(T=T, eps=EPS, **kw) for T in (64, 128, 256)]):
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, type(ops[0]).__name__

@@ -24,29 +24,31 @@ pitches of the chunk's size and of ``QSA_PITCH`` tokens, their counts parameters
 declared for a library's positions (``ArgSpec.bound``)."""
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T as T_
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ..array.model import Module
+from ..iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, MAX_BD_ITER, div_i32, plus_i32, range32, times_i32
+from ..operators.design import COLS, MAX_BD_ITER
 from ..operators.kernel_source import kernel_prefix
 from .attn256 import QA_CS, QSA_PITCH, QSA_POS, QSA_WINDOW
 
@@ -106,15 +108,15 @@ class QsaPoolOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, D=self.dim, eps16=repr(16 * float(np.float32(self.eps))))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, d, p, N = self.T, self.dim, self.p, COLS * self.pitch
-        bf, f32 = np.dtype[bfloat16], np.dtype[np.float32]
+        bf, f32 = bfloat16, np.float32
         tk = RING * KEYS  # (a record's tokens)
-        in_ty = np.ndarray[(tk * d,), bf]
-        wc_ty = np.ndarray[(2 * d + KEYS * 128,), bf]  # (W, then the blocks' rotations: fp32)
-        rec_ty = np.ndarray[(self.rec_bytes // 2,), bf]
-        k_ty = np.ndarray[(KEYS * d,), f32]
-        k_pool = Kernel(f"{p}_pool", "kernel.o", [in_ty, wc_ty, rec_ty, in_ty, k_ty])
+        in_ty = array((tk * d,), bf)
+        wc_ty = array((2 * d + KEYS * 128,), bf)  # (W, then the blocks' rotations: fp32)
+        rec_ty = array((self.rec_bytes // 2,), bf)
+        k_ty = array((KEYS * d,), f32)
+        k_pool = Kernel(f"{p}_pool", [in_ty, wc_ty, rec_ty, in_ty, k_ty])
         R, dp = self.R, 2 if self.R > 1 or self.t_param else 1
         fi = [ObjectFifo(in_ty, name=f"qp_i{c}", depth=dp) for c in range(self.cols)]
         fw = [ObjectFifo(wc_ty, name=f"qp_w{c}", depth=dp) for c in range(self.cols)]
@@ -122,8 +124,9 @@ class QsaPoolOperator(ArtcOperator):
         fr = [ObjectFifo(in_ty, name=f"qp_r{c}", depth=dp) for c in range(self.cols)]
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_w, f_o, f_r, kp, k, t_p):
-            for _ in range_(R) if t_p is None else range32(div_i32(t_p.read(), tk * COLS)):
+        def core(f_i: ObjectFifoHandle, f_w: ObjectFifoHandle, f_o: ObjectFifoHandle, f_r: ObjectFifoHandle, kp: Kernel,
+                 k: Buffer, t_p: ScratchpadParameter | None) -> None:
+            for _ in range_(R) if t_p is None else range_(t_p.read() // (tk * COLS)):
                 x, w, o, r = f_i.acquire(1), f_w.acquire(1), f_o.acquire(1), f_r.acquire(1)
                 kp(x, w, o, r, k)
                 f_r.release(1)
@@ -139,7 +142,9 @@ class QsaPoolOperator(ArtcOperator):
         n_cs, rb = self.cs_positions * 128, self.rec_bytes // 2
         n_rec = (self.records + self.pad or self.cols * R) * rb
 
-        def seq(G, CS, W, REC, RAW, ih, wh, oh, rh):
+        def seq(G: RuntimeData, CS: RuntimeData, W: RuntimeData, REC: RuntimeData, RAW: RuntimeData,
+                ih: list[ObjectFifoHandle], wh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle],
+                rh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(self.cols):  # (column c's records R c ..: its tokens tk R c ..)
@@ -158,9 +163,9 @@ class QsaPoolOperator(ArtcOperator):
 
         hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(fi)], [f.prod(tile=Tile(c, 0)) for c, f in enumerate(fw)],
               [f.cons(tile=Tile(c, 0)) for c, f in enumerate(fo)], [f.cons(tile=Tile(c, 0)) for c, f in enumerate(fr)]]
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, *hs])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 QS_N = "qs_n"  # the KEYS records a score pass streams, in objects of ``QsaScoreOperator.R`` ((p0 + T) / 32 / R)
@@ -208,20 +213,21 @@ class QsaPrepOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="prep", D=self.dim, eps=repr(float(np.float32(self.eps))))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, d, p, N, hd = self.T, self.dim, self.p, COLS * self.pitch, self.heads * self.dim
-        bf = np.dtype[bfloat16]
-        in_ty = np.ndarray[(4 * hd + 2 * d + 4 * 128,), bf]  # (4 tokens' queries, W, their rotations)
-        qp_ty = np.ndarray[(QP_BYTES // 2,), bf]
-        rows_ty = np.ndarray[(16 * d,), np.dtype[np.float32]]
-        k_prep = Kernel(f"{p}_prep", "kernel.o", [in_ty, rows_ty, qp_ty])
+        bf = bfloat16
+        in_ty = array((4 * hd + 2 * d + 4 * 128,), bf)  # (4 tokens' queries, W, their rotations)
+        qp_ty = array((QP_BYTES // 2,), bf)
+        rows_ty = array((16 * d,), np.float32)
+        k_prep = Kernel(f"{p}_prep", [in_ty, rows_ty, qp_ty])
         n = T // COLS // 4  # (a core's objects)
         fi = [ObjectFifo(in_ty, name=f"qq_i{c}", depth=2) for c in range(COLS)]
         fo = [ObjectFifo(qp_ty, name=f"qq_o{c}", depth=2) for c in range(COLS)]
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_o, kp, rows, t_p):
-            for _ in range_(n) if t_p is None else range32(div_i32(t_p.read(), 4 * COLS)):
+        def core(f_i: ObjectFifoHandle, f_o: ObjectFifoHandle, kp: Kernel, rows: Buffer,
+                 t_p: ScratchpadParameter | None) -> None:
+            for _ in range_(n) if t_p is None else range_(t_p.read() // (4 * COLS)):
                 x, o = f_i.acquire(1), f_o.acquire(1)
                 kp(x, rows, o)
                 f_o.release(1)
@@ -232,7 +238,8 @@ class QsaPrepOperator(ArtcOperator):
         p_cs = ScratchpadParameter(QA_CS, np.int32)
         n_cs, n_qp, cv = self.cs_positions * 128, T // 4 * QP_BYTES // 2, hd // COLS
 
-        def seq(IQ, CS, W, QP, ih, oh):
+        def seq(IQ: RuntimeData, CS: RuntimeData, W: RuntimeData, QP: RuntimeData, ih: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -249,8 +256,8 @@ class QsaPrepOperator(ArtcOperator):
             tg.finish()
 
         hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(fi)], [f.cons(tile=Tile(c, 0)) for c, f in enumerate(fo)]]
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
-        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
+        return Program(Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
 
 
 class QsaScoreOperator(ArtcOperator):
@@ -300,15 +307,15 @@ class QsaScoreOperator(ArtcOperator):
         return _SEL.render(p=self.p, kind="score", D=self.dim, R=self.R, Q=32, N=8 * self.R, KEY_BASE=KEY_BASE,
                            KEY_CLAMP=KEY_CLAMP)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, p, R = self.T, self.p, self.R
-        bf, i16 = np.dtype[bfloat16], np.dtype[np.int16]
-        q_ty = np.ndarray[(8 * QP_BYTES // 2,), bf]  # (a core's 32 tokens' panels)
-        q4_ty = np.ndarray[(32 * QP_BYTES // 2,), bf]  # (the column's 128)
-        k_ty = np.ndarray[(R * self.rec_bytes // 2,), bf]
-        o_ty = np.ndarray[(32 * 8 * R,), i16]
-        o4_ty = np.ndarray[(4 * 32 * 8 * R,), i16]
-        k_score = Kernel(f"{p}_score", "kernel.o", [k_ty, q_ty, o_ty])
+        bf, i16 = bfloat16, np.int16
+        q_ty = array((8 * QP_BYTES // 2,), bf)  # (a core's 32 tokens' panels)
+        q4_ty = array((32 * QP_BYTES // 2,), bf)  # (the column's 128)
+        k_ty = array((R * self.rec_bytes // 2,), bf)
+        o_ty = array((32 * 8 * R,), i16)
+        o4_ty = array((4 * 32 * 8 * R,), i16)
+        k_score = Kernel(f"{p}_score", [k_ty, q_ty, o_ty])
         cols, n_pass = self.cols, -(-T // self.tp)
         q3 = [ObjectFifo(q4_ty, name=f"qs_q{c}", depth=1) for c in range(cols)]
         q1 = [q3[c].cons().split([8 * QP_BYTES // 2 * r for r in range(4)], tile=Tile(c, 1), depths=[1] * 4,
@@ -320,10 +327,12 @@ class QsaScoreOperator(ArtcOperator):
         p_n = ScratchpadParameter(QS_N, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_q, f_k, f_o, ks, n_p, passes, t_p):  # (t_p: ceil((T - 128 c) / tp) passes, ``passes`` tp - 1 - 128 c)
-            for _ in range_(passes) if t_p is None else range32(div_i32(plus_i32(t_p.read(), passes), self.tp)):
+        def core(f_q: ObjectFifoHandle, f_k: ObjectFifoHandle, f_o: ObjectFifoHandle, ks: Kernel,
+                 n_p: ScratchpadParameter, passes: int, t_p: ScratchpadParameter | None) -> None:
+            # (t_p: ceil((T - 128 c) / tp) passes, ``passes`` tp - 1 - 128 c)
+            for _ in range_(passes) if t_p is None else range_((t_p.read() + passes) // self.tp):
                 q = f_q.acquire(1)
-                for _ in range32(n_p.read()):
+                for _ in range_(n_p.read()):
                     k, o = f_k.acquire(1), f_o.acquire(1)
                     ks(k, q, o)
                     f_o.release(1)
@@ -336,7 +345,8 @@ class QsaScoreOperator(ArtcOperator):
         n_qp, n_k, n_o = T // 4 * QP_BYTES // 2, self.records * self.rec_bytes // 2, T * 8 * self.records
         ko, no = R * self.rec_bytes // 2, 128 * 8 * R  # (bf16 of an object of records; int16 of a column's keys of one)
 
-        def seq(QP, KEYS, K16, qh, kh, oh):
+        def seq(QP: RuntimeData, KEYS: RuntimeData, K16: RuntimeData, qh: list[ObjectFifoHandle],
+                kh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for b in range(n_pass):
@@ -356,8 +366,8 @@ class QsaScoreOperator(ArtcOperator):
 
         hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(q3)], [f.prod(tile=Tile(c, 0)) for c, f in enumerate(fk)],
               [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]]
-        types = [np.ndarray[(s.shape[0],), np.dtype[s.dtype]] for s in self.get_arg_spec()]
-        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
+        types = [array((s.shape[0],), s.dtype) for s in self.get_arg_spec()]
+        return Program(Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
 
 
 class QsaSelectOperator(ArtcOperator):
@@ -407,20 +417,20 @@ class QsaSelectOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="select", TOP=self.top, LONG=self.long, KW=KW)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, p, long = self.T, self.p, self.long
-        i16, u32 = np.dtype[np.int16], np.dtype[np.uint32]
-        r_ty, r4_ty = np.ndarray[(KW,), i16], np.ndarray[(4 * KW,), i16]
-        o_ty, o4_ty = np.ndarray[(KW // 32,), u32], np.ndarray[(4 * KW // 32,), u32]
-        st_ty = np.ndarray[(32,), np.dtype[np.int32]]
+        i16, u32 = np.int16, np.uint32
+        r_ty, r4_ty = array((KW,), i16), array((4 * KW,), i16)
+        o_ty, o4_ty = array((KW // 32,), u32), array((4 * KW // 32,), u32)
+        st_ty = array((32,), np.int32)
         if long:
-            k_a = Kernel(f"{p}_lcount", "kernel.o", [r4_ty, r_ty, st_ty, np.int32, np.int32, np.int32])
-            k_b = Kernel(f"{p}_lbits", "kernel.o", [r4_ty, r_ty, o_ty, st_ty, np.int32, np.int32, np.int32])
+            k_a = Kernel(f"{p}_lcount", [r4_ty, r_ty, st_ty, np.int32, np.int32, np.int32])
+            k_b = Kernel(f"{p}_lbits", [r4_ty, r_ty, o_ty, st_ty, np.int32, np.int32, np.int32])
         else:
-            row_ty = np.ndarray[(self.LONG,), i16]
-            k_c = Kernel(f"{p}_copy", "kernel.o", [r4_ty, row_ty, np.int32, np.int32])
-            k_p = Kernel(f"{p}_pick", "kernel.o", [row_ty, st_ty, np.int32, np.int32])
-            k_e = Kernel(f"{p}_emit", "kernel.o", [row_ty, o_ty, st_ty, np.int32, np.int32])
+            row_ty = array((self.LONG,), i16)
+            k_c = Kernel(f"{p}_copy", [r4_ty, row_ty, np.int32, np.int32])
+            k_p = Kernel(f"{p}_pick", [row_ty, st_ty, np.int32, np.int32])
+            k_e = Kernel(f"{p}_emit", [row_ty, o_ty, st_ty, np.int32, np.int32])
         tc = T // COLS  # (a column's tokens)
         n = tc // 4  # (its steps)
         # (a window's 32 objects of the step's 4 tokens, [object][token 4][32], to the column's cores)
@@ -432,39 +442,43 @@ class QsaSelectOperator(ArtcOperator):
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
         def bounds(p0: ScratchpadParameter, t0: int, t_p: ScratchpadParameter | None, *, c: int,
-                   r: int) -> tuple[object, object, object]:
+                   r: int) -> tuple[Val, Val | int, Val | int]:
             """Core (c, r)'s first token's position, its token in a step of 4 and its steps: t0 = c T / 8 + r and n,
             or from ``t_p``'s T."""
             if t_p is None:
-                return plus_i32(p0.read(), t0), arith.constant(T_.i32(), t0 % 4), n
+                return p0.read() + t0, t0 % 4, n
             t = t_p.read()
-            tc_v = div_i32(t, COLS)
-            t0_v = plus_i32(times_i32(tc_v, c), r) if c else arith.constant(T_.i32(), r)
-            return arith.addi(p0.read(), t0_v), arith.constant(T_.i32(), r), div_i32(t, 4 * COLS)
+            tc_v = t // COLS
+            t0_v = tc_v * c + r if c else r
+            return p0.read() + t0_v, r, t // (4 * COLS)
 
-        def core(f_k, f_o, kc, kp, ke, p0, nw, t0, row, st, c, r, t_p):
+        def core(f_k: ObjectFifoHandle, f_o: ObjectFifoHandle, kc: Kernel, kp: Kernel, ke: Kernel,
+                 p0: ScratchpadParameter, nw: ScratchpadParameter, t0: int, row: Buffer, st: Buffer, c: int, r: int,
+                 t_p: ScratchpadParameter | None) -> None:
             base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
-            for s in range32(n_v):
-                n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
-                for w in range32(n_w, unroll=False):
+            for s in range_(n_v):
+                n_w, pos = nw.read(), base + s * 4
+                for w in range_(n_w, unroll=False):
                     x = f_k.acquire(1)
                     kc(x, row, w, r_v)
                     f_k.release(1)
                 kp(row, st, pos, n_w)
-                for w in range32(n_w, unroll=False):
+                for w in range_(n_w, unroll=False):
                     o = f_o.acquire(1)
                     ke(row, o, st, pos, w)
                     f_o.release(1)
 
-        def core_long(f_k, f_o, ka, kb, p0, nw, t0, win, st, c, r, t_p):
+        def core_long(f_k: ObjectFifoHandle, f_o: ObjectFifoHandle, ka: Kernel, kb: Kernel, p0: ScratchpadParameter,
+                      nw: ScratchpadParameter, t0: int, win: Buffer, st: Buffer, c: int, r: int,
+                      t_p: ScratchpadParameter | None) -> None:
             base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
-            for s in range32(n_v):
-                n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
-                for _ in range32(times_i32(n_w, self.PASSES - 1), unroll=False):  # (the counting passes' windows)
+            for s in range_(n_v):
+                n_w, pos = nw.read(), base + s * 4
+                for _ in range_(n_w * (self.PASSES - 1), unroll=False):  # (the counting passes' windows)
                     x = f_k.acquire(1)
                     ka(x, win, st, pos, n_w, r_v)
                     f_k.release(1)
-                for _ in range32(n_w, unroll=False):  # (the last pass: each window's bits)
+                for _ in range_(n_w, unroll=False):  # (the last pass: each window's bits)
                     x, o = f_k.acquire(1), f_o.acquire(1)
                     kb(x, win, o, st, pos, n_w, r_v)
                     f_o.release(1)
@@ -483,7 +497,7 @@ class QsaSelectOperator(ArtcOperator):
                           tile=Tile(c, 2 + r), stack_size=self.STACK) for c in range(COLS) for r in range(4)]
         n_k, n_o, wb = T * KW * self.windows, self.windows * QSA_PITCH * WINDOW // 2, WINDOW // 2  # (wb: a row's bf16)
 
-        def seq(K16, BM, kh, oh):
+        def seq(K16: RuntimeData, BM: RuntimeData, kh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -501,5 +515,5 @@ class QsaSelectOperator(ArtcOperator):
             tg.finish()
 
         hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(r3)], [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]]
-        types = [np.ndarray[(s.shape[0],), np.dtype[s.dtype]] for s in self.get_arg_spec()]
-        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
+        types = [array((s.shape[0],), s.dtype) for s in self.get_arg_spec()]
+        return Program(Runtime(seq, [*types, *hs]), workers=workers).resolve_program()

@@ -13,37 +13,41 @@ import itertools
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any
 
 import numpy as np
-from aie.iron import Buffer, Kernel, ObjectFifo, Packet, Port, Transport
-from aie.iron.controlflow import range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from ..array.model import MemType
 from ..formats import FORMATS, KT, kernel_template, slot
 from ..formats.common import DqKernels, table_copies, table_type
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.types import array
 from ..operators import templating
 from ..operators.design import COLS
 from . import design_parts as DP
 from .dataflow import Dataflow
 from .geometry import Geometry
+from .pacing import Input
 
 _DQ = kernel_template(templating.source("artlite/gemm/gemm_dq.cc.jinja"))  # (with the slots' fragments)
 STREAM_IDS = (3, 2)  # the stream ids of a GEMM's two weight streams on their one shim channel
 KERNELS = ("hdr", "sb", "dq", "chunk", "qt")  # a stream's kernels (``DqKernels``), those it has, in the workers' arguments
 
 
-def d_type(geo: Geometry) -> Any:
+def d_type(geo: Geometry) -> MemType:
     """A D object: a k-tile's ``nm`` rows as bfp16ebs8 panels."""
-    return np.ndarray[(geo.nm * KT * 9 // 8,), np.dtype[np.uint8]]
+    return array((geo.nm * KT * 9 // 8,), np.uint8)
 
 
 def dq_source(geo: Geometry, p: str, *, dq_core: bool) -> str:
     """The dequantizing kernels (``extern "C"`` functions) of a geometry's weights under the prefix p; dq_core: GemmQd's
     (GemmQ dequantizes on its MAC cores)."""
-    variables = {"p": p, "fmt": geo.fmt, "nsb": geo.nsb, "R": geo.R, "tiles": geo.tiles, "TR": geo.TR, "tq": geo.tq,
-                 "us": geo.us, "k": KT, "ablate": geo.ablate, "planar": geo.planar, "dqb": dq_core}
+    variables: dict[str, object] = {"p": p, "fmt": geo.fmt, "nsb": geo.nsb, "R": geo.R, "tiles": geo.tiles,
+                                    "TR": geo.TR, "tq": geo.tq, "us": geo.us, "k": KT, "ablate": geo.ablate,
+                                    "planar": geo.planar, "dqb": dq_core}
     if dq_core:
         variables |= {"nd": geo.n, "n_mac": geo.nm, "halves": geo.dq_halves, "hu": geo.hdr_units,
                       "planes": FORMATS[geo.fmt].planes, "hp0": geo.hdr_plane0,
@@ -82,22 +86,22 @@ class WeightStream:
         stream's tag."""
         return {key + tag: (states if key in ("ws", "hb") else n, b) for key, (n, b) in slot(geo.fmt).qd_scratch(geo).items()}
 
-    def _bf16(self, key: str) -> Any:
-        return np.ndarray[(self.scratch(self.geo)[key][1] // 2,), np.dtype[bfloat16]]
+    def _bf16(self, key: str) -> MemType:
+        return array((self.scratch(self.geo)[key][1] // 2,), bfloat16)
 
     @cached_property
-    def types(self) -> dict[str, Any]:
+    def types(self) -> dict[str, MemType]:
         """The types of the core's weight objects, scale workspace and header slots, by their roles (``scratch``)."""
-        return {"B": np.ndarray[(self.flow.b_l1,), np.dtype[np.int32]], "ws": self._bf16("ws"), "hb": self._bf16("hb")}
+        return {"B": array((self.flow.b_l1,), np.int32), "ws": self._bf16("ws"), "hb": self._bf16("hb")}
 
     @cached_property
     def kernels(self) -> DqKernels:
         t = self.types
-        return slot(self.geo.fmt).qd_kernels(self.geo, lambda name, args: Kernel(f"{self.p}_{name}", "kernel.o", args),
+        return slot(self.geo.fmt).qd_kernels(self.geo, lambda name, args: Kernel(f"{self.p}_{name}", args),
                                              B_l1_ty=t["B"], ws_ty=t["ws"], hb_ty=t["hb"], D_ty=d_type(self.geo))
 
     @cached_property
-    def _named(self) -> list[tuple[str, Any]]:
+    def _named(self) -> list[tuple[str, Kernel]]:
         return [(n, k) for n in KERNELS if (k := getattr(self.kernels, n)) is not None]
 
     # ------------------------------------------------------------------
@@ -105,14 +109,14 @@ class WeightStream:
     # ------------------------------------------------------------------
 
     def fifos(self, name: str, *, depth: int, packet: int = 0, channel: int | None = None
-              ) -> tuple[list[ObjectFifo], list[Any]]:
+              ) -> tuple[list[ObjectFifo], list[ObjectFifo]]:
         """Per column the stream's fill into the memtile (``<name>_<c>``; ``w_res``: a pass's weights, one deep, sent once
         per token chunk), forwarded to the core (``<name>1_<c>``, ``depth`` objects) in the k-tile objects' order.
         packet: the fill's packets have this id; channel: the memtile's S2MM channel it takes."""
         df, name = self.flow, name + self.tag
-        l2_ty, l1_ty = (np.ndarray[(n,), np.dtype[np.int32]] for n in (df.b_obj, df.b_l1))
-        how = {"transport": Transport.dma(Packet(packet))} if packet else {}
-        port = {} if channel is None else {"port": Port.dma(channel)}
+        l2_ty, l1_ty = (array((n,), np.int32) for n in (df.b_obj, df.b_l1))
+        how = {"packet": packet} if packet else {}
+        port = {} if channel is None else {"channel": channel}
         l3 = [ObjectFifo(l2_ty, name=f"{name}_{c}", depth=1 if df.geo.w_res else 2, from_stream_per_cons=df.b_wdims, **how)
               for c in range(COLS)]
         l1 = [l3[c].cons(**port).forward(obj_type=l1_ty, name=f"{name}1_{c}", depth=depth, tile=Tile(c, 1),
@@ -120,11 +124,11 @@ class WeightStream:
               for c in range(COLS)]
         return l3, l1
 
-    def arguments(self, name: str, c: int) -> list[Any]:
+    def arguments(self, name: str, c: int) -> list[Kernel | Buffer]:
         """Column c's worker arguments of the stream after its weights' FIFO: its kernels, its buffers
         (``<name>_<role>_<c>``; a second state's role: + "1")."""
         dk, t = self.kernels, self.types
-        out = [k for _, k in self._named]
+        out: list[Kernel | Buffer] = [k for _, k in self._named]
         for s in range(self.states):
             out += [Buffer(t[key], name=f"{name}_{key}{self.tag}{s or ''}_{c}") for key in ("ws", "hb")]
         if dk.ex_ty is not None:
@@ -140,7 +144,7 @@ class WeightStream:
         dk = self.kernels
         return len(self._named) + 2 * self.states + (dk.ex_ty is not None) + 2 * (dk.table is not None)
 
-    def core(self, b: Any, d: Any, args: list[Any]) -> "StreamCore":
+    def core(self, b: Input, d: ObjectFifoHandle, args: Sequence[Kernel | Buffer]) -> "StreamCore":
         """The stream in its core's program: ``b`` its weights' consumer, ``d`` the D objects' producer, ``args`` its
         ``arguments``."""
         at, n = len(self._named), 2 * self.states
@@ -149,7 +153,7 @@ class WeightStream:
         return StreamCore(self, b, d, named, list(zip(states[::2], states[1::2])), tuple(args[at + n:]))
 
 
-def split_arguments(streams: Sequence[WeightStream], args: Sequence[Any]) -> list[list[Any]]:
+def split_arguments[T](streams: Sequence[WeightStream], args: Sequence[T]) -> list[list[T]]:
     """A worker's arguments of its ``streams`` in turn (each its weights' FIFO, then its ``arguments``) as a list each."""
     at = [0, *itertools.accumulate(1 + w.n_arguments for w in streams)]
     assert at[-1] == len(args), (at, len(args))
@@ -162,11 +166,11 @@ class StreamCore:
     ``extra`` the dequant's last arguments. The methods emit the loops of a part of a pass."""
 
     stream: WeightStream
-    b: Any
-    d: Any
-    kernels: dict[str, Any]
-    states: list[tuple[Any, Any]]
-    extra: tuple
+    b: Input
+    d: ObjectFifoHandle
+    kernels: dict[str, Kernel]
+    states: list[tuple[Buffer, Buffer]]
+    extra: tuple[Buffer, ...]
 
     def header(self, unit: int, s: int = 0) -> None:
         """A header unit, one k-tile slot per weight object, into state s."""
@@ -188,7 +192,8 @@ class StreamCore:
             for ws, hb in self.states:
                 self.kernels["chunk"](hb, ws)
 
-    def super_block(self, sb: Any, s: int = 0, *, kts: Iterable[int] | None = None, q: Any = None) -> None:
+    def super_block(self, sb: Val | int, s: int = 0, *, kts: Iterable[int] | None = None,
+                    q: Val | None = None) -> None:
         """Super-block sb's k-tiles (kts: these alone) into D objects, from state s's scales (q: the K chunk in the header
         unit's group, ``Geometry.hg``)."""
         ws, hb = self.states[s]
@@ -209,14 +214,14 @@ class StreamCore:
             self._k_tile(b, ws, sb, kt)
             self.b.release(1)
 
-    def _k_tile(self, b: Any, ws: Any, sb: Any, kt: Any) -> None:
+    def _k_tile(self, b: Val, ws: Buffer, sb: Val | int, kt: Val | int) -> None:
         n = self.stream.geo.dq_halves  # (halves: the k-tile's rows as two D objects)
         for h in range(n):
             d = self.d.acquire(1)
             self.kernels["dq"](b, ws, d, sb, kt, *([h] if n > 1 else []), *self.extra)
             self.d.release(1)
 
-    def chunk(self, sbs: Iterator[Any], *, tail: bool = False) -> None:
+    def chunk(self, sbs: Iterator[Val], *, tail: bool = False) -> None:
         """A K chunk: its header, then the super-blocks sbs of every state (tail: a ``Region.qt`` input's last chunk, whose
         header records move to super-block 0's rows)."""
         self.headers()

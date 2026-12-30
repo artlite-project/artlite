@@ -8,7 +8,7 @@ from typing import ClassVar
 
 from ..operators import templating
 from . import k23
-from .common import Slot, TileFormat
+from .common import TileFormat
 
 
 def header_words(nsb: int) -> int:
@@ -26,7 +26,7 @@ _DQ = templating.source("artlite/formats/q2k.dq.cc.jinja")
 _MMV = templating.source("artlite/formats/q2k.mmv.cc.jinja")
 _MM = templating.source("artlite/formats/q2k.mm.cc.jinja")
 
-class Q2KSlot(k23.PlanarK23, Slot):
+class Q2KSlot(k23.PlanarK23):
     formats = (TileFormat("Q2_K", 7, 84, 32, 1, 64, 20, planes=2,
                           word_major=True, dq_row_cycles=9.0, mmv="q2k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q2_K": _GEMM, "gemm/q2dq": _DQ, "mmv/Q2_K": _MMV, "mmv/q2mm": _MM}
@@ -37,7 +37,7 @@ class Q2KSlot(k23.PlanarK23, Slot):
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         v = super().mmv_vars(fmt, tile_bytes, nsb)
-        assert 24 < v["R2"] <= 32, v  # (4 row groups: the kernels' layout)
+        assert 24 < self.format(fmt).rows(tile_bytes, nsb) <= 32, v  # (4 row groups: the kernels' layout)
         return {**v, "NW2": header_words(nsb)}
 
 

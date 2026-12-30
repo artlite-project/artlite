@@ -1,6 +1,6 @@
 ---
 name: iron-porting
-description: Port an IRON operator (XRT / xclbin, several files - op.py, design.py, aie_kernels/*.cc) to an Artlite RTC operator (one ArtcOperator file - Jinja kernel source, aie.iron design, arg spec - plus its test). Use when porting or re-implementing an operator from IRON or an mlir-aie example, or when writing a new standalone Artlite operator modelled on one.
+description: Port an IRON operator (XRT / xclbin, several files - op.py, design.py, aie_kernels/*.cc) to an Artlite RTC operator (one ArtcOperator file - Jinja kernel source, artlite.iron design, arg spec - plus its test). Use when porting or re-implementing an operator from IRON or an mlir-aie example, or when writing a new standalone Artlite operator modelled on one.
 ---
 
 # Porting an IRON operator to Artlite
@@ -10,22 +10,22 @@ description: Port an IRON operator (XRT / xclbin, several files - op.py, design.
 | files | `iron/operators/<name>/` in IRON: `op.py`, `design.py`, `reference.py`, `test.py` | one file in the package of what it serves (`src/artlite/<subsystem>/` or `src/models/<model>/`) + `tests/<package>/test_<module>.py` |
 | base classes | `MLIROperator`, `ChanneledUnaryOperator`, `BinaryElementwiseOperator` | `ArtcOperator` |
 | kernel | a C++ file in `aie_kernels/{aie2,aie2p,generic}/` | `get_kernel_src()`: a Jinja template rendered per shape (one `str`) |
-| design | `design.py` via `PythonGeneratedMLIRArtifact` | `get_mlir_artifact()`, the same `aie.iron` API |
-| build | `XclbinArtifact`, `KernelObjectArtifact`, `SourceArtifact` | `compile()`: Peano `kernel.cc` -> `kernel.o`, aiecc -> PDI + insts (a single operator) or one ELF (fused operators, libraries) |
+| design | `design.py` via `PythonGeneratedMLIRArtifact` | `get_design()`, `artlite.iron` (names follow IRON's) |
+| build | `XclbinArtifact`, `KernelObjectArtifact`, `SourceArtifact` | `compile()`: Peano `kernel.cc` -> `kernel.o`, `artlite.array` -> PDI + insts (a single operator) or one ELF (fused operators, libraries) |
 | runtime | XRT via `aie.utils.NPUKernel` | artlite (`Device`, `Program`, buffers) |
 
 `docs/development.md` "Operators" defines the contract (rendering and building, the shared helpers, tests without
-compile plumbing, exports). Never import IRON components; use only the `aie.iron` Python API, the `aie_api` C++ headers
-and the artlite runtime.
+compile plumbing, exports). Never import IRON components; use only `artlite.iron`, the `aie_api` C++ headers and the
+artlite runtime.
 
 ## 1. The operator class
 
 ```python
-from aie.ir import Module
 from ml_dtypes import bfloat16
 
-from ..base import ArgSpec, ArtcOperator
-from ..design import COLS
+from ..array.model import Module
+from ..operators.base import ArgSpec, ArtcOperator
+from ..operators.design import COLS
 
 
 class MyOperator(ArtcOperator):
@@ -42,11 +42,11 @@ class MyOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _KERNEL.render(name=self.kernel_name, ts=self.tile_size)
 
-    def get_mlir_artifact(self) -> Module:
-        from aie.iron import Kernel, ObjectFifo, Program, Runtime, Worker
-        from aie.iron.device import NPU2
+    def get_design(self) -> Module:
+        from ..iron import Kernel, ObjectFifo, Program, Runtime, Worker
+        from ..iron.device import Tile
         ...
-        return Program(NPU2(), rt).resolve_program()
+        return Program(rt, workers).resolve_program()
 ```
 
 A standalone 1-D elementwise operator is a test harness, not an Artlite operator. Subclass `StreamOperator` in
@@ -75,8 +75,8 @@ void {{ p }}_gelu(bfloat16 *__restrict input, bfloat16 *__restrict output)
 ```
 
 ```python
-from ..kernel_source import kernel_prefix
-from ..templating import load
+from ..operators.kernel_source import kernel_prefix
+from ..operators.templating import load
 
 _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a misspelled variable is an error, not ""
 ```
@@ -84,7 +84,7 @@ _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a missp
 - `operators.h` (and with it `kernel_lib.h`) is prepended to every kernel, so write no includes.
 - Every namespace-scope name, helpers included, is `{{ p }}_<name>` with `p = kernel_prefix("<stem>")` (a class
   attribute; the stem names the operator in `kernel.cc`), and the design declares the kernels under the same names
-  (`Kernel(f"{self.p}_gelu", "kernel.o", ...)`). The build names each definition by its code, so a fused ELF or library
+  (`Kernel(f"{self.p}_gelu", ...)`). The build names each definition by its code, so a fused ELF or library
   (one translation unit) holds identical code only once and never mixes up two configurations (AGENTS.md "Rules").
 - The speed rules (512-bit vectors, bank qualifiers, `__restrict` parameters, no division or branches in loop bodies)
   are in aie-kernel-loops section 2.
@@ -95,20 +95,31 @@ _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a missp
 
 ## 3. The design
 
-- Copy the ObjectFifo, Worker, Kernel and Runtime logic from IRON's `design.py`, including the
-  `TensorAccessPattern`s of a multi-column distribution (`from aie.helpers.taplib import TensorAccessPattern`).
-- Use the device `NPU2()`, not `npu1_1col` or `npu2_1col` (Artlite targets AIE2P only), and call
-  `Program(...).resolve_program()` without a placer.
-- Worker loops: use IRON's `range_()` (`aie.iron.controlflow`; an i32 loop on the core, with a constant bound or one
-  read from a buffer), `design.range32()` for a body that computes with the i32 induction variable, and `forever_()`
-  with `Worker(while_true=False)` for a core's infinite loop (aie-kernel-perf-optimization
-  `reference/program-memory.md`). Shared design pieces
-  (`COLS`, `ROWS`, `range32`, `linear_tap`, `stream_walk`) live in `operators/design.py`.
-- All kernel functions compile into one `kernel.o`, which every `Kernel` names.
+- Copy the ObjectFifo, Worker, Kernel and Runtime logic from IRON's `design.py` into `artlite.iron`:
+
+| IRON | `artlite.iron` |
+|---|---|
+| `aie.iron`: `Program`, `Worker`, `ObjectFifo`, `Runtime`, `Flow`, `TileDma`, `Buffer`, `Lock`, `PacketFlow`, `ScratchpadParameter` | the same names |
+| `aie.iron.controlflow.range_` | `controlflow`: `range_`, `forever_`, `if_` / `else_` |
+| `aie.helpers.taplib.TensorAccessPattern` | `taplib.TensorAccessPattern` |
+| `np.ndarray[(n,), np.dtype[t]]` | `types.array((n,), t)` |
+| `Kernel(name, "kernel.o", types)` | `Kernel(name, types)`: every core links the one `kernel.o` |
+| `Program(NPU2(), rt)` and a placer | `Program(rt, workers)`; the design places everything: `Worker(tile=Tile(c, r))`, `forward` / `split` / `join(tile=)`, the runtime's ends `prod` / `cons(tile=Tile(c, 0))` |
+| the runtime sequence, its `fill` / `drain` | `Runtime(seq_fn, [array types, FIFO ends])`; in `seq_fn` `end.fill(buf, tap, group=)` / `end.drain(.., wait=True)`, `TaskGroup().finish()` |
+
+- A core function runs once, when the design is built: a Python `for` over `range()` unrolls; a loop of the core is
+  `range_()` (its variable is an i32 a body computes with), and a Python `if` or `==` on a core's value raises (`if_`,
+  `arith`). A `Worker` runs its function for ever (`while_true=False`: once; aie-kernel-perf-optimization
+  `reference/program-memory.md`). Kernels take buffers and `np.int32` scalars.
+- Not there: `aie.iron.kernels` / external objects, cascade, a placer, npu1 devices (Artlite targets AIE2P only),
+  out-of-order DMA, compression, event tracing, runtime writes beyond `registers` (`npu_write32`, `npu_maskwrite32`,
+  `npu_maskpoll`, `npu_sync`). What the builder (`artlite.array`) cannot lower raises `NotImplementedError`.
+- Shared design pieces (`COLS`, `ROWS`, `linear_tap`, `stream_walk`, `steps`, `ceildiv_i32`, `packet_flow`) live in
+  `operators/design.py`. Copy the `TensorAccessPattern`s of a multi-column distribution.
 
 ```python
-matvec = Kernel(f"my_op_matvec_bf16_{params}", "kernel.o", [np.int32, np.int32, L1_A_ty, L1_B_ty, np.int32])
-silu_mul = Kernel(f"my_op_silu_mul_bf16_{params}", "kernel.o", [L1_C_ty, np.int32])
+matvec = Kernel(f"my_op_matvec_bf16_{params}", [np.int32, np.int32, L1_A_ty, L1_B_ty, np.int32])
+silu_mul = Kernel(f"my_op_silu_mul_bf16_{params}", [L1_C_ty, np.int32])
 ```
 
 - AIE2P has hardware `vtanh` / `vexp2` and the gather LUTs of `kmath/` (`km.act`), so drop IRON's `lut_based_ops.o`.
@@ -154,6 +165,8 @@ def test_my_op(size: int, tile_size: int):
 - Use 32 bf16 lanes (512 bits) per vector op; choose other widths only after checking the loop's II (the
   **measure-ii** skill).
 - Elementwise tile sizes are multiples of 32; operators may add further constraints.
-- Toolchain: Peano's `clang++` is `artlite.operators.toolchain.clangpp()` (target `aie2p-none-unknown-elf`). aiecc
-  runs inside `ArtcOperator.compile` / `FusedOperator`: single operators use `--get-pdi --get-npu-insts`, fused ones
-  `--get-full-elf` plus `--expand-load-pdis` unless `expand_load_pdis=False`.
+- Toolchain: Peano's `clang++` is `artlite.operators.toolchain.clangpp()` (target `aie2p-none-unknown-elf`).
+  `ArtcOperator.compile` / `FusedOperator` build with `operators.build`: the kernels, then the array builder
+  (`artlite.array`), which compiles the cores' control code (`cores.cc`), links one program per distinct core
+  (`cores/<program>.{ld,elf}`, `cores.json`) and writes `main.pdi` + `insts.bin` or the ELF. `artlite-cache unpack
+  BUILD` shows a build's files (`design.json`: the design).

@@ -59,30 +59,30 @@ Q4_0 / Q4_1 tiles of other than 16 rows or of 512 columns; ``tiles`` per pass, `
 Pacing (``pace``: the GEMM's class, ``pacing.PACE_CLASSES``): ``pacing``.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from ..array.model import Module
 from ..formats import KT, kernel_template, slot
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, RuntimeData, ScratchpadParameter, TaskGroup, Worker
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.types import array
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, ceildiv_i32, range32, times_i32
+from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, ceildiv_i32
 from ..operators.fused import repeat
 from ..operators.kernel_source import kernel_prefix
 from ..operators.l1_layout import REGION, align64
 from . import design_parts as DP
 from .dataflow import Dataflow, drain_runs
-from .geometry import B_DEPTH, L1_BUDGET, M_MAX, TILES, GemmSpec, Geometry, L1Error, L1Plan, expose
+from .geometry import B_DEPTH, L1_BUDGET, M_MAX, TILES, GemmSpec, Geometry, GeometryAttrs, L1Error, L1Plan, expose
 from .mac import MAC, render_mac
-from .pacing import PACE, PACE_CAP, PACE_IDLE, run_paced
+from .pacing import PACE, PACE_CAP, PACE_IDLE, Input, PaceArgs, run_paced
 from .weight_stream import STREAM_IDS, WeightStream, dq_source
 
 MACF = kernel_prefix("macf")  # (the fp32-C MAC helper: ``c_pairs``)
@@ -97,7 +97,7 @@ def chunks_in_flight(fills: list[list[list]]) -> int:
     return 1 if any(sum(map(len, tasks)) > SHIM_QUEUE for tasks in fills) else 2
 
 
-class GemmQOperator(ArtcOperator):
+class GemmQOperator(ArtcOperator, GeometryAttrs):
     """C (M, N) = A (M, K) @ W^T for W in decode-overlay GGUF tiles: GemmQ reads the tiles of the tile-major
     permutation (``tile_major``: 16-row Q4_0 / Q4_1 tiles of 1024 columns, Q4_K, BFP16); the planar
     path (``planar``: every other dequantized tile) is GemmQdOperator's.
@@ -292,7 +292,8 @@ class GemmQOperator(ArtcOperator):
         fills = [flow.b_tasks(c) for c in range(COLS)]
         return chunks_in_flight(fills) * (max(sum(map(len, f)) for f in fills) + 1 + runs) <= TILE_BDS
 
-    def _chunk_passes(self, prm: object, index: bool = False, step: int = 1) -> Iterator[object]:
+    def _chunk_passes(self, prm: ScratchpadParameter | None, index: bool = False, step: int = 1
+                      ) -> Iterator[Val | None]:
         """The cores' loop over token chunks and passes: mc chunks, or ``mc_param``'s (prm: its handle); ``index``:
         yields the pass's index (else None); ``step``: one iteration per that many passes."""
         passes = self.passes // step
@@ -311,15 +312,15 @@ class GemmQOperator(ArtcOperator):
         if unit >= chunk:
             assert unit % chunk == 0, (unit, chunk)
             scale = unit // chunk
-            trips = times_i32(n, scale) if scale > 1 else n
+            trips = n * scale if scale > 1 else n
         else:
             assert chunk % unit == 0, (unit, chunk)
             trips = ceildiv_i32(n, chunk // unit)
-        for _ in range32(trips):
+        for _ in range_(trips):
             for p in range_(passes):
                 yield p if index else None
 
-    def _mc_prm(self) -> object:
+    def _mc_prm(self) -> ScratchpadParameter | None:
         """``mc_param``'s handle for the workers (None without it)."""
         return ScratchpadParameter(self.mc_param, np.int32) if self.mc_param else None
 
@@ -343,15 +344,15 @@ class GemmQOperator(ArtcOperator):
         every row)."""
         return [(0, 2)] if self.pace is not None else []
 
-    def _pace_args(self) -> dict[tuple[int, int], tuple]:
+    def _pace_args(self) -> dict[tuple[int, int], PaceArgs]:
         """Per paced core its worker argument ``pc`` (``run_paced``): the PACE parameter, its timestamp buffer, the
         kernels; other cores get None."""
         if self.pace is None:
             return {}
         prm = ScratchpadParameter(PACE, np.int32)
-        st_ty = np.ndarray[(16,), np.dtype[np.int32]]
-        k0 = Kernel(f"{self.p}_pace0", "kernel.o", [st_ty])
-        k1 = Kernel(f"{self.p}_pace1", "kernel.o", [st_ty, np.int32])
+        st_ty = array((16,), np.int32)
+        k0 = Kernel(f"{self.p}_pace0", [st_ty])
+        k1 = Kernel(f"{self.p}_pace1", [st_ty, np.int32])
         return {(c, r): (prm, Buffer(st_ty, name=f"gq_pace_{c}_{r}"), k0, k1) for c, r in self.pace_cores()}
 
     def _buffers(self, g: Geometry, lp: L1Plan) -> dict[str, tuple[int, int]]:
@@ -360,7 +361,7 @@ class GemmQOperator(ArtcOperator):
         only), the scale workspace ``ws``, the core's half of a dequantized k-tile ``X`` (its FIFO to the partner) and
         ``st``, the second C tile (also the collected header, ``Slot.gemm_q_collects``, and the SiLU scratch); BFP16:
         A, B, C, ``acc`` and ``st``, the SiLU scratch; a GELU epilogue's table copies ``lut``, ``lutb`` (``kmath.act``'s
-        two). get_mlir_artifact asserts its buffer types against this."""
+        two). get_design asserts its buffer types against this."""
         m = g.m
         lut = (1 if (g.silu and g.act != "silu") or g.dual else 0, kmath.TABLES[g.act].table_words().nbytes)
         if g.pair:
@@ -492,18 +493,19 @@ class GemmQOperator(ArtcOperator):
 
     def _chunks(self) -> Iterable[int]:
         """The token chunks of a runtime-sequence loop over them (a pass's, with ``w_res``); with ``periodic``, their
-        middle a periodic region (``fused.repeat.periodic``) after the 4 chunks in which aiecc's queue model of the
-        RunOp may not yet be steady (it starts from the unawaited pushes of the library's entries before it: 2 chunks
-        settle it after most entries, 3 not after all)."""
+        middle a periodic region (``fused.repeat.periodic``) after the 4 chunks in which the sequence's queue model
+        (``array.sequence.QueueState``) may not yet be steady (it starts from the unawaited pushes of the library's
+        entries before it: 2 chunks settle it after most entries, 3 not after all)."""
         if not self.periodic:
             return range(self.mc)
         return repeat.periodic(self.mc, head=4, tail=0)
 
-    def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int) -> object:
+    def _sequence(self, a_prods: list[ObjectFifoHandle], b_prods: list[ObjectFifoHandle],
+                  c_conses: list[ObjectFifoHandle], ROWS: int) -> Callable[..., None]:
         """The runtime sequence (A, W, C): weight fills (``b_tasks``), A strips (``a_tap``) of the
         ``ROWS`` token rows and C drains (``c_taps``)."""
 
-        def sequence(A, W, C, _):
+        def sequence(A: RuntimeData, W: RuntimeData, C: RuntimeData, _: list[list[ObjectFifoHandle]]) -> None:
             # per token chunk one task group: its B fills (one for all passes, a chained one, or <= 4
             # per-pass ones: 1B down), A strips and C drains (one drain BD per run of evenly spaced
             # pass outputs covers many C objects); at most 2 chunks in flight. A chunk's last drain
@@ -563,66 +565,66 @@ class GemmQOperator(ArtcOperator):
 
         return sequence
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         ROWS = self.nrows  # shadows the module default
         m, n = self.m, self.n
         i32 = np.int32
         df = self.flow
-        B_l2_ty = np.ndarray[(df.b_obj,), np.dtype[i32]]
-        B_l1_ty = np.ndarray[(df.b_l1,), np.dtype[i32]]
+        B_l2_ty = array((df.b_obj,), i32)
+        B_l1_ty = array((df.b_l1,), i32)
         cb = self.c_bfp16
-        A_l2_ty = np.ndarray[(df.a_obj,), np.dtype[bfloat16]]
-        A_l1_ty = np.ndarray[(df.a_l1,), np.dtype[bfloat16]]
+        A_l2_ty = array((df.a_obj,), bfloat16)
+        A_l1_ty = array((df.a_l1,), bfloat16)
         no = self.n_out
         c_elems = df.c_l1
-        C_l1_ty = np.ndarray[(c_elems,) if cb else (m, no), np.dtype[bfloat16]]
-        C_l2_ty = np.ndarray[(ROWS * c_elems,) if cb else (ROWS * m, no), np.dtype[bfloat16]]
-        acc_ty = np.ndarray[(m, n), np.dtype[np.float32 if self.c_pairs else bfloat16]]  # MAC target (silu, c_pairs)
+        C_l1_ty = array((c_elems,) if cb else (m, no), bfloat16)
+        C_l2_ty = array((ROWS * c_elems,) if cb else (ROWS * m, no), bfloat16)
+        acc_ty = array((m, n), np.float32 if self.c_pairs else bfloat16)  # MAC target (silu, c_pairs)
         bufs = self._buffers(self.geo, self.plan)
         # the second C tile (dequant: also the collected header) and the SiLU epilogue's scratch (m x n / 2 bf16)
-        st_ty = np.ndarray[(bufs["st"][1] // 2,), np.dtype[bfloat16]]
+        st_ty = array((bufs["st"][1] // 2,), bfloat16)
 
         p = self.p
-        k_zero = Kernel(f"{p}_zerof" if self.c_pairs else f"{p}_zero", "kernel.o", [acc_ty])
+        k_zero = Kernel(f"{p}_zerof" if self.c_pairs else f"{p}_zero", [acc_ty])
         gelu = self.silu and self.act != "silu"  # (a GELU form: its table's two copies, ``kmath.TABLES``)
         assert self.act != "situ", "situ: GemmQd's"
-        lut_ty = np.ndarray[(kmath.TABLES[self.act].table_words().size,), np.dtype[np.uint32]]
-        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, st_ty, *([lut_ty] * 2 if gelu else [np.int32]),
+        lut_ty = array((kmath.TABLES[self.act].table_words().size,), np.uint32)
+        k_silu = Kernel(f"{p}_{self.act}", [acc_ty, C_l1_ty, st_ty, *([lut_ty] * 2 if gelu else [np.int32]),
                                                          *[np.int32] * (self.c_parts - 1)]) if self.silu else None
         dual = bool(self.dual)
         if dual:  # (part 0: C = act(acc), part 1: C *= acc; the activation's table copies, SiLU's too)
             gelu = True  # (the table copies in the workers' arguments)
             assert self.pair, "dual: GemmQ pairs"
-            k_silu = Kernel(f"{p}_dual", "kernel.o", [acc_ty, C_l1_ty, lut_ty, lut_ty, np.int32])
+            k_silu = Kernel(f"{p}_dual", [acc_ty, C_l1_ty, lut_ty, lut_ty, np.int32])
         pair = self.pair
         if pair:
-            ws_ty = np.ndarray[(bufs["ws"][1] // 2,), np.dtype[bfloat16]]  # planes x nsb x 128 tq
-            X_ty = np.ndarray[(bufs["X"][1],), np.dtype[np.uint8]]  # a core's dequantized half of a k-tile
+            ws_ty = array((bufs["ws"][1] // 2,), bfloat16)  # planes x nsb x 128 tq
+            X_ty = array((bufs["X"][1],), np.uint8)  # a core's dequantized half of a k-tile
             k_hdr, k_hdr2 = slot(self.fmt).gemm_q_header(
-                self, lambda name, args: Kernel(f"{p}_{name}", "kernel.o", args), B_l1_ty, ws_ty, st_ty)
-            k_dq = Kernel(f"{p}_dq", "kernel.o", [B_l1_ty, ws_ty, X_ty, np.int32, np.int32])
-            k_mm = Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, X_ty, X_ty, acc_ty, st_ty, np.int32, np.int32])
+                self, lambda name, args: Kernel(f"{p}_{name}", args), B_l1_ty, ws_ty, st_ty)
+            k_dq = Kernel(f"{p}_dq", [B_l1_ty, ws_ty, X_ty, np.int32, np.int32])
+            k_mm = Kernel(f"{p}_mm", [A_l1_ty, X_ty, X_ty, acc_ty, st_ty, np.int32, np.int32])
         else:
             k_hdr2 = None
-            k_mm = Kernel(f"{p}_mmf" if self.c_pairs else f"{p}_mm", "kernel.o", [A_l1_ty, B_l1_ty, acc_ty])
-        k_pairs = Kernel(f"{p}_pairs", "kernel.o", [acc_ty, C_l1_ty]) if self.c_pairs else None
+            k_mm = Kernel(f"{p}_mmf" if self.c_pairs else f"{p}_mm", [A_l1_ty, B_l1_ty, acc_ty])
+        k_pairs = Kernel(f"{p}_pairs", [acc_ty, C_l1_ty]) if self.c_pairs else None
 
         # B: shim -> memtile -> the column's cores (broadcast), k-tile objects in dequant / MAC order (pair: segment
         # h of each memtile object to the cores of half h, rows h, h + 2)
         if pair:
             b_l3 = [ObjectFifo(B_l2_ty, name=f"gqB_{c}", depth=2, from_stream_per_cons=df.b_wdims)
                     for c in range(COLS)]
-            b_l1 = [b_l3[c].cons().split([df.b_obj // 2 * h for h in range(2)], tile=Tile(c, 1), depths=[B_DEPTH] * 2,
-                                          obj_types=[B_l1_ty] * 2, names=[f"gqB1_{c}_{h}" for h in range(2)],
-                                          to_stream=[df.b_rdims] * 2)
-                    for c in range(COLS)]
+            b_halves = [b_l3[c].cons().split([df.b_obj // 2 * h for h in range(2)], tile=Tile(c, 1),
+                                             depths=[B_DEPTH] * 2, obj_types=[B_l1_ty] * 2,
+                                             names=[f"gqB1_{c}_{h}" for h in range(2)], to_stream=[df.b_rdims] * 2)
+                        for c in range(COLS)]
         else:
             b_l3, b_l1 = WeightStream(self.geo, p).fifos("gqB", depth=B_DEPTH)
         # each core's dequantized half, consumed by its partner (adjacent cores: shared memory, no DMA)
         x_f = {(c, row): ObjectFifo(X_ty, name=f"gqX_{c}_{row}", depth=2) for c in range(COLS) for row in range(ROWS)
                } if pair else {}
         if self.a_split:  # (A per column: its rows' strips of its K slice)
-            a_l3, a_split = DP.a_split_chain(df, np.ndarray[(ROWS * df.a_obj,), np.dtype[bfloat16]], A_l1_ty, ROWS)
+            a_l3, a_split = DP.a_split_chain(df, array((ROWS * df.a_obj,), bfloat16), A_l1_ty, ROWS)
             a_l1 = [[a_split[c][row] for c in range(COLS)] for row in range(ROWS)]
         else:
             a_l3, a_rows = DP.a_chain(df, A_l2_ty, A_l1_ty, ROWS)
@@ -640,10 +642,13 @@ class GemmQOperator(ArtcOperator):
         parts = 2 if dual else self.c_parts  # (C objects of two passes: their outputs in turn; dual: a pass pair's one)
         assert not c_pairs or parts == 1, "c_pairs: a C object per pass"
 
-        def core_fn(pc, prm, bf, af, cf, zero, mm, st, *extra):  # BFP16: the k-tile objects are MMUL panels already
+        def core_fn(pc: PaceArgs | None, prm: ScratchpadParameter | None, bf: ObjectFifoHandle, af: ObjectFifoHandle,
+                    cf: ObjectFifoHandle, zero: Kernel, mm: Kernel, st: Buffer, *extra: Kernel | Buffer) -> None:
+            # (BFP16: the k-tile objects are MMUL panels already)
             run_paced(pc, self.pace, lambda b: core_item(prm, b, af, cf, zero, mm, st, *extra), bf)
 
-        def core_item(prm, bf, af, cf, zero, mm, st, *extra):
+        def core_item(prm: ScratchpadParameter | None, bf: Input, af: ObjectFifoHandle, cf: ObjectFifoHandle,
+                      zero: Kernel, mm: Kernel, st: Buffer, *extra: Kernel | Buffer) -> None:
             for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
                 c = None if c_pairs else cf.acquire(1)
                 for h in range(parts):
@@ -657,43 +662,51 @@ class GemmQOperator(ArtcOperator):
                             af.release(1)
                         bf.release(1)
                     if silu:  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
-                        extra[0](acc, c, st, *(extra[2:4] if gelu else (0,)), *([h] if parts == 2 else []))
+                        DP.kernel(extra[0])(acc, c, st, *(extra[2:4] if gelu else (0,)), *([h] if parts == 2 else []))
                     elif c_pairs:  # (its C object now: ``_plan_l1``)
                         c = cf.acquire(1)
-                        extra[0](acc, c)
+                        DP.kernel(extra[0])(acc, c)
                 cf.release(1)
 
-        def pair_fn(pc, prm, bf, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra):
+        def pair_fn(pc: PaceArgs | None, prm: ScratchpadParameter | None, bf: ObjectFifoHandle, af: ObjectFifoHandle,
+                    cf: ObjectFifoHandle, xo: ObjectFifoHandle, xi: ObjectFifoHandle, zero: Kernel, hdr: Kernel,
+                    dq: Kernel, mm: Kernel, ws: Buffer, st: Buffer, h: int, *extra: Kernel | Buffer) -> None:
             run_paced(pc, self.pace, lambda b: pair_item(prm, b, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra), bf)
 
-        def pair_item(prm, bf, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra):
+        def pair_item(prm: ScratchpadParameter | None, bf: Input, af: ObjectFifoHandle, cf: ObjectFifoHandle,
+                      xo: ObjectFifoHandle, xi: ObjectFifoHandle, zero: Kernel, hdr: Kernel, dq: Kernel, mm: Kernel,
+                      ws: Buffer, st: Buffer, h: int, *extra: Kernel | Buffer) -> None:
             for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
                 c = cf.acquire(1)
-                for part in range32(parts) if parts > 1 else (0,):  # (one copy of a pass's loops)
+                for part in range_(parts) if parts > 1 else (0,):  # (one copy of a pass's loops)
                     pass_fn(bf, af, xo, xi, zero, hdr, dq, mm, ws, st, h, c, part, *extra)
                 cf.release(1)
 
-        def pass_fn(bf, af, xo, xi, zero, hdr, dq, mm, ws, st, h, c, part, *extra):
+        def pass_fn(bf: Input, af: ObjectFifoHandle, xo: ObjectFifoHandle, xi: ObjectFifoHandle, zero: Kernel,
+                    hdr: Kernel, dq: Kernel, mm: Kernel, ws: Buffer, st: Buffer, h: int, c: Val, part: Val | int,
+                    *extra: Kernel | Buffer) -> None:
             acc = extra[1] if silu or dual else c
             zero(acc)
             # (the tail: its first super-blocks; ``ptail``: a pass pair's second part, the odd row tiles, the others)
-            s0 = (arith.muli(part, arith.constant(T.i32(), self.tail)) if self.ptail and self.tail else
+            s0 = (part * self.tail if self.ptail and self.tail else
                   self.tail * max(self.pt_part, 0))
             for sbs in DP.k_chunks(self.n_full, self.nsb, tail=self.tail, first=s0):
                 chunk_fn(bf, af, xo, xi, hdr, dq, mm, ws, st, h, acc, sbs, *extra)
             if silu:  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
-                extra[0](acc, c, st, *(extra[2:4] if gelu else (0,)), *([part] if parts == 2 else []))
+                DP.kernel(extra[0])(acc, c, st, *(extra[2:4] if gelu else (0,)), *([part] if parts == 2 else []))
             elif dual:
-                extra[0](acc, c, extra[2], extra[3], part)
+                DP.kernel(extra[0])(acc, c, extra[2], extra[3], part)
 
-        def chunk_fn(bf, af, xo, xi, hdr, dq, mm, ws, st, h, acc, sbs, *extra):  # a K chunk's super-blocks sbs
+        def chunk_fn(bf: Input, af: ObjectFifoHandle, xo: ObjectFifoHandle, xi: ObjectFifoHandle, hdr: Kernel,
+                     dq: Kernel, mm: Kernel, ws: Buffer, st: Buffer, h: int, acc: Buffer | Val, sbs: Iterator[Val],
+                     *extra: Kernel | Buffer) -> None:  # a K chunk's super-blocks sbs
             for pl in range(planes):  # header planes, one k-tile slot per L1 object (this half's tiles)
                 for kt in range_(4):
                     b = bf.acquire(1)
                     hdr(b, st if q4k else ws, *([] if q4k else [pl]), kt)
                     bf.release(1)
             if q4k:
-                extra[-1](st, ws)
+                DP.kernel(extra[-1])(st, ws)
             for sb in sbs:
                 for kt in range_(4):
                     b = bf.acquire(1)
@@ -726,20 +739,19 @@ class GemmQOperator(ArtcOperator):
                 if pair:
                     h = row % 2
                     ws = Buffer(ws_ty, name=f"gq_ws_{c}_{row}")
-                    args = [pc, prm, b_l1[c][h].cons(), a_l1[row][c].cons(), c_l1[row][c].prod(), x_f[c, row].prod(),
-                            x_f[c, row ^ 1].cons(), k_zero, k_hdr, k_dq, k_mm, ws, st, h, *extra]
-                    workers.append(Worker(pair_fn, args, tile=Tile(c, row + 2), stack_size=2048,
-                                          dynamic_objfifo_lowering=True))
+                    args = [pc, prm, b_halves[c][h].cons(), a_l1[row][c].cons(), c_l1[row][c].prod(),
+                            x_f[c, row].prod(), x_f[c, row ^ 1].cons(), k_zero, k_hdr, k_dq, k_mm, ws, st, h, *extra]
+                    workers.append(Worker(pair_fn, args, tile=Tile(c, row + 2), stack_size=2048))
                     continue
                 workers.append(Worker(core_fn, [pc, prm, b_l1[c].cons(), a_l1[row][c].cons(), c_l1[row][c].prod(), k_zero, k_mm,
                                                  st, *extra],
-                                      tile=Tile(c, row + 2), stack_size=2048, dynamic_objfifo_lowering=True))
+                                      tile=Tile(c, row + 2), stack_size=2048))
 
         module = DP.resolve(self, workers, (a_l3, b_l3, c_l3), ROWS)
         # the L1 budget / pinned layout describe these buffers
-        actual = {"A": DP.nbytes(A_l1_ty), "B": DP.nbytes(B_l1_ty), "C": DP.nbytes(C_l1_ty), "acc": DP.nbytes(acc_ty),
-                  "st": DP.nbytes(st_ty), **({"ws": DP.nbytes(ws_ty), "X": DP.nbytes(X_ty)} if pair else {}),
-                  "lut": DP.nbytes(lut_ty), "lutb": DP.nbytes(lut_ty)}
+        actual = {"A": A_l1_ty.nbytes, "B": B_l1_ty.nbytes, "C": C_l1_ty.nbytes, "acc": acc_ty.nbytes,
+                  "st": st_ty.nbytes, **({"ws": ws_ty.nbytes, "X": X_ty.nbytes} if pair else {}),
+                  "lut": lut_ty.nbytes, "lutb": lut_ty.nbytes}
         assert actual == {k: b for k, (_, b) in bufs.items()}, (actual, bufs)
         layout = self._l1_layout()
         if layout is not None:

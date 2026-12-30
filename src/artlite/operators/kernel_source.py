@@ -6,7 +6,7 @@ kernel_prefix(stem)``, a placeholder (``__artlite_<stem>``), and its design decl
 and declarations with their leading comments, inside ``namespace {`` / ``extern "C" {`` or not) and names every
 placeholder name ``<stem>_<local>_<hash>``: the hash of the text of the items that define it, with the names they
 use resolved the same way (so a name changes with anything its code reaches; items that reach each other, e.g. a
-declaration and its definition, share one hash). ``rename`` resolves the design's MLIR.
+declaration and its definition, share one hash). ``rename`` resolves the design's text.
 
 Two operators (or two configurations of one) that render the same helper therefore render the same name, and
 ``translation_unit`` emits it once: a fused ELF's ``kernel.cc`` holds one section per operator with only its new
@@ -323,7 +323,7 @@ class KernelSource:
         return _NAME.sub(lambda m: self.names[m.group()], text)
 
     def rename(self, text: str) -> str:
-        """``text`` (e.g. the operator's MLIR) with this source's placeholder names resolved; any other placeholder
+        """``text`` (e.g. the operator's design) with this source's placeholder names resolved; any other placeholder
         name is an error."""
         def sub(m: re.Match) -> str:
             name = self.names.get(m.group())

@@ -39,7 +39,7 @@ from artlite.dit import conv as V
 from artlite.dit import design as D
 from artlite.dit.device import DitDevice
 from artlite.overlay import Streamed, Transaction, Transactions, streamed
-from artlite.vision.weights import safetensors, values
+from artlite.vision.weights import Wt, safetensors, values
 
 FILE = "diffusion_pytorch_model.safetensors"
 CH = (384, 384, 192, 96)  # (the level's channels: up block k's output, level 0 first)
@@ -95,8 +95,8 @@ class NpuVae:
         self.npu = npu
         self.w = safetensors(os.path.join(d, FILE), ("decoder.", "post_quant_conv.", "bn.running_"), tag="vae")
         self.bn_eps = float(cfg.get("batch_norm_eps", 1e-4))
-        self.bn_std = np.sqrt(self.w["bn.running_var"] + self.bn_eps).astype(np.float32)
-        self.bn_mean = self.w["bn.running_mean"].astype(np.float32)
+        self.bn_std = np.sqrt(self._vec("bn.running_var") + self.bn_eps).astype(np.float32)
+        self.bn_mean = self._vec("bn.running_mean").astype(np.float32)
         self._weights: dict[str, list[int]] = {}
         self._vecs: dict[str, np.ndarray] = {}
         self._programs = Transactions()  # (sizes' programs: given up where the device heap is full)
@@ -107,7 +107,7 @@ class NpuVae:
     def _vec(self, name: str) -> np.ndarray:
         return np.asarray(self.w[name], np.float32).reshape(-1)
 
-    def _pack(self, key: str, c: V.Conv, w: object, *, wx: object = None) -> None:
+    def _pack(self, key: str, c: V.Conv, w: Wt | np.ndarray, *, wx: Wt | np.ndarray | None = None) -> None:
         self._weights[key] = self.npu.conv_weights(f"vae.{key}", c, w, wx=wx)
 
     def _load(self) -> None:

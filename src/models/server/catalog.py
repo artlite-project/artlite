@@ -263,7 +263,9 @@ def read_preset(path: str, parser: argparse.ArgumentParser) -> dict[str, dict[st
                     if action.dest == "lora" and value:
                         lora.parse(value, str)  # (its strengths; ``Catalog.scan`` finds the files)
                 else:
-                    value = action.type(text) if action.type is not None else text
+                    convert = action.type
+                    assert not isinstance(convert, str)  # (a name of argparse's registry: no option here has one)
+                    value = convert(text) if convert is not None else text
                     if action.choices is not None and value not in action.choices:
                         raise ValueError(f"{text!r} (one of {', '.join(action.choices)})")
             except (ValueError, TypeError, argparse.ArgumentTypeError) as e:

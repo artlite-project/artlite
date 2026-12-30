@@ -3,30 +3,28 @@ broadcast to the columns), C's join in each column's memtile, a core's loop over
 over the shim's producers and consumers, and the pinning of the layout's L1 regions. The operators keep what differs:
 their extra FIFOs (X or D), their cores and their buffers."""
 
-from collections.abc import Iterator
-from typing import Any
+from __future__ import annotations
 
-import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T
-from aie.ir import Module
-from aie.iron import ObjectFifo, Port, Program, Runtime
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2, Tile
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
 from ml_dtypes import bfloat16
 
-from ..operators.design import COLS, range32
+from ..array.model import MemType, Module
+from ..iron import Buffer, Kernel, ObjectFifo, Program, Runtime, Worker, arith
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.types import array
+from ..operators.design import COLS
 from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from .dataflow import Dataflow
 
-
-def nbytes(ty: Any) -> int:
-    """The bytes of an ``np.ndarray[shape, np.dtype[T]]`` type."""
-    shape, dt = ty.__args__
-    return int(np.prod(shape)) * np.dtype(dt.__args__[0]).itemsize
+if TYPE_CHECKING:
+    from .gemm_q import GemmQOperator
 
 
-def a_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[ObjectFifo], list[Any]]:
+def a_chain(df: Dataflow, l2_ty: MemType, l1_ty: MemType, rows: int) -> tuple[list[ObjectFifo], list[ObjectFifo]]:
     """A per core row: one strip in the memtile (2 row, 1), broadcast to the 8 columns."""
     l3 = [ObjectFifo(l2_ty, name=f"gqA_{row}", depth=1 if df.a_res else 2, from_stream_per_cons=df.a_wdims)
           for row in range(rows)]
@@ -36,7 +34,8 @@ def a_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[Objec
     return l3, l1
 
 
-def a_split_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[ObjectFifo], list[list[Any]]]:
+def a_split_chain(df: Dataflow, l2_ty: MemType, l1_ty: MemType, rows: int
+                  ) -> tuple[list[ObjectFifo], list[list[ObjectFifo]]]:
     """A per column (``a_split``): the column's core rows' strips as one object in its memtile (each strip's panels
     re-laid as ``a_chain``'s: a split writes its input per part), split to its core rows, each part resent per pass;
     the second list is indexed by column, then row."""
@@ -48,11 +47,12 @@ def a_split_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list
     return l3, l1
 
 
-def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple[list[ObjectFifo], list[list[Any]]]:
+def c_join(df: Dataflow, l2_ty: MemType, l1_ty: MemType, rows: int, depth: int
+           ) -> tuple[list[ObjectFifo], list[list[ObjectFifo]]]:
     """C per column: the column's cores' objects (``gqC1_<c>_<row>``, ``l1_ty``) join in its memtile (``gqC_<c>``);
     the second list is indexed by row, then column."""
     l3: list[ObjectFifo] = []
-    l1: list[list[Any]] = [[] for _ in range(rows)]
+    l1: list[list[ObjectFifo]] = [[] for _ in range(rows)]
     for c in range(COLS):
         f = ObjectFifo(l2_ty, name=f"gqC_{c}", depth=2, to_stream=df.c_dims)
         l3.append(f)
@@ -63,7 +63,7 @@ def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple
     return l3, l1
 
 
-def k_chunks(n: int, nsb: int, *, tail: int = 0, first: object = 0) -> Iterator[Iterator[object]]:
+def k_chunks(n: int, nsb: int, *, tail: int = 0, first: Val | int = 0) -> Iterator[Iterator[Val]]:
     """A core's loop over a pass's n K chunks, per chunk the loop over its ``nsb`` super-blocks; ``tail``: a last chunk
     more, of the super-blocks first .. first + tail - 1 (first: an int or an i32 value) alone. One loop nest with
     run-time bounds: a chunk's loops hold every acquire and kernel call, and a copy of them for the tail doubles a core's
@@ -72,32 +72,36 @@ def k_chunks(n: int, nsb: int, *, tail: int = 0, first: object = 0) -> Iterator[
         for _ in range_(n):
             yield range_(nsb)
         return
-    c0, c_n, c_nsb, c_tail = (arith.constant(T.i32(), x) for x in (0, n, nsb, tail))
-    first = arith.constant(T.i32(), first) if isinstance(first, int) else first
-    end = arith.addi(first, c_tail)
-    for q in range32(n + 1):
-        full = arith.cmpi(arith.CmpIPredicate.slt, q, c_n)
-        yield range32(arith.select(full, c_nsb, end), start=arith.select(full, c0, first))
+    for q in range_(n + 1):
+        full = q < n
+        yield range_(arith.select(full, 0, first), arith.select(full, nsb, first + tail))
 
 
-def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows: int) -> Module:
+def kernel(arg: Kernel | Buffer) -> Kernel:
+    """A kernel among a core function's ``*extra`` arguments (kernels and buffers by position)."""
+    assert isinstance(arg, Kernel), arg
+    return arg
+
+
+def resolve(op: GemmQOperator, workers: list[Worker], streams: tuple[list[ObjectFifo], list[ObjectFifo],
+                                                                     list[ObjectFifo]], rows: int) -> Module:
     """The design's module: the runtime sequence (``op._sequence``) over the shim's side of the A, B and C streams
     (A_l3, B_l3, C_l3) with the operator's A panels, weights and C as arguments (A per core row, or per column:
     ``a_split``; B_l3 of more than ``COLS`` FIFOs: a GEMM's two weight streams, packets on one channel per column, whose
     fills the sequence issues through the first)."""
     a_l3, b_l3, c_l3 = streams
-    A_ty = np.ndarray[(op.M * op.a_K * 9 // 16,), np.dtype[bfloat16]]
-    W_ty = np.ndarray[(op.w_bytes // 2,), np.dtype[bfloat16]]  # bf16: fused ELFs pass bf16 buffers
-    C_ty = np.ndarray[(op.c_elems,), np.dtype[bfloat16]]
+    A_ty = array((op.M * op.a_K * 9 // 16,), bfloat16)
+    W_ty = array((op.w_bytes // 2,), bfloat16)  # bf16: fused ELFs pass bf16 buffers
+    C_ty = array((op.c_elems,), bfloat16)
     shared = len(b_l3) > COLS
-    a_port, b_port = ({"port": Port.dma(ch)} if shared else {} for ch in (0, 1))
+    a_port, b_port = ({"channel": ch} if shared else {} for ch in (0, 1))
     a_prods = [a_l3[c].prod(tile=Tile(c, 0), **a_port) for c in range(COLS)] if op.a_split else \
         [a_l3[row].prod(tile=Tile(2 * row, 0), **a_port) for row in range(rows)]
     b_prods = [f.prod(tile=Tile(i % COLS, 0), **b_port) for i, f in enumerate(b_l3)]
     c_conses = [c_l3[c].cons(tile=Tile(c, 0)) for c in range(COLS)]
     sequence = op._sequence(a_prods, b_prods, c_conses, rows)
     rt = Runtime(sequence, [A_ty, W_ty, C_ty, [a_prods, b_prods, c_conses]])
-    module = Program(NPU2(), rt, workers=workers).resolve_program()
+    module = Program(rt, workers=workers).resolve_program()
     if op.flow.a_pieces > 1:
         ring_pools(module, {f.name for f in a_l3}, op.flow.a_pieces)
     return module

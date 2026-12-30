@@ -62,6 +62,7 @@ from artlite.operators.util import cos_sin_rows
 from artlite.overlay import OverlayDevice, Sequence, Transaction
 
 from .dspark_image import DSparkImage
+from .image import SparkImage
 from .overlay import SparkOverlay
 
 FLAGS = {"ikv": F_NORM, "attn_in": F_NORM, "attn_out": F_RESID | F_EMITR, "gate_up": F_NORM | F_GU,
@@ -100,6 +101,7 @@ class DSparkOverlay(SparkOverlay):
                                                                      tc.num_key_value_heads, tc.head_dim)
                 or cfg.vocab_size != tc.vocab_size or max(cfg.taps) >= tc.num_hidden_layers):
             raise ValueError(f"{gguf.path}: the drafter of another model than {target.gguf.path}")
+        assert isinstance(target.image, SparkImage)
         if not target.image.draft_cols:
             raise ValueError("the model's LM rows without the drafter's head: SparkOverlay(**dspark.needs(gguf))")
         image = DSparkImage(gguf, cfg, tails=any(r.half for r in target.image.regions))  # (the model's layout: fc
@@ -182,7 +184,8 @@ class DSparkOverlay(SparkOverlay):
             self.inp[(L, "sink")] = [InputRegion(sink, 0, K)]
         self.n_norm = -(-self.H // (NX_PER_NORM * OBJ_K))
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + T
-        keys = [("fc", i) for i in range(len(cfg.taps))] + ["enc", "output"]
+        keys: list[str | tuple[int, str] | tuple[str, int]] = [("fc", i) for i in range(len(cfg.taps))]
+        keys += ["enc", "output"]
         keys += [(L, n) for L in self.layers for n in ("attn_norm", "ffn_norm")]
         self.norm_off = {k: take("NORM", nw) for k in keys}
         self.fatt, self.fatt2, self.rawkv, self.kv_off, self.ring_off = {}, {}, {}, {}, {}

@@ -56,10 +56,10 @@ def test_documentation_table_is_the_registry() -> None:
 def test_unknown_variable_is_named_with_the_closest_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in [k for k in os.environ if settings.is_artlite(k)]:
         monkeypatch.delenv(key)
-    for key, value in {"ARTLITE_PACEE": "1", "ARTLITE_PROFILE_TILE": "all", "ARTLITE_ARG_CTX_SIZE": "4096",
+    for key, value in {"ARTLITE_PACEE": "1", "ARTLITE_PROFILE_COUNTER": "1:2", "ARTLITE_ARG_CTX_SIZE": "4096",
                        "ARTLITE_PACE": "off", "ARTLITE_QQQQQQQQQ": "1"}.items():
         monkeypatch.setenv(key, value)
-    assert settings.unknown() == {"ARTLITE_PACEE": "ARTLITE_PACE", "ARTLITE_PROFILE_TILE": "ARTLITE_PROFILE_TILES",
+    assert settings.unknown() == {"ARTLITE_PACEE": "ARTLITE_PACE", "ARTLITE_PROFILE_COUNTER": "ARTLITE_PROFILE_COUNTERS",
                                      "ARTLITE_QQQQQQQQQ": None}
     for key in [k for k in os.environ if settings.is_artlite(k)]:
         monkeypatch.delenv(key)
@@ -78,19 +78,17 @@ def test_unknown_variable_is_named_with_the_closest_switch(monkeypatch: pytest.M
         settings.warn_unknown()
 
 
-@pytest.mark.parametrize("value, flag_one, off_when_zero, convert", [
-    (None, False, True, True), ("", False, True, False), ("0", False, False, False), ("1", True, True, True),
-    ("true", False, True, False), ("other", False, True, False)])
-def test_flag_rules(value: str | None, flag_one: bool, off_when_zero: bool, convert: bool) -> None:
-    """``1`` turns most flags on (nothing else does); ``LM_SCREEN`` is on unless ``0``; ``PROFILE_CONVERT`` is on
-    unset and when ``1``."""
+@pytest.mark.parametrize("value, flag_one, off_when_zero", [
+    (None, False, True), ("", False, True), ("0", False, False), ("1", True, True), ("true", False, True),
+    ("other", False, True)])
+def test_flag_rules(value: str | None, flag_one: bool, off_when_zero: bool) -> None:
+    """``1`` turns most flags on (nothing else does); ``LM_SCREEN`` is on unless ``0``."""
     assert settings.IGNORE_CACHE.parse(value) is flag_one
     assert settings.LM_SCREEN.parse(value) is off_when_zero
-    assert settings.PROFILE_CONVERT.parse(value) is convert
 
 
 def test_value_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("ARTLITE_COMPILE_JOBS", "ARTLITE_ROUTER_MODELS", "ARTLITE_PROFILE_TRACE_SIZE", "ARTLITE_PACE",
+    for name in ("ARTLITE_COMPILE_JOBS", "ARTLITE_ROUTER_MODELS", "ARTLITE_PROFILE_SAMPLE_EVERY", "ARTLITE_PACE",
                  "ARTLITE_BACKEND", "ARTLITE_MODELS_DIR"):
         monkeypatch.delenv(name, raising=False)
     assert settings.COMPILE_JOBS.get() is None
@@ -105,9 +103,9 @@ def test_value_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.ROUTER_MODELS.get() == 1
     monkeypatch.setenv("ARTLITE_ROUTER_MODELS", "2")
     assert settings.ROUTER_MODELS.get() == 2
-    monkeypatch.setenv("ARTLITE_PROFILE_TRACE_SIZE", "x")
-    with pytest.raises(ValueError, match="ARTLITE_PROFILE_TRACE_SIZE: expected an integer"):
-        settings.PROFILE_TRACE_SIZE.get()
+    monkeypatch.setenv("ARTLITE_PROFILE_SAMPLE_EVERY", "x")
+    with pytest.raises(ValueError, match="ARTLITE_PROFILE_SAMPLE_EVERY: expected an integer"):
+        settings.PROFILE_SAMPLE_EVERY.get()
     assert settings.PACE.get() == "auto"
     monkeypatch.setenv("ARTLITE_PACE", "")
     assert settings.PACE.get() == ""

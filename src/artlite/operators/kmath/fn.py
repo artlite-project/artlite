@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
+from typing import Required, TypedDict, Unpack
 
 import numpy as np
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -53,8 +54,24 @@ class Fn:
         return self.name
 
 
+class FnMeta(TypedDict, total=False):
+    """``Fn``'s fields but ``name`` and ``src``, which ``make`` gives."""
+
+    lanes: Required[int]
+    arg: Required[str]
+    ret: Required[str]
+    func: str
+    params: dict[str, object]
+    domain: tuple[float, float]
+    valid: tuple[float, float]
+    ulp: float | None
+    rel: float | None
+    floor: float
+    parts: dict[str, Fn]
+
+
 def make(local: str, template: str, *, variables: dict[str, object], inline: bool, deps: tuple[Fn, ...] = (),
-         minsize: bool = False, **meta: object) -> Fn:
+         minsize: bool = False, **meta: Unpack[FnMeta]) -> Fn:
     """An Fn named ``km_<local>`` from the package's template file ``template``, rendered with ``variables`` and its
     ``name`` and ``attr`` (inlined, or one out-of-line copy per core; ``minsize``: compiled for size, as the loops of a
     ``minsize`` caller are: an inlined callee's loops are optimized with the callee's attributes before inlining);

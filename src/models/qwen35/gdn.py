@@ -91,7 +91,7 @@ read them.
 """
 
 import math
-from typing import ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 
 import numpy as np
 from jinja2 import Template
@@ -200,6 +200,27 @@ class GdnShape(GdnDims):
     slots: int
     chunk: bool
     STATE_KINDS: ClassVar[tuple[Kind, ...]] = ()  # (the kinds of its state words past the common ones: ``STATE``)
+
+    if TYPE_CHECKING:  # (what the roles give: ``Gdn4``, ``Gdn4Chunk``, ``Gdn8``)
+
+        @property
+        def n_objects(self) -> int: ...
+
+        def workspace(self) -> dict[str, int]: ...
+
+        def render(self, p: str, *, skip: counts.PhaseSkip) -> str: ...
+
+        # (the chunkwise roles': ``Gdn4Chunk``, ``Gdn8``)
+        @property
+        def n_slots(self) -> int: ...
+
+        def kh_slot(self, kh: int) -> int: ...
+
+        def v_slot(self, h: int) -> int: ...
+
+        def weights_at(self, b: int) -> int: ...
+
+        def hist_at(self, b: int) -> int: ...
 
     def __new__(cls, cfg: QwenConfig | None = None, /, *, slots: int = SLOTS, chunk: bool = False,
                 c_len: int = 64, xpay: int = 4096, meta: int = 64, parts: bool = False) -> Self:

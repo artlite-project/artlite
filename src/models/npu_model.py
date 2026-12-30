@@ -168,7 +168,8 @@ class NpuModel:
         """Estimated seconds of ``readouts`` of inputs of ``lengths`` tokens after ``position`` (None: no estimate); this
         default: each alone (``prompt_seconds``)."""
         t = [self.prompt_seconds(n, position) for n in lengths]
-        return None if None in t else sum(t)
+        known = [x for x in t if x is not None]
+        return None if len(known) < len(t) else sum(known)
 
     def prompt_seconds(self, n: int, position: int = 0) -> float | None:
         """Estimated seconds of a prompt of n tokens from ``position`` (None: no estimate)."""

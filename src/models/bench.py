@@ -192,6 +192,7 @@ class Markdown(Printer):
 
     def test(self, r: dict[str, object]) -> None:
         size, params = r["model_size"], r["model_n_params"]
+        assert isinstance(size, int) and isinstance(params, int)  # (``benchmark.file_info``'s)
         test = Test(str(r["model_filename"]), int(r["n_prompt"]), int(r["n_gen"]), int(r["n_depth"]))
         self._row([str(r["model_type"]),
                    f"{size / 2**20:.2f} MiB" if size < 2**30 else f"{size / 2**30:.2f} GiB",

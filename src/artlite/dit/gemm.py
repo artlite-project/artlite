@@ -443,7 +443,7 @@ class Gemm:
             return (64 * (row * self.npass + np.arange(self.npass))[:, None] + j).reshape(-1)
         return np.arange(row * self.npass * self.pc, (row + 1) * self.npass * self.pc)
 
-    def jobs(self, w: object, images: list[tuple[str, int]]) -> list[tuple]:
+    def jobs(self, w: Wt | np.ndarray, images: list[tuple[str, int]]) -> list[tuple]:
         """The weight jobs (``vision.weights.Slots``' tuples) of W (a ``Wt`` or an array, (N, K)) into the core rows'
         images (name, byte offset). A job's pass is 128 rows of a slot: the pass's channels, or (fp32 C) its 64
         channels twice, a part of W for each of a slot's two k-tiles (``core``'s order: the slots of four k-tiles

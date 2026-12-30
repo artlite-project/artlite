@@ -49,6 +49,7 @@ from artlite.decode.protocol import (
     interleave,
 )
 from artlite.decode.rotated import RotatedOverlay
+from artlite.decode.step import StepPlan
 from artlite.moe.steps import MOE_BLOCKS
 from artlite.operators.design import COLS
 from artlite.overlay import Sequence
@@ -58,6 +59,9 @@ from .steps import Step
 from .words import F_GIN, M_MPART, MP_J0, MP_LAST
 
 if TYPE_CHECKING:
+    from artlite.decode.attn256_steps import AttentionSteps
+
+    from .gdn_steps import GdnTransfers
     from .overlay import QwenOverlay
 
 FLAGS = {"rot_in": F_EMITR | F_ROTE, "gin_q": F_PSQ | F_MSG, "gin_z": F_PSQ | F_MSG, "attn_q": F_PSQ, "attn_k": F_PSQ,
@@ -79,7 +83,11 @@ class ParoSteps(RotatedOverlay):
     """The PARO part of ``overlay.QwenOverlay`` (module docstring)."""
 
     paro = False
+    moe: bool
+    taps: tuple[int, ...]
     image: QwenImage
+    attn_steps: "AttentionSteps"
+    gdn_steps: "GdnTransfers"
 
     # ------------------------------------------------------------------
     # The phases
@@ -100,7 +108,7 @@ class ParoSteps(RotatedOverlay):
             return FLAGS[name] & ~F_MSG | F_GIN
         return FLAGS[name]
 
-    def copies_of(self: "QwenOverlay", L: int) -> list[tuple[int, str]]:
+    def copies_of(self, L: int) -> list[tuple[int, str]]:
         """The phases that take layer L's input: its rotated copies (L = -1: the LM head's, the output norm's weights
         without a rotation); a DFlash2 drafter's tap (``taps``): a plain copy after them, in a separate region."""
         if L < 0:
@@ -108,7 +116,7 @@ class ParoSteps(RotatedOverlay):
         out = [(L, n) for n in (("attn_q", "attn_k", "attn_v") if self.cfg.attention[L] else ("gin_q", "gin_z"))]
         return out + [(L, "tap")] if L in self.taps else out
 
-    def _tap(self: "QwenOverlay", L: int) -> tuple[int, str]:
+    def _tap(self, L: int) -> tuple[int, str]:
         return (L, "tap") if self.paro and L >= 0 else super()._tap(L)
 
     def next_layer(self: "QwenOverlay", L: int) -> int:
@@ -204,13 +212,14 @@ class ParoSteps(RotatedOverlay):
             self.input_fills(seq, rg, st.S, phase)
         self._outputs(seq, st, phase)
 
-    def _outputs(self: "QwenOverlay", seq: Sequence, st: Step, phase: tuple[int, str]) -> None:
+    def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
         """A PARO phase's outputs (module docstring): F_ROTE copies, x drains into the next phase's input, the q objects
         and the raw K / V objects; gin_q's and gin_z's go to the GDN cores (F_MSG)."""
         L, name = phase
         S, cfg = st.S, self.cfg
         ffn = cfg.intermediate_size // COLS
         if name in ("gin_q", "gin_z") and self.sequences > 1:  # (per chain into its sequence's objects)
+            assert isinstance(st, Step)
             self.gdn_steps.chain_rows(seq, st, L, S, name)
             return
         for c in range(COLS):

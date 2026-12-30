@@ -33,11 +33,15 @@ The helper's loop: per command ``htask`` and its answer (``hpost`` / ``hmix``: h
 work, K_HELP).
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from aie.iron import Kernel
-from aie.iron.controlflow import forever_, range_
-
+from ..iron import Buffer, Kernel, ObjectFifoHandle, Worker
+from ..iron.controlflow import forever_, range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
 from .protocol import (
     S_NASKIP,
     S_NCF,
@@ -77,31 +81,50 @@ from .protocol import (
     S_NXS1,
 )
 
+if TYPE_CHECKING:
+    from .design import DecodeOverlayOperator
+
+
+def named_worker(fn: Callable[..., None], args: dict[str, object], *, tile: Tile, stack_size: int,
+                 while_true: bool) -> Worker:
+    """A Worker whose function takes its arguments by name: ``args`` in order (the order places the buffers)."""
+    names = tuple(args)
+    return Worker(lambda *a: fn(**dict(zip(names, a, strict=True))), list(args.values()), tile=tile,
+                  stack_size=stack_size, while_true=while_true)
+
 
 class OverlayCores:
     """The main and helper cores' programs of ``DecodeOverlayOperator`` (a mixin: the design's features as its
     attributes)."""
 
-    def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
-                   hres=None, hacc8c=None, acc4=None,
-                   win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
-                   ccoef=None, cinkh=None, cink=None, cips=None, hxr=None, hcombc=None, hemit=None, htmixc=None, begin,
-                   nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
-                   col, **placed):
-        """The main core's program (a Worker's: ``_worker``): per phase its metadata, which the helper's command turns
-        into the state words (``protocol.STATE``), then the objects and commands they count. placed: buffers no code
-        here names, read through their addresses (the activation table's copies, the gather tables, the pager's state
-        words and the column's page store); 16 slots: tcmd is ``cmdn``, a tile's command, the next one's before this
-        one's collect (``tiles16``)."""
+    def _main_core(self: DecodeOverlayOperator, *, a_f: ObjectFifoHandle, x_f: ObjectFifoHandle, c_f: ObjectFifoHandle,
+                   cmd_f: ObjectFifoHandle, res_f: ObjectFifoHandle, m_f: ObjectFifoHandle | None = None,
+                   r_f: ObjectFifoHandle | None = None, sub: Kernel | None = None, lstrip: Kernel | None = None,
+                   qgu: Kernel | None = None, acc: Buffer | None = None, hres: Buffer | None = None,
+                   hacc8c: Kernel | None = None, acc4: Kernel | None = None, win_out: Buffer | None = None,
+                   win_in: Buffer | None = None, hacc: Buffer | None = None, xgate: Kernel | None = None,
+                   psq: Kernel | None = None, rote: Kernel | None = None, rotx: Kernel | None = None,
+                   wpupd: Kernel | None = None, ccoef: Kernel | None = None, cinkh: Kernel | None = None,
+                   cink: Kernel | None = None, cips: Kernel | None = None, hxr: Kernel | None = None,
+                   hcombc: Kernel | None = None, hemit: Kernel | None = None, htmixc: Kernel | None = None,
+                   begin: Kernel, nbegin: Kernel | None = None, strip_n: Kernel | None = None, strip: Kernel,
+                   inp: Kernel, inv: Kernel, tcmd: Kernel, tile: Kernel, collect: Kernel, emit: Kernel, relay: Kernel,
+                   psums: Kernel | None = None, ws: Buffer, xp: Buffer, xs: Buffer, col: int,
+                   **placed: Buffer) -> None:
+        """The main core's program (a Worker's: ``named_worker``): per phase its metadata, which the helper's command
+        turns into the state words (``protocol.STATE``), then the objects and commands they count. placed: buffers no
+        code here names, read through their addresses (the activation table's copies, the gather tables, the pager's
+        state words and the column's page store); 16 slots: tcmd is ``cmdn``, a tile's command, the next one's before
+        this one's collect (``tiles16``)."""
         s16, i_st = self.slots == 16, self.workspace()["st"] // 4
         wins = (win_out, win_in, hacc) if s16 else ()  # (16 slots: the window buffers, the helper's accumulators)
         ea = tuple(b for b in (acc, hres) if b is not None)  # (collect's and emit's last arguments: moe's acc buffer,
         # 8 slots' hres)
 
-        def n(word: int) -> object:  # a count of the state words
+        def n(word: int) -> Val:  # a count of the state words
             return ws[i_st + word]
 
-        def command(call: Callable[..., None]) -> None:  # a strip of the input object: the helper's command
+        def command(call: Callable[[Val], None]) -> None:  # a strip of the input object: the helper's command
             c = cmd_f.acquire(1)
             call(c)
             cmd_f.release(1)
@@ -110,7 +133,7 @@ class OverlayCores:
             res_f.acquire(1)
             res_f.release(1)
 
-        def ask(call: Callable[..., None]) -> None:  # a command and its answer
+        def ask(call: Callable[[Val], None]) -> None:  # a command and its answer
             command(call)
             answer()
 
@@ -120,7 +143,8 @@ class OverlayCores:
                 ask(lambda c, x=x: k(x, ws, c))
                 x_f.release(1)
 
-        def strips(call: Callable[..., None]) -> None:  # (packed: the object's strips, the next command before an answer)
+        def strips(call: Callable[[Val], None]) -> None:
+            # (packed: the object's strips, the next command before an answer)
             command(call)
             if self.packed:
                 for _ in range_(n(S_NXS1)):
@@ -135,6 +159,7 @@ class OverlayCores:
                     f.release(1)
 
         def hemits() -> None:  # (hc: the C objects of the helper's command before, ``hemit``; no M object is pending)
+            assert hemit is not None
             for _ in range_(n(S_NE)):
                 o = c_f.acquire(1)
                 hemit(ws, o)
@@ -152,8 +177,7 @@ class OverlayCores:
         def tiles16() -> None:  # (16 slots) tile i + 1's command before tile i's collect: the helper runs it meanwhile
             # (two A objects held; the helper's partial rows in its accumulators, a row tile's by its parity: ``htask``'s
             # K_TILE). Our half reads the A object the helper's last command named (``cmdn``): the last tile acquires
-            # none, as the lowering's acquire of an object already held is a lock acquire of 0, "equal to 0", which
-            # waits for the next object to have left
+            # none: it holds its object, and ``array.lower`` refuses an acquire of no more objects than a core holds
             for _ in range_(n(S_NT1)):  # (once: a phase with tiles)
                 a = a_f.acquire(1)
                 command(lambda k, a=a: tcmd(a, ws, k, xs))
@@ -188,6 +212,7 @@ class OverlayCores:
                 a_f.release(1)
                 if acc4 is not None:  # (8 slots: a down tile's acc, slots 4 .. 7 on the helper meanwhile; hc: or an hcu
                     # stream's rows complete, the helper's mix)
+                    assert hacc8c is not None
                     for _ in range_(n(S_NHA8)):
                         command(lambda c: hacc8c(ws, c))
                         acc4(ws, acc)
@@ -227,6 +252,7 @@ class OverlayCores:
             if psq is not None:
                 x_asks(S_NPQ, psq)  # (rotated x: the partial sums object)
             if nbegin is not None:
+                assert strip_n is not None
                 for _ in range_(n(S_NNO)):  # the input under its norm-weight objects (the helper's work)
                     a = a_f.acquire(1)
                     nbegin(a, ws)
@@ -240,6 +266,7 @@ class OverlayCores:
                 strips(lambda c, x=x: strip(x, ws, c))
                 x_f.release(1)
             if self.moe:  # (the object's own passes, or an expert object's sub-phases, which the helper sets up)
+                assert sub is not None and lstrip is not None
                 for _ in range_(n(S_NSUB)):
                     for _ in range_(n(S_NSUBC)):
                         ask(lambda c: sub(ws, c))
@@ -267,6 +294,7 @@ class OverlayCores:
             if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
                 # sequences' slots): its history window out, the helper's step (its history: X, the taps: A); then the
                 # next mix's partial sums (the queries: the next A object), cur's slice and the partial sums out
+                assert cinkh is not None and cink is not None and cips is not None
                 for _ in range_(n(S_NINK)):
                     a = a_f.acquire(1)
                     for _ in range_(n(S_NPART)):
@@ -282,6 +310,7 @@ class OverlayCores:
                         emits()  # (cur's slice, the partial sums; a bank's copy, the message mixes' sums)
                         a_f.release(1)
             if rote is not None:
+                assert rotx is not None
                 for _ in range_(n(S_NRA)):  # (F_ROTE) the residual's rotated copies, per rotation object
                     a = a_f.acquire(1)
                     for _ in range_(n(S_NGA)):
@@ -331,9 +360,12 @@ class OverlayCores:
                     r_f.release(1)
 
     @staticmethod
-    def _helper_core(*, cmd_f, res_f, htask, hs, sq, xp, hpost=None, hmix=None, hmx=None, hacc=None, hres=None, oh=None,
-                     ist=None, hst=None, hk=None, hb=None, **placed):
-        """The helper's program (a Worker's: ``_worker``): per command its task and its answer. hpost: hc, an hcu
+    def _helper_core(*, cmd_f: ObjectFifoHandle, res_f: ObjectFifoHandle, htask: Kernel, hs: Buffer, sq: Buffer,
+                     xp: Buffer, hpost: Kernel | None = None, hmix: Kernel | None = None, hmx: Buffer | None = None,
+                     hacc: Buffer | None = None, hres: Buffer | None = None, oh: Buffer | None = None,
+                     ist: Buffer | None = None, hst: Buffer | None = None, hk: Kernel | None = None,
+                     hb: Buffer | None = None, **placed: Buffer) -> None:
+        """The helper's program (a Worker's: ``named_worker``): per command its task and its answer. hpost: hc, an hcu
         tile's mix after its answer (8 slots: the mix of the rows placed before it after the command's release, hmix, as
         hmx counts it: the main core's next command meanwhile); hacc: 16 slots, the accumulators of its partial
         rows; hres, oh: 8 slots, the one-hot panels; ist: ink, the column's states; hst, hk, hb: help_flag, the count of
@@ -345,13 +377,16 @@ class OverlayCores:
             htask(c, r, hs, sq, xp, *ha)
             res_f.release(1)
             if hmix is not None:
+                assert hpost is not None
                 hpost(c, hmx)
             elif hpost is not None:
                 hpost(c, xp)
             cmd_f.release(1)
             if hmix is not None:
+                assert hmx is not None
                 for _ in range_(hmx[0]):
                     hmix(hmx, hres)
             if hst is not None:
+                assert hk is not None
                 for _ in range_(hst[0]):  # (the model core's work, K_HELP)
                     hk(hb, xp)

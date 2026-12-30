@@ -104,7 +104,7 @@ def entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SiluOperat
 
 
 def _making(build: Build) -> contextlib.AbstractContextManager[Temps]:
-    return build.making(kind=BuildKind.RTC, label="SiluOperator", clang_flags=[], aiecc_flags=[])
+    return build.making(kind=BuildKind.RTC, label="SiluOperator", clang_flags=[])
 
 
 def test_entry_of_other_sources(entries: tuple[SiluOperator, Build]) -> None:

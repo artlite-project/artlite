@@ -5,7 +5,7 @@ DMA BD file, DMA channels and their status (``DmaStatus``), program and data mem
 ports are, and the fields of a BD's lock word (``BdLocks``) that the program assembler and ``artlite.coredump`` read.
 The shim's DMA channel control, its queues and the other words of its BDs are ``txn``'s. A core's state
 (``CORE_STATUS``, ``CORE_PC``) and what a long dispatch's wait reads (``hang_registers``). ``tests/test_npu_regs.py``
-compares every constant here with the mlir_aie wheel's header. Offsets are within a tile (``txn.tile_address`` adds
+compares every constant here with aie-rt's register map. Offsets are within a tile (``txn.tile_address`` adds
 its column and row).
 
 Performance counters:
@@ -80,39 +80,32 @@ class _LockWord(NamedTuple):
     rel_value: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class TileMap:
-    """The registers of one tile kind (a row's: ``tile_map``); ranges are [first register, end)."""
+    """The registers of one tile kind (a row's: ``tile_map``), those that all kinds have; ranges are [first register,
+    end)."""
 
     name: str
-    locks: tuple[int, int] | None  # lock value registers, ``LOCK_STRIDE`` apart
-    own_locks: range | None  # the ids a BD's lock fields give this tile's own locks (a memory tile's: 64-127)
-    bds: tuple[int, int] | None  # the DMA BD file, ``BD_STRIDE`` a BD
-    iteration_word: int | None  # a BD's word with its iteration, whose count the DMA advances (its mask below)
+    locks: tuple[int, int]  # lock value registers, ``LOCK_STRIDE`` apart
+    own_locks: range  # the ids a BD's lock fields give this tile's own locks (a memory tile's: 64-127)
+    bds: tuple[int, int]  # the DMA BD file, ``BD_STRIDE`` a BD
     start_bd_mask: int  # the BD id bits of a channel's start queue
-    dma: tuple[int, int] | None  # the DMA channel registers, 8 B a channel: control, start queue (S2MM, then MM2S)
+    dma: tuple[int, int]  # the DMA channel registers, 8 B a channel: control, start queue (S2MM, then MM2S)
     s2mm_channels: int
-    program: tuple[int, int] | None  # a core's program memory
-    control: tuple[int, int] | None  # a core's control register (enable: bit 0)
-    data_bytes: int | None  # the data memory, from 0
     masters: tuple[int, int]  # the stream switch's master and slave port configurations, one word a port
     slaves: tuple[int, int]
     slot0: int  # the slave slots: 4 words a slave port, in the ports' order
-    south0_slave: int | None  # its slave South 0's configuration
-    south0_slots: int | None  # its slots
     tile_ctrl_master: int  # its master TileControl
     north0_master: int  # its master North 0
-    lock_word: _LockWord | None
+    lock_word: _LockWord
     dma_status: tuple[int, int]  # the first S2MM and the first MM2S channel's status register, 4 B apart
-    iteration_mask: int = 0
 
     @property
     def status_registers(self) -> tuple[int, ...]:
         """The DMA channels' status registers (``DmaStatus``), S2MM first, in ``channel_ctrl``'s order."""
-        n = len(self.channel_ctrl) if self.dma else 4  # (the shim: 2 + 2)
         s2mm = self.s2mm_channels
         return tuple(self.dma_status[0] + 4 * i for i in range(s2mm)) + \
-            tuple(self.dma_status[1] + 4 * i for i in range(n - s2mm))
+            tuple(self.dma_status[1] + 4 * i for i in range(len(self.channel_ctrl) - s2mm))
 
     @property
     def channel_ctrl(self) -> tuple[int, ...]:
@@ -154,24 +147,44 @@ class TileMap:
                        w >> f.rel_value & 0x7F)
 
 
-CORE_TILE = TileMap(
-    "core", locks=(0x1F000, 0x1F100), own_locks=range(16), bds=(0x1D000, 0x1D200), iteration_word=None,
+@dataclass(frozen=True, kw_only=True)
+class ArrayTileMap(TileMap):
+    """A tile of the rows above the shim: with data memory."""
+
+    data_bytes: int  # the data memory, from 0
+    south0_slave: int  # its switch's slave South 0's configuration
+    south0_slots: int  # its slots
+
+
+@dataclass(frozen=True, kw_only=True)
+class CoreTileMap(ArrayTileMap):
+    program: tuple[int, int]  # the program memory
+    control: tuple[int, int]  # the core's control register (enable: bit 0)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemTileMap(ArrayTileMap):
+    iteration_word: int  # a BD's word with its iteration, whose count the DMA advances
+    iteration_mask: int  # the word's bits but that count
+
+
+CORE_TILE = CoreTileMap(
+    name="core", locks=(0x1F000, 0x1F100), own_locks=range(16), bds=(0x1D000, 0x1D200),
     start_bd_mask=0xF, dma=(0x1DE00, 0x1DE20), s2mm_channels=2, program=(0x20000, 0x24000),
     control=(0x32000, 0x32004), data_bytes=0x10000,
     masters=(0x3F000, 0x3F05C), slaves=(0x3F100, 0x3F164), slot0=0x3F200, south0_slave=0x3F114, south0_slots=0x3F250,
     tile_ctrl_master=0x3F00C, north0_master=0x3F034, lock_word=_LockWord(5, 25, 12, 4, 5, 13, 18),
     dma_status=(0x1DF00, 0x1DF10))
-MEM_TILE = TileMap(
-    "memtile", locks=(0xC0000, 0xC0400), own_locks=range(64, 128), bds=(0xA0000, 0xA0600), iteration_word=6,
-    start_bd_mask=0x3F, dma=(0xA0600, 0xA0660), s2mm_channels=6, program=None, control=None, data_bytes=0x80000,
+MEM_TILE = MemTileMap(
+    name="memtile", locks=(0xC0000, 0xC0400), own_locks=range(64, 128), bds=(0xA0000, 0xA0600), iteration_word=6,
+    start_bd_mask=0x3F, dma=(0xA0600, 0xA0660), s2mm_channels=6, data_bytes=0x80000,
     masters=(0xB0000, 0xB0044), slaves=(0xB0100, 0xB0148), slot0=0xB0200, south0_slave=0xB011C, south0_slots=0xB0270,
     tile_ctrl_master=0xB0018, north0_master=0xB002C, lock_word=_LockWord(7, 31, 15, 8, 8, 16, 24),
     iteration_mask=(1 << 23) - 1,  # (word 6: Iteration_Current 28:23, the DMA's; Wrap 22:17, Stepsize 16:0)
     dma_status=(0xA0660, 0xA0680))
 SHIM_TILE = TileMap(
-    "shim", locks=(0x14000, 0x14100), own_locks=range(16), bds=(0x1D000, 0x1D200), iteration_word=None,
-    start_bd_mask=0, dma=None, s2mm_channels=2, program=None, control=None, data_bytes=None,
-    masters=(0x3F000, 0x3F058), slaves=(0x3F100, 0x3F15C), slot0=0x3F200, south0_slave=None, south0_slots=None,
+    name="shim", locks=(0x14000, 0x14100), own_locks=range(16), bds=(0x1D000, 0x1D200), start_bd_mask=0xF,
+    dma=(0x1D200, 0x1D220), s2mm_channels=2, masters=(0x3F000, 0x3F058), slaves=(0x3F100, 0x3F15C), slot0=0x3F200,
     tile_ctrl_master=0x3F000, north0_master=0x3F030, lock_word=_LockWord(7, 25, 12, 4, 5, 13, 18),
     dma_status=(0x1D220, 0x1D228))
 
@@ -238,13 +251,18 @@ SHIM_SLAVE_SOUTH3 = 0x3F114  # (the slave port South 3's configuration; its port
 
 def tile_map(row: int) -> TileMap:
     """The register map of the tiles of row ``row`` (0: shim, 1: memory tile, above: core tiles)."""
-    return (SHIM_TILE, MEM_TILE, CORE_TILE)[min(row, 2)]
+    return array_tile_map(row) if row else SHIM_TILE
+
+
+def array_tile_map(row: int) -> ArrayTileMap:
+    """``tile_map`` of a row above the shim."""
+    return MEM_TILE if row == 1 else CORE_TILE
 
 
 @dataclass(frozen=True)
 class CounterModule:
     name: str  # "core" | "mem" | "mt" | "sh"
-    events: str  # the module's event enum in ``aie.utils.trace.events``
+    events: str  # the module's event list in ``npu_events.EVENTS``
     ctrl: tuple[int, ...]  # control registers (start and stop events), each for two counters
     base: int  # counter 0's value register
     max_counters: int

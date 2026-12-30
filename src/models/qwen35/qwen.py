@@ -230,6 +230,7 @@ class NpuQwen(OverlayModel):
         path = None if dflash else drafter_file(gguf.path, cfg, weights.image) if drafter == "" else drafter
         # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, ``spine16``; the image laid out
         # for it, ``Qwen``'s)
+        assert isinstance(weights.image, QwenImage)
         sixteen = spine16(gguf, cfg, dflash) and sequences == 1 and weights.image.slots_k == 16
         mtp = (gguf if path == gguf.path else GGUFFile(path)) if path else None  # (the model's own file: its mapping)
         self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights,
@@ -282,6 +283,7 @@ class NpuQwen(OverlayModel):
         """(the MTP drafter's bookkeeping: a lane's own)"""
         super()._open_lanes()
         for lane in self.lanes[1:]:
+            assert isinstance(lane, NpuQwen)  # (copies of this one)
             lane.mtp = MtpDrafting(lane) if self.mtp is not None else None
 
     @property
@@ -724,7 +726,6 @@ class Qwen(Model):
         self.minicpmv = self.cfg.rope_section_order == "zyxt"
         if self.minicpmv:
             self.name = "MiniCPM-V 4.7"
-        self._npu: NpuQwen | None = None
         if mmproj is not None:
             clip = ClipConfig.from_gguf(open_mmproj(mmproj))
             if clip.projection_dim != self.cfg.hidden_size:
@@ -793,6 +794,7 @@ class Qwen(Model):
         the free memory holds them with the session's ``capacity``, its drafter's (an MTP block's image of as many
         slots) and a pool's prefill groups' copies of their carried buffers (``QwenPrefill.together``), else the most
         that it holds (``moe.pool``'s ``fit_slots``: at least a step's experts, each in a slot of its own)."""
+        assert self._fit is not None  # (``load``'s)
         (image, lay_out), self._fit = self._fit, None
         free = portable.available_memory()
         taps = dflash_taps(self.dflash)
@@ -814,10 +816,10 @@ class Qwen(Model):
         if self._fit is not None:
             self._fit_weights(capacity)
         if sequences == 1:
-            self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=self.weights, drafter=self.mtp,
-                                dflash=self.dflash, readout=not self.generates)
-            self._npu.fitted = self.fitted
-            return self._npu
+            npu = self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=self.weights,
+                                      drafter=self.mtp, dflash=self.dflash, readout=not self.generates)
+            npu.fitted = self.fitted
+            return npu
         if self.weights.image.pool:
             raise ValueError("--moe-slots runs one sequence (artlite-server -np 1)" if not self.fitted else
                              f"{self.weights.image.pool} of {self.cfg.n_experts} experts a layer fit the free memory, "
@@ -827,12 +829,13 @@ class Qwen(Model):
             log.warning("%s with %d sequences %s (the DFlash2 drafter's records follow one sequence)", self.name,
                         sequences, "drafts with its MTP layer" if own else "runs without a drafter")
         weights = self.weights
+        assert isinstance(weights.image, QwenImage)
         want = QwenImage(self.gguf, self.cfg, mtp=own, pairs=self.generates, eight=True)
         if (weights.image.mtp_layer, weights.image.screen, bool(weights.image.taps)) != (want.mtp_layer, want.screen, False):
             # (the image packed again: the MTP block where it drafts in the image, the head screened as the design of 8
             # slots pages every format, no DFlash2 drafter's taps)
             weights.wait()
             self.weights = weights = WeightBuffer(want)
-        self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=weights,
-                            drafter="" if own else self.mtp, readout=not self.generates, sequences=sequences)
-        return self._npu
+        npu = self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=weights,
+                                  drafter="" if own else self.mtp, readout=not self.generates, sequences=sequences)
+        return npu

@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "artlite/error.h"
 #include "artlite/platform.h"
@@ -162,19 +163,5 @@ void Profiler::sample() { impl_->sample(); }
 void Profiler::record(const std::string& name, double value) { impl_->record(name, value); }
 
 void Profiler::close() { impl_->close(); }
-
-void dump_bo(shim_xdna::bo& buf, std::string_view path) {
-  buf.sync(shim_xdna::direction::device2host);
-  auto size = static_cast<size_t>(buf.get_properties().size);
-  const auto* data = static_cast<const uint8_t*>(buf.map());
-  FILE* f = artlite::platform::open_file(path, "wb");
-  if (!f)
-    throw artlite::Error("dump_bo: cannot open '" + std::string(path) +
-                         "': " + std::strerror(errno));
-  size_t written = std::fwrite(data, 1, size, f);
-  std::fclose(f);
-  if (written != size)
-    throw artlite::Error("dump_bo: short write to '" + std::string(path) + "'");
-}
 
 }  // namespace artlite

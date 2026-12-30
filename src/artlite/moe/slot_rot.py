@@ -15,34 +15,37 @@ drain of its items (a BD of set k % 2 repeated per item, each releasing lock ``L
 k - 2's by that lock, the last chunk's with a token) and their fill (on the packet-switched channel); the cores run the
 column's items (the scratchpad parameter ``expert_gemm.N_PARAM`` c's field from bit ``N_ITEMS``: ``items``)."""
 
+from __future__ import annotations
+
 import functools
 
 import numpy as np
-from aie.dialects._aiex_ops_gen import npu_sync as _npu_sync
-from aie.dialects.aiex import _as_i32, npu_maskwrite32, npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
-    Buffer,
-    Kernel,
-    ObjectFifo,
-    Packet,
-    Port,
-    Program,
-    Runtime,
-    ScratchpadParameter,
-    TaskGroup,
-    Transport,
-    Worker,
-    sync_parameters,
-)
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import _native, txn
+from ..array.model import Module
+from ..iron import (
+    S2MM,
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+    sync_parameters,
+)
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.registers import npu_maskwrite32, npu_sync, npu_write32
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
-from ..operators.design import COLS, range32
+from ..operators.design import COLS
 from ..operators.kernel_source import kernel_prefix
 from ..prefill.rotate import GROUP, OBJ, row_floats
 from . import ctl
@@ -159,16 +162,16 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16), ArgSpec("in", (GROUPS * OBJ // 2,), bfloat16),
                 ArgSpec("in", (n_h,), bfloat16), ArgSpec("out", (n_h,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
-        p, i32, f32 = self.p, np.dtype[np.int32], np.dtype[np.float32]
+    def get_design(self) -> Module:
+        p, i32, f32 = self.p, np.int32, np.float32
         iw = self.item // 4  # (an item's words)
         pw = iw // GROUPS  # (a core's: its group's 16 panels of the item's token groups)
-        it_ty, part_ty = np.ndarray[(iw,), i32], np.ndarray[(pw,), i32]
-        u_ty = np.ndarray[(GROUP * TOK,), f32]
-        k_rot = Kernel(f"{p}_rot", "kernel.o", [part_ty, part_ty, part_ty, u_ty, u_ty])  # (a core's group of an item)
-        k_ro = Kernel(f"{p}_ro", "kernel.o", [part_ty, part_ty])
+        it_ty, part_ty = array((iw,), i32), array((pw,), i32)
+        u_ty = array((GROUP * TOK,), f32)
+        k_rot = Kernel(f"{p}_rot", [part_ty, part_ty, part_ty, u_ty, u_ty])  # (a core's group of an item)
+        k_ro = Kernel(f"{p}_ro", [part_ty, part_ty])
         pg = [ScratchpadParameter(f"{N_PARAM}{c}", np.int32) for c in range(COLS)]
-        xf = [ObjectFifo(it_ty, name=f"msx{c}", depth=2, transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]
+        xf = [ObjectFifo(it_ty, name=f"msx{c}", depth=2, packet=ctl.XID) for c in range(COLS)]
         of = [ObjectFifo(it_ty, name=f"mso{c}", depth=2) for c in range(COLS)]
         offs = [pw * m for m in range(GROUPS)]
         xs = [xf[c].cons().split(offs, tile=Tile(c, 1), obj_types=[part_ty] * GROUPS,
@@ -176,12 +179,13 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
         os_ = [of[c].prod().join(offs, tile=Tile(c, 1), obj_types=[part_ty] * GROUPS,
                                  names=[f"mso{c}_{m}" for m in range(GROUPS)], depths=[2] * GROUPS) for c in range(COLS)]
 
-        def core(x_f, o_f, rot, kro, ro, ua, ub, prm):
+        def core(x_f: ObjectFifoHandle, o_f: ObjectFifoHandle, rot: Kernel, kro: Kernel, ro: Buffer, ua: Buffer,
+                 ub: Buffer, prm: ScratchpadParameter) -> None:
             x = x_f.acquire(1)  # (the first object: the rotation objects)
             kro(x, ro)
             x_f.release(1)
             n = prm.read() // (1 << N_ITEMS)  # (the column's items: ``N_PARAM``'s)
-            for _ in range32(n):
+            for _ in range_(n):
                 x, o = x_f.acquire(1), o_f.acquire(1)
                 rot(x, ro, o, ua, ub)
                 o_f.release(1)
@@ -189,12 +193,13 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
 
         workers = [Worker(core, [xs[c][m].cons(), os_[c][m].prod(), k_rot, k_ro, Buffer(part_ty, name=f"ms_ro{c}_{m}"),
                                  Buffer(u_ty, name=f"ms_ua{c}_{m}"), Buffer(u_ty, name=f"ms_ub{c}_{m}"), pg[c]],
-                          tile=Tile(c, 2 + m), stack_size=self.STACK, while_true=False, dynamic_objfifo_lowering=True)
+                          tile=Tile(c, 2 + m), stack_size=self.STACK, while_true=False)
                    for c in range(COLS) for m in range(GROUPS)]
         n_cb, n_ro, n_h = COLS * self.cb_words * 2, GROUPS * OBJ // 2, COLS * self.cap * self.slot
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
 
-        def seq(CB, RO, H, HO, xh, oh):
+        def seq(CB: RuntimeData, RO: RuntimeData, H: RuntimeData, HO: RuntimeData, xh: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             for c in range(COLS):
                 for reg, val in ctl.ROUTE:
@@ -206,13 +211,13 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
             for c in range(COLS):  # (the rotation objects, then block 0 of the control stream: one channel, in order)
                 xh[c].fill(RO, TensorAccessPattern((n_ro,), 0, [1, 1, n_ro // 1024, 1024], [0, 0, 1024, 1]), group=tg)
                 xh[c].fill(CB, TensorAccessPattern((n_cb,), 2 * c * self.cb_words, [1, 1, 1, 2 * self.b0_words],
-                                                   [0, 0, 0, 1]), packet=(0, ctl.CID), group=tg)
+                                                   [0, 0, 0, 1]), packet=ctl.CID, group=tg)
             tg.finish()
             for c in range(COLS):  # (the last chunk's drain: its token)
-                _npu_sync(_as_i32(c), _as_i32(0), _as_i32(txn.S2MM), _as_i32(0), _as_i32(1), _as_i32(1))
+                npu_sync(S2MM, 0, column=c, row=0)
 
-        rt = Runtime(seq, [np.ndarray[(n_cb,), bf], np.ndarray[(n_ro,), bf], np.ndarray[(n_h,), bf],
-                           np.ndarray[(n_h,), bf],
-                           [xf[c].prod(tile=Tile(c, 0), port=Port.dma(1)) for c in range(COLS)],
+        rt = Runtime(seq, [array((n_cb,), bf), array((n_ro,), bf), array((n_h,), bf),
+                           array((n_h,), bf),
+                           [xf[c].prod(tile=Tile(c, 0), channel=1) for c in range(COLS)],
                            [of[c].cons(tile=Tile(c, 0)) for c in range(COLS)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

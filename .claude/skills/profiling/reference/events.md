@@ -1,7 +1,7 @@
 # Event catalog (aie2p / NPU2)
 
-Get the full list (402 events) from `aie.utils.trace.events.get_events_for_device("npu2p")`, in the classes
-CoreEvent, MemEvent, ShimTileEvent and MemTileEvent. Only a fraction are useful day to day:
+The full lists are `artlite.npu_events.EVENTS`, by module: CoreEvent, MemEvent, ShimTileEvent and MemTileEvent. Only a
+fraction are useful day to day:
 
 **CoreEvent (core tile, core module)** — what runs on the core:
 | id | name | note |
@@ -17,8 +17,8 @@ CoreEvent, MemEvent, ShimTileEvent and MemTileEvent. Only a fraction are useful 
 | 44 / 45 | LOCK_ACQUIRE/RELEASE_REQ | occurrence counts |
 | 28 / 29 | ACTIVE / DISABLED | core state dwell |
 | 40 / 41 / 42 / 43 | INSTR_STREAM/CASCADE_GET/PUT | instruction activity per class |
-| 74-105 | PORT_IDLE/RUNNING/STALLED/TLAST_0..7 | per stream-switch port; needs the port-select register mapping (trace mode emits it automatically through PortEvent) |
-| 107-122 | BROADCAST_0..15 | broadcast channels (the trace start / stop sync uses 14/15) |
+| 74-105 | PORT_IDLE/RUNNING/STALLED/TLAST_0..7 | per stream-switch port; needs the port-select register mapping |
+| 107-122 | BROADCAST_0..15 | broadcast channels |
 | 124-127 | USER_EVENT_0..3 | user events |
 
 **MemEvent (core tile MEMORY module; only 2 counters)** — the tile's local 64 KB DM plus its DMAs and locks:

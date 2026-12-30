@@ -12,14 +12,14 @@ start before the stream switches are configured: every task waits for a lock or 
 cores run and the program's shim tasks.
 
 The loader routes, per column with packets, the shim's MM2S channel 0 (its mux South 3) up the column: circuit through
-the shim (North 0), at each tile on the way a split in packet mode (the tile's own packets, by the controller id mlir-aie
-assigns, go to its TileControl port and the rest to North 0; the memtile in circuit mode when it takes none). Each tile's
-packets are a BD of one chained shim task per column (TLAST between tiles), the column's last tile's end with a write of
-``MARK_VALUE`` to a memory word (cleared before) the transaction polls: a stream delivers its packets in order, so all
-of the column's writes are done before anything else of the configuration runs. The configuration's own stream switch
-writes then zero the loader's ports (``prune``'s merged port blockwrites; the ones it does not cover in the
-prelude); its slots stay, inert unless the design puts that slave port in packet mode (then zeroed too). A tile's memory
-holds nothing of the design before its configuration: the marker costs none.
+the shim (North 0), at each tile on the way a split in packet mode (the tile's own packets, by its row's controller id,
+``ROW_ID``, go to its TileControl port and the rest to North 0; the memtile in circuit mode when it takes none).
+Each tile's packets are a BD of one chained shim task per column (TLAST between tiles), the column's last tile's end
+with a write of ``MARK_VALUE`` to a memory word (cleared before) the transaction polls: a stream delivers its packets in
+order, so all of the column's writes are done before anything else of the configuration runs. The configuration's own
+stream switch writes then zero the loader's ports (``prune``'s merged port blockwrites; the ones it does not cover in
+the prelude); its slots stay, inert unless the design puts that slave port in packet mode (then zeroed too). A tile's
+memory holds nothing of the design before its configuration: the marker costs none.
 
 A configuration takes the loader where its estimated cost (``worth``: the measured costs of a transaction's
 operations) is below the transaction's for the same writes. ``PACKETS`` False keeps every write in the transaction (the
@@ -54,6 +54,7 @@ from ...npu_regs import (
     SHIM_TILE,
     SWITCH_ENABLE,
     SWITCH_PACKET,
+    array_tile_map,
     tile_map,
 )
 
@@ -69,7 +70,7 @@ WRITE_S, BLOCKWRITE_S, BLOCK_BYTE_S, POLL_S, STREAM_BYTE_S = 0.133e-6, 0.101e-6,
 
 # (the registers a tile's packets take, per row kind: core tile - program memory, DMA BDs, DMA channels, locks, core
 # control, data memory; memtile - DMA BDs and channels, locks, data memory)
-_MOVED: dict[int, tuple[tuple[int, int], ...]] = {  # ty: ignore[invalid-assignment]  # (ranges these tiles have)
+_MOVED: dict[int, tuple[tuple[int, int], ...]] = {
     2: (CORE_TILE.program, CORE_TILE.bds, CORE_TILE.dma, CORE_TILE.locks, CORE_TILE.control,
         (0, CORE_TILE.data_bytes)),
     1: ((MEM_TILE.bds[0], MEM_TILE.dma[1]), MEM_TILE.locks, (0, MEM_TILE.data_bytes))}
@@ -122,7 +123,7 @@ def _parity_v(words: np.ndarray) -> np.ndarray:
 
 def packets(stream_id: int, writes: list[tuple[int, np.ndarray]]) -> np.ndarray:
     """A tile's writes ((tile-local address, words)) as control packets: per packet the stream header (``stream_id``:
-    the route's packet id), the control header (write, words - 1, address), up to 4 words (mlir-aie's encoding) in one
+    the route's packet id), the control header (write, words - 1, address), up to 4 words in one
     16-byte line (words past its end wrap to its start). A write's packets: its words up to the next line, then a
     packet per line."""
     writes = [(a, d) for a, d in writes if len(d)]
@@ -240,7 +241,7 @@ class Loader:
                     (a(c, 0, SHIM_SLAVE_SOUTH3), [SWITCH_ENABLE], "ports"),
                     self._masters(c, 0, {SHIM_TILE.north0_master: SWITCH_ENABLE | _SHIM_SOUTH3})]
             for r in range(1, rows[-1] + 1):
-                t = tile_map(r)
+                t = array_tile_map(r)
                 slave, slots0, ctrl, north = t.south0_slave, t.south0_slots, t.tile_ctrl_master, t.north0_master
                 if r == 1 and r not in rows:
                     out += [(a(c, 1, slave), [SWITCH_ENABLE], "ports"),
@@ -281,7 +282,7 @@ class Loader:
             s0, s1 = tile_map(row).slaves
             for i, v in enumerate(rest[p + 4:p + 4 + n]):
                 off = (reg & 0xFFFFF) + 4 * i
-                south0 = row and off == tile_map(row).south0_slave
+                south0 = row > 0 and off == array_tile_map(row).south0_slave
                 if int(v) & SWITCH_PACKET and (s0 <= off < s1 if self.reused else south0):
                     packet.add((reg & ~0xFFFFF, (off - s0) // 4))
         if self.reused:

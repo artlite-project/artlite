@@ -34,7 +34,7 @@ void bind_device(nb::module_& m);
 void bind_dispatch(nb::module_& m);
 /// ParameterScratchpad.
 void bind_scratchpad(nb::module_& m);
-/// Profiler and dump_buffer.
+/// Profiler.
 void bind_profiler(nb::module_& m);
 /// GGUF strings, row dequantization, Q8_0 quantization.
 void bind_gguf(nb::module_& m);

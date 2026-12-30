@@ -728,6 +728,7 @@ class Decisions:
             groups = self._d1[_d1_key(q)][1]
             missing = sorted({t for g in groups for t in g} - self._rows.keys())
             if missing:
+                assert self.lm_rows is not None  # (a D1 type's: ``of``)
                 self._rows.update(zip(missing, self.lm_rows(missing), strict=True))
             return np.array([max(float(self._rows[t] @ x[-1]) for t in g) for g in groups])
         if self.joint is not None:
@@ -736,6 +737,7 @@ class Decisions:
             e = x @ self.head.T + self.bias  # (rows, out)
             half = e.shape[1] // 2
             return e[:-1, half:] @ e[-1, :half] / math.sqrt(half)
+        assert self.head is not None  # (the other types': ``of``)
         return self.head[:self.n_outputs(q)] @ x[-1]
 
     def temperature(self, q: Question) -> float:

@@ -571,11 +571,14 @@ _warned: set[tuple[str, str]] = set()
 def turn_tokens(blocks: "Blocks", v: Vocab) -> dict[str, int]:
     """A block model's markers as special tokens of ``v`` (header, thought, text, call, end). ConstraintError: one is
     not a special token."""
-    out = {}
+    out: dict[str, int] = {}
     for k in ("header", "thought", "text", "call", "end"):
         t = getattr(blocks, k)
-        if t and (out.setdefault(k, v.special_id(t))) is None:
-            raise ConstraintError(f"{t!r} is no special token")
+        if t:
+            i = v.special_id(t)
+            if i is None:
+                raise ConstraintError(f"{t!r} is no special token")
+            out[k] = i
     return out
 
 
@@ -877,6 +880,7 @@ class GrammarMask(Mask):
             if self.phase == "maybe":
                 bits = bits.copy()
                 o = self.thought.opener
+                assert o is not None  # (phase "maybe": a thought with an opener)
                 bits[o // 32] |= np.uint32(1 << (o % 32))
             elif self.digits and not self._in_string and self._run + self.v.max_digits > DIGITS:
                 cut = bits & ~self.v.digit_bits(max(DIGITS - self._run + 1, 1))

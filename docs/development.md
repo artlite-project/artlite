@@ -17,11 +17,10 @@ artlite-cache [list | clean -n]                  # the build cache: sizes, clean
 ```
 
 - **Build**: rebuild with `--no-deps`, or uv reinstalls `llvm_aie` every time (its wheel's tags). The cached designs
-  survive a rebuild: the cache is keyed by the wheels' contents (`artlite/cache.py`). `build/` is scikit-build's
-  editable-install tree: configure standalone CMake builds elsewhere (`build-tests/`, [Tests](#tests)); libdrm and
-  gtest are installed system-wide. The toolchain is pinned in `pyproject.toml` (`mlir_aie`, `llvm_aie` = Peano):
-  `aiecc` is on PATH, Peano's `clang++` is `artlite.operators.toolchain.clangpp()`, and the `update-deps` skill
-  upgrades them.
+  survive a rebuild: the cache is keyed by the toolchain wheel's contents (`artlite/cache.py`). `build/` is
+  scikit-build's editable-install tree: configure standalone CMake builds elsewhere (`build-tests/`, [Tests](#tests));
+  libdrm and gtest are installed system-wide. The toolchain is Peano, pinned in `pyproject.toml` (`llvm_aie`): its
+  `clang++` is `artlite.operators.toolchain.clangpp()`, and the `update-deps` skill upgrades it.
 - **Python**: `from __future__ import annotations` only where 3.12 needs it: an annotation naming a class defined
   later in the module or imported only under `TYPE_CHECKING`, an attribute of a package still loading (such as
   `artlite.Device` in a module that `import artlite` loads), or a module the class body rebinds (a dataclass field
@@ -103,7 +102,7 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
     templates are files next to their module, `<module>.cc.jinja` (several: `<module>.<part>.cc.jinja`), named by
     their path from `src/` in Python (`templating.load`, `templating.source`) and in `{% include %}` (on a line of its
     own: whole lines), never C++ in Python strings;
-  - `get_mlir_artifact()`: the array design in `aie.iron` (ObjectFifos, Workers, runtime sequence);
+  - `get_design()`: the array design, written with `artlite.iron` (ObjectFifos, Workers, runtime sequence);
   - `get_arg_spec()`: buffer directions, shapes, dtypes (read through `arg_specs`, which calls it once).
 - Reuse the shared pieces instead of copying (`artlite/operators/`, the headers in `artlite/include/`): `kmath/`
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
@@ -117,8 +116,9 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`; V records), `mem.h` (copies, banks and
   addresses: `al::copy`, `al::bank`, `al::step`), `shuffles.h` (lane permutations, named by what the lanes become:
   vectors from 128-bit pieces `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes
-  `al::row8_max`, `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`, `ROWS`, `range32`:
-  Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8 conversions and panels),
+  `al::row8_max`, `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`, `ROWS`, the shim
+  DMA's limits, `linear_tap`, `stream_walk`, a core's loop over a chunk's steps: `steps`), `bfp16.py` (host bfp16ebs8
+  conversions and panels),
   `l1_layout.py` (`pin_l1_buffers`; a memtile object as a ring: `ring_pools`), `util.py`
   (template `Attr`, workspace `regions` and their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
   A size that an argument's type carries is the helper's last template parameter and is left out of the call
@@ -137,29 +137,29 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   reach a template as that layout's `consts()`, never by a name prefix of a module's globals.
 - A new operator lives with what it serves (an `artlite` subsystem, or its model's package: AGENTS.md's Layers) and is
   tested in `tests/<package>/test_<module>.py`. Tests need no compile plumbing: pytest plans the selected tests in
-  `ARTLITE_COMPILE_JOBS` subprocesses (rendering runs on one thread per process: aie.iron) and builds their designs in
-  the background.
+  `ARTLITE_COMPILE_JOBS` subprocesses (rendering is Python: one thread per process) and builds their designs in the
+  background.
 - `compile()` = render (`build_spec()`, in the calling thread; a fused ELF of many operators renders their designs in
-  processes first: `render_mlir`) + build (Peano: `kernel.cc` -> `kernel.o`; `aiecc`:
-  `design.mlir` -> `main.pdi` + `insts.bin`). `kernel.cc` has a section per operator (a fused ELF's: each definition
-  in the first section that uses it, a later one lists what it shares). `compile_all(ops)` builds many in
-  parallel: use it wherever several designs are compiled before anything runs (`parallel_map` for other compile
-  work). `ARTLITE_COMPILE_JOBS` bounds the builds and the processes that render at once (the tests' planning,
-  `--dump-designs`, the ledger's apps); `python -m artlite.precompile CMD ...` fills the cache for any command, the
-  manifest of its renders included.
+  processes first: `render_designs`) + build (Peano: `kernel.cc` -> `kernel.o`; the array builder, `artlite.array`:
+  `design.json` -> `main.pdi` + `insts.bin`, the cores' control code as C++ that Peano compiles). `kernel.cc` has a
+  section per operator (a fused ELF's: each definition in the first section that uses it, a later one lists what it
+  shares). `compile_all(ops)` builds many in parallel: use it wherever several designs are compiled before anything runs
+  (`parallel_map` for other compile work). `ARTLITE_COMPILE_JOBS` bounds the builds and the processes that render at
+  once (the tests' planning, `--dump-designs`, the ledger's apps); `python -m artlite.precompile CMD ...` fills the
+  cache for any command, the manifest of its renders included.
 - Every compile runs `operators/checks.py`: each core's deepest kernel call against its Worker `stack_size`, kernel
   signatures against the design, rounding kernels that do not set the rounding mode, runtime-library arithmetic
   (`ARTLITE_SKIP_CHECKS=1` skips them).
 - Builds are cached per content hash in `rtc_<hash>/` or `fused_<hash>/` of the toolchain's cache directory
   (`artlite-cache path`; `ARTLITE_CACHE_DIR` moves the cache, `ARTLITE_IGNORE_CACHE=1` rebuilds; the layout, last use
   and cleaning: `artlite/cache.py`, a build's files: `artlite/build_dir.py`). The outputs lie there compressed; the
-  files of the compile (`kernel.cc`, `kernel.o`, `design.mlir`, aiecc's `design.mlir.prj/`, `build.log`) are packed
-  once the build is done. To look at them: `ARTLITE_SAVE_TEMPS=1 CMD` leaves those of every design CMD uses plain in
-  `<build>/temps/`, `artlite-cache unpack BUILD` those of one. A failed build leaves them too, and its error says
-  where. A tool reads them through `Build.files`, which finds them packed or plain, and the outputs through
+  files of the compile (`kernel.cc`, `kernel.o`, `design.json`, `cores.cc`, the core programs in `cores/`, `build.log`,
+  ...) are packed once the build is done. To look at them: `ARTLITE_SAVE_TEMPS=1 CMD` leaves those of every design CMD
+  uses plain in `<build>/temps/`, `artlite-cache unpack BUILD` those of one. A failed build leaves them too, and its
+  error says where. A tool reads them through `Build.files`, which finds them packed or plain, and the outputs through
   `Build.read`. What the runtime needs from the compile's files is an output or is kept beside them when the build is
-  made (`neighbour_locks.py`): starting a model never opens the archive. A change of what a build directory holds
-  raises `cache.FORMAT`.
+  made (`neighbour_locks.py`): starting a model never opens the archive. A change of what a build directory holds raises
+  `cache.FORMAT`.
 - A render manifest (`render_cache.py`, keyed by class, constructor arguments and the sources' hash) skips rendering
   cached designs; a module global changed at runtime is not in that key, so a monkeypatched test needs distinct operator
   names.
@@ -177,9 +177,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `Library`'s pieces shrink to fit, the least recently used step transactions release their buffers for room
   (`overlay.Transactions`: their words then copied into the stream buffer at each run), a transaction that still finds
   none keeps its words on the host and runs from the device's stream buffer (`OverlayDevice.transaction`,
-  `overlay.Streamed`), and a heap without room even for that raises `HeapFullError`); every ConfigureOp inlines its
-  design's configuration. Long programs: `fused.Library` + `Library.run`. Thousands of entries in one aiecc ELF make
-  aiecc's time explode.
+  `overlay.Streamed`), and a heap without room even for that raises `HeapFullError`); every change of design in an
+  ELF inlines that design's configuration. Long programs: `fused.Library` + `Library.run`.
 - `FusedOperator` refuses to run while a buffer read before it is written was never written by the host (declare
   intentionally empty ones `uninitialized`). The host writes only input and scratch buffers: output BOs are never
   flushed, so cached host writes land over the NPU's (garbage in 64-byte runs).
@@ -197,8 +196,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `aie2p_compute_control`. Others compute what they seem to on one chip and something else on another (configuration 0,
   bytes times nibbles: right on Strix Halo, wrong on Krackan Point); `tests/operators/test_kernel_source.py` checks it.
 - 128-byte vector loads need 64-byte alignment: an unaligned `load_v<64>` of bf16 silently rounds the address down.
-- Shim BDs: innermost dimension <= 1023 words (a longer one can make aiecc run for very long instead of failing);
-  at most 4 queued tasks per shim channel.
+- Shim BDs: innermost dimension <= 1023 words (`array.sequence` rewrites a runtime sequence's longer walk as another
+  one over the same words, and raises where none exists); at most 4 queued tasks per shim channel.
 - Host-built transactions (overlays): read the npu-overlay skill before writing or changing one, or adding an op to an
   overlay. Its rules (push order or the queues deadlock, a fence between an op and the drains it reads, BD reuse at a
   stale iteration step, no size-1 memtile walks, polls rather than tokens) each broke a new op, mostly at sizes or in
@@ -206,10 +205,11 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - On XRT (Windows' only backend) a command reaches at most 5 buffers: buffers allocated one by one can exceed it where
   the xdna backend runs (`docs/design.md` "Backends"; allocate together with `Device.alloc_host_buffers`). Run
   `ARTLITE_BACKEND=xrt pytest tests -m smoke` after a change that allocates buffers.
-- A core's `acquire(n)` of an ObjectFifo where it already holds n objects lowers (dynamic lowering) to a lock acquire
-  of 0, which AIE2P reads as "equal to 0": the core waits until no further object is in L1, and hangs once the next
-  one has come in. Read a held object through a pointer kept in state instead (`decode.design`'s `tiles16`). A pool
-  that more than one consumer drains keeps its declared depth under `acquire(2)`; declare 3 where a core holds two.
+- A core's `acquire(n)` of an ObjectFifo where it already holds n objects is refused (`array.lower`): it would be a lock
+  acquire of 0, which AIE2P reads as "equal to 0". Read a held object through a pointer kept in state instead
+  (`decode.cores`' `tiles16`).
+- A FIFO end's pool has one object more than its core holds, but some keep the declared depth (`iron.split`: a memory
+  two cores share, a link's pool, FIFOs whose handles have different depths): declare 3 there where a core holds two.
 
 ## Hangs and wrong output
 
@@ -233,7 +233,7 @@ The method, from these notes down to a core's instruction, and the traps of debu
 ## Kernel tools
 
 ```bash
-# the files of the compiles of a test's designs, cached or not: kernels, MLIR, core ELFs, commands (build.log)
+# the files of the compiles of a test's designs, cached or not: kernels, designs, core ELFs, commands (build.log)
 ARTLITE_SAVE_TEMPS=1 pytest tests/operators/test_fused.py -v -s
 
 # their kernels' assembly (kernel.cc.s, the path printed)
@@ -255,7 +255,7 @@ python -m tests.schedule_ledger rank APP                    # a prefill chunk's 
 python -m tests.schedule_ledger measure FILE.cc --fn RE     # one rendered source's functions (a --dump-designs file)
                                                             # beside --variant 'OLD=>NEW' rewrites or --include DIR
 python -m tests.program_memory APP [--row R]                # its cores' program memory: resident code, pages, room
-python -m tests.build_memory                                # aiecc's peak memory against admission.py's model
+python -m tests.build_memory                                # a build's peak memory against admission.py's model
 python -m tests.skeletons add ORG/REPO/FILE.gguf | ORG/REPO   # a model file's skeleton (tests/skeletons/)
 
 # build everything a script compiles, ARTLITE_COMPILE_JOBS at a time, then run it
@@ -275,8 +275,8 @@ toolchain bump's survey; loops that only moved (lines above them in their functi
 cores' static cycles and its loops by weight and by slack (II above the resource bound): which kernel work a
 session can win back.
 
-On-NPU profiling (hardware counters between a kernel's `event0()` / `event1()` markers, or event traces, as
-Chromium JSON for Perfetto) is switched on by `ARTLITE_PROFILE` (below). The overlays' dispatches bypass it:
+On-NPU profiling (hardware counters between a kernel's `event0()` / `event1()` markers, as Chromium JSON for
+Perfetto) is switched on by `ARTLITE_PROFILE` (below). The overlays' dispatches bypass it:
 `python -m artlite.timeline [options] -- COMMAND [ARGS]` runs a command (`artlite-cli ...`) with their transactions
 instrumented and prints where each kind of dispatch spends its time, phase by phase, with the bytes each phase pushes;
 it also counts the cores' stalls, cycles in functions and calls of functions (`--cores`, `--pc`, `--calls`), and the
@@ -285,7 +285,7 @@ shims' channel stalls (`--shim`). Production code carries none of it.
 ## Checking a change
 
 - Refactoring check: `pytest tests --dump-designs DIR` before and after, then
-  `python tests/design_diff.py BEFORE AFTER --asm` (identical MLIR; changed kernel sources compile to the same
+  `python tests/design_diff.py BEFORE AFTER --asm` (identical designs; changed kernel sources compile to the same
   asm). The apps' full designs are dumped too (`test_app_designs.py`); the slow tests are not (`--run-slow`: they
   are), and the tests marked `npu_subprocess` (the NPU in a subprocess, no design in the test's process) never are. A
   change of shared kernel code (`kmath/`, `include/`) re-renders only the tests it touches: `--affected
@@ -319,10 +319,10 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_CACHE_DIR` | the build cache. Read at import. | ~/.cache/artlite |
 | `ARTLITE_CACHE_GC` | the build cache's automatic cleaning, at the exit of a process that used the cache, once an hour: `auto` (`superseded=1d,unused=30d,failed=1w,pack=1h`), `off`, or rules that replace some of these (`superseded=4h,pack=off,size=30G`; also `interval`); `artlite-cache clean` applies them too. | auto |
 | `ARTLITE_BACKEND` | the NPU backend: `xdna` (the amdxdna driver) or `xrt` (XRT). Read at import. | the platform's own (xdna on Linux, xrt on Windows) |
-| `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds its estimate, `admission.build_memory`, and its aiecc gets the core compiles that fit); either way the core compiles and render processes of every Artlite process share the machine's CPUs, `admission.cpus`. | auto: the CPU count, as many as the free memory holds |
+| `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds its estimate, `admission.build_memory`, and links as many programs at once as fit); either way the links and render processes of every Artlite process share the machine's CPUs, `admission.cpus`. | auto: the CPU count, as many as the free memory holds |
 | `ARTLITE_IGNORE_CACHE` | rebuild every design instead of loading it from the cache. | off; `1` turns it on |
-| `ARTLITE_LOG_COMMANDS` | print every Peano and aiecc command line. | off; `1` turns it on |
-| `ARTLITE_SAVE_TEMPS` | the files of the compile of every design the process uses, cached ones too, plain in its build's `temps/` (the kernels, the MLIR, the core ELFs, `build.log`), the directory printed; without it they are packed (`artlite-cache unpack`). `ARTLITE_LOG_COMMANDS` and `ARTLITE_PROFILE` turn it on. | off; `1` turns it on |
+| `ARTLITE_LOG_COMMANDS` | print every Peano command line. | off; `1` turns it on |
+| `ARTLITE_SAVE_TEMPS` | the files of the compile of every design the process uses, cached ones too, plain in its build's `temps/` (the kernels, the design, the core ELFs, `build.log`), the directory printed; without it they are packed (`artlite-cache unpack`). `ARTLITE_LOG_COMMANDS` turns it on. | off; `1` turns it on |
 | `ARTLITE_GENERATE_ASM` | write the assembly of every kernel the process uses, cached ones too, into its build's `asm/`, the path printed. | off; `1` turns it on |
 | `ARTLITE_MEASURE_II` | print the per-loop schedule report of every kernel the process uses, cached ones too, and keep the assembly it read (`ARTLITE_GENERATE_ASM`; measure-ii skill). | off; `1` turns it on |
 | `ARTLITE_SKIP_CHECKS` | skip the build-time design checks (stack depth, kernel signatures, rounding mode). | off; `1` turns it on |
@@ -340,16 +340,10 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_NB_LEAK_WARNINGS` | nanobind's leak warnings at exit (set to anything to show them). | off; any value turns it on |
 | `ARTLITE_ROUTER_MODELS` | a router's model server: the router's `--models-max`, which divides the default prompt cache's part of the RAM (set by the router). | 1 |
 | `ARTLITE_ARG_<OPTION>` | `artlite-server`'s options, one variable per option (`ARTLITE_ARG_CTX_SIZE`). | the option's own |
-| `ARTLITE_PROFILE` | on-NPU profiling: `1` / `counters` (event-window counters) or `trace` (stream traces); `0`, `off`, `false`, `no` or empty: off (profiling skill). Read at first use. | 0 |
+| `ARTLITE_PROFILE` | on-NPU profiling: `1` / `counters` (event-window counters); `0`, `off`, `false`, `no` or empty: off (profiling skill). Read at first use. | 0 |
 | `ARTLITE_PROFILE_DIR` | profiling: the output directory. Read at first use. | ./artlite_profile |
 | `ARTLITE_PROFILE_COUNTERS` | profiling: counter event pairs, `[module:]start:stop` comma-separated (modules `m`, `mt`, `sh`). Read at first use. | core 33:34, 34:33, 33:33, 34:34 |
-| `ARTLITE_PROFILE_EVENTS` | trace mode: core event names or hex ids, comma-separated. Read at first use. | none |
-| `ARTLITE_PROFILE_TRACE_SIZE` | trace mode: the trace buffer's size in bytes. Read at first use. | 4194304 |
-| `ARTLITE_PROFILE_TILES` | trace mode: the traced tiles: `all`, `first:N` or `;`-separated `col,row`. Read at first use. | all |
-| `ARTLITE_PROFILE_LATERAL` | trace mode: pre-lower with lateral routing (a spare shim). Read at first use. | off; `1` turns it on |
-| `ARTLITE_PROFILE_DISTRIBUTE` | trace mode: pre-lower with distributed channels (two S2MM). Read at first use. | off; `1` turns it on |
-| `ARTLITE_PROFILE_CONVERT` | convert the `.ttbin` dumps to JSON at exit. Read at first use. | on; any value but `1` turns it off |
-| `ARTLITE_PROFILE_SAMPLE_EVERY` | counters mode: sample every Nth dispatch (at least 1). Read at first use. | 1 |
+| `ARTLITE_PROFILE_SAMPLE_EVERY` | profiling: sample every Nth dispatch (at least 1). Read at first use. | 1 |
 | `ARTLITE_DIAGNOSE_ROOT` | `artlite-probe --diagnose`: the file of the root readings that the sudo user's run continues with (set by the tool). | none |
 <!-- /settings -->
 
@@ -363,8 +357,10 @@ Markdown that people can read too; each skill's description says when to load it
 
 ## References
 
-- AIE API headers: mlir-aie's `third_party/aie_api/`.
-- MLIR-AIE usage: mlir-aie's `{programming_guide,programming_examples,mlir_exercises}` (large; grep).
+- AIE API headers: `src/artlite/include/aie_api/`, a copy of mlir-aie's `third_party/aie_api/`
+  (Xilinx/aie_api, commit 4b0abcc4).
+- Design idioms (`artlite.iron` keeps the names of MLIR-AIE's IRON): mlir-aie's
+  `{programming_guide,programming_examples,mlir_exercises}` (large; grep).
 - Peano backend (scheduler, pipeliners): llvm-aie's `llvm/lib/Target/AIE/`; the `__builtin_aie2p_*`
   intrinsics: its `clang/include/clang/Basic/BuiltinsAIE2P.def`.
 - AMD manuals, cited by number: AM027 / AM029 (AIE-ML v2 = AIE2P architecture manual / register reference), AM020 /

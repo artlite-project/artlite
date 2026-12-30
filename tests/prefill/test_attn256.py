@@ -732,4 +732,4 @@ def test_shared_devices() -> None:
             [AP.AttnPrepOperator(T=T, cfg=c9, layout=lay, head_bytes=hb, cs_positions=MAX_POS, kv_pad=192, t_param=SUB_T)
              for T in (64, 128, 256)]]
     for ops in sets:
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0]._ctor
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, ops[0]._ctor

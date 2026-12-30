@@ -2,16 +2,16 @@
 
 Compiling an operator has two parts:
 
-- **rendering** (``build_spec()``): Python builds the kernel source and the MLIR design. aie.iron is
-  not thread-safe, so this runs in the calling thread. The result is a ``BuildSpec`` of plain
-  strings (picklable, hashable).
-- **building** (``operators.build.build``): clang++ and aiecc subprocesses write ``<kind>_<key>/`` in the
-  toolchain's cache directory (``artlite.cache``). Concurrent builds of one key wait for each other on a lock file and
+- **rendering** (``build_spec()``): Python writes the kernel source and the array design, in the calling thread (a
+  pool of threads would only share its interpreter lock). The result is a ``BuildSpec`` of plain strings (picklable,
+  hashable).
+- **building** (``operators.build.build``): clang++ and the array builder write ``<kind>_<key>/`` in the toolchain's cache
+  directory (``artlite.cache``). Concurrent builds of one key wait for each other on a lock file and
   then find the cache, so a build may run in any thread or process.
 
 This module runs the builds on one process-wide pool of ``jobs()`` threads (``ARTLITE_COMPILE_JOBS``,
 default: the CPU count, a build admitted once the free memory holds it: ``admission``; 1 builds serially). The builds'
-aiecc core compiles and the render processes take the machine's CPUs, which every Artlite process shares
+links and the render processes take the machine's CPUs, which every Artlite process shares
 (``admission.cpus``):
 
 - ``compile_all(operators)``: compile ArtcOperators and fused ELFs (``FusedOperator``, ``Library``), the
@@ -19,7 +19,7 @@ aiecc core compiles and the render processes take the machine's CPUs, which ever
   before any of them runs (apps, scripts, experiments). A design whose build the render manifest knows is
   not rendered (``operators.render_cache``).
 - ``parallel_map(fn, items)``: other compile-like work (kernel-only compiles, variant builds).
-- ``render_mlir(operators)``: render many operators' MLIR at once in processes (a library's designs).
+- ``render_designs(operators)``: render many operators' designs at once in processes (a library's designs).
 - ``pack_later(build)``: pack the files of a finished compile on the pool, ahead of the builds that wait there (their
   plain files, hundreds of MB for a prefill's library, do not pile up), while the caller goes on.
 
@@ -63,13 +63,13 @@ def jobs() -> int:
     return settings.COMPILE_JOBS.get() or os.cpu_count() or 1
 
 
-def aiecc_jobs(concurrent: int) -> int:
-    """aiecc compile threads for one of ``concurrent`` simultaneous builds (they share the CPUs)."""
+def link_jobs(concurrent: int) -> int:
+    """The links at once for one of ``concurrent`` simultaneous builds (they share the CPUs)."""
     return max(1, (os.cpu_count() or 1) // max(1, concurrent))
 
 
 def render_processes(n: int) -> int:
-    """Processes that render n operators' designs at once (``render_mlir``): ``jobs()``, fewer where the free memory
+    """Processes that render n operators' designs at once (``render_designs``): ``jobs()``, fewer where the free memory
     holds fewer (``ARTLITE_COMPILE_JOBS`` unset)."""
     width = min(jobs(), n)
     free = portable.available_memory()
@@ -79,8 +79,8 @@ def render_processes(n: int) -> int:
 
 
 class _Pool:
-    """Worker threads taking tasks by priority, then in submission order (a build thread only waits
-    for its subprocesses, so threads suffice)."""
+    """Worker threads taking tasks by priority, then in submission order (a build waits for its
+    subprocesses most of its time, so threads suffice)."""
 
     def __init__(self, workers: int):
         self.workers = workers
@@ -175,17 +175,18 @@ def _show_temps(builds: Iterable[Build]) -> None:
 
 _shown: set[str] = set()
 
-RENDER_PROCESSES_FROM = 16  # operators to render, at least, for render_mlir to start processes (~1 s to start them)
-_RENDERED = ("_mlir_text", "_kernel_source")  # what ArtcOperator.mlir_text caches, and the kernel_source it names
+RENDER_PROCESSES_FROM = 16  # operators to render, at least, for render_designs to start processes (~1 s to start them)
+_RENDERED = ("_design_text", "_kernel_source")  # what ArtcOperator.design_text caches, and the kernel_source it names
 
 
-def render_mlir(operators: Sequence[ArtcOperator]) -> None:
-    """Render the MLIR of those of ``operators`` that have none yet (``mlir_text``), and the kernel sources it names,
-    in ``render_processes`` processes, since aie.iron renders on one thread per process: a fused ELF's designs. Each operator
-    goes to a process pickled and comes back as what it cached (``_RENDERED``); the processes start as ``python -c``
-    with this process's environment and ``sys.path`` (not multiprocessing's, which imports the caller's main script
-    again). Fewer than ``RENDER_PROCESSES_FROM`` operators, or any that does not pickle, are left to render here."""
-    todo = [op for op in operators if "_mlir_text" not in op.__dict__]
+def render_designs(operators: Sequence[ArtcOperator]) -> None:
+    """Render the designs of those of ``operators`` that have none yet (``design_text``), and the kernel sources it names,
+    in ``render_processes`` processes, since rendering is Python (one design at a time per process): a fused ELF's
+    designs. Each operator goes to a process pickled and comes back as what it cached (``_RENDERED``); the processes
+    start as ``python -c`` with this process's environment and ``sys.path`` (not multiprocessing's, which imports the
+    caller's main script again). Fewer than ``RENDER_PROCESSES_FROM`` operators, or any that does not pickle, are left
+    to render here."""
+    todo = [op for op in operators if "_design_text" not in op.__dict__]
     width = render_processes(len(todo))
     if len(todo) < RENDER_PROCESSES_FROM or width <= 1:
         return
@@ -234,7 +235,7 @@ def render_mlir(operators: Sequence[ArtcOperator]) -> None:
 
 
 def _render_worker() -> None:
-    """A render_mlir process: renders each pickled operator it reads from stdin, answering (True, what it cached) or
+    """A render_designs process: renders each pickled operator it reads from stdin, answering (True, what it cached) or
     (False, the exception) on the original stdout; whatever rendering prints goes to stderr."""
     answers = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
@@ -245,7 +246,7 @@ def _render_worker() -> None:
             return
         try:
             op = pickle.loads(blob)
-            op.mlir_text()
+            op.design_text()
             answer: tuple[bool, object] = (True, {k: op.__dict__[k] for k in _RENDERED if k in op.__dict__})
         except Exception as exc:  # noqa: BLE001 (handed to the caller)
             answer = (False, exc)
@@ -274,13 +275,13 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
             op._mark_planned()
         return
     if specs:
-        # a rendered design's aie.iron objects are reference cycles that hold the operator (its core and sequence
-        # functions are closures over it) until the cycle collector runs; meanwhile a dropped operator keeps its
-        # hardware context, and the device has 16 for all processes (CREATE_HWCTX fails with EINVAL)
+        # a rendered design's ``artlite.iron`` objects are reference cycles that hold the operator (its core and
+        # sequence functions are closures over it) until the cycle collector runs; meanwhile a dropped operator keeps
+        # its hardware context, and the device has 16 for all processes (CREATE_HWCTX fails with EINVAL)
         gc.collect()
     width = min(jobs(), len(specs))
     cache_gc.note_use()
-    built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs)
+    built = parallel_map(lambda spec: build(spec, link_jobs=link_jobs(width) if width > 1 else None), specs)
     for i, b in zip(todo, built):
         render_cache.store(render_cache.entry_of(ops[i]), b)
         builds[i] = b

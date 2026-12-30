@@ -599,9 +599,9 @@ def test_combine_shared_device(K: int) -> None:
     sizes = (64, 128, 256, 512, 1536)
     ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=K, t_param=CHUNK_T, t_unit=1)
            for T in sizes]
-    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
+    assert len({without_sequences(op.design_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
     ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=K, t_param=MG.CHUNK_PARAM,
                            t_unit=MG.CHUNK_UNIT) for T in sizes[2:]]
-    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
+    assert len({without_sequences(op.design_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes[2:]]

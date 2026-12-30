@@ -36,7 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -55,6 +55,8 @@ KEEP = 8  # saved states kept (``save``)
 _PM = CORE_TILE.program[0]
 _OWN_DM = 0x70000  # (a core's own data memory in its address space: its stack, its own buffers)
 _LOCK_MASK = 0x3F  # (a lock's value: 6 bits)
+# a core's address of a data memory, in 64 KB -> its tile's (column, row) offset: south, west, north, its own
+_SIDES = {4: (0, -1), 5: (-1, 0), 6: (0, 1), 7: (0, 0)}
 _DISASSEMBLE = 4  # stalled cores' PCs disassembled at most (``report``)
 _CANDIDATES = 32  # a core's devices compared with its program memory at most (more: name the design's devices)
 _STALLS = 0x2FFFFC  # (a core's status bits that stop it: stalls, halts)
@@ -180,7 +182,9 @@ class Image:
         return None
 
 
-def _image(name: str, elf: bytes, *, section: str = ".text", script: str = "") -> Image:
+def _image(name: str, elf: bytes, *, section: str = ".text", script: str = "",
+           buffers: Mapping[str, str] | None = None) -> Image:
+    """The linked program ``elf``; ``buffers``: the design's names of its buffer symbols."""
     from .elf_parser import read_object
 
     obj = read_object(elf)
@@ -198,7 +202,7 @@ def _image(name: str, elf: bytes, *, section: str = ".text", script: str = "") -
         if buffer == _STACK:
             img.stack = span[:2]
         else:
-            img.buffers.append(span)
+            img.buffers.append((*span[:2], (buffers or {}).get(buffer, buffer)))
     return img
 
 
@@ -230,7 +234,8 @@ class Programs:
         if core not in self._images:
             path = self._temps.elf(core)
             elf, script = _read(path), _read(self._temps.script(core)) or b""
-            self._images[core] = _image(os.path.basename(path), elf, script=script.decode()) if elf is not None else None
+            self._images[core] = _image(os.path.basename(path), elf, script=script.decode(),
+                                        buffers=self._temps.table[core].buffers) if elf is not None else None
         return self._images[core]
 
     def page(self, pages: Pages, name: str) -> Image | None:
@@ -539,14 +544,17 @@ def _disassembly(img: Image, pc: int) -> list[str]:
     """The instructions of ``img`` around ``pc`` ("->": the one at it)."""
     from .operators import toolchain
 
+    # (from the function's start: a start inside an instruction decodes nonsense, or aborts llvm-objdump)
+    start = next((a for a, b, _ in img.functions if a <= pc < b), pc & ~0xF)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, img.name)
         with open(path, "wb") as f:
             f.write(img.elf)
         out = subprocess.run([toolchain.peano_tool("llvm-objdump"), "-d", "--no-show-raw-insn", "--triple=aie2p",
-                              f"--start-address={max(0, pc - 0x20):#x}", f"--stop-address={pc + 0x10:#x}", path],
+                              f"--start-address={start:#x}", f"--stop-address={pc + 0x10:#x}", path],
                              capture_output=True, text=True, timeout=30, check=True).stdout
     lines = [ln.rstrip() for ln in out.splitlines() if re.match(r"\s+[0-9a-f]+:", ln)]
+    lines = [ln for ln in lines if int(ln.split(":")[0], 16) >= pc - 0x20]
     at = [int(ln.split(":")[0], 16) for ln in lines]
     mark = max((k for k, a in enumerate(at) if a <= pc), default=None)
     return [("  -> " if k == mark else "     ") + ln.strip() for k, ln in enumerate(lines)]
@@ -571,8 +579,6 @@ def report(state: State, designs: Sequence[Design] = (), *, note: str = "") -> s
                        if min(ch.row, 2) == kind), one, many)
     held = []
     for col, row in state.tiles():
-        if tile_map(row).locks is None:
-            continue
         vals = [f"{k}:{v}" for k, v in enumerate(lock_values(state, col, row)) if v]
         if vals:
             held.append(((col, row), " ".join(vals)))
@@ -635,9 +641,9 @@ def _buffer_words(state: State, designs: Sequence[Design], name: str, n: int | N
         if span is None:
             continue
         side, at = divmod(span[0], 0x10000)
-        dc, dr = {4: (0, -1), 5: (-1, 0), 6: (0, 1), 7: (0, 0)}.get(side, (None, None))
-        if dc is None:
+        if side not in _SIDES:
             continue
+        dc, dr = _SIDES[side]
         count = (span[1] - span[0]) // 4 if n is None else n
         w = state.words(core.col + dc, core.row + dr, at, count)
         if w is not None:

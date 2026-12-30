@@ -23,7 +23,7 @@ file is missing runs from its skeleton (``skeletons.py``: its weights read as ze
 design compiles for real (cached builds; its role pages link from it), only its program is a stand-in, and the media
 models' weights are packed as usual (their digests cover them); their state caches are bypassed.
 
-A library (``--libraries``) is built as its app builds it (cached builds; aiecc where none is) and loaded on a fake
+A library (``--libraries``) is built as its app builds it (cached builds; compiled where none is) and loaded on a fake
 device (``Library.load``: its control program cut into blocks, ``fused.program``). Recorded: per entry digests of its
 block (the configuration, its RunOp as cut, BDs, parameters, repeat regions), and per runlist key of the prefill its
 program assembled in pieces (``Assembler.bounds`` at the key's splits) on fixed buffer addresses, at position 0 and at a

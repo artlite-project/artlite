@@ -4,20 +4,20 @@
 ``prefill.attn256``) without a design per count.
 
 The sequence brackets the part with ``begin()`` and ``end()``: writes of a shim tile's spare register (no hardware reads
-it), which aiecc keeps in place in the entry's RunOp. The assembler leaves them out (``find``), and the part with them
+it), which stay in place in the entry's RunOp. The assembler leaves them out (``find``), and the part with them
 unless an item repeats it (``expand``; a ``FusedOperator`` never does). The part finishes its own tasks before it ends:
 its tasks carry no token, and it polls their channels until they are idle (``poll_idle``), so its copies rewrite the
 same BDs, and the waits after it take the tokens they would take without it.
 
 Periodic regions: a loop of the runtime sequence whose iterations differ only in values that grow by the same step each
 period (``PERIOD`` iterations: a pass's or a token chunk's addresses, BD ids and tokens in turn), written as its head,
-two periods between two markers (``periodic``), and its tail. aiecc lowers those iterations alone; the assembler writes
-out the region's copies (``unroll``, in ``program``'s cut, before ``find``): copy j is copy 0 plus j times the
-difference of copies 1 and 0, in every word and in its BDs' offsets. A copy keeps its tasks' tokens and waits, so the
-loop's queue state must be periodic there: aiecc's queue model of the RunOp carries the pushes of the entries before it
-(the queue-room polls it adds before a channel's first wait), which a head of the iterations in flight puts before the
-region. The cut asserts that the two copies are one period apart. Only a ``Library`` cuts them; a ``FusedOperator``
-and a standalone build refuse such a sequence.
+two periods between two markers (``periodic``), and its tail. The design's sequence holds those iterations alone; the
+assembler writes out the region's copies (``unroll``, in ``program``'s cut, before ``find``): copy j is copy 0 plus j
+times the difference of copies 1 and 0, in every word and in its BDs' offsets. A copy keeps its tasks' tokens and waits,
+so the loop's queue state must be periodic there: ``array.sequence``'s queue state carries the pushes of the entries
+before it into the RunOp (the queue-room polls it adds before a channel's first wait), which a head of the iterations in
+flight puts before the region. The cut asserts that the two copies are one period apart. Only a ``Library`` cuts them; a
+``FusedOperator`` and a standalone build refuse such a sequence.
 """
 
 from __future__ import annotations
@@ -42,14 +42,14 @@ _NAMED = (txn.OP_WRITE, txn.OP_MASKWRITE, txn.OP_MASKPOLL, txn.OP_BLOCKWRITE, tx
 
 def begin() -> None:
     """Start a repeat region in the runtime sequence being built."""
-    from aie.dialects.aiex import npu_write32
+    from ...iron.registers import npu_write32
 
     npu_write32(SPARE, BEGIN, column=0, row=0)
 
 
 def end() -> None:
     """End the repeat region started last."""
-    from aie.dialects.aiex import npu_write32
+    from ...iron.registers import npu_write32
 
     npu_write32(SPARE, END, column=0, row=0)
 
@@ -57,12 +57,11 @@ def end() -> None:
 def poll_idle(columns: list[int]) -> None:
     """Wait (in the runtime sequence) until both shim MM2S channels of each column are idle: nothing queued, nothing
     running."""
-    from aie.dialects._aiex_ops_gen import npu_maskpoll
-    from aie.dialects.aiex import _as_i32
+    from ...iron.registers import npu_maskpoll
 
     for c in columns:
         for reg in txn.QUEUE_STATUS[txn.MM2S]:
-            npu_maskpoll(_as_i32(reg), _as_i32(0), _as_i32(IDLE_MASK), column=c, row=0)
+            npu_maskpoll(reg, 0, IDLE_MASK, column=c, row=0)
 
 
 @dataclass(frozen=True, eq=False)
@@ -144,7 +143,7 @@ def periodic(n: int, *, head: int, tail: int) -> Iterable[int]:
 
 
 def _periodic(n: int, *, head: int, tail: int, copies: int) -> Iterator[int]:
-    from aie.dialects.aiex import npu_write32
+    from ...iron.registers import npu_write32
 
     yield from range(head)
     npu_write32(SPARE, PERIODIC | copies << 16, column=1, row=0)

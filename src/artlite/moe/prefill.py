@@ -27,13 +27,19 @@ the top k by sigmoid(l) + bias, the biases centred as the decode cores hold them
 weights times ``scale``. The router's rows are in ``decode.route.column_experts``' order (quads of experts where
 ``decode.route.quads``)."""
 
+from __future__ import annotations
+
 import functools
+from collections.abc import Callable, Mapping
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .. import _native, txn
+from ..decode.image import Region, TileImage
 from ..decode.route import centred_bias, quads
+from ..operators.base import ArtcOperator
 from ..operators.design import COLS
 from ..prefill import gemm as PG
 from ..prefill.chunks import CHUNK_T, SUB_T
@@ -47,13 +53,18 @@ from .plan import CHUNK
 from .pool import ExpertPool
 from .slot_rot import SlotRotOperator
 
+if TYPE_CHECKING:
+    from .._native import Buffer
+    from ..operators.fused.elf import FusedElf
+    from ..overlay import OverlayDevice
+
 
 class MoEPrefill:
     """The MoE blocks of ``layers`` of an image (``moe.image``'s MoE regions) for chunks of ``sizes`` tokens
     (sub-chunks of at most ``sub``); ``gating``: the routing's weights ("softmax", "sigmoid": ``plan``); a shared expert
     without a gate row (``gemm.gated``) weighs 1."""
 
-    def __init__(self, image: object, *, layers: list[int], sizes: tuple[int, ...], sub: int, eps: float,
+    def __init__(self, image: TileImage, *, layers: list[int], sizes: tuple[int, ...], sub: int, eps: float,
                  gating: str = "softmax", paro: int = 0, plain: bool = False,
                  bias: dict[int, np.ndarray] | None = None, scale: float = 1.0):
         """paro: a PARO checkpoint's (rotated inputs: module docstring's "PARO"), the bytes of a token's row of the
@@ -102,7 +113,7 @@ class MoEPrefill:
         self.ln = {t: PrefillNormOperator(T=t, E=self.H, eps=eps, lo=True, t_param=SUB_T,
                                           **({"d_pitch": p} if p != self.H // COLS else {})) for t, p in dp.items()}
 
-    def _down(self, region: object) -> ExpertGemmOperator:
+    def _down(self, region: Region) -> ExpertGemmOperator:
         """A layer's experts' down: its rows of Y as bfp16 blocks where its layout allows them (``y_fits_bfp16``)."""
         op = ExpertGemmOperator.of("down", region, cap=self.cap, out=self.H)
         return ExpertGemmOperator.of("down", region, cap=self.cap, out=self.H, y_bfp16=True) if op.y_fits_bfp16 else op
@@ -158,7 +169,8 @@ class MoEPrefill:
                 "XP": 2 * COLS * self.cap * self.gnorm.slot, "H": 2 * COLS * self.cap * max(op.c_slot for op in gu),
                 "Y": COLS * self.cap * self.y_slot}
 
-    def items(self, L: int, T: int, *, tok: object, sl: object, w: object, norm: str, ro: str = ""
+    def items(self, L: int, T: int, *, tok: Callable[[str, int, ArtcOperator, int, int], str],
+              sl: Callable[[str, int, ArtcOperator, int], str], w: Callable[[PG.Gemm], str], norm: str, ro: str = ""
               ) -> tuple[list[tuple], tuple[int, int, int]]:
         """Layer L's block for a chunk of T tokens (after its norm with lo panels, before the residual norm that adds
         DL): the runlist items and the three that start a piece (the shared expert's, the gathered norm's: after
@@ -188,15 +200,15 @@ class MoEPrefill:
         return rl, (i_shared, i_experts, i_gemms)
 
     @property
-    def operators(self) -> list[object]:
+    def operators(self) -> list[ArtcOperator]:
         return [self.gnorm, *self._ops.values(), *self.comb.values(), *([self.srot] if self.srot else [])]
 
     # ------------------------------------------------------------------
     # The host step
     # ------------------------------------------------------------------
 
-    def host_route(self, L: int, *, n: int, T: int, dev: object, lib: object, pool: ExpertPool | None = None,
-                   bufs: dict[str, object] | None = None) -> None:
+    def host_route(self, L: int, *, n: int, T: int, dev: OverlayDevice, lib: FusedElf, pool: ExpertPool | None = None,
+                   bufs: Mapping[str, Buffer] | None = None) -> None:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs:
         its control streams (CBG), the chunk counts (``lib``'s scratchpad parameters); ``host_streams`` writes the
         rest. ``pool``: the image's expert pool (``moe.pool``): the runs of the chunk's experts, in its slots or its
@@ -219,7 +231,7 @@ class MoEPrefill:
         runs = None if pool is None else pool.route(L, np.bincount(ids.reshape(-1), minlength=self.E))
         self._routed = (L, n, plan, wts, lg.reshape(-1)[self.gate:] if self.gated else None, runs, pool)
 
-    def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object) -> None:
+    def host_streams(self, L: int, *, n: int, T: int, dev: OverlayDevice, lib: FusedElf) -> None:
         """The rest of layer L's routed work (after ``host_route``): the markers in XP, the expert GEMMs' and the combine's
         control streams (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)``
         fp32: the shared down writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
@@ -243,13 +255,15 @@ class MoEPrefill:
         if pool is not None:
             pool.ready()
 
-    def _streams(self, name: str, op: object, work: object, *, dev: object, lib: object, **kw: object) -> None:
+    def _streams(self, name: str, op: GatherNormOperator | ExpertGemmOperator | CombineOperator | SlotRotOperator,
+                 work: MP.Plan | np.ndarray, *, dev: OverlayDevice, lib: FusedElf,
+                 **kw: int | np.ndarray | None) -> None:
         """An operator's control streams (``op.streams`` of ``work``, the plan or its rows) into its buffer."""
         out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)
         for offset, nbytes in op.streams(work, out=out, at=self._addr(lib, name), **kw):
             dev.flush(name, offset, nbytes)
 
-    def _addr(self, lib: object, name: str, off: int = 0) -> int:
+    def _addr(self, lib: FusedElf, name: str, off: int = 0) -> int:
         """A device buffer's device address (+ off bytes; ``host_route``'s buffers)."""
         return txn.device_address(self._bufs[name], off, lib._ctx)
 

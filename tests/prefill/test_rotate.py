@@ -79,10 +79,11 @@ def _gu_input(T: int, K: int, rng: np.random.Generator, act: str = "silu") -> tu
 # (tokens, channels, gu, copies): a norm's / o's input (a norm's q, k, v copies: the objects broadcast; gate, up of 256
 # tokens: a column's own; an 8B's q, k, v: the copies' panels a row apart), Qwen3-0.6B's down (16-token items: 2 rounds of a group; 128 tokens: 4 groups a round),
 # Qwen3.5-0.8B's ffn (28 groups, 256 tokens: 2 groups a round); bf16 blocks (a norm's copies: 0.6B's q, k, v, an 8B's
-# gate, up of 128 tokens)
+# gate, up of 128 tokens); 27B's gate, up (68 rounds, more than a shim BD's 64 iterations)
 CASES = [(256, 1024, False, 1), (1024, 3072, False, 1), (1024, 1024, False, 3), (256, 1024, False, 2),
          (1024, 4096, False, 3),
          (1024, 3072, True, 1), (128, 3072, True, 1), (256, 3584, True, 1), (256, 2560, "gelu", 1), (256, 2560, "split", 1),
+         (256, 17408, True, 1),
          (256, 1024, "bf16", 3), (128, 4096, "bf16", 2),
          (256, 2048, "rows", 1), (128, 3072, "rows", 1),
          (256, 2048, "rowsout", 1), (128, 2048, "rowsout", 1), (512, 2048, "rowsout", 1),

@@ -11,11 +11,9 @@ Walks:
   from (size, stride) pairs), with dimensions listed **outermost first**: sizes `[8, 3]` and strides `[1, 8]` mean
   `for i in range(8): for j in range(3): idx = i*1 + j*8`.
   [mlir-aie `programming_guide/section-2/section-2c/to_stream_transformations`]
-- An explicit 1-dim `to_stream` (sizes `[N]`, strides `[1]`) on an ObjectFifo forward is NOT the same as `None`: it
-  bakes in per-object strides that desynchronize the stream (objects get replayed). Use `to_stream=None` for a linear
-  split.
-- IRON zeroes the stride of an outer tap dimension of size 1, so a parameterized length over a `[1, 1, d1, d0]` tap
-  re-reads its first pass. Give that dimension size 2 and set the unit explicitly (`ChainPart(length_unit=d1 d0)`).
+- `artlite.iron`'s taps zero the stride of an outer dimension of size 1, so a parameterized length over a
+  `[1, 1, d1, d0]` tap re-reads its first pass. Give that dimension size 2 and set the unit explicitly
+  (`ChainPart(length_unit=d1 d0)`).
 - A small-shape bring-up (`K == mtk`, one strip per fill) can be correct while the multi-window path (`K > mtk`)
   misdelivers. Verify layout changes at a shape with window refills, on the host first (`tests/dma_model.py`,
   `tests/gemm/test_dma.py`).
@@ -39,21 +37,21 @@ Links and FIFOs:
   `to_stream` applies per segment. To send part of a larger core buffer, make the object that part and pin the rest
   right after it (`pin_l1_buffers`; prefill attention's `qx`).
 - A memtile has 6 S2MM and 6 MM2S channels, so a design that joins a seventh stream into one memtile does not build.
-- A release must match an acquire in the same loop body (aiecc), so two regions that a core must hold at the same time
-  cannot stream separately; interleave them into one stream of pairs.
-- Pool sizes: a pool is sized from the acquires (largest + 1), so `acquire(2)` deepens a depth-2 pool by one (also with
-  `cons(depth=2)`), while `forward(depth=3)` with `acquire(1)` still gives 2 objects. IRON honors each endpoint's
-  depth only when it emits per-endpoint depths, i.e. when the endpoints' depths differ (if they are all equal, it emits
-  a single number sized from the acquires). So a core that holds both objects of a depth-2 consumer gets 2 buffers when
-  the producer's depth is set to a different value (the qwen35 decode's A forward uses `depth=3` with consumers at 2
-  and 2: `decode.design.A_FWD`). Acquires are cumulative (`acquire(1)` twice still holds one object): to hold two, use
-  a single `acquire(2)`.
-- A FIFO between vertical neighbours lowers to shared memory: a pool in the producer's memory plus locks, with no DMA
-  and no BDs (aie-kernel-perf-optimization `reference/restructurings.md` R12).
+- A loop or a branch of a core must leave it holding what it held (`array.lower`), so two regions that a core must
+  hold at the same time cannot stream separately; interleave them into one stream of pairs.
+- Pool sizes (`iron.split`): a core end's pool has one object more than its core holds at most, so `acquire(2)` deepens
+  a depth-2 pool by one (also with `cons(depth=2)`), while `forward(depth=3)` with `acquire(1)` still gives 2 objects
+  (the FIFO's depth where the core takes none or the depth is 1). A consumer's declared depth is taken as it is where
+  the consumers' depths differ from the producer's, so a core that holds both objects of a depth-2 consumer gets 2
+  buffers when the producer's depth is another value (`decode.attn256_design`'s A forward: `A_FWD` = 3, consumers at
+  2). `acquire(n)` says how many objects the core then holds: to hold two, use `acquire(2)`; one that asks for no
+  more than the core holds is refused.
+- A FIFO between neighbouring cores (without a walk, a repeat, a packet id or a second consumer) lowers to shared
+  memory: a pool in one core's memory plus locks, with no DMA and no BDs (aie-kernel-perf-optimization
+  `reference/restructurings.md` R12).
 - FIFO depth: depth 2 on weights enables pipelining; depth > 1 on B / C can blow up program memory through unrolled
   worker bodies.
-- IRON `Runtime(seq, [...])` takes the FIFO endpoints of a sequence argument as a list (one per column or row), not
-  as a dict.
+- `Runtime(seq, [...])` takes the FIFO ends of a sequence argument as a list (one per column or row), not as a dict.
 - Runtime `TaskGroup`s express cross-phase dependencies. A single `TaskGroup` defers all awaits to the end and can
   race.
 
@@ -66,32 +64,30 @@ BDs:
   carry a repeat count. [`AIETargetModel.h`]
 - Memtile BD ids run out with deep FIFOs of a BD per object: an A FIFO of depth 8-12 next to an X FIFO of depth 8
   failed (6 and 4 work), and depth 16 failed elsewhere. A link's two directions on the same channel number draw from
-  the same parity; pinning the channels (`cons(port=Port.dma(n))` for the memtile S2MM, `forward(port=)` for its MM2S)
-  puts them on different parities (depth 20-22 then compiles). A contiguous memtile pool (`aie.objectfifo.pool`'s
-  `contiguous`, set on the resolved module by `l1_layout.walk_pools`) is one buffer that one iterating BD per end walks:
-  any depth up to the locks' largest value (63) in two BDs. The pinned MLIR-AIE makes a pool contiguous by itself only
-  where the tile's BDs fall short, without counting BDs the host writes (page stores): set it.
-- A pool's segments (`aie.objectfifo.segment`) can have locks of their own (`produceLock`, `consumeLock`), so a DMA fills
-  or drains an object piece by piece. MLIR-AIE repeats a drain's segments one by one (segment 0 `repeat` times, then
+  the same parity; the builder assigns channels (the ends with most BDs first, on the free channel whose half has most
+  room: `array.lower`), and `prod(channel=)` / `cons(channel=)` pin one. A contiguous memtile pool
+  (`model.Pool.contiguous`, set by `l1_layout.walk_pools`) is one buffer that one iterating BD per end walks: any depth
+  up to the locks' largest value (63) in two BDs. Only `walk_pools` makes a pool contiguous.
+- A pool's segments (`model.Segment`) can have locks of their own (`produce`, `consume`), so a DMA fills or drains an
+  object piece by piece. A pool's `repeat` repeats a drain's segments one by one (segment 0 `repeat` times, then
   segment 1), so an object read in turn piece by piece many times needs a DMA program of its own
-  (`l1_layout.ring_pools`: `manualDrain` segments, `aie.route_endpoint` + `aie.dma_start` on its name, whose channel
-  MLIR-AIE picks; its own chains join the same `aie.memtile_dma`).
+  (`l1_layout.ring_pools`: route ends and chains of its own, on channels the builder assigns).
 - Shim BDs have 3 dims plus the outer repeat, and the innermost dimension holds at most 1023 words
-  (`docs/development.md`, NPU pitfalls), so write long rows as `[n][512 words]`. An inner run of 1280 words fails
-  lowering ("Do not include the highest dimension size in transfer length"); a longer one can instead make aiecc run
-  for 25+ minutes. A gathered unit longer than 1023 words (32-row slices of 128 B per row = 1024 words) is sent as
-  sub-units of 16 rows; the memtile then receives `[sub-unit][tile][row 16]`, and the consumer reads its rows in that
-  order (`GemmQOperator.us`, the Q4 slot's dequant row permutation).
+  (`docs/development.md`, NPU pitfalls), so write long rows as `[n][512 words]`. `array.sequence.shim_walk` merges
+  contiguous dimensions and factors one above 1023 where it divides into free dimensions, else raises
+  `NotImplementedError` (the design has to split it). A gathered unit longer than 1023 words (32-row slices of 128 B per
+  row = 1024 words) is sent as sub-units of 16 rows; the memtile then receives `[sub-unit][tile][row 16]`, and the
+  consumer reads its rows in that order (`GemmQOperator.us`, the Q4 slot's dequant row permutation).
 - A BD ends with TLAST, so a stream of control packets split over BDs (a page's slots) must hold whole packets in each
   BD; a packet that crosses the end is cut and the rest is misparsed (`paging.Pager.slots`).
 - A core's DMA can stream into the core's own TileControl (a packet flow inside its switchbox: `paging.loop_flow`; one
   packet id on all 32 cores routes, because the flows never meet). `get_coreid()` returns `col << 16 | row`.
-- A core-tile BD takes either no lock or exactly one acquire and one release (aiecc). For a buffer filled by two BDs in
+- A BD takes at most one acquire and one release (its two lock fields). For a buffer filled by two BDs in
   turn (an object split over two L1 regions, as in the vision overlay's `design.R23`), the first BD acquires the free
   lock and releases a lock that only the DMA uses, and the second acquires that lock and releases the full lock.
-- Core BD sizes are at most 255 per dimension, and IRON coalesces contiguous tap dimensions first (a `[2, 9, 128]` walk
-  of 1152-word runs becomes `[2, 1152]`, which fails with "Size may not exceed 255"). A long contiguous run becomes a
-  length-only BD (rank 1, stride 1), so split the buffer into one BD per run instead.
+- Core BD walk sizes are 8-bit fields (at most 255 per dimension, the innermost in words; the outermost of three has
+  none): `array.config.bd_words` refuses a larger one. A walk that is one contiguous run becomes a length-only BD; for
+  long runs, write one BD per run.
 - A memtile walk that reads past the 512 KB memtile hangs the dispatch (TDR, no error), for example a tensor at the
   top of the heap whose consumer reads whole fixed-size objects past its end (sd15's GEMM residual reads; `Gemm` asserts
   against it).
@@ -103,14 +99,10 @@ BDs:
   writes nh x nph consecutive objects (`txn.shim_bd(..., iteration=(step_words, count))`).
 - A memtile BD's word 6 changes under the DMA: `Iteration_Current` (bits 28:23) advances each time the BD loads
   (AM029 DMA_BD0_6); writing the BD resets it, so a BD reused unwritten starts where it stopped (npu-overlay).
-- A memory tile's DMA can be driven from the runtime sequence (`prefill.attn.ring.ring_memtiles`: in the split module,
-  a forward's memtile pool and endpoints are replaced by the `aie.route_endpoint`s that the routes name, plus buffers,
-  locks and `dma_configure_task_for` tasks that start once per dispatch and are freed after the drains). A runtime BD
-  has three data dimensions plus its iteration (`#aie.bd_iteration`, the outermost slot), so the memtile's fourth
-  dimension is out of reach, and a BD with locks takes exactly one acquire and one release (a lock between two BDs
-  passes the turn). A walk that needs four dimensions moves to the other side: the S2MM writes each object with the
-  inverse walk (one BD per object), and the MM2S reads linearly. IRON checks that a FIFO's runtime transfers are whole
-  objects.
+- A memory tile's DMA can be driven from the runtime sequence (`prefill.attn.ring.RingMemtile`: a FIFO's end on the
+  memtile whose `task(Bd(..), runs=)` tasks, on buffers and locks of the design's own, start once per dispatch and are
+  freed after the drains). A task's BD is any memtile BD (a walk of up to four dimensions, `iteration=`) and takes at
+  most one acquire and one release (a lock between two BDs passes the turn).
 - Runtime-variable lengths (a KV fill up to the current position): in compiled designs, use a scratchpad
   `length_parameter` (`fill(tap, length_parameter=)` for n passes of `tap`; `ChainPart(length_parameter=)`), which the
   firmware applies at dispatch at no measurable cost, in whole steps of the walk's third dimension. In host
@@ -136,14 +128,14 @@ Transfers the array chooses (control packets into a shim) [measured]:
   host, plus addresses it computes) into its output stream, and they come back from DDR on the shim's MM2S. Route: the
   channel's slave port (MM2S0 = South 3, MM2S1 = South 7) in packet mode, a slot for the packets' id on an arbiter and
   an msel that no flow uses, and master Tile_Ctrl (0x3F000) in packet mode enabling that msel, with the header kept.
-  aiecc numbers the packet flows through a shim's switch upward from arbiter 0 and msel 0 (5 arbiters where several
-  flows pass). A stream on the control route's arbiter and msel feeds its words to TileControl as control packets,
-  whereas one on the same arbiter with another msel does not (`decode.route.check_route` reads the configuration and
-  refuses the first case). A packet-switched ObjectFifo (`transport=Transport.dma(Packet(id))`) shares the channel at
-  no measurable cost. Its fills' BDs carry Enable_Packet and the packet id (word 2, bits 30 and 23:19, above the
-  address's high bits); a host patch of a BD's address must keep them, or the first data word routes as a header and
-  causes a TDR. IRON's placer counts a PacketFlow's DMA source as a channel next to an ObjectFifo's on the same channel
-  ("requires ... DMA channels"), so the host writes that route itself (slot and master: two words).
+  `array.route` numbers the packet flows through a shim's switch upward from arbiter 0 and msel 0 (5 arbiters where
+  several flows pass; the task-complete tokens' route takes arbiter 5, msel 3). A stream on the control route's arbiter
+  and msel feeds its words to TileControl as control packets, whereas one on the same arbiter with another msel does not
+  (`decode.route.check_route` reads the configuration and refuses the first case). A packet-switched ObjectFifo
+  (`ObjectFifo(packet=id)`) shares the channel at no measurable cost. Its fills' BDs carry Enable_Packet and the packet
+  id (word 2, bits 30 and 23:19, above the address's high bits); a host patch of a BD's address must keep them, or the
+  first data word routes as a header and causes a TDR. The host writes the control route itself
+  (`decode.route.control_route`: slot and master, two words).
 - Order the DDR round trip with a shim lock (0x14000 + 16 n), not a firmware sync: the drain's S2MM BD releases it and
   the packets' MM2S BD acquires it (word 7), and both are pushed at once. From a core's release of the packets until
   the first 9 KB object of the BD they pushed arrives in its L1 takes ~2.6 us on 8 columns (~7.6 us with a TCT sync
@@ -161,11 +153,8 @@ Transfers the array chooses (control packets into a shim) [measured]:
   k + 1's BD] [chain k] [block k + 1] ... FIFO order keeps each block off BDs that are still in use, with the queue at
   <= 3. Per channel this costs ~1 us per block + ~0.15 us per row BD; 8 columns come within 2-5% of contiguous reads.
 - **Finish on TLAST** (an S2MM channel's FoT_Mode, bits 17:16 of its DMA_S2MM_<ch>_Ctrl, 1 = no counts; memtile
-  0xA0600 + 8 ch; mlir-aie has no API for it, so use a maskwrite in the runtime sequence, with the FIFO's channel pinned
-  by `cons(port=Port.dma(n))`): a BD ends at the stream's TLAST (every shim BD sends one at its end), so a sender may
-  send less than the object. A split's input BDs (one per part, each with its walk) each end on their part's TLAST. An
-  expert GEMM's A strips use this: a strip without valid rows is sent as one 72-byte marker panel, which its core
-  checks (`moe.expert_gemm`).
-  Without FoT, such a short transfer hangs the dispatch. A runtime-sequence transfer that is not made of whole objects
-  fails mlir-aie's verifier, so send such transfers from control packets (or, in a standalone operator, with a raw
-  `npu_writebd`; a library's assembler maps every data BD to an argument slot).
+  0xA0600 + 8 ch; the design has no option for it, so use a maskwrite (`npu_maskwrite32`) in the runtime sequence, with
+  the FIFO's channel pinned by `cons(channel=n)`): a BD ends at the stream's TLAST (every shim BD sends one at its end),
+  so a sender may send less than the object. A split's input BDs (one per part, each with its walk) each end on their
+  part's TLAST. An expert GEMM's A strips use this: a strip without valid rows is sent as one 72-byte marker panel,
+  which its core checks (`moe.expert_gemm`). Without FoT, such a short transfer hangs the dispatch.

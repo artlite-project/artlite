@@ -12,10 +12,11 @@ A class is a GEMM's role (``PACE_ROLES``: the prefill's ``gemm.WHICH`` values) a
 """
 
 from collections.abc import Callable
+from typing import Literal, overload
 
-from aie.dialects import arith
-from aie.dialects.aie import T as IrT
-from aie.iron.controlflow import else_, if_
+from ..iron import Buffer, Kernel, ObjectFifoHandle, ScratchpadParameter, arith
+from ..iron.controlflow import else_, if_
+from ..iron.recorder import Val
 
 PACE = "gq_pace"  # the scratchpad parameter of paced designs: PACE_BITS per class, class c at bit PACE_BITS c
 PACE_BITS = 3
@@ -23,6 +24,9 @@ PACE_ROLES = ("qkv", "o", "gu", "down")  # a class per role and tile kind
 PACE_CLASSES = tuple(f"{r}{k}" for r in PACE_ROLES for k in ("", ".planar"))  # class 2 i + planar
 PACE_IDLE = (0, 2, 4, 6, 9, 13, 18, 26)  # sixteenths of its work a paced core idles per level: duty 1 .. 0.38
 PACE_CAP = 1 << 16  # cycles: a longer interval between two acquires holds a pause (between dispatches), not work
+
+# a paced core's ``pc``: the PACE parameter, its timestamp buffer, the kernels ``_pace0`` / ``_pace1``
+type PaceArgs = tuple[ScratchpadParameter, Buffer, Kernel, Kernel]
 
 
 def pace_class(which: str, planar_tiles: bool) -> int:
@@ -47,11 +51,17 @@ class Paced:
     ``_pace0`` / ``_pace1``) at a level: each acquire idles first (its level's share of the work since the core's previous
     one returned) and notes when it returned."""
 
-    def __init__(self, h: object, pc: tuple, level: object):
+    def __init__(self, h: ObjectFifoHandle, pc: PaceArgs, level: Val):
         self.h, self.level = h, level
         _, self.st, self.k0, self.k1 = pc
 
-    def acquire(self, n: int) -> object:
+    @overload
+    def acquire(self, n: Literal[1]) -> Val: ...
+
+    @overload
+    def acquire(self, n: int) -> list[Val]: ...
+
+    def acquire(self, n: int) -> Val | list[Val]:
         self.k1(self.st, self.level)
         x = self.h.acquire(n)
         self.k0(self.st)
@@ -61,16 +71,19 @@ class Paced:
         self.h.release(n)
 
 
-def run_paced(pc: tuple | None, cls: int | None, body: Callable[..., None], *inputs: object) -> None:
+type Input = ObjectFifoHandle | Paced  # a core's input FIFO in its item (``run_paced``)
+
+
+def run_paced(pc: PaceArgs | None, cls: int | None, body: Callable[..., None], *inputs: ObjectFifoHandle) -> None:
     """A worker's item: ``body`` of its input FIFOs' handles; on the core ``pc`` is given to (``_pace_args``) in two
     copies, the one of the paced handles at a nonzero level of the class (level 0 runs the unpaced code: a branch per
     item)."""
     if pc is None:
         body(*inputs)
         return
-    level = arith.andi(arith.shrui(pc[0].read(), arith.constant(IrT.i32(), PACE_BITS * cls)),
-                       arith.constant(IrT.i32(), (1 << PACE_BITS) - 1))
-    with if_(arith.cmpi(arith.CmpIPredicate.ne, level, arith.constant(IrT.i32(), 0))) as branch:
+    assert cls is not None, "a paced core of an unpaced design"
+    level = (pc[0].read() >> PACE_BITS * cls) & ((1 << PACE_BITS) - 1)
+    with if_(arith.ne(level, 0)) as branch:
         body(*(Paced(h, pc, level) for h in inputs))
     with else_(branch):
         body(*inputs)

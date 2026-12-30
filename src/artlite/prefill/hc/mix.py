@@ -19,13 +19,25 @@ rows] each, for the shim.
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
 from ...gemm.geometry import U8_BRICK
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -98,24 +110,24 @@ class HcMixOperator(ArtcOperator):
         return _SRC.render(p=self.p, R=self.R, hc=self.hc, panels=self.panels, rows=self.rows,
                            qh=repr(qh), ql=repr(float(bfloat16(q - qh))))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, R, hc, H, p, panels, rows = self.T, self.R, self.hc, self.H, self.p, self.panels, self.rows
         n_g = T // 8  # (token groups: every column's)
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         pg = R // 8 * 36  # (a column's panels of a group: one stream's, or one output's)
         xg, gg = hc * pg, 4 * self.passes * self.g_pass  # (a group's xn and gates of the column, bf16 units)
         og = panels * pg + (8 * R if rows else 0)  # (a group's outputs)
-        x1_ty, g1_ty = np.ndarray[(pg,), bf], np.ndarray[(4 * R,), bf]
-        out_ty = np.ndarray[(og,), bf]
-        acc_ty = np.ndarray[(8 * R,), np.dtype[np.float32]]
-        k_s0 = Kernel(f"{p}_s0", "kernel.o", [x1_ty, g1_ty, acc_ty])
-        k_s = Kernel(f"{p}_s", "kernel.o", [x1_ty, g1_ty, acc_ty])
-        k_o = Kernel(f"{p}_o", "kernel.o", [acc_ty, out_ty])
+        x1_ty, g1_ty = array((pg,), bf), array((4 * R,), bf)
+        out_ty = array((og,), bf)
+        acc_ty = array((8 * R,), np.float32)
+        k_s0 = Kernel(f"{p}_s0", [x1_ty, g1_ty, acc_ty])
+        k_s = Kernel(f"{p}_s", [x1_ty, g1_ty, acc_ty])
+        k_o = Kernel(f"{p}_o", [acc_ty, out_ty])
         g_in, gwalk = self.gate_walks()
-        xm = [ObjectFifo(np.ndarray[(2 * xg,), bf], name=f"hm_x{c}", depth=2) for c in range(COLS)]
-        gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2, from_stream_per_cons=g_in)
+        xm = [ObjectFifo(array((2 * xg,), bf), name=f"hm_x{c}", depth=2) for c in range(COLS)]
+        gm = [ObjectFifo(array((2 * gg,), bf), name=f"hm_g{c}", depth=2, from_stream_per_cons=g_in)
               for c in range(COLS)]
-        om = [ObjectFifo(np.ndarray[(2 * og,), bf], name=f"hm_o{c}", depth=2) for c in range(COLS)]
+        om = [ObjectFifo(array((2 * og,), bf), name=f"hm_o{c}", depth=2) for c in range(COLS)]
         x1 = [xm[c].cons().split([h * xg for h in range(2)], tile=Tile(c, 1), depths=[2] * 2, obj_types=[x1_ty] * 2,
                                  names=[f"hm_x{c}_{h}" for h in range(2)]) for c in range(COLS)]
         g1 = [gm[c].cons().split([h * gg for h in range(2)], tile=Tile(c, 1), depths=[2] * 2, obj_types=[g1_ty] * 2,
@@ -125,7 +137,8 @@ class HcMixOperator(ArtcOperator):
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_x, f_g, f_o, ks0, ks, ko, acc, t_p):
+        def core(f_x: ObjectFifoHandle, f_g: ObjectFifoHandle, f_o: ObjectFifoHandle, ks0: Kernel, ks: Kernel,
+                 ko: Kernel, acc: Buffer, t_p: ScratchpadParameter | None) -> None:
             for _ in steps(n_g // 2, t_p, 16):
                 for s in range(hc):
                     x = f_x.acquire(1)
@@ -144,8 +157,9 @@ class HcMixOperator(ArtcOperator):
         xrow = COLS * xg  # (a group's xn row)
         prow = COLS * pg  # (a group's row of one output's panels)
 
-        def seq(*a):
+        def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
             xn, g, *outs, xh, gh, oh = a
+            assert isinstance(xh, list) and isinstance(gh, list) and isinstance(oh, list)
             tg = TaskGroup()
             for c in range(COLS):
                 xh[c].fill(xn, TensorAccessPattern((self.xn_elems,), c * xg, [1, n_g, hc, pg], [0, xrow, pg, 1]), group=tg)
@@ -163,6 +177,6 @@ class HcMixOperator(ArtcOperator):
         xh = [f.prod(tile=Tile(c, 0)) for c, f in enumerate(xm)]
         gh = [f.prod(tile=Tile(c, 0)) for c, f in enumerate(gm)]
         oh = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(om)]
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, xh, gh, oh])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

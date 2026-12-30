@@ -218,4 +218,4 @@ def test_shared_devices() -> None:
             *([QsaSelectOperator(T=T, top=64, positions=positions, long=long, t_param=CHUNK_T) for T in (128, 256, 1024)]
               for positions, long in ((16384, False), (1 << 20, True)))]
     for ops in sets:
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, type(ops[0]).__name__

@@ -46,24 +46,29 @@ An expert pool's groups (``QwenPrefill``'s "groups"): a chunk's copies of PX, HX
 the Engram's slots and rows before its layer's slice, its ring after it; an attention layer's raw keys into the rings
 after its slice, before the next chunk's slice writes QR."""
 
+from __future__ import annotations
+
 import functools
 from concurrent.futures import Future
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode.hc import hc_name
 from artlite.decode.qsa import records
+from artlite.model_config import QwenConfig
 from artlite.operators import bfp16
 from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
+from artlite.overlay import OverlayDevice
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn256 import QSA_POS, qsa_mask_bytes
 from artlite.prefill.chunks import CHUNK_T, SUB_T, heads_ref
-from artlite.prefill.drafter import DrafterPrefill
+from artlite.prefill.drafter import DrafterPrefill, Item, Slice, Tok
 from artlite.prefill.hc import engram as EG
 from artlite.prefill.hc import gemm as HG
 from artlite.prefill.hc.lo import HcLoOperator
@@ -86,6 +91,10 @@ from .draft_prefill import DraftPrefill
 from .overlay import QwenOverlay
 from .prefill import MAX_T, MOE_SIZES, SMALL_S, SUB, QwenPrefill
 
+if TYPE_CHECKING:
+    from artlite.decode.dflash.overlay import DFlashOverlay
+    from artlite.decode.qsa import QsaTransfers
+
 # a mixer's five operators per sub-chunk of 256 tokens (measured, Strix Halo: HcNorm 189, down 139, HcLo 42, up 156,
 # HcMix 145 us), and its ConfigureOps
 HC_MIXER_S, HC_CONFIGS = 0.671e-3, 5
@@ -101,7 +110,8 @@ QSA_LONG_S = 3.2e-10  # the same, the select's long form (its row read 5 times: 
 QSA_KEYS = {"qsa": (1, False), "qsa2": (2, False), "qsa2l": (2, True)}
 
 
-def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], p0: int, n: int) -> None:
+def qsa_rings(q: QsaTransfers, gdev: OverlayDevice, raw: dict[int, tuple[OverlayDevice, str, int]], p0: int,
+              n: int) -> None:
     """The raw keys of a chunk at p0 with n valid tokens (bf16 [token][dim]; of layer L: ``raw[L]`` = (device, buffer,
     the byte offset of the chunk's first token)), from the last complete block's first position on, into the decode's
     rings of their blocks (``decode.qsa.QsaTransfers`` q in GOBJ of ``gdev``: fp32 [position % 4][dim], ring b %
@@ -127,7 +137,7 @@ class HcPrefill(QwenPrefill):
     TAP_X = "PXR"  # (a DFlash2 drafter's taps: the attention mixer's output rows)
     CARRIED = ("PX", "HX", "XN")  # (the embeddings, the residual, the next mixer's norms)
 
-    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: object = None):
+    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: DFlashOverlay | None = None):
         cfg, img = overlay.cfg, overlay.image
         assert cfg.hc and cfg.moe, "a Qwen4 overlay"
         e = cfg.engram
@@ -231,7 +241,7 @@ class HcPrefill(QwenPrefill):
     # The runlist
     # ------------------------------------------------------------------
 
-    def _gam(self, key: tuple[int, str], op: object, i: int) -> str:
+    def _gam(self, key: tuple[int, str], op: ArtcOperator, i: int) -> str:
         """Mixer ``key``'s gamma (HGAM) as the operator's argument i."""
         a = self.gam_off[key]
         return f"HGAM[{a}:{a + arg_bytes(op, i)}]"
@@ -251,10 +261,10 @@ class HcPrefill(QwenPrefill):
         S, o = T // t, self.sz[t]
         h = o.hc
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]), op, i=i)
 
-        def ta(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:  # (from the chunk's token a)
+        def ta(buf: str, a: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:  # (from the chunk's token a)
             return sl(buf, a * (row or self.rb[buf]), op, i=i)
 
         pieces = [(a, n, h.rows[n]) for a, n in self._row_items(T)]  # (the row operators' items)
@@ -263,6 +273,7 @@ class HcPrefill(QwenPrefill):
             gd, gw = h.down[(L, m)], h.down_T.get(T, {}).get((L, m))
             tap = m == "a" and L in self.taps  # (a DFlash2 drafter's tap: the block's input as rows too)
             out = {"a": [("PXN", 2), *([("PXR", 3)] if tap else [])], "f": [("PXM", 2), ("PXR", 3)], "h": [("MX", 2)]}[m]
+            rl: list[tuple]
             rl = [(gw.op, ta("XN", 0, gw.op, i=0), self._w(gw), ta("CD", 0, gw.op, i=2))] if gw is not None else \
                 [(gd.op, tok("XN", j, gd.op, i=0), self._w(gd), tok("CD", j, gd.op, i=2)) for j in range(S)]
             for a, _, r in pieces:
@@ -318,7 +329,7 @@ class HcPrefill(QwenPrefill):
             rl += combine(L, "f", "DL", 0)
         rl += mixer(-1, "h")
 
-        def dtok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0) -> str:
+        def dtok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]) + extra, op, i=i)
 
         for d in self.drafters:
@@ -336,13 +347,13 @@ class HcPrefill(QwenPrefill):
         es, ec = h.es, h.ec
         ps = lambda b: EG.pair_shift(b, t, self.H)
 
-        def tok(buf: str, j: int, op: object, *, i: int, extra: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, extra: int = 0) -> str:
             return sl(buf, j * t * self.rb[buf] + extra, op, i=i)
 
-        def slot(j: int, op: object, i: int, k: int) -> str:
+        def slot(j: int, op: ArtcOperator, i: int, k: int) -> str:
             return sl("EWH", j * self.eslots + k * ps("EWH"), op, i=i)
 
-        rl = [(g.op, tok("EA", j, g.op, i=0), self._w(g), tok("EKV", j, g.op, i=2)) for g in h.ekv.gemms
+        rl: list[tuple] = [(g.op, tok("EA", j, g.op, i=0), self._w(g), tok("EKV", j, g.op, i=2)) for g in h.ekv.gemms
               for j in range(S)]
         rl += [(es, tok("HX", j, es, i=0, extra=k * ps("HX")), tok("EKV", j, es, i=1, extra=k * ps("EK")),
                 tok("EKV", j, es, i=2), sl("GQ", k * ps("GQ"), es, i=3), tok("ES", j, es, i=4, extra=k * ps("ES")))
@@ -548,7 +559,7 @@ class HcPrefill(QwenPrefill):
             self._qsa_rings(p0, n, T)
 
     @staticmethod
-    def carried_bytes(cfg: object, *, taps: int = 0, mtp: bool = False) -> int:
+    def carried_bytes(cfg: QwenConfig, *, taps: int = 0, mtp: bool = False) -> int:
         """(the embeddings, the streams' residual and norms; an MTP block's records carry none of their own)"""
         return MAX_T * cfg.hidden_size * (2 * 8 + cfg.hc * (2 * 8 + 9) + 9 * taps) // 8
 
@@ -650,7 +661,7 @@ class HcPrefill(QwenPrefill):
     def streams(self, i: int, n: int = 1) -> np.ndarray:
         """Rows i .. i + n - 1 (n, hc, hidden) of the last chunk's residual before the head mixer (bf16 values,
         fp32; with a drafter, which takes HX after it: its rows, ``HcDraftPrefill.h``)."""
-        if self.dp is not None:
+        if isinstance(self.dp, HcDraftPrefill):  # (any drafter of ``_draft``'s)
             return self.dp.h(i, n)
         dev, H, hc = self.ov.dev, self.H, self.hc
         g0, g1 = i // 8, (i + n - 1) // 8 + 1
@@ -700,7 +711,9 @@ class HcDraftPrefill(DraftPrefill):
 
     Its static buffers: DNW (enorm, hnorm), DGAM, DHW1, its slots of PQN and QKN."""
 
-    def __init__(self, draft: QwenDraft, prefill: object):
+    pf: HcPrefill
+
+    def __init__(self, draft: QwenDraft, prefill: HcPrefill):
         self.d, self.pf = draft, prefill
         cfg, img, H = draft.cfg, draft.image, draft.H
         self.L, self.H, self.hc, self.eps = draft.L, H, cfg.hc, cfg.rms_norm_eps
@@ -744,7 +757,7 @@ class HcDraftPrefill(DraftPrefill):
         """(none: its records read the chunk's carried embeddings and residual, PX and HX)"""
         return ()
 
-    def end_items(self, T: int, tok: object, sl: object) -> list[tuple]:
+    def end_items(self, T: int, tok: Tok, sl: Slice) -> list[Item]:
         """A chunk's last items (HX: the last layer's residual): the records (module docstring)."""
         pf, t, H, hc = self.pf, self.pf._t(T), self.H, self.hc
         S, o, rb, crow = T // t, self.ops[t], self.pf.rb, self.crow
@@ -789,7 +802,7 @@ class HcDraftPrefill(DraftPrefill):
                for j in range(T // u if T >= pf.SUB else 1)]
         return rl
 
-    def _nw(self, k: int, op: object) -> str:
+    def _nw(self, k: int, op: ArtcOperator) -> str:
         """DNW's norm k: [enorm (H) | hnorm (hc H)] bf16."""
         a = 2 * self.H * (0 if k == 0 else 1)
         return f"DNW[{a}:{a + arg_bytes(op, 1)}]"
@@ -803,7 +816,7 @@ class HcDraftPrefill(DraftPrefill):
         return Ss * (weight_s * wbytes + (2 + self.hc) * gemm_s + (1 + 2 * self.hc) * norm_s * self.H
                      + HC_MIXER_S + prep_s * self.d.cfg.num_attention_heads) + 14 * cfg_s
 
-    def static(self, dev: object, ov: object) -> None:
+    def static(self, dev: OverlayDevice, ov: QwenOverlay) -> None:
         """DNW, DGAM, DHW1 (hi 1, lo 0), its q / k norms in PQN and its indexer's norms in QKN."""
         d, b, H, hc = self.d, f"blk.{self.L}.", self.H, self.hc
         nw = np.concatenate([d.f32(b + "nextn.enorm.weight"), d.f32(b + "nextn.hnorm.weight")]).astype(bfloat16)
@@ -824,7 +837,7 @@ class HcDraftPrefill(DraftPrefill):
             dev.view("QKN")[self.qkn:self.qkn + w.size] = w
             dev.flush("QKN")
 
-    def before(self, dev: object, p0: int, T: int) -> None:
+    def before(self, dev: OverlayDevice, p0: int, T: int) -> None:
         """DH's row 0: the carry (the last chunk's, zeros at 0)."""
         if p0 == 0:
             self.carry[:] = 0
@@ -842,7 +855,7 @@ class HcDraftPrefill(DraftPrefill):
         v = dev.view("DH")[(i + 1) * self.row:(i + 1 + n) * self.row]
         return v.view(bfloat16).astype(np.float32).reshape(n, self.hc, self.H)
 
-    def after(self, dev: object, p0: int, n: int, T: int) -> None:
+    def after(self, dev: OverlayDevice, p0: int, n: int, T: int) -> None:
         """The next chunk's carry (h of its last valid row); the drafter's rings of QSA's raw keys and of V."""
         o = self.row * n
         dev.fetch("DH", o, self.row)

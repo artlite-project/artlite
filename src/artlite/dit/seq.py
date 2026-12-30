@@ -40,6 +40,10 @@ from . import design as D
 BD_NAMES = txn.MEM_BDS + txn.SHIM_BDS  # (a column's BDs in ``DitSeq.state``: the memtile's, then the shim's)
 SHIM_BDS = {(txn.MM2S, 0): (0, 1, 2, 3), (txn.MM2S, 1): (4, 5, 6, 7), (txn.S2MM, 0): tuple(range(8, 16))}
 
+type Key = tuple[int, int, int, int]  # (a channel: row 0 shim / 1 memtile, col, dir, ch)
+type Ref = tuple[Key, int]  # (a push: its channel and number)
+type FlowKey = tuple[str, int, int, int | str]  # (side, col, dir, ch); core sides: ("core", col, row, "a" | "b" | "o")
+
 
 @dataclass
 class Task:
@@ -98,7 +102,7 @@ ROOM, EMPTY, IDLE = 1 << 22, 7 << 20, 1 << 19  # (the masks a poll waits to read
 UNPROVEN = {ROOM: 4, EMPTY: 1, IDLE: 0}  # (per mask, the newest pushes a poll leaves unproven: all others complete)
 
 
-def status_register(key: tuple) -> int:
+def status_register(key: Key) -> int:
     """The tile address of the status register of channel ``key`` (row 0 / 1, col, dir, ch)."""
     row, col, d, ch = key
     if row == 1:
@@ -117,9 +121,9 @@ class DitSeq:
         for col in range(COLS):  # (each core's column, for its phase: ``core``)
             for row in range(ROWS):
                 self.t.write32(txn.tile_address(col, row + 2, D.L1["ext"] + 4 * K.EXT_COL), col)
-        self._q: dict[tuple, _Queue] = collections.defaultdict(_Queue)  # (row 0 / 1, col, dir, ch) -> its pushes
+        self._q: dict[Key, _Queue] = collections.defaultdict(_Queue)  # (a channel -> its pushes)
         self._mem_held: list[list[list[int] | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]
-        self._mem_user: list[list[tuple | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]  # (queue key, push)
+        self._mem_user: list[list[Ref | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]
         self._lru = [[-1] * txn.MEM_BDS for _ in range(COLS)]
         self._tick = 0
         # (memtile BDs' Iteration_Current: the DMA advances it at each load of the BD, a write sets it. Per BD its
@@ -127,11 +131,10 @@ class DitSeq:
         # that iteration starts: so a fill and the sends of its segments stay in step whether their BDs are reused
         # or rewritten)
         self._mem_phase = [[0] * txn.MEM_BDS for _ in range(COLS)]
-        self._iters: dict[tuple, int] = collections.Counter()
-        self._shim_user: dict[tuple[int, int], tuple] = {}  # (col, shim BD) -> (queue key, push)
-        self._shim_turn: dict[tuple, int] = collections.defaultdict(int)
-        self.flows: dict[tuple, int] = collections.Counter()  # (side, col, dir, ch) -> bytes; core sides: ("core",
-        # col, row, "a" | "b" | "o")
+        self._iters: dict[tuple[Key, int, int], int] = collections.Counter()
+        self._shim_user: dict[tuple[int, int], Ref] = {}  # (col, shim BD) -> its last push
+        self._shim_turn: dict[Key, int] = collections.defaultdict(int)
+        self.flows: dict[FlowKey, int] = collections.Counter()  # (bytes)
         self.locks: dict[tuple[int, int], int] = collections.Counter()  # (col, lock) -> net releases
         self.seg: tuple[int, int] | None = None  # (the A strips' segments: count, words; ``segments``)
         self._mode: list[tuple[bool, Area | None] | None] = [None] * COLS  # (per column: halves, its area or rings)
@@ -190,14 +193,14 @@ class DitSeq:
 
     # -- completion: polls of the channels' status registers (a poll that never ends is a TDR the driver recovers
     # from, with the operation index of the poll; no task-complete tokens)
-    def _poll(self, key: tuple, mask: int) -> None:
+    def _poll(self, key: Key, mask: int) -> None:
         """Until the channel's status reads zero under ``mask`` (ROOM: fewer than 4 tasks queued, so all but the
         newest 4 pushed are complete; EMPTY: none queued, all but the newest complete; IDLE: all complete)."""
         q = self._q[key]
         self.t.maskpoll32(status_register(key), 0, mask)
         q.done = max(q.done, q.n - UNPROVEN[mask])
 
-    def _wait(self, key: tuple, push: int) -> None:
+    def _wait(self, key: Key, push: int) -> None:
         """Until push number ``push`` of the channel ``key`` is complete (a channel completes in order): the weakest
         poll that proves it."""
         q = self._q[key]
@@ -205,14 +208,15 @@ class DitSeq:
             return
         self._poll(key, ROOM if push <= q.n - 5 else EMPTY if push <= q.n - 2 else IDLE)
 
-    def _slot(self, key: tuple) -> None:
-        """Room in the channel's queue before a push (a push onto a full queue is dropped: aiecc polls the same bit
-        before each shim push): polled where 4 tasks may be outstanding."""
+    def _slot(self, key: Key) -> None:
+        """Room in the channel's queue before a push (a push onto a full queue is dropped: the builder polls the same
+        bit before a shim push it cannot prove a free slot for, ``array.sequence``): polled where 4 tasks may be
+        outstanding."""
         q = self._q[key]
         if q.n - q.done >= txn.QUEUE_DEPTH:
             self._poll(key, ROOM)
 
-    def _pushed(self, key: tuple) -> tuple:
+    def _pushed(self, key: Key) -> Ref:
         """A push onto the channel ``key`` counted: its (queue key, push number)."""
         q = self._q[key]
         q.n += 1
@@ -234,8 +238,8 @@ class DitSeq:
             b = next((b for b in pool if held[b] == w and phase[b] == ph and b not in ids), None)
             if b is None:
                 b = min((b for b in pool if b not in ids), key=lru.__getitem__)
-                if users[b] is not None:
-                    self._wait(*users[b])
+                if (user := users[b]) is not None:
+                    self._wait(*user)
                 self.t.mem_bd(col, b, [*w[:6], w[6] | ph << txn.MEM_ITER_CURRENT, *w[7:]] if ph else w)
                 held[b], phase[b] = w, ph
             ids.insert(0, b)
@@ -319,7 +323,9 @@ class DitSeq:
         """Core row ``row``'s next ``chunks`` output chunks into its ring or area (the pinned receive BD; tasks of <=
         256)."""
         self.flows[("mem", col, txn.S2MM, row)] += chunks * D.OCH
-        if self._mode[col][1] is None:
+        mode = self._mode[col]
+        assert mode is not None  # (``__init__`` set every column's)
+        if mode[1] is None:
             self.locks[col, D.L_OE + row] -= 2 * chunks
         self.locks[col, D.L_OF + row] += 2 * chunks
         for k in range(0, chunks, 256):
@@ -331,7 +337,9 @@ class DitSeq:
     def drain(self, col: int, chunks: int) -> None:
         """The column's next ``chunks`` chunks of every core row to shim S2MM 0, in rounds (``mode``)."""
         self.flows[("mem", col, txn.MM2S, 4)] += 4 * chunks * D.OCH
-        halves, area = self._mode[col]
+        mode = self._mode[col]
+        assert mode is not None  # (``__init__`` set every column's)
+        halves, area = mode
         for r in range(4):
             self.locks[col, D.L_OF + r] -= 2 * chunks
             self.locks[col, (D.L_RE if area else D.L_OE) + r] += 2 * chunks
@@ -391,7 +399,7 @@ class DitSeq:
         name[bds.ravel()] = np.arange(bds.size)
         name = name.reshape(bds.shape) % BD_NAMES
 
-        def back(ref: tuple | None) -> tuple | None:
+        def back(ref: Ref | None) -> Ref | None:
             if ref is None or ref[1] < self._q[ref[0]].done:
                 return None
             return ref[0], self._q[ref[0]].n - ref[1]
@@ -421,7 +429,7 @@ class DitSeq:
         for key, pending in queues:
             self._q[key] = _Queue(n=0, done=-pending)
 
-        def ref(back: tuple | None) -> tuple | None:
+        def ref(back: Ref | None) -> Ref | None:
             return None if back is None else (back[0], -back[1])
 
         bds = bds.reshape(COLS, BD_NAMES) % BD_NAMES
@@ -452,7 +460,7 @@ class DitSeq:
         """Every flow's bytes in = its bytes out, every memtile lock back to its start (HardwareLimitError)."""
         f, bad = self.flows, []
         for c in range(COLS):
-            pairs = [(("shim", c, txn.MM2S, 0), ("mem", c, txn.S2MM, 4)),
+            pairs: list[tuple[FlowKey, FlowKey]] = [(("shim", c, txn.MM2S, 0), ("mem", c, txn.S2MM, 4)),
                      (("mem", c, txn.MM2S, 4), ("shim", c, txn.S2MM, 0))]
             pairs += [(("mem", c, txn.MM2S, r), ("core", c, r, "a")) for r in range(4)]
             pairs += [(("core", c, r, "o"), ("mem", c, txn.S2MM, r)) for r in range(4)]

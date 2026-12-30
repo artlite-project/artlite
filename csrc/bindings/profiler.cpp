@@ -1,7 +1,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
@@ -27,9 +26,6 @@ void bind_profiler(nb::module_& m) {
       .def("record", &artlite::Profiler::record, "name"_a, "value"_a,
            "Append a host-side counter event (process 'host', one track per name).")
       .def("close", &artlite::Profiler::close);
-
-  m.def("dump_buffer", &artlite::dump_bo, "buf"_a, "path"_a,
-        "Sync the buffer device->host and write its raw contents to a file.");
 }
 
 }  // namespace artlite::bindings

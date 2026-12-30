@@ -86,20 +86,24 @@ writes the prefix's conv state back from CVL. The chunk leaves the prefix's stat
 p0 are the next prompt's to overwrite).
 """
 
+from __future__ import annotations
+
 import dataclasses
 import functools
 import math
 from collections.abc import Callable
 from concurrent.futures import Future
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.gemm.pacing import PACE
+from artlite.model_config import QwenConfig
 from artlite.moe.pool import AHEAD_TOKENS, GROUP_CHUNKS
 from artlite.moe.prefill import MoEPrefill
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.fused.layout import parse_name
 from artlite.operators.util import arg_bytes
@@ -120,6 +124,9 @@ from .draft import QwenDraft
 from .draft_prefill import DraftPrefill
 from .overlay import KV_PAD, PREP_PAD, QwenOverlay
 from .paro_steps import gdn_in_rows
+
+if TYPE_CHECKING:
+    from artlite.decode.dflash.overlay import DFlashOverlay
 
 SUB = 256  # tokens per sub-chunk (the operators' T)
 # (a PARO checkpoint) a layer's input projections, each on its rotated copy of the norm's panels (``image``'s PARO)
@@ -150,8 +157,7 @@ ATTN_CYC_SPLIT = 1770  # (the split attention: cycles per 32-key group of a 96-q
 
 class QwenPrefill(ChunkPrefill):
     """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (empty: ``SIZES``, an MoE model's
-    ``MOE_SIZES``; those within the overlay's caches: a larger chunk's transfers leave them, and aiecc rejects the
-    design); ``run`` runs one."""
+    ``MOE_SIZES``; those within the overlay's caches: a larger chunk's transfers leave them); ``run`` runs one."""
 
     SUB, SMALL, MAX_T, MIN_TOKENS, NAME, KV_PAD = SUB, SMALL, MAX_T, 3, "qwen_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
@@ -160,7 +166,7 @@ class QwenPrefill(ChunkPrefill):
     CHUNKS: tuple[int, ...] = ()
     gu_dual: set[bool] | None = None  # (a PARO checkpoint's: whether its gate / up GEMMs are dual, for every size's)
 
-    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: object = None,
+    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: DFlashOverlay | None = None,
                  precise: bool = False, pack: bool = False):
         """draft, dflash: an MTP drafter, a DFlash2 drafter whose records a chunk writes; precise: the attention's P as
         hi + lo panels (``prefill.attn256.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
@@ -309,7 +315,7 @@ class QwenPrefill(ChunkPrefill):
         rots: dict[str, PrefillRotOperator] = {}
         if self.paro:  # (a layer's input copies, the mixer's output, gate / up's copies, down's with the activation)
 
-            def rot(**kw: object) -> PrefillRotOperator:
+            def rot(**kw: int | bool | tuple[int, int] | None) -> PrefillRotOperator:
                 return self._gemms.setdefault(("rot", t, *sorted(kw.items())), PrefillRotOperator(T=t, **kw))
 
             rots["gu"] = rot(K=self.kh, copies=2, bf16=True)
@@ -466,6 +472,7 @@ class QwenPrefill(ChunkPrefill):
                 if not self.gu_paired else 0  # (GJ's rows: [column][gate | up] bf16)
             self.rb |= {"XR": 3 * self.pr, "AR": max(self.rb_a.values())}
             if not cfg.moe:
+                assert self.gu_dual is not None  # (set with down's rotation: ``_size_ops``)
                 self.rb |= {"GU": (2 if True in self.gu_dual else 4) * cfg.intermediate_size, "GJ": gj,
                             "HR": self.rb["HP"]}
             self.ro_off: dict[tuple[int, str], int] = {}  # (the rotations' objects in RO: ``_bind``)
@@ -523,7 +530,7 @@ class QwenPrefill(ChunkPrefill):
         t = self._t(T)
         S, o = T // t, self.sz[t]
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]) + extra, op, i=i)
 
         ry = o.rb_y  # (bytes per token of Y and F at these operators' pitch)
@@ -652,7 +659,7 @@ class QwenPrefill(ChunkPrefill):
         S = T // t
         g_rb, a_rb = self.rb_g[self._phases(L)[0]], self.rb_a[self._phases(L)[0]]
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]), op, i=i)
 
         rl: list[tuple] = []
@@ -878,7 +885,7 @@ class QwenPrefill(ChunkPrefill):
             d.after(dev, p0, n, T)
 
     @staticmethod
-    def carried_bytes(cfg: object, *, taps: int = 0, mtp: bool = False) -> int:
+    def carried_bytes(cfg: QwenConfig, *, taps: int = 0, mtp: bool = False) -> int:
         """Bytes of a group's chunk's copies of the ``CARRIED`` buffers at ``MAX_T`` tokens (the residual, the norm's
         panels; a DFlash2 drafter's ``taps`` rows, an MTP drafter's enorm(emb): ``Qwen``'s fit to the free memory)."""
         return MAX_T * cfg.hidden_size * (2 * 8 + 9 + 9 * taps + (18 if mtp else 0)) // 8
@@ -969,6 +976,7 @@ class QwenPrefill(ChunkPrefill):
                                       hooks=hooks, synced={s for s, *_ in slices}, guest=self.guest)
         finally:
             dev.stale = True  # (another hardware context ran: ``ChunkPrefill._launch``, also where a host step failed)
+        assert last is not None  # (a slice at least)
         self._leave(*last)
         pool.finish()
         self.ov.vring.from_prefill.update(self.kv_layers)

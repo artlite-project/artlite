@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Bump the mlir-aie / llvm-aie pins in pyproject.toml to the newest published wheels.
+"""Bump the llvm-aie pin in pyproject.toml to the newest published wheel.
 
-Steps: fetch the find-links release pages, pick the highest version of each package that publishes wheels for Linux
-and Windows and every Python version of requires-python, rewrite the pins, `uv lock`, `uv sync`, then verify the
-installed versions and that `artlite._native` imports.
+Steps: fetch the find-links release page, pick the highest version that publishes wheels for Linux and Windows and
+every Python version of requires-python, rewrite the pin, `uv lock`, `uv sync`, then verify the installed version and
+that `artlite._native` imports.
 
 Usage (from anywhere inside the repo):
     python .claude/skills/update-deps/update_deps.py            # update + install + verify
@@ -17,7 +17,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -28,10 +27,6 @@ PYPROJECT = REPO / "pyproject.toml"
 
 # package name as written in pyproject -> (release page, wheel-filename version regex)
 SOURCES: dict[str, tuple[str, str]] = {
-    "mlir_aie": (
-        "https://github.com/Xilinx/mlir-aie/releases/expanded_assets/latest-wheels-5",
-        r"mlir_aie-(\d+\.\d+\.\d+\.dev\d+\+g[0-9a-f]+)-",
-    ),
     "llvm_aie": (
         "https://github.com/Xilinx/llvm-aie/releases/expanded_assets/nightly",
         r"llvm_aie-(\d+\.\d+\.\d+\.\d+\+[0-9a-f]+)-",
@@ -40,7 +35,7 @@ SOURCES: dict[str, tuple[str, str]] = {
 
 
 def pin_pattern(name: str) -> re.Pattern[str]:
-    # Accept either mlir_aie / mlir-aie spelling in pyproject.
+    # Accept either llvm_aie / llvm-aie spelling in pyproject.
     alt = name.replace("_", "[-_]")
     return re.compile(rf'"({alt})==([^"]+)"')
 
@@ -99,20 +94,6 @@ def latest_version(url: str, regex: str, cps: list[str]) -> str:
     sys.exit(f"error: no version on {url} has wheels for every platform")
 
 
-def newer_release(url: str) -> str | None:
-    """The next numbered release page after ``url`` (``latest-wheels-5`` -> ``-6``) when it exists: mlir-aie moves its
-    rolling wheels to a new tag now and then, and the old page then stops getting builds."""
-    m = re.fullmatch(r"(.*-)(\d+)", url)
-    if not m:
-        return None
-    nxt = f"{m.group(1)}{int(m.group(2)) + 1}"
-    try:
-        with urllib.request.urlopen(nxt, timeout=60) as resp:
-            return nxt if ".whl" in resp.read().decode() else None
-    except urllib.error.HTTPError:
-        return None
-
-
 def run(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
     print(f"$ {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, cwd=REPO, env=env, check=True)
@@ -141,10 +122,6 @@ def main() -> None:
     ap.add_argument("--check", action="store_true", help="report available updates, change nothing")
     ap.add_argument("--no-sync", action="store_true", help="update pins and uv.lock, skip uv sync/verify")
     args = ap.parse_args()
-
-    for n, (url, _) in SOURCES.items():
-        if nxt := newer_release(url):
-            sys.exit(f"error: {n} publishes wheels on {nxt}: point SOURCES here and [tool.uv] find-links there")
 
     text = PYPROJECT.read_text()
     pins = {n: current_pin(text, n) for n in SOURCES}

@@ -318,4 +318,4 @@ def test_shared_devices(kw: dict) -> None:
     differ in their runtime sequences alone)."""
     ops = [PrefillNormOperator(**{"T": T, "E": 2048, "eps": 1e-6, "t_param": SUB_T} | kw) for T in (64, 128, 256)]
     assert len({op.design for op in ops}) == 1
-    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0].design
+    assert len({without_sequences(op.design_text()) for op in ops}) == 1, ops[0].design

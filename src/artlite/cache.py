@@ -8,9 +8,8 @@ two kinds of directories there, and marks each with a ``CACHEDIR.TAG`` that carr
   (``pch/``), the render manifest (``render/``), the vision networks' states (``vision/``), the build locks (``locks/``),
   the tools' caches (``ledger/``, ``variant_search/``), the array states of the last hangs (``hangs/``:
   ``coredump.save``, read with the builds they name) and temporary directories (``tmp/``: ``Build.scratch``). ``<id>``
-  is a hash of the llvm-aie and mlir-aie wheels' contents (their ``RECORD`` files, ``toolchain_id``) and of the
-  builds' ``FORMAT``: a reinstall of the same wheels, or another venv with them, finds the same directory, and a
-  locally built wheel with the same version string gets another one. The keys inside are
+  is a hash of the llvm-aie wheel's contents (its ``RECORD`` file, ``toolchain_id``) and of the builds' ``FORMAT``: a
+  reinstall of the same wheel, or another venv with it, finds the same directory, and a locally built wheel with the same version string gets another one. The keys inside are
   content-only (no tool modification times, no absolute paths: ``operators.build``), so a moved cache keeps them.
 - ``common/`` holds what no toolchain builds: math fits (``kmath/``), the goldens' tools, the server's model index and
   web UI, the pace calibration, the tests' model skeletons as model files (``skeletons/``), the locks of the machine's
@@ -48,8 +47,8 @@ TOOLCHAIN_JSON = "toolchain.json"
 ENTRY_JSON = "entry.json"
 COMMON = "common"
 TC_PREFIX = "tc-"
-WHEELS = ("llvm_aie", "mlir_aie")  # (the toolchain: Peano and aiecc)
-FORMAT = 2  # of what a toolchain's directory holds (``build_dir``): another one's builds are not read, but cleaned away
+WHEELS = ("llvm_aie",)  # (the toolchain: Peano)
+FORMAT = 3  # of what a toolchain's directory holds (``build_dir``): another one's builds are not read, but cleaned away
 TOUCH_S = 600  # a last use is recorded at most this often per entry
 
 
@@ -88,12 +87,12 @@ def toolchain() -> tuple[str, dict[str, str | None]]:
             h.update("\n".join(lines).encode())
         else:  # (no wheel metadata: the tools' modification times, as a reinstall changes them)
             from .operators import toolchain
-            h.update(repr((os.path.getmtime(toolchain.clangpp()), os.path.getmtime(toolchain.aiecc()))).encode())
+            h.update(repr(os.path.getmtime(toolchain.clangpp())).encode())
     return h.hexdigest()[:12], versions
 
 
 def toolchain_id() -> str:
-    """The id of this process's toolchain: a hash of the llvm-aie and mlir-aie wheels' versions and files."""
+    """The id of this process's toolchain: a hash of the llvm-aie wheel's version and files."""
     return toolchain()[0]
 
 

@@ -45,6 +45,18 @@ class Attn256Overlay(ModelOverlay):
     ring_off: dict[int, int]
     fobj: np.ndarray
 
+    def _phases(self) -> list[tuple[int, str]]:
+        """The step's phases in order, a column-major step's weights among them (``_runs``)."""
+        raise NotImplementedError
+
+    def layer_kind(self, L: int) -> str:
+        """(a windowed spec) An attention layer's kind: "full" or "swa"."""
+        raise NotImplementedError
+
+    def ring_groups(self, L: int) -> int:
+        """(a windowed spec) The groups of an attention layer's caches' ring (0: linear)."""
+        raise NotImplementedError
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------

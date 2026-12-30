@@ -23,7 +23,7 @@ layer:
 """
 
 from functools import cached_property
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -32,17 +32,21 @@ from ..decode import phases as mp
 from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
 from ..decode.route import column_experts, quads
 from ..formats import GU_WINDOW
-from ..gguf_model import GGUFFile, QTensor
+from ..gguf_model import QTensor
 from ..operators.design import COLS
 
+if TYPE_CHECKING:  # (what the mixin is mixed into, for the type checker alone)
+    _Image = TileImage
+else:
+    _Image = object
 
-class MoeImage:
-    """An image's MoE layers (``_moe``) and their router planes at pack time (``scaled_planes``). The model's image
-    holds ``gguf``, ``cfg`` (``hidden_size``, ``n_experts``, ``expert_ffn``, ``shared_ffn``) and ``kc``."""
 
-    gguf: GGUFFile
-    cfg: Any
-    kc: int
+class MoeImage(_Image):
+    """An image's MoE layers (``_moe``) and their router planes at pack time (``scaled_planes``); a mixin of
+    ``TileImage`` whose ``cfg`` has ``hidden_size``, ``n_experts``, ``expert_ffn`` and ``shared_ffn``."""
+
+    if TYPE_CHECKING:  # (a ``decode.rotated.RotatedImage``'s, which a PARO image is)
+        def rot_slab(self, L: int, tensor: str, halves: int) -> None: ...
 
     @cached_property
     def _planes(self) -> set[str]:

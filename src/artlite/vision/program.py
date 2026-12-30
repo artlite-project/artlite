@@ -64,7 +64,7 @@ class Program:
         """The program as a transaction on ``npu`` (``resolved``)."""
         return Transaction(npu.dev, self.resolved(npu, rename))
 
-    def retarget(self, npu: VisionDevice, tr: Transaction, address: Callable[[object, int], int]) -> None:
+    def retarget(self, npu: VisionDevice, tr: Transaction, address: Callable[[str, int], int]) -> None:
         """Set the tagged addresses in ``tr`` (the program's transaction): each tag's address is ``address(tag, base)``,
         base its image and offset on ``npu``; ``tr.flush()`` after."""
         for idx, name, off, tag in self.tags:

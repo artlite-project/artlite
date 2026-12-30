@@ -295,7 +295,7 @@ class MoeTransfers:
         for c in range(COLS):  # (the partials are in DDR: the experts' tasks are complete)
             seq.device_done(c)
             if rot is not None:  # (the layer's metadata object, then the partials: objects XPAY apart, ``DIMS_OBJ``)
-                seq.fill("X", c, dev.address("ACT", ov.comb[L] + c * XB), XB, DIMS_OBJ)
+                seq.fill("X", c, dev.address("ACT", rot.comb[L] + c * XB), XB, DIMS_OBJ)
                 seq.fill("X", c, dev.address("ACT", ov.part + c * pc + XPAY), 2 * S * XB, DIMS_OBJ)
             else:
                 seq.fill("X", c, dev.address("ACT", ov.part + c * pc), (1 + 2 * S) * XB, DIMS_OBJ)

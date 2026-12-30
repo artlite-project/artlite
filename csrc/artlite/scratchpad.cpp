@@ -24,6 +24,11 @@ void ParameterScratchpad::writeBits(const std::string& name, uint32_t bits) {
   if (it == paramMap.end()) {
     throw std::runtime_error("ParameterScratchpad: unknown parameter '" + name + "'");
   }
+  if (auto multiple = multiples.find(name);
+      multiple != multiples.end() && static_cast<int32_t>(bits) % multiple->second)
+    throw std::invalid_argument("ParameterScratchpad: value " + std::to_string(static_cast<int32_t>(bits)) + " of '" +
+                                name + "' is no multiple of " + std::to_string(multiple->second) +
+                                ", and a DMA transfer starts at a whole word");
   if (auto range = ranges.find(name); range != ranges.end()) {
     int32_t value = static_cast<int32_t>(bits);
     if (value < range->second.first || value > range->second.second)
@@ -70,7 +75,7 @@ void ParameterScratchpad::parseParams(const std::string& path) {
     throw std::runtime_error("ParameterScratchpad: cannot open '" + path + "'");
   }
 
-  // Format (mlir-aie's emitScratchpadParamsFile):
+  // Format (written by artlite.array.elf.params_txt):
   //   <num_parameters> <num_slots>
   //   <name> <state_table_idx> <type> <kind> <min> <max>
   //   ...
@@ -80,10 +85,13 @@ void ParameterScratchpad::parseParams(const std::string& path) {
   //   <num_commands>
   //   <device>:<sequence> <num_read> <name> ...
   //   ...
+  //   <num_multiples>        (nothing from here on: none)
+  //   <name> <multiple>
+  //   ...
   // where <state_table_idx> is "-" for a parameter no command reads, kind is
   // "core", "addr" or "repeat", and <min> <max> is "- -" for a parameter with
   // no range. A joint bound requires offset + length_step * length <= max.
-  // The commands (runtime sequences no aiex.run calls) may share slots, so a
+  // The commands (runtime sequences that no other runs) may share slots, so a
   // scratchpad holds one command's: an ELF with several is refused.
   unsigned numParams = 0, numSlots = 0;
   file >> numParams >> numSlots;
@@ -153,6 +161,23 @@ void ParameterScratchpad::parseParams(const std::string& path) {
   if (numCommands > 1)
     throw std::runtime_error("ParameterScratchpad: '" + path + "' lists " + std::to_string(numCommands) +
                              " commands, whose parameters may share slots");
+  for (unsigned i = 0, reads = 0; i < numCommands; i++) {
+    std::string name;
+    file >> name >> reads;
+    for (unsigned j = 0; j < reads && file; j++) file >> name;
+    if (!file) throw std::runtime_error("ParameterScratchpad: malformed command in '" + path + "'");
+  }
+
+  unsigned numMultiples = 0;
+  if (!(file >> numMultiples)) return;
+  for (unsigned i = 0; i < numMultiples; i++) {
+    std::string name;
+    int32_t multiple = 0;
+    file >> name >> multiple;
+    if (!file || multiple < 1 || !paramMap.count(name))
+      throw std::runtime_error("ParameterScratchpad: malformed multiple " + std::to_string(i) + " in '" + path + "'");
+    multiples[name] = multiple;
+  }
 }
 
 }  // namespace artlite

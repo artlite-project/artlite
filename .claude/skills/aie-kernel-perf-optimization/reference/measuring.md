@@ -65,7 +65,8 @@ its interaction with the DMA (a standalone kernel can hide behind a stream that 
 - Ablated builds produce wrong results: never compare their outputs.
 - **A pinned L1 layout can have a floor of its own**, which hides what an ablation would gain: without its
   dequantizing by a gather table, a down of Inkling's experts gains 0% with the dequantizing core's buffers pinned
-  (0.270 ms a chunk with and without it), 18% where aiecc places them (0.286 -> 0.235). Ablate with both placements.
+  (0.270 ms a chunk with and without it), 18% where the builder places them (0.286 -> 0.235). Ablate with both
+  placements.
 - **Price a broadcast before building it** (rows that every column reads for itself): let one column read all of them
   and the others only what they cannot do without. The step still waits for the full column, so what it gains is the
   DDR traffic; the broadcast's own waits come on top. Doubling the reads does not tell: it loads the cores too. Where
@@ -95,7 +96,7 @@ The kernel marks a region with `event0()` at its start and `event1()` at its end
 count the cycles between the two events, the occurrences of an event, or the cycles during which a level event is
 high. The readout is a 32-bit delta between two reads; it wraps, so take it modulo 2^32.
 
-### Compiled operators (runtime sequence from MLIR)
+### Compiled operators (runtime sequence in the design)
 
 Use the **profiling** skill: `ARTLITE_PROFILE=1 ARTLITE_PROFILE_COUNTERS=33:34,...`. It injects the counter setup into
 the runtime sequence and reads the counters after sampled dispatches.
@@ -114,7 +115,7 @@ the next item); for a 1024-token Qwen3.5 9B chunk, the 1272 items take 4 s.
 
 ### Designs driven by host-built transactions (the overlays)
 
-These have no MLIR runtime sequence, so the profiling hook does not apply:
+These have no design runtime sequence, so the profiling hook does not apply:
 
 1. **One region per build.** Wrap each candidate region in an RAII marker that fires only for the selected region, so
    every build runs the same code:
@@ -207,8 +208,8 @@ Core module (AM029 `Performance_Control0/1`):
 
 For compiled operators, use the profiling skill's `m:` counters, e.g.,
 `ARTLITE_PROFILE_COUNTERS=33:34,23:23,m:77:77,m:79:79` (window cycles, memory stall, and conflicts on banks 0 and 2,
-i.e., regions 0 and 1; this also works on a prefill GEMM's cores). Map buffers to regions with `llvm-nm -n` on the
-core's ELF.
+i.e., regions 0 and 1; this also works on a prefill GEMM's cores). Map buffers to regions with the core's
+linker script (bank-conflicts.md, step 4).
 
 The memory module of a core tile has 2 counters: control `0x11000` (start / stop bytes as above), values `0x11020` and
 `0x11024`. `CONFLICT_DM_BANK_0 .. 7` are events 77 .. 84. The counts come in near-equal pairs, because banks 2i and
@@ -277,9 +278,9 @@ PC ranges and PC events count where the core's PC is, which is not always the in
 ## Reading core L1 from the host
 
 `read_aie_reg(col, row, addr)` also reads data memory. The tile address is the core's address minus 0x70000: a
-workspace at core address 0x71000 (see the linker script in the cache dir) is at tile address 0x1000. Use it to read
-state words or debug values that the kernel stored after a dispatch. Each call reads one word, so keep it to a few
-words.
+workspace at core address 0x71000 (see the core's linker script, `cores/<program>.ld`) is at tile address 0x1000. Use it
+to read state words or debug values that the kernel stored after a dispatch. Each call reads one word, so keep it to a
+few words.
 
 ## The core's timer in a kernel
 

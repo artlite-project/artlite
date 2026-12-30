@@ -3,13 +3,25 @@
 from typing import TYPE_CHECKING
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators.chain import chained_fill
 from ...operators.design import COLS, steps, stream_walk
 from .plain import CH
@@ -26,21 +38,20 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     P, col = op.out_pitch, op.out_col
     n_g = T // (8 * op.cols)
     n_kc = E // CH
-    bf = np.dtype[bfloat16]
-    chunk_ty = np.ndarray[(8 * CH,), bf]
+    bf = bfloat16
+    chunk_ty = array((8 * CH,), bf)
     U = op.unit
     nl = 2 if op.lo else 1  # (lo: the chunk's hi panels, then its lo panels)
-    pan_ty = np.ndarray[(nl * CH // 8 * U,), bf]
-    w_ty = np.ndarray[(E,), bf]
-    st_ty = np.ndarray[(256 + 64,), np.dtype[np.float32]]
-    k_w = Kernel(f"{p}_wc", "kernel.o", [chunk_ty, w_ty, np.int32])
+    pan_ty = array((nl * CH // 8 * U,), bf)
+    w_ty = array((E,), bf)
+    st_ty = array((256 + 64,), np.float32)
+    k_w = Kernel(f"{p}_wc", [chunk_ty, w_ty, np.int32])
     sfx = {0: "0p" if pre else "0", 1: "", 2: "2"}[nd]
-    dch = [np.ndarray[(8 * CH * nd,), bf]] if nd else []  # (two deltas: one object of both chunks)
+    dch = [array((8 * CH * nd,), bf)] if nd else []  # (two deltas: one object of both chunks)
     w1 = [w_ty] if pre else []  # (pre: w1 before the deltas' place)
-    k_a = Kernel(f"{p}_ra{sfx}", "kernel.o", [chunk_ty, *dch, *w1, st_ty, np.int32])
-    v_ty = np.ndarray[(8 * CH,), np.dtype[np.float32]]  # (lo: a chunk's v between pass B's two loops)
-    k_b = Kernel(f"{p}_rb0l" if op.lo else f"{p}_rb{sfx}", "kernel.o",
-                 [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []), *([v_ty] if op.lo else []),
+    k_a = Kernel(f"{p}_ra{sfx}", [chunk_ty, *dch, *w1, st_ty, np.int32])
+    v_ty = array((8 * CH,), np.float32)  # (lo: a chunk's v between pass B's two loops)
+    k_b = Kernel(f"{p}_rb0l" if op.lo else f"{p}_rb{sfx}", [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []), *([v_ty] if op.lo else []),
                   np.int32])
     # memtile: a group [8 tokens][E] -> the core as chunks [kc][8 tokens][CH], twice; two deltas: their groups
     # side by side, as chunk pairs [kc][delta][8 tokens][CH] (a core has two input DMA channels, a shim two
@@ -49,8 +60,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     pairs = stream_walk(16 * E, [(n_kc, CH), (2, 8 * E), (8, E), (CH, 1)])
 
     def replayed(name: str, c: int, k: int = 1) -> tuple[ObjectFifo, ObjectFifo]:
-        l2 = ObjectFifo(np.ndarray[(8 * E * k,), bf], name=f"{name}{c}", depth=2)
-        return l2, l2.cons().forward(obj_type=np.ndarray[(8 * CH * k,), bf], name=f"{name}1{c}", depth=2,
+        l2 = ObjectFifo(array((8 * E * k,), bf), name=f"{name}{c}", depth=2)
+        return l2, l2.cons().forward(obj_type=array((8 * CH * k,), bf), name=f"{name}1{c}", depth=2,
                                       tile=Tile(c, 1), to_stream=chunks if k == 1 else pairs, repeat_count=2)
 
     xf = [replayed("pnx", c) for c in range(op.cols)]
@@ -60,7 +71,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
 
     p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
 
-    def core(x_f, p_f, kw, ka, kb, wb, st, t_p, *rest):
+    def core(x_f: ObjectFifoHandle, p_f: ObjectFifoHandle, kw: Kernel, ka: Kernel, kb: Kernel, wb: Buffer, st: Buffer,
+             t_p: ScratchpadParameter | None, *rest: ObjectFifoHandle | Buffer) -> None:
         d_f, o_f = rest if add else (None, None)
         wp = list(rest) if pre else []  # (pre: w1's buffer)
         vs = list(rest) if op.lo else []  # (lo: v's buffer)
@@ -133,21 +145,23 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     # (a group's row in pieces: bf16 blocks' within a shim BD's inner dimension, panels' as ever)
     ps = next(k for k in (1, 2, 4, 5, 8) if E // 64 % k == 0 and (U == 36 or E // 64 // k * U <= 2046))
 
-    def seq(*a):
+    def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
         if add:
             x, d, w, xo, xn, xh, ph, dh, oh = a
         else:
             x, w, xn, xh, ph = a
+        assert isinstance(xh, list) and isinstance(ph, list)
         tg = TaskGroup()
         for c in range(op.cols):
             # w as a group-shaped object (8 copies; pre: w1's, then w2's)
-            nw = 2 if pre else 1
             wr = 1024 if E % 1024 == 0 else 512 if E % 512 == 0 else 768  # (a shim BD's rows of at most 1023 words;
             # 768: Inkling's hidden 2304)
-            xh[c].fill(w, TensorAccessPattern((nw * E,), 0, [nw, 8, E // wr, wr], [E if pre else 0, 0, wr, 1]),
-                       group=tg)
+            for k in range(2 if pre else 1):
+                xh[c].fill(w, TensorAccessPattern(((2 if pre else 1) * E,), k * E, [1, 8, E // wr, wr], [0, 0, wr, 1]),
+                           group=tg)
             xh[c].fill(x, groups(c), group=tg)
             if add:
+                assert isinstance(dh, list) and isinstance(oh, list)
                 dg = dgroups(c)
                 if isinstance(dg, list):
                     chained_fill(dh[c], d, dg, tg)
@@ -168,10 +182,10 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                         group=tg, wait=True)
         tg.finish()
 
-    vt = np.ndarray[(n,), bf]
+    vt = array((n,), bf)
     n_ds = (nd - 1) * op.d_stride + n_d
-    types = [vt] + ([np.ndarray[(n_ds,), bf]] if add else []) + [np.ndarray[((2 if pre else 1) * E,), bf]]
+    types = [vt] + ([array((n_ds,), bf)] if add else []) + [array(((2 if pre else 1) * E,), bf)]
     types += [vt] if add else []
-    types.append(np.ndarray[(nl * T * P // 64 * U,), bf])
+    types.append(array((nl * T * P // 64 * U,), bf))
     rt = Runtime(seq, [*types, x_h, p_h, *([d_h, o_h] if add else [])])
-    return Program(NPU2(), rt, workers=workers).resolve_program()
+    return Program(rt, workers=workers).resolve_program()

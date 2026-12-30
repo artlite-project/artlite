@@ -44,8 +44,8 @@ def _joined(message: dict[str, object]) -> dict[str, object]:
 def _without_thoughts(messages: list[dict[str, Any]]) -> list[dict[str, object]]:
     """The messages without their thoughts: every ``reasoning_content``, and a thought written at the start of an
     assistant's content (the template would read it from there)."""
-    return [{**m, "content": _INLINE_THOUGHT.sub("", m["content"])}
-            if m.get("role") == "assistant" and isinstance(m.get("content"), str) else m
+    return [{**m, "content": _INLINE_THOUGHT.sub("", content)}
+            if m.get("role") == "assistant" and isinstance(content := m.get("content"), str) else m
             for m in drop_reasoning(messages)]
 
 

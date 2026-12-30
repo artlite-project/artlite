@@ -3,9 +3,9 @@
 
 import enum
 
-from aie.ir import Module
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.design import COLS
@@ -114,5 +114,5 @@ class PrefillNormOperator(ArtcOperator):
         return _SRC.render(p=self.p, E=self.E, C=self.ch, eps=repr(self.eps), replay=self.replay, lo=self.lo, pre=self.pre,
                            raw=self.raw, bf16=self.bf16)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         return DESIGNS[self.design](self)

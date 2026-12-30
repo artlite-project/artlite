@@ -135,8 +135,8 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
     tw = op.tile_bytes // 4
     fmt = op.fmt
 
-    def addr(j: int) -> int:  # (the word address of tile j: ``run`` tiles of an object back to back)
-        return col + j // op.run * tw + j % op.run * op.nsb * op.slice // 4
+    def addr(j: int) -> int:  # (the word address of tile j: ``object_tiles`` tiles of an object back to back)
+        return col + j // op.object_tiles * tw + j % op.object_tiles * op.nsb * op.slice // 4
 
     def units(p: int) -> list[list]:
         """Per memtile object of pass p: per tile the word address of each gathered unit row (``None``: the rows
@@ -423,7 +423,7 @@ def _check_outputs(op: GemmQOperator, df: object) -> None:
 
 def test_walk_offsets_outer_loop() -> None:
     """An object longer than its walk: the outermost dimension keeps stepping; padding inserts -1."""
-    from aie.helpers.taplib import TensorAccessPattern
+    from artlite.iron.taplib import TensorAccessPattern
 
     walk = TensorAccessPattern((32,), 0, [2, 2], [8, 1])
     assert dm.walk_offsets(walk, 8).tolist() == [0, 1, 8, 9, 16, 17, 24, 25]
@@ -431,7 +431,7 @@ def test_walk_offsets_outer_loop() -> None:
 
 
 def test_check_shim_tap() -> None:
-    from aie.helpers.taplib import TensorAccessPattern
+    from artlite.iron.taplib import TensorAccessPattern
 
     dm.check_shim_tap(TensorAccessPattern((4096,), 0, [2, 2046], [2048, 1]), 2)
     dm.check_shim_tap(TensorAccessPattern((8192,), 0, [2, 4096], [4096, 1]), 2)  # contiguous: one linear run

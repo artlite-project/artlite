@@ -41,7 +41,7 @@ F_HMIX phases; a step's transfers: ``combine``, ``mixer``, ``engram``; its patch
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -122,7 +122,13 @@ def gamma_objects(gamma: np.ndarray, hc: int, tile_bytes: int) -> np.ndarray:
     return out
 
 
-class HcImage:
+if TYPE_CHECKING:
+    from .image import TileImage as _Image  # (the image ``HcImage`` is mixed into, for the type checker alone)
+else:
+    _Image = object
+
+
+class HcImage(_Image):
     """An image's HC regions (module docstring): ``hc_mixer`` (a mixer's hcd / hcu regions), ``hc_combine`` (the data
     region of the combine after a mixer's block). The model's image holds ``cfg`` (``hidden_size``, ``hc``,
     ``hc_rank``), ``R``, ``kc``, ``tile_bytes`` and ``gguf``; ``hc_head``: the tensors' prefix of the head's mixer (an

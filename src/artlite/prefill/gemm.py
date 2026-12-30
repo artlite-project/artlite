@@ -123,7 +123,8 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, Any] | N
         return ops[key]
     is_planar = bool(kw.get("up")) or planar(kw["fmt"], kw["rows"], kw["kc"])  # (two formats: planar tiles' core rows)
     kw = {**kw, "pace": pace_class(which, is_planar)}
-    assert kw["passes"] // (2 if kw.get("dual") else 1) <= MAX_BD_ITER, kw["passes"]  # (dual: per pass pair)
+    passes = kw["passes"]
+    assert isinstance(passes, int) and passes // (2 if kw.get("dual") else 1) <= MAX_BD_ITER, passes  # (dual: per pair)
     mac_rows = gemm_mac_rows(T, which, kw["fmt"], is_planar)
     if kw.get("a_split") and not mac_rows and FORMATS[kw["fmt"]].dequant:  # (GemmQ's dequantizing pairs: the A split's
         # strips to 4 core rows and the split weights leave the memtile's 6 output channels one short: GemmQd)
@@ -208,7 +209,7 @@ def _valid(region: Region, i: int) -> int:
     return int((b.rows[0] >= 0).sum()) // (b.G if b.cat else 1)
 
 
-def _plan(region: Region, run: list[int], T: int, K: int, few: bool, groups: int = 1) -> object:
+def _plan(region: Region, run: list[int], T: int, K: int, few: bool, groups: int = 1) -> PlanarPlan:
     b = region.blocks[run[0]]
     if region.qt:
         return _qt_plan(region, run, groups)

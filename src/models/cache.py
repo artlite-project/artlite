@@ -208,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "the automatic cleaning does it too")
     p.add_argument("-n", "--dry-run", action="store_true", help="only print what would be packed")
     p.add_argument("--plain-for", metavar="D", help="those plain since D ago (0: all)")
-    p = sub.add_parser("unpack", help="restore the files of a build's compile (kernels, MLIR, core ELFs, log) and print "
+    p = sub.add_parser("unpack", help="restore the files of a build's compile (kernels, design, core ELFs, log) and print "
                                       "their directory")
     p.add_argument("builds", nargs="+", metavar="BUILD", help="a build: its name, or a path in its directory")
     p = sub.add_parser("bundle", help="a build's log, kernels, design and flags in a .tgz, to attach to a report")

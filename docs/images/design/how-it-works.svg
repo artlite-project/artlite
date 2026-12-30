@@ -17,11 +17,11 @@
 <path d="M97,84L115,84" class="a ctl"/>
 <rect x="115" y="64" width="83" height="40" rx="6" class="card"/>
 <text x="156.5" y="80" class="v" text-anchor="middle" xml:space="preserve">C++ kernel</text>
-<text x="156.5" y="96" class="v" text-anchor="middle" xml:space="preserve">IRON design</text>
+<text x="156.5" y="96" class="v" text-anchor="middle" xml:space="preserve">array design</text>
 <path d="M198,84L216,84" class="a ctl"/>
 <rect x="216" y="64" width="83" height="40" rx="6" class="card"/>
 <text x="257.5" y="80" class="v" text-anchor="middle" xml:space="preserve">Peano</text>
-<text x="257.5" y="96" class="v" text-anchor="middle" xml:space="preserve">aiecc</text>
+<text x="257.5" y="96" class="v" text-anchor="middle" xml:space="preserve">array builder</text>
 <path d="M299,84L317,84" class="a ctl"/>
 <rect x="317" y="64" width="83" height="40" rx="6" class="card code"/>
 <text x="358.5" y="80" class="t" text-anchor="middle" xml:space="preserve">design</text>

@@ -33,29 +33,31 @@ and the ring in halves over three regions."""
 import math
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T as IrT
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ...array.model import Module
+from ...iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
+    arith,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import bfp16
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, MAX_BD_ITER, ROWS, ceildiv_i32, div_i32, plus_i32, range32, stream_walk, times_i32
+from ...operators.design import COLS, MAX_BD_ITER, ROWS, ceildiv_i32, stream_walk
 from ...operators.fused import repeat
 from ...operators.kernel_source import kernel_prefix
 from ...operators.l1_layout import L1_BYTES, REGION, pin_l1_buffers
@@ -168,19 +170,24 @@ class InkGroupAttnOperator(ArtcOperator):
         return {"gi_q": q, "gi_pp": pp, "gi_a": [a, a + OBJ], "gi_b": [a + 2 * OBJ, a + 3 * OBJ], "gi_ws": ws, "gi_or": [out],
                 "gi_wo": o, "gi_t": t}
 
+    def _l1(self, name: str) -> int:
+        """The byte address of ``l1_layout``'s ``name`` (a list's: of its first object)."""
+        at = self.l1_layout()[name]
+        return at[0] if isinstance(at, list) else at
+
     def ring(self) -> list[int]:
         """The byte addresses of the halves of the ring's objects (two an object)."""
-        lay = self.l1_layout()
-        ws, (out,), o, t = lay["gi_ws"], lay["gi_or"], lay["gi_wo"], lay["gi_t"]
-        free = [(lay["gi_pp"] + NB * (self.shape.rg * PANEL + 64), REGION), (ws + self.workspace()["size"], 2 * REGION),
-                (out + 512 * NB, out + self._out_bytes), (out + self._out_bytes, o), (t + 768 * NB, L1_BYTES - 512)]
+        ws, out, o, t = self._l1("gi_ws"), self._l1("gi_or"), self._l1("gi_wo"), self._l1("gi_t")
+        free = [(self._l1("gi_pp") + NB * (self.shape.rg * PANEL + 64), REGION),
+                (ws + self.workspace()["size"], 2 * REGION), (out + 512 * NB, out + self._out_bytes),
+                (out + self._out_bytes, o), (t + 768 * NB, L1_BYTES - 512)]
         at = [x for a, b in free for x in range(-(-a // 64) * 64, b - HALF_E + 1, HALF_E)]
         assert len(at) >= 2 * RING, at
         return at[:2 * RING]
 
     def get_kernel_src(self) -> str:
         s, w = self.shape, self.workspace()
-        ws = self.l1_layout()["gi_ws"]
+        ws = self._l1("gi_ws")
         return _ATTN.render(p=self.pfx, w=Attr(w), ND=s.nd, KP=1, QP=1, NB=NB, TOP=TOP, RAISE=RAISE, BASE=BASE, H=H, S=S,
                             RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)), GATE=False, HGATE=False, SINK=False,
                             HEADS=1, QH=HEADS, TO=0, DS=2 * OBJ // PANEL, DV=0, V_ROWS=[0, 1, 2, 3],
@@ -248,23 +255,23 @@ class InkGroupAttnOperator(ArtcOperator):
 
     # the design
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, s = self.pfx, self.shape
-        bf, f32, i32 = np.dtype[bfloat16], np.dtype[np.float32], np.int32
+        bf, f32, i32 = bfloat16, np.float32, np.int32
         lay, w = self.l1_layout(), self.workspace()
-        u_ty = np.ndarray[(OBJ // 2,), bf]
-        q_ty = np.ndarray[((lay["gi_pp"] - lay["gi_q"]) // 2,), bf]
-        out_ty = np.ndarray[(self._out_bytes // 2,), bf]
-        pp_ty = np.ndarray[(NB * (s.rg * PANEL + 64) // 2,), bf]
-        ws_ty = np.ndarray[(w["size"] // 4,), f32]
-        o_ty = np.ndarray[(64 * NB * s.nd,), f32]
-        t_ty = np.ndarray[(192 * NB,), f32]
-        k_pick = Kernel(f"{p}_pick", "kernel.o", [u_ty, ws_ty, q_ty, i32, i32])
-        k_ering = Kernel(f"{p}_ering", "kernel.o", [u_ty, ws_ty])
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty, o_ty, q_ty, pp_ty, t_ty, out_ty] + [i32] * 5)
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [u_ty, ws_ty, i32, i32])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [u_ty, ws_ty, o_ty, i32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, o_ty, q_ty, out_ty])
+        u_ty = array((OBJ // 2,), bf)
+        q_ty = array(((self._l1("gi_pp") - self._l1("gi_q")) // 2,), bf)
+        out_ty = array((self._out_bytes // 2,), bf)
+        pp_ty = array((NB * (s.rg * PANEL + 64) // 2,), bf)
+        ws_ty = array((w["size"] // 4,), f32)
+        o_ty = array((64 * NB * s.nd,), f32)
+        t_ty = array((192 * NB,), f32)
+        k_pick = Kernel(f"{p}_pick", [u_ty, ws_ty, q_ty, i32, i32])
+        k_ering = Kernel(f"{p}_ering", [u_ty, ws_ty])
+        k_init = Kernel(f"{p}_init", [ws_ty, o_ty, q_ty, pp_ty, t_ty, out_ty] + [i32] * 5)
+        k_qk = Kernel(f"{p}_qk", [u_ty, ws_ty, i32, i32])
+        k_pv = Kernel(f"{p}_pv", [u_ty, ws_ty, o_ty, i32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, o_ty, q_ty, out_ty])
         p_p8 = ScratchpadParameter(P_P8, i32)
         p_at = ScratchpadParameter(P_SW if self.swa else P_INO, i32)
         p_t = ScratchpadParameter(self.t_param, i32) if self.t_param else None
@@ -276,39 +283,40 @@ class InkGroupAttnOperator(ArtcOperator):
         l3 = {kx: ObjectFifo(u_ty, name=f"gi_l{'ab'[kx[1]]}{kx[0]}", depth=2) for kx in streams}
         l1 = {kx: l3[kx].cons(depth=8).forward(tile=Tile(col[kx], 1), obj_type=u_ty, depth=2, to_stream=walk,
                                                name=f"gi_{'ab'[kx[1]]}{kx[0]}") for kx in streams}
-        o3 = [ObjectFifo(np.ndarray[(ROWS * self._out_bytes // 2,), bf], name=f"gi_o{c}", depth=2) for c in range(COLS)]
+        o3 = [ObjectFifo(array((ROWS * self._out_bytes // 2,), bf), name=f"gi_o{c}", depth=2) for c in range(COLS)]
         o1 = [o3[c].prod().join([self._out_bytes // 2 * r for r in range(ROWS)], tile=Tile(c, 1), depths=[1] * ROWS,
                                 obj_types=[out_ty] * ROWS, names=[f"gi_or{c}_{r}" for r in range(ROWS)])
               for c in range(COLS)]
 
-        def core(a_h, b_h, o_h, pick, ering, init, qk, pv, fin, q, pp, ws, wo, t, p8, t_p, _at, _far, x, me, *_ring):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, pick: Kernel, ering: Kernel,
+                 init: Kernel, qk: Kernel, pv: Kernel, fin: Kernel, q: Buffer, pp: Buffer, ws: Buffer, wo: Buffer,
+                 t: Buffer, p8: ScratchpadParameter, t_p: ScratchpadParameter | None, _at: ScratchpadParameter,
+                 _far: ScratchpadParameter | None, x: int, me: int, *_ring: Buffer) -> None:
             for _ in forever_():
-                for b in range32(self.blocks if t_p is None else ceildiv_i32(t_p.read(), BLOCK_T)):
-                    for _turn in range32(self.turns, unroll=False):
-                        for i in range32(HEAD_OBJS):
+                for b in range_(self.blocks if t_p is None else ceildiv_i32(t_p.read(), BLOCK_T)):
+                    for _turn in range_(self.turns, unroll=False):
+                        for i in range_(HEAD_OBJS):
                             u = (a_h.acquire(1), b_h.acquire(1))[x]
                             pick(u, ws, q, i, me)
                             a_h.release(1)
                             b_h.release(1)
                         out = o_h.acquire(1)
-                        c0, c1 = (arith.constant(IrT.i32(), v) for v in (0, 1))
                         # (the parameters read after the dispatch's first object: the host wrote them before the fills)
-                        lead = plus_i32(div_i32(p8.read(), s.pg // 8), -self.wg)
-                        first = arith.cmpi(arith.CmpIPredicate.eq, lead, arith.constant(IrT.i32(), -self.wg))
-                        before = plus_i32(times_i32(b, self.gc), -self.wg)  # (at position 0: < 0, the groups before it)
-                        none = arith.select(first, arith.maxsi(arith.subi(c0, before), c0), c0)
-                        far = c0 if self.swa else arith.select(
-                            first, arith.maxsi(before, c0), arith.addi(arith.maxsi(lead, c1), times_i32(b, self.gc)))
-                        groups = self.T // s.pg if t_p is None else div_i32(t_p.read(), s.pg)
-                        init(ws, wo, q, pp, t, out, SLOT // 2 * x + me, b, groups, arith.subi(far, none), lead)
-                        for _ in range32(arith.minsi(none, arith.constant(IrT.i32(), E_BACK))):
+                        lead = p8.read() // (s.pg // 8) - self.wg
+                        first = arith.eq(lead, -self.wg)
+                        before = b * self.gc - self.wg  # (at position 0: < 0, the groups before it)
+                        none = arith.select(first, arith.maximum(0 - before, 0), 0)
+                        far = 0 if self.swa else arith.select(first, arith.maximum(before, 0),
+                                                              arith.maximum(lead, 1) + b * self.gc)
+                        groups = self.T // s.pg if t_p is None else t_p.read() // s.pg
+                        init(ws, wo, q, pp, t, out, SLOT // 2 * x + me, b, groups, far - none, lead)
+                        for _ in range_(arith.minimum(none, E_BACK)):
                             ering(a_h.acquire(1), ws)
                             a_h.release(1)
-                        for g in range32(arith.subi(plus_i32(far, self.near), none)):
-                            j = arith.subi(g, far)
-                            pair = arith.andi(arith.cmpi(arith.CmpIPredicate.sge, j, c0),
-                                              arith.cmpi(arith.CmpIPredicate.eq, arith.andi(j, c1), c0))
-                            for _ in range32(times_i32(arith.extui(IrT.i32(), pair), 2)):  # (two near groups' E)
+                        for g in range_(far + self.near - none):
+                            j = g - far
+                            pair = (j >= 0) & arith.eq(j & 1, 0)
+                            for _ in range_(pair * 2):  # (two near groups' E)
                                 ering(a_h.acquire(1), ws)
                                 a_h.release(1)
                             for i in range(2):
@@ -329,10 +337,10 @@ class InkGroupAttnOperator(ArtcOperator):
 
         workers = []
         # (the ring's halves outside the output object are no buffer's: placeholders keep the compiler's own out of them)
-        holes = {f"gi_h{i}_": a for i, a in enumerate(self.ring()) if not 0 <= a - lay["gi_or"][0] < self._out_bytes}
+        holes = {f"gi_h{i}_": a for i, a in enumerate(self.ring()) if not 0 <= a - self._l1("gi_or") < self._out_bytes}
         lay |= holes
         types = {"gi_q": q_ty, "gi_pp": pp_ty, "gi_ws": ws_ty, "gi_wo": o_ty, "gi_t": t_ty}
-        half_ty = np.ndarray[(HALF_E // 4,), f32]
+        half_ty = array((HALF_E // 4,), f32)
         for c in range(COLS):
             k, x = divmod(c, 2)
             for r in range(ROWS):
@@ -340,16 +348,17 @@ class InkGroupAttnOperator(ArtcOperator):
                 rest = [Buffer(half_ty, name=f"{n}{c}_{r}") for n in holes]
                 workers.append(Worker(core, [l1[k, 0].cons(depth=2), l1[k, 1].cons(depth=2), o1[c][r].prod(), k_pick, k_ering,
                                              k_init, k_qk, k_pv, k_fin, *bufs, p_p8, p_t, p_at, p_far, x, r, *rest],
-                                      tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + r), stack_size=self.STACK,
                                       while_true=False))
 
-        def seq(QS, KV, A, E, lh, oh):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, E: RuntimeData, lh: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle]) -> None:
             self._sequence(QS, KV, A, E, lh=dict(zip(streams, lh, strict=True)), oh=oh, p_at=p_at, p_far=p_far)
 
-        rt = Runtime(seq, [*(np.ndarray[(n,), bf] for n in (self.n_qs, self.n_kv, self.n_a, self.n_e)),
+        rt = Runtime(seq, [*(array((n,), bf) for n in (self.n_qs, self.n_kv, self.n_a, self.n_e)),
                            [l3[kx].prod(tile=Tile(col[kx], 0)) for kx in streams],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+        module = Program(rt, workers=workers).resolve_program()
 
         def at(name: str) -> int | list[int] | None:
             return next((v for k, v in lay.items() if name.startswith(k)), None)
@@ -357,8 +366,9 @@ class InkGroupAttnOperator(ArtcOperator):
         pin_l1_buffers(module, fifo=lambda name, depth: at(name), buffer=at)
         return module
 
-    def _sequence(self, QS: object, KV: object, A: object, E: object, *, lh: dict, oh: list, p_at: object,
-                  p_far: object) -> None:
+    def _sequence(self, QS: RuntimeData, KV: RuntimeData, A: RuntimeData, E: RuntimeData, *,
+                  lh: dict[tuple[int, int], ObjectFifoHandle], oh: list[ObjectFifoHandle], p_at: ScratchpadParameter,
+                  p_far: ScratchpadParameter | None) -> None:
         s, ob = self.shape, OBJ // 2
         n_kv, grp, uw, aw = self.n_kv, s.group // 2, s.qunit // 2, PANEL // 2 * s.nd
 

@@ -5,6 +5,7 @@ tiles of kc / G, ``GemmQOperator``'s ``run``), ``ROW_GROUP_TILES`` tiles per pas
 on (Q6_K's 11-row tiles: G R = 22 rows per tile, the column's last tile padded: a pitch of whole passes).
 """
 
+from ..decode.image import Block, Region
 from ..formats import slot
 from ..gemm.geometry import L1Error, planar
 from ..operators.design import COLS
@@ -13,7 +14,7 @@ from . import gemm as PG
 ROW_GROUP_TILES = 4  # tiles per pass of a row-group GEMM (Q6_K: 44 rows, a 48-column MMUL)
 
 
-def row_group_block(region: object) -> tuple[object, int]:
+def row_group_block(region: Region) -> tuple[Block, int]:
     """A row-group region's first block and its row tiles in a column: one block, or consecutive blocks of one format
     (Qwen4's HC up: a block per stream, ``decode.hc``), each of whole tiles."""
     b = region.blocks[0]
@@ -22,7 +23,7 @@ def row_group_block(region: object) -> tuple[object, int]:
     return b, sum(x.tiles for x in region.blocks)
 
 
-def row_group_tiles(region: object) -> int:
+def row_group_tiles(region: Region) -> int:
     """Tiles per pass of a row-group GEMM on the region's blocks: ``ROW_GROUP_TILES``, or for planar tiles of fewer rows
     the fewest passes of at most 64 rows that the format's passes may hold, in the fewest tiles (Q8_0's 16 tiles of 8
     rows: 2 passes of 64 MAC columns instead of 4 of 32, the A strip streamed half as often)."""
@@ -35,7 +36,7 @@ def row_group_tiles(region: object) -> int:
     return best
 
 
-def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
+def row_group_gemm(region: Region, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
                    m: int = 0, tiles: int = 0, slots: int = 0, c_u8: bool = False,
                    mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """A dense GEMM of T tokens on a region of row-group tiles (the shared down; a PARO Gemma's proj; Qwen4's HC up:

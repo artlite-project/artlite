@@ -3,11 +3,11 @@
     python tests/design_diff.py BEFORE AFTER [--alpha] [--asm] [--partial] [--rename REGEX=REPL ...] [--show N]
     python tests/design_diff.py BEFORE --affected REGEX [--compile]
 
-Per test, the designs that changed are paired (same MLIR and kernel entry points first). Reported:
-tests only in one dump, pairs whose MLIR differs (with the first differing lines) and pairs whose
+Per test, the designs that changed are paired (same design and kernel entry points first). Reported:
+tests only in one dump, pairs whose designs differ (with the first differences) and pairs whose
 kernel source alone differs. Kernel names are compared without their hashes (``kernel_source``: a change of a
-kernel's text, comments included, renames it and what reaches it). ``--alpha`` compares MLIR modulo symbol names
-(renamed FIFOs); ``--rename`` rewrites AFTER's sources and MLIR (a renamed kernel prefix; an operator class moved
+kernel's text, comments included, renames it and what reaches it). ``--alpha`` compares designs modulo the names in them
+(renamed FIFOs); ``--rename`` rewrites AFTER's sources and designs (a renamed kernel prefix; an operator class moved
 to another module: ``--rename '(// ==== \\w+ \\()old/module.py=\\1new/module.py'``: the section label of its
 ``kernel.cc`` is the module's path, so its hashes change with the label; pairs whose sources are equal after the
 rename are counted separately); ``--asm`` compiles both sources of every source-only pair and compares the sets of
@@ -24,13 +24,14 @@ still the old ones); after it, ``pytest $(...) --dump-designs AFTER`` renders ju
 
 import argparse
 import collections
-import difflib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+
+from artlite.array import model
 
 _HASHED = re.compile(r"\b(\w+)_[0-9a-f]{8}\b")  # (a kernel name: ``kernel_source``)
 _MANGLED = re.compile(r"(?<=[A-Za-z0-9])_[0-9a-f]{8}(?![0-9a-f])")  # (its hash in a mangled C++ name too)
@@ -57,16 +58,19 @@ class Dump:
             text = re.sub(pat, repl, text)
         return text if hashes else unhashed(text)
 
-    def mlir(self, design: str) -> str:
-        text = self.text(design, ".mlir")
+    def design(self, design: str) -> str:
+        text = self.text(design, ".json")
         if not self.alpha:
             return text
         names: dict[str, int] = {}
-        return re.sub(r"@([A-Za-z_][\w$.]*)", lambda m: f"@S{names.setdefault(m.group(1), len(names))}", text)
+        for m in re.finditer(r'"name":"([^"]*)"', text):
+            names.setdefault(m.group(1), len(names))
+        return re.sub(r'"([^"]*)"', lambda m: f'"S{names[m.group(1)]}"' if m.group(1) in names else m.group(), text)
 
     def key(self, design: str) -> tuple[str, list[str]]:
-        """Pairing key: the MLIR and the kernel entry points it declares."""
-        return self.mlir(design), sorted(re.findall(r"func\.func private @(\w+)", self.text(design, ".mlir")))
+        """Pairing key: the design and the kernel entry points it declares."""
+        devices = json.loads(self.text(design, ".json"))["devices"]
+        return self.design(design), sorted(name for d in devices for name in d.get("functions", ()))
 
 
 def pairs(a: Dump, b: Dump) -> set[tuple[str, str]]:
@@ -83,7 +87,7 @@ def pairs(a: Dump, b: Dump) -> set[tuple[str, str]]:
             else:
                 left.remove(match)
                 out.add((x, match))
-        out.update(zip(rest, left))  # (unpaired by key: MLIR changed)
+        out.update(zip(rest, left))  # (unpaired by key: the design changed)
     return out
 
 
@@ -183,13 +187,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("before")
     ap.add_argument("after", nargs="?")
-    ap.add_argument("--alpha", action="store_true", help="compare MLIR modulo symbol names")
+    ap.add_argument("--alpha", action="store_true", help="compare designs modulo the names in them")
     ap.add_argument("--asm", action="store_true", help="compile source-only changes and compare the asm")
     ap.add_argument("--partial", action="store_true", help="compare only the tests in AFTER")
     ap.add_argument("--affected", metavar="REGEX", help="print the tests of BEFORE's designs whose source matches")
     ap.add_argument("--compile", action="store_true", help="with --affected: compile those designs (the asm cache)")
     ap.add_argument("--rename", action="append", default=[], metavar="REGEX=REPL", help="rewrite AFTER's texts")
-    ap.add_argument("--show", type=int, default=5, help="MLIR diffs to print")
+    ap.add_argument("--show", type=int, default=5, help="design diffs to print")
     args = ap.parse_args()
     a = Dump(args.before, [], args.alpha)
     if args.affected:
@@ -208,24 +212,23 @@ def main() -> None:
         a.tests = collections.defaultdict(list, {t: a.tests[t] for t in b.tests if t in a.tests})
     missing, extra = sorted(set(a.tests) - set(b.tests)), sorted(set(b.tests) - set(a.tests))
     changed = sorted(pairs(a, b))
-    mlir = [(x, y) for x, y in changed if a.mlir(x) != b.mlir(y)]
-    same = [(x, y) for x, y in changed if a.mlir(x) == b.mlir(y)]
+    designs = [(x, y) for x, y in changed if a.design(x) != b.design(y)]
+    same = [(x, y) for x, y in changed if a.design(x) == b.design(y)]
     src = [(x, y) for x, y in same if a.text(x, ".cc") != b.text(y, ".cc")]
     renamed = len(same) - len(src)  # (kernel names' hashes or what ``--rename`` rewrites: the sources are equal)
     print(f"tests {len(a.tests)} vs {len(b.tests)} (only before: {len(missing)}, only after: {len(extra)}); "
-          f"changed designs: {len(changed) - renamed}, MLIR differs: {len(mlir)}, kernel source only: {len(src)}"
+          f"changed designs: {len(changed) - renamed}, designs differ: {len(designs)}, kernel source only: {len(src)}"
           + (f" (equal modulo hashes and renames: {renamed})" if renamed else ""))
     for t in missing[:args.show]:
         print("  only before:", t)
     for t in extra[:args.show]:
         print("  only after:", t)
-    print("  MLIR diffs by operator:", dict(collections.Counter(x.rsplit("_", 1)[0] for x, _ in mlir)))
+    print("  design diffs by operator:", dict(collections.Counter(x.rsplit("_", 1)[0] for x, _ in designs)))
     print("  source diffs by operator:", dict(collections.Counter(x.rsplit("_", 1)[0] for x, _ in src)))
-    for x, y in mlir[:args.show]:
-        d = [line for line in difflib.unified_diff(a.mlir(x).splitlines(), b.mlir(y).splitlines(), lineterm="", n=0)
-             if not line.startswith(("---", "+++", "@@"))]
-        print(f"--- {x} vs {y}: {len(d)} lines differ")
-        for line in d[:6]:
+    for x, y in designs[:args.show]:
+        d = model.diff(model.loads(a.design(x)), model.loads(b.design(y)), limit=6)
+        print(f"--- {x} vs {y}")
+        for line in d:
             print("     ", line[:160])
     if args.asm and src:
         compare_asm(a, b, src)

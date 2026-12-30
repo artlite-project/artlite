@@ -3,13 +3,25 @@
 from typing import TYPE_CHECKING
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators.chain import chained_fill
 from ...operators.design import COLS, steps, stream_walk
 
@@ -28,23 +40,23 @@ def hold_design(op: "PrefillNormOperator") -> Module:
     T, E, p, nd, cols = op.T, op.E, op.p, op.deltas, op.cols
     tc = T // cols  # (a core's tokens)
     n_g, n_kc, n_w, n_r = tc // HG, E // HCH, E // (HG * HCH), tc // 8
-    bf = np.dtype[bfloat16]
-    chunk_ty = np.ndarray[(HG * HCH,), bf]
-    dch_ty = np.ndarray[(nd * HG * HCH,), bf]
+    bf = bfloat16
+    chunk_ty = array((HG * HCH,), bf)
+    dch_ty = array((nd * HG * HCH,), bf)
     U = op.unit  # (bf16 elements of a panel, or of a bf16 block)
-    pan_ty = np.ndarray[(HCH // 8 * U // 2,), bf]  # (HCH / 8 half panels of 36 B)
-    row_ty = np.ndarray[(E // 8 * U,), bf]  # (a panel row: 8 tokens)
-    v_ty, w_ty = np.ndarray[(HG * E,), bf], np.ndarray[(E,), bf]
-    st_ty = np.ndarray[(4 * 32 + 64,), np.dtype[np.float32]]
-    k_w = Kernel(f"{p}_w", "kernel.o", [chunk_ty, w_ty, np.int32])
-    k_a = Kernel(f"{p}_a", "kernel.o", [chunk_ty, dch_ty, v_ty, chunk_ty, st_ty, np.int32])
-    k_b = Kernel(f"{p}_b", "kernel.o", [v_ty, w_ty, st_ty, pan_ty, np.int32])
+    pan_ty = array((HCH // 8 * U // 2,), bf)  # (HCH / 8 half panels of 36 B)
+    row_ty = array((E // 8 * U,), bf)  # (a panel row: 8 tokens)
+    v_ty, w_ty = array((HG * E,), bf), array((E,), bf)
+    st_ty = array((4 * 32 + 64,), np.float32)
+    k_w = Kernel(f"{p}_w", [chunk_ty, w_ty, np.int32])
+    k_a = Kernel(f"{p}_a", [chunk_ty, dch_ty, v_ty, chunk_ty, st_ty, np.int32])
+    k_b = Kernel(f"{p}_b", [v_ty, w_ty, st_ty, pan_ty, np.int32])
     relay = stream_walk(nd * HG * E, [(n_kc, HCH), (nd, HG * E), (HG, E), (HCH, 1)])
     # (the memtile: a group's deltas double-buffered where they fit next to two panel rows)
     d_depth = 2 if 2 * nd * HG * E * 2 + 2 * E // 8 * 2 * U <= 500 * 1024 else 1
 
     def deltas(c: int) -> tuple[ObjectFifo, ObjectFifo]:  # (a group's deltas [delta][HG][E] -> chunks)
-        l2 = ObjectFifo(np.ndarray[(nd * HG * E,), bf], name=f"pnhd{c}", depth=d_depth)
+        l2 = ObjectFifo(array((nd * HG * E,), bf), name=f"pnhd{c}", depth=d_depth)
         return l2, l2.cons().forward(obj_type=dch_ty, name=f"pnhd1{c}", depth=2, tile=Tile(c, 1), to_stream=relay)
 
     def panels(c: int) -> tuple[ObjectFifo, ObjectFifo]:  # (two groups' half panels [half][panel][36 B] -> a row)
@@ -60,7 +72,8 @@ def hold_design(op: "PrefillNormOperator") -> Module:
 
     p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
 
-    def core(x_f, d_f, o_f, p_f, kw, ka, kb, vb, wb, st, t_p):
+    def core(x_f: ObjectFifoHandle, d_f: ObjectFifoHandle, o_f: ObjectFifoHandle, p_f: ObjectFifoHandle, kw: Kernel,
+             ka: Kernel, kb: Kernel, vb: Buffer, wb: Buffer, st: Buffer, t_p: ScratchpadParameter | None) -> None:
         for _ in forever_():
             for j in range_(n_w):  # (w: the first objects of the x stream)
                 w = x_f.acquire(1)
@@ -99,7 +112,9 @@ def hold_design(op: "PrefillNormOperator") -> Module:
     w_run = 1024 if E % 1024 == 0 else 512
     assert E % w_run == 0, E
 
-    def seq(x, d, w, xo, xn, xh, dh, oh, ph):
+    def seq(x: RuntimeData, d: RuntimeData, w: RuntimeData, xo: RuntimeData, xn: RuntimeData,
+            xh: list[ObjectFifoHandle], dh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle],
+            ph: list[ObjectFifoHandle]) -> None:
         tg = TaskGroup()
         for c in range(cols):
             xh[c].fill(w, TensorAccessPattern((E,), 0, [1, 1, E // w_run, w_run], [0, 0, w_run, 1]), group=tg)
@@ -113,6 +128,6 @@ def hold_design(op: "PrefillNormOperator") -> Module:
                                                 [0, rb, run, 1]), group=tg, wait=True)
         tg.finish()
 
-    vt = np.ndarray[(n,), bf]
-    rt = Runtime(seq, [vt, np.ndarray[(n_ds,), bf], w_ty, vt, np.ndarray[(n // 64 * U,), bf], x_h, d_h, o_h, p_h])
-    return Program(NPU2(), rt, workers=workers).resolve_program()
+    vt = array((n,), bf)
+    rt = Runtime(seq, [vt, array((n_ds,), bf), w_ty, vt, array((n // 64 * U,), bf), x_h, d_h, o_h, p_h])
+    return Program(rt, workers=workers).resolve_program()

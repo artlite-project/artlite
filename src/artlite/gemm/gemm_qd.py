@@ -39,13 +39,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Worker
-from aie.iron.controlflow import range_
-from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from ..array.model import Module
 from ..formats import FORMATS, KT
+from ..iron import Buffer, Kernel, ObjectFifo, ObjectFifoHandle, ScratchpadParameter, Worker
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.recorder import Val
+from ..iron.types import array
 from ..operators import kmath
 from ..operators.design import COLS
 from ..operators.kernel_source import kernel_prefix
@@ -55,7 +57,7 @@ from .dataflow import Dataflow
 from .gemm_q import KERNEL_TEMPLATE, GemmQOperator
 from .geometry import B_DEPTH, L1_BUDGET, Geometry, L1Plan, expose, pack_plan, planar
 from .mac import MAC, render_mac
-from .pacing import run_paced
+from .pacing import Input, PaceArgs, run_paced
 from .weight_stream import STREAM_IDS, WeightStream, d_type, split_arguments
 
 # the names of a pass's weight streams (``Geometry.weights``): the gate rows' and the up rows' of two formats
@@ -142,24 +144,30 @@ class GemmQdOperator(GemmQOperator):
     bands = False  # (the MAC kernels run over a strip's first bands, their number the last argument: the experts')
     c_blocks = False  # (packed row groups' rows as bfp16ebs8 blocks of 8 values: an expert's down, ``y_bfp16``)
     dq_states = 1  # (the header slots and scale workspaces of the dequantizing core: ``WeightStream.states``)
+    # (``plan``'s fields: ``expose``)
+    c_depth: int
+    sxp: int
+    b_depth: tuple[int, ...]
+    pingpong: bool
+    csplit: int
 
-    def __init__(self, *, mac_rows: int = 3, m: int = 64, pingpong: bool | None = None, **kw: object):
+    def __init__(self, *, M: int, rows: int = 16, tiles: int = 0, mac_rows: int = 3, m: int = 64,
+                 pingpong: bool | None = None, **kw: object):
         """``M``: the tokens the caller uses; the operator runs ``M`` padded to a multiple of
         mac_rows x m (its A and C arguments have that many rows; the padding rows are computed from
         whatever A holds there and never matter). Gate/up (``silu``): the MAC cores' k-tiles
         alternate between two C tiles in different L1 regions (``pingpong``) (in one region the MAC loop's C
         loads and stores conflict: 90 bank conflicts per k-tile; gate/up T = 2048 7.70 -> 7.50 ms). The planar MAC
-        cores' L1 placement: ``_planar_layout``, else aiecc's. ``pingpong``: as said (default as
+        cores' L1 placement: ``_planar_layout``, else the builder's own. ``pingpong``: as said (default as
         above)."""
         assert 1 <= mac_rows <= 3 and "nrows" not in kw and m > 0 and m % 16 == 0
         # (planar SiLU passes of a whole group: two C tiles of its halves, no pingpong)
-        rows = kw.get("rows", 16)
         self._want_pingpong = (bool(kw.get("silu")) and not kw.get("up")
-                               and (not planar(kw.get("fmt", "Q4_0"), rows, kw["kc"]) or kw.get("tiles", 0) * rows == 64)
+                               and (not planar(kw.get("fmt", "Q4_0"), rows, kw["kc"]) or tiles * rows == 64)
                                if pingpong is None else pingpong)
-        self.T = kw.pop("M")
+        self.T = M
         step = mac_rows * m
-        super().__init__(nrows=mac_rows, M=-(-self.T // step) * step, m=m, **kw)
+        super().__init__(nrows=mac_rows, M=-(-M // step) * step, m=m, rows=rows, tiles=tiles, **kw)
         assert self.dequant or self.fmt == "BFP16", "GemmQd: dequantized tile formats, BFP16's copied"
         assert not self.ptail, "GemmQd: passes of one row tile each (no pass pairs)"
         assert not self.pingpong or self.k_tiles % 2 == 0
@@ -202,7 +210,7 @@ class GemmQdOperator(GemmQOperator):
         T = 256 -20%, at T = 2048 +8%.)"""
         # (two C objects and the scratch in two parts beat one C object, 1.19 vs 1.23 ms on Gemma's gate/up at T = 256;
         # planar: of the first C depth in budget, the scratch's parts whose pinned layout fits, else the first in
-        # budget (aiecc's placement))
+        # budget (the builder's own placement))
         # (whole-line drains: one C object, which keeps the carry for the next pass, ``line_carry``, or holds two parts,
         # taken after the MAC loop)
         auto = ((1, 1), (1, 2)) if g.carry is not None or g.c_parts == 2 else \
@@ -230,12 +238,12 @@ class GemmQdOperator(GemmQOperator):
         """(``design_parts.pin``) The layout's roles of the FIFOs' ends on the cores."""
         return {"A1": "A", "C1": "C", "D": "D", **{f"B{w.tag}1": f"B{w.tag}" for w in self.w_streams}}
 
-    def _walks(self, accs: Sequence[object]) -> list[Sequence[object]]:
+    def _walks(self, accs: Sequence[Buffer]) -> list[Sequence[Buffer]]:
         """The walks over a turn's k-tiles (``Dataflow.turns``), each the C tiles that its D objects go to: a stream's D
         objects of a k-tile to every one, or the gate rows' stream to the first, then the up rows' to the second."""
         return [accs] if self.up is None else [accs[i:i + 1] for i in range(len(accs))]
 
-    def _turns(self) -> Iterable[object]:
+    def _turns(self) -> Iterable[Val | None]:
         """The turns that the weight streams take in a pass (``Dataflow.turns``)."""
         return range_(n) if (n := self.flow.turns) > 1 else (None,)
 
@@ -263,8 +271,8 @@ class GemmQdOperator(GemmQOperator):
         """Byte addresses of both roles' buffers (D at the same addresses on both): each stream of
         the hot loops in its own 16 KB region (two interleaved banks) -- MAC core: A (1), D (2), the
         C tile (3), the stack and the epilogue's buffers (0); dequantizing core: B (1), D (2), the
-        scale workspace (3), the header slots next to the stack (0); planar tiles: ``_planar_layout``. None: aiecc's
-        placement."""
+        scale workspace (3), the header slots next to the stack (0); planar tiles: ``_planar_layout``. None: the
+        builder's own placement (``array.alloc``)."""
         if g.planar or g.up:
             return self._planar_layout(g, lp) or self._dq_layout(g, lp)
         if lp.c_depth == 1:
@@ -296,15 +304,16 @@ class GemmQdOperator(GemmQOperator):
         """Planar tiles: the MAC cores' buffers by ``PLANAR_PLANS`` (``_place_apart``, else crossed, else separate, for
         one C tile, g4, else g1, for a pass's two halves, g1 for pingpong; g1s for C tiles in halves, ``csplit``), the
         other buffers first-fit in regions 3 .. 0; the dequantizing core's D objects
-        at the MAC cores' addresses, its other buffers around them (``place_around``). None if nothing fits. Measured at T = 2048
-        against aiecc's placement (alternating runs): 3B Q2_K down (Q3_K, m 64, n 128, crossed) 5.74 -> 5.15 ms (aiecc
-        put A and D of one k-tile in one region: the MAC cores' memory stall 1.58 -> 0.62 ms), gate/up (g4) 7.41 -> 7.13,
-        3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged. ``_place_apart`` against
-        crossed (Q6_K, Q5_K, P5_128; K 2048 to 3072, random operands): the stalls 12 -> 7%, an item 2.1 - 3.9%
-        faster (a 27B Q6_K down's part 0.410 -> 0.397 ms), 0.5 - 1.5% at the smallest. A C object with whole-line rows
-        (``lines``) that crossed has no room for fits here, so such a GEMM takes whole-line drains (``_lines_ok``): the
-        35B-A3B's Q6_K input projection at T 4096 5.66 -> 5.53 ms (with rows of its own columns alone 5.41)."""
-        if g.slots > 2:  # (more C tiles than the plans place: aiecc's placement)
+        at the MAC cores' addresses, its other buffers around them (``place_around``). None if nothing fits. Measured at
+        T = 2048 against the builder's own placement (alternating runs): 3B Q2_K down (Q3_K, m 64, n 128, crossed)
+        5.74 -> 5.15 ms (that one put A and D of one k-tile in one region: the MAC cores' memory stall 1.58 -> 0.62 ms),
+        gate/up (g4) 7.41 -> 7.13, 3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged.
+        ``_place_apart`` against crossed (Q6_K, Q5_K, P5_128; K 2048 to 3072, random operands): the stalls 12 -> 7%, an
+        item 2.1 - 3.9% faster (a 27B Q6_K down's part 0.410 -> 0.397 ms), 0.5 - 1.5% at the smallest. A C object
+        with whole-line rows (``lines``) that crossed has no room for fits here, so such a GEMM takes whole-line drains
+        (``_lines_ok``): the 35B-A3B's Q6_K input projection at T 4096 5.66 -> 5.53 ms (with rows of its own columns
+        alone 5.41)."""
+        if g.slots > 2:  # (more C tiles than the plans place: the builder's own placement)
             return None
         two = g.halves == 2 or lp.pingpong or g.slots == 2
         if lp.csplit:
@@ -382,10 +391,10 @@ class GemmQdOperator(GemmQOperator):
         return None if dq is None else {**dq, "D": lay["D"]}
 
     def _dq_layout(self, g: Geometry, lp: L1Plan) -> dict[str, list[int]] | None:
-        """A GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core pinned (aiecc puts a table's
-        two copies in one region: every gather waits a cycle), of the MAC cores the D objects alone, at its addresses
-        (their other buffers aiecc's): D from region 1 on, the rest around it (``place_around``). None if it does not
-        fit."""
+        """A GEMM of a gather table's format whose MAC cores fit no plan: the dequantizing core pinned (nothing in
+        ``array.alloc``'s placement keeps a table's two copies apart, and in one region every gather waits a cycle), of
+        the MAC cores the D objects alone, at its addresses (their other buffers where the builder puts them): D from
+        region 1 on, the rest around it (``place_around``). None if it does not fit."""
         n, size = (dq := self._dq_buffers(g, lp.b_depth))["D"]
         if not any(k.startswith("tab") for k in dq):
             return None
@@ -415,38 +424,38 @@ class GemmQdOperator(GemmQOperator):
                                   if self.c_pack and self.slots > 1 else None, bands=self.bands, steps0=8,
                                   c_blocks=self.c_blocks, **self._pace_vars())
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         MR = self.nrows  # MAC rows
         m, n, halves = self.m, self.nm, self.halves  # (n: the MAC's columns)
         df = self.flow
         cb = self.c_bfp16
         D_ty = d_type(self.geo)
-        A_l2_ty = np.ndarray[(df.a_obj,), np.dtype[bfloat16]]
-        A_l1_ty = np.ndarray[(df.a_l1,), np.dtype[bfloat16]]
+        A_l2_ty = array((df.a_obj,), bfloat16)
+        A_l1_ty = array((df.a_l1,), bfloat16)
         c_elems = df.c_l1
         flat = cb or self.c_tail  # (whole-line windows: rows and the tail the memtile's last window reads)
-        C_l1_ty = np.ndarray[(c_elems,) if flat else (m, self.n_c), np.dtype[bfloat16]]
-        C_l2_ty = np.ndarray[(MR * c_elems,) if flat else (MR * m, self.n_c), np.dtype[bfloat16]]
-        acc_ty = np.ndarray[(m // 2 if self.csplit else m, n), np.dtype[bfloat16]]  # (csplit: a tile's first half)
-        sx_ty = np.ndarray[(m * n // 2 // self.sxp,), np.dtype[bfloat16]]
+        C_l1_ty = array((c_elems,) if flat else (m, self.n_c), bfloat16)
+        C_l2_ty = array((MR * c_elems,) if flat else (MR * m, self.n_c), bfloat16)
+        acc_ty = array((m // 2 if self.csplit else m, n), bfloat16)  # (csplit: a tile's first half)
+        sx_ty = array((m * n // 2 // self.sxp,), bfloat16)
 
         p = self.p
-        k_zero = Kernel(f"{p}_zero", "kernel.o", [acc_ty])
+        k_zero = Kernel(f"{p}_zero", [acc_ty])
         gelu = self.silu and self.act not in ("silu", "situ")  # (a GELU form: its table, ``kmath.TABLES``)
-        lut_ty = np.ndarray[(kmath.TABLES[self.act].table_words().size if gelu else 1,), np.dtype[np.uint32]]
-        k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [*[acc_ty] * halves, C_l1_ty, sx_ty,
+        lut_ty = array((kmath.TABLES[self.act].table_words().size if gelu else 1,), np.uint32)
+        k_silu = Kernel(f"{p}_{self.act}", [*[acc_ty] * halves, C_l1_ty, sx_ty,
                                                          *([lut_ty] * 2 if gelu else [np.int32]),
                                                          *[np.int32] * (max(self.c_parts, halves) - 1)]) if self.silu else None
-        # the table's two copies (gelu): in two regions where the layout is pinned (``_place_plan``); else where aiecc
-        # puts them (a mem_bank for them reshuffled aiecc's placement of the MAC loop's streams: memory stall +42%)
+        # the table's two copies (gelu): in two regions where the layout is pinned (``_place_plan``); else where the
+        # builder puts them (a mem_bank for them reshuffled its placement of the MAC loop's streams: memory stall +42%)
         lay = self._l1_layout()
-        k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty]) if self.pingpong else
-                Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, D_ty, acc_ty]))
-        k_pack = (Kernel(f"{p}_pack{self.slots}", "kernel.o", [acc_ty] * self.slots + [C_l1_ty]) if self.slots > 1 else
-                  Kernel(f"{p}_pack", "kernel.o", [acc_ty, C_l1_ty, *([np.int32] if self.carry else [])])) \
+        k_mm = (Kernel(f"{p}_mm2", [A_l1_ty, D_ty, acc_ty, acc_ty]) if self.pingpong else
+                Kernel(f"{p}_mm", [A_l1_ty, D_ty, acc_ty]))
+        k_pack = (Kernel(f"{p}_pack{self.slots}", [acc_ty] * self.slots + [C_l1_ty]) if self.slots > 1 else
+                  Kernel(f"{p}_pack", [acc_ty, C_l1_ty, *([np.int32] if self.carry else [])])) \
             if self.c_pack else None
-        sig_ty = np.ndarray[(kmath.SIGMOID255.table_words().size,), np.dtype[np.uint32]]
-        k_sig8 = Kernel(f"{p}_sig8", "kernel.o", [C_l1_ty, sig_ty, sig_ty]) if self.c_u8 else None
+        sig_ty = array((kmath.SIGMOID255.table_words().size,), np.uint32)
+        k_sig8 = Kernel(f"{p}_sig8", [C_l1_ty, sig_ty, sig_ty]) if self.c_u8 else None
 
         # B: shim -> memtile -> the column's dequantizing core (k-tile objects in dequant order), of two streams as packets
         ids = STREAM_IDS if self.up else (0,)
@@ -454,7 +463,7 @@ class GemmQdOperator(GemmQOperator):
         # D: the dequantizing core -> the column's MAC cores (broadcast)
         d_f = [ObjectFifo(D_ty, name=f"gqD_{c}", depth=D_DEPTH) for c in range(COLS)]
         if self.a_split:  # (A per column: its rows' strips of its K slice)
-            a_l3, a_split = DP.a_split_chain(df, np.ndarray[(MR * df.a_obj,), np.dtype[bfloat16]], A_l1_ty, MR)
+            a_l3, a_split = DP.a_split_chain(df, array((MR * df.a_obj,), bfloat16), A_l1_ty, MR)
             a_l1 = [[a_split[c][row] for c in range(COLS)] for row in range(MR)]
         else:
             a_l3, a_rows = DP.a_chain(df, A_l2_ty, A_l1_ty, MR)
@@ -464,10 +473,12 @@ class GemmQdOperator(GemmQOperator):
 
         silu = self.silu
 
-        def dq_fn(pc, prm, dfo, *rest):  # (rest: per weight stream its FIFO and its arguments)
+        def dq_fn(pc: PaceArgs | None, prm: ScratchpadParameter | None, dfo: ObjectFifoHandle,
+                  *rest: ObjectFifoHandle | Kernel | Buffer) -> None:
+            # (rest: per weight stream its FIFO and its arguments)
             args = split_arguments(self.w_streams, rest)
 
-            def item(*bs):
+            def item(*bs: Input) -> None:
                 cores = [w.core(b, dfo, a[1:]) for w, b, a in zip(self.w_streams, bs, args, strict=True)]
                 for _ in self._chunk_passes(prm):  # token chunks x passes: the weights stream once per chunk
                     for _ in self._turns():
@@ -481,10 +492,12 @@ class GemmQdOperator(GemmQOperator):
 
         pingpong = self.pingpong
 
-        def mac_fn(pc, prm, dfi, af, cf, zero, mm, *extra):
+        def mac_fn(pc: PaceArgs | None, prm: ScratchpadParameter | None, dfi: ObjectFifoHandle, af: ObjectFifoHandle,
+                   cf: ObjectFifoHandle, zero: Kernel, mm: Kernel, *extra: Kernel | Buffer) -> None:
             run_paced(pc, self.pace, lambda d: mac_item(prm, d, af, cf, zero, mm, *extra), dfi)
 
-        def mac_item(prm, dfi, af, cf, zero, mm, *extra):
+        def mac_item(prm: ScratchpadParameter | None, dfi: Input, af: ObjectFifoHandle, cf: ObjectFifoHandle,
+                     zero: Kernel, mm: Kernel, *extra: Kernel | Buffer) -> None:
             act_args = tuple(extra[-2:]) if gelu else (0,)  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
             if self.G > 1:  # row groups: per pass vp C objects of ``slots`` slots, each over the whole A strip
                 for _ in self._chunk_passes(prm):
@@ -500,9 +513,9 @@ class GemmQdOperator(GemmQOperator):
                                 af.release(1)
                                 dfi.release(1)
                         if c_pack:
-                            extra[0](*extra[1:1 + self.slots], c)
+                            DP.kernel(extra[0])(*extra[1:1 + self.slots], c)
                         if self.c_u8:
-                            extra[-3](c, extra[-2], extra[-1])
+                            DP.kernel(extra[-3])(c, extra[-2], extra[-1])
                         cf.release(1)
                 return
             if halves > 1:  # one A k-tile for both halves' D objects, a C tile each; their outputs as two C objects
@@ -522,16 +535,16 @@ class GemmQdOperator(GemmQOperator):
                     if self.c_parts == 2:  # (both halves in one C object: 576-byte rows)
                         c = cf.acquire(1)
                         for h in range(halves):
-                            extra[0](*accs, c, extra[2], *act_args, h)
+                            DP.kernel(extra[0])(*accs, c, extra[2], *act_args, h)
                         cf.release(1)
                         continue
                     for h in range(halves):
                         c = cf.acquire(1)
-                        extra[0](*accs, c, extra[2], *act_args, h)
+                        DP.kernel(extra[0])(*accs, c, extra[2], *act_args, h)
                         cf.release(1)
                 return
 
-            def mac_loop(acc: object) -> None:  # (a pass's k-tiles into its C tile)
+            def mac_loop(acc: Buffer | Val) -> None:  # (a pass's k-tiles into its C tile)
                 zero(acc)
                 if pingpong:  # acc -> accb -> acc: an even k-tile count ends in acc
                     for _ in range_(self.k_tiles // 2):
@@ -554,9 +567,9 @@ class GemmQdOperator(GemmQOperator):
                 for _ in self._chunk_passes(prm, step=2):
                     mac_loop(extra[1])
                     c = cf.acquire(1)
-                    extra[0](extra[1], c, extra[2], *act_args, 0)
+                    DP.kernel(extra[0])(extra[1], c, extra[2], *act_args, 0)
                     mac_loop(extra[1])
-                    extra[0](extra[1], c, extra[2], *act_args, 1)
+                    DP.kernel(extra[0])(extra[1], c, extra[2], *act_args, 1)
                     cf.release(1)
                 return
             for p_ in self._chunk_passes(prm, index=lines):
@@ -565,12 +578,12 @@ class GemmQdOperator(GemmQOperator):
                 acc = extra[1] if silu or c_pack else c
                 mac_loop(acc)
                 if silu:
-                    extra[0](acc, c, extra[2], *act_args)
+                    DP.kernel(extra[0])(acc, c, extra[2], *act_args)
                 elif lines:
                     c = cf.acquire(1)
-                    extra[0](acc, c, p_)
+                    DP.kernel(extra[0])(acc, c, p_)
                 elif c_pack:
-                    extra[0](acc, c)
+                    DP.kernel(extra[0])(acc, c)
                 cf.release(1)
 
         workers = []
@@ -579,7 +592,7 @@ class GemmQdOperator(GemmQOperator):
         for c in range(COLS):
             args = [a for w, (_, b) in zip(self.w_streams, b_f) for a in (b[c].cons(), *w.arguments("gq", c))]
             workers.append(Worker(dq_fn, [pcs.get((c, 2)), prm, d_f[c].prod(), *args],
-                                  tile=Tile(c, 2), stack_size=2048, dynamic_objfifo_lowering=True))
+                                  tile=Tile(c, 2), stack_size=2048))
             for row in range(MR):
                 extra = ([k_silu, Buffer(acc_ty, name=f"gq_acc_{c}_{row}"), Buffer(sx_ty, name=f"gq_sx_{c}_{row}")]
                          if silu else [k_pack, Buffer(acc_ty, name=f"gq_acc_{c}_{row}")] if c_pack else [])
@@ -598,14 +611,14 @@ class GemmQdOperator(GemmQOperator):
                 workers.append(Worker(mac_fn, [pcs.get((c, 3 + row)), prm, d_f[c].cons(), a_l1[row][c].cons(),
                                                c_l1[row][c].prod(), k_zero,
                                                k_mm, *extra],
-                                      tile=Tile(c, 3 + row), stack_size=self.mac_stack, dynamic_objfifo_lowering=True))
+                                      tile=Tile(c, 3 + row), stack_size=self.mac_stack))
 
         module = DP.resolve(self, workers, (a_l3, [f for l3, _ in b_f for f in l3], c_l3), MR)
         # the L1 budget / pinned layout describe these buffers (csplit: ``acc`` is a tile's first half)
         mac = self._buffers(self.geo, self.plan)
-        actual = {"A": DP.nbytes(A_l1_ty), "D": DP.nbytes(D_ty), "C": DP.nbytes(C_l1_ty), "sx": DP.nbytes(sx_ty),
-                  "acc": DP.nbytes(acc_ty) * (2 if self.csplit else 1),
-                  **{key + w.tag: DP.nbytes(ty) for w in self.w_streams for key, ty in w.types.items()}}
+        actual = {"A": A_l1_ty.nbytes, "D": D_ty.nbytes, "C": C_l1_ty.nbytes, "sx": sx_ty.nbytes,
+                  "acc": acc_ty.nbytes * (2 if self.csplit else 1),
+                  **{key + w.tag: ty.nbytes for w in self.w_streams for key, ty in w.types.items()}}
         planned = {k: v[1] for k, v in {**mac, **self._dq_buffers(self.geo, self.b_depth)}.items() if k in actual}
         assert actual == planned, (actual, planned)
         if lay is not None:
@@ -619,7 +632,11 @@ def k_tile_cycles(op: GemmQdOperator) -> float:
     cycle) and the column's weight stream (its tiles' bytes per k-tile at ~3.9 B per cycle: 56 GB/s over 8 columns at
     1.81 GHz). The dequant: ``TileFormat.dq_row_cycles``."""
     m, n = op.m, op.nm * op.halves  # (halves: the dequant converts, the MAC cores multiply both)
-    dq = sum(FORMATS[w.fmt].dq_row_cycles * w.nm * w.dq_halves for w in op.weights)
+    dq = 0.0
+    for w in op.weights:
+        cycles = FORMATS[w.fmt].dq_row_cycles
+        assert cycles is not None, f"{w.fmt}: no estimate"
+        dq += cycles * w.nm * w.dq_halves
     weights = sum(w.tiles * w.tile_bytes / (4 * w.nsb) for w in op.weights)  # (a tile: nsb super-blocks of 4 k-tiles)
     return max(dq, m * n / 8, 9 * m * len(op.weights), 9 * n, weights / 3.87)
 

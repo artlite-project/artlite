@@ -36,18 +36,21 @@ from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator
 from artlite.moe.gather import CombineOperator, GatherNormOperator, ds_row, wt_row
 from artlite.moe.plan import CHUNK
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
+from artlite.operators.fused import Library
+from artlite.overlay import OverlayDevice
 from artlite.prefill import gemm as PG
 from artlite.prefill.chunks import CHUNK_T
 
-from .image import EXPERT_UNITS
+from .image import EXPERT_UNITS, InklingImage
 
 
 class InkMoE:
     """The MoE blocks of an Inkling image's physical ``layers`` for chunks of ``sizes`` tokens in sub-chunks of at most
     ``sub`` (module docstring)."""
 
-    def __init__(self, image: object, *, layers: list[int], sizes: tuple[int, ...], sub: int, eps: float):
+    def __init__(self, image: InklingImage, *, layers: list[int], sizes: tuple[int, ...], sub: int, eps: float):
         cfg = image.cfg
         self.img, self.cfg, self.layers, self.sub = image, cfg, list(layers), sub
         self.H, self.E, self.K = cfg.hidden_size, cfg.n_experts, cfg.n_experts_used
@@ -124,7 +127,7 @@ class InkMoE:
         return self._ops.setdefault((op.kind, op.fmt, op.R, op.N, op.G, op.passes, op.cap, op.a_pitch), op)
 
     @property
-    def operators(self) -> list[object]:
+    def operators(self) -> list[ArtcOperator]:
         return [self.gnorm, *self._ops.values(), *self.comb.values()]
 
     # ------------------------------------------------------------------
@@ -155,7 +158,7 @@ class InkMoE:
                 out[c] = max(out.get(c, 0), 2 * COLS * self.cap * o.c_slot)
         return out
 
-    def items(self, L: int, T: int, *, sl: object, norm: str) -> list[tuple]:
+    def items(self, L: int, T: int, *, sl: Callable[[str, int, ArtcOperator, int], str], norm: str) -> list[tuple]:
         """Layer L's block for a chunk of T tokens after its router (the host's routing before the first): the
         gathered norm, the units' GEMMs, the combine. ``sl(buf, off, op, i)``: the prefill's slices; ``norm``: the
         FFN norm weight's slice."""
@@ -173,18 +176,18 @@ class InkMoE:
     # The host step
     # ------------------------------------------------------------------
 
-    def logits(self, *, n: int, dev: object) -> np.ndarray:
+    def logits(self, *, n: int, dev: OverlayDevice) -> np.ndarray:
         """The n valid tokens' router logits (n, E) fp32 (``host_route``'s)."""
         rows = self._router_rows(n=n, dev=dev)
         return rows.reshape(n, COLS, self.router_pitch)[:, :, :self.E // COLS].reshape(n, self.E)
 
-    def _router_rows(self, *, n: int, dev: object) -> np.ndarray:
+    def _router_rows(self, *, n: int, dev: OverlayDevice) -> np.ndarray:
         """The n valid tokens' router rows (n, COLS router_pitch) fp32 (LG)."""
         rb = 4 * COLS * self.router_pitch
         dev.fetch("LG", 0, n * rb)
         return dev.view("LG")[:n * rb].view(np.float32).reshape(n, -1)
 
-    def host_route(self, L: int, *, n: int, xf: str, dev: object, lib: object,
+    def host_route(self, L: int, *, n: int, xf: str, dev: OverlayDevice, lib: Library,
                    buf: Callable[[str], tuple[str, int]] | None = None) -> None:
         """Route the n valid tokens of a chunk from layer L's logits (LG) and write what the gathered norm needs
         (module docstring's step 2): the plan, its control streams (the gathered norm reads XF's rows, ``xf``: its
@@ -204,7 +207,7 @@ class InkMoE:
         lib.set_params({f"{N_PARAM}{c}": int(v) for c, v in enumerate(counts)})
         self._routed = (L, n, plan, wts)
 
-    def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object,
+    def host_streams(self, L: int, *, n: int, T: int, dev: OverlayDevice, lib: Library,
                      buf: Callable[[str], tuple[str, int]] | None = None) -> None:
         """The rest of layer L's routed work (after ``host_route``): the markers in XP, the control streams of the units'
         GEMMs and of the combine, the weights into DS."""
@@ -221,7 +224,9 @@ class InkMoE:
         row = 2 * ds_row(0, self.K)
         _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
 
-    def _write(self, name: str, op: object, work: object, *, dev: object, at: int, **kw: object) -> None:
+    def _write(self, name: str, op: ExpertGemmOperator | GatherNormOperator | CombineOperator,
+               work: MP.Plan | np.ndarray, *, dev: OverlayDevice, at: int,
+               **kw: int | tuple[tuple[int, int], ...]) -> None:
         """An operator's control streams (``op.streams`` of ``work``, the plan or its rows) into its buffer ``name`` (at
         device address ``at``), their bytes flushed (the buffers hold the largest chunk's)."""
         out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)
@@ -229,7 +234,7 @@ class InkMoE:
             dev.flush(name, offset, nbytes)
 
     @staticmethod
-    def _addr(name: str, *, dev: object, lib: object, buf: Callable[[str], tuple[str, int]] | None) -> int:
+    def _addr(name: str, *, dev: OverlayDevice, lib: Library, buf: Callable[[str], tuple[str, int]] | None) -> int:
         """A buffer's device address (``buf``: a name's device buffer and offset)."""
         b, o = buf(name) if buf is not None else (name, 0)
         return txn.device_address(dev.buffers[b], o, lib._ctx)

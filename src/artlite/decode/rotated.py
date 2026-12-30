@@ -13,8 +13,10 @@ The model gives each phase's rotation objects (``rot_objects``: its data region'
 F_ROTE phase emits (``rot_copies``) and routes the outputs (``x_to``: values into a phase's x, ``emit_copies``: an F_ROTE
 emission)."""
 
+from __future__ import annotations
+
 import itertools
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -22,7 +24,7 @@ from ml_dtypes import bfloat16
 from .. import txn
 from ..operators.design import COLS
 from ..overlay import Sequence
-from ..paro import Rotation, TanForm
+from ..paro import ParoTensor, Rotation, TanForm
 from . import phases as mp
 from .design import ROT_GROUP, ROT_OBJ
 from .image import Region
@@ -53,6 +55,12 @@ from .protocol import (
 from .protocol import rot_objects as pack_rot_objects
 from .step import StepPlan
 
+if TYPE_CHECKING:  # (what the mixins are mixed into, for the type checker alone)
+    from .image import TileImage as _Image
+    from .model import ModelOverlay as _Overlay
+else:
+    _Image = _Overlay = object
+
 
 class XFill(NamedTuple):
     """A fill task of ``fills_and_drains``: nbytes from an offset (ACT; an A fill's: W), ``Sequence.fill``'s dims,
@@ -65,8 +73,13 @@ class XFill(NamedTuple):
     iteration: tuple[int, int] | None = None
 
 
-class RotatedOverlay:
+class RotatedOverlay(_Overlay):
     """The mixin of a ``model.ModelOverlay`` whose phases rotate their inputs (module docstring)."""
+
+    rot_sink: int  # (the sink's offset in ACT, ``sink_out``: the model's ``_plan``)
+    if TYPE_CHECKING:  # (the model overlay's, declared for the type checker alone)
+
+        def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None: ...
 
     def rot_kind(self, name: str) -> str | None:
         """A phase's kind: "in", "psq", "rotx" or None (another phase)."""
@@ -307,7 +320,7 @@ def folded(w: np.ndarray, inverse: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
     return np.einsum("ngk,gkj->ngj", m, inv_t).reshape(m.shape[0], G * g)
 
 
-class RotatedImage:
+class RotatedImage(_Image):
     """The mixin of a ``image.TileImage`` whose linears take rotated inputs: data regions of rotation objects on the A
     runs (``rot_data``: per column the objects of each part, two groups per A object, ``protocol.rot_objects``)."""
 
@@ -334,8 +347,12 @@ class RotatedImage:
         cache = self.__dict__.setdefault("_rot_tans", {})
         key = (tensor, None if gamma is None else gamma.tobytes(), 0 if tensor or gamma is not None else groups)
         if key not in cache:
-            rot = self.gguf.tensor(tensor).rot() if tensor else Rotation.identity(
-                gamma.size if gamma is not None else groups * ROT_GROUP)
+            if tensor:
+                t = self.gguf.tensor(tensor)
+                assert isinstance(t, ParoTensor), tensor
+                rot = t.rot()
+            else:
+                rot = Rotation.identity(gamma.size if gamma is not None else groups * ROT_GROUP)
             cache[key] = rot.tan_form(gamma, unit=True).objects()
         return cache[key]
 

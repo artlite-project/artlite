@@ -473,7 +473,7 @@ def link() -> Fig:
     """The call graph that separates resident code from pages, and the links it gives."""
     fig = Fig(desc="Left: the core's main loop calls the GEMM, the matrix kernel and the pager directly, so they are resident; it "
               "reaches the attention and the norm only through state words, so each is a page with what it calls. Right: "
-              "aiecc's link has the resident code and the startup code at 16 KB's scale; each page's link has the same "
+              "the build's link has the resident code and the startup code at 16 KB's scale; each page's link has the same "
               "resident code and the page in the place of the startup code", height=276)
     core = paged_core("sd15", 2)
     fig.panel(0, 0, 520, 276)
@@ -499,7 +499,7 @@ def link() -> Fig:
     x0, w, h = 552, WIDTH - 553, 34
     s = w / PM
     start = x0 + core.resident * s
-    for y, name, n in ((34, "aiecc's link", 0), (124, "page: norm", core.pages["ln"]), (214, "page: attention", core.pages["a"])):
+    for y, name, n in ((34, "the build's link", 0), (124, "page: norm", core.pages["ln"]), (214, "page: attention", core.pages["a"])):
         fig.text(x0, y - 9, name, "h")
         fig.rect(x0, y, w, h, "free", 4)
         fig.rect(x0, y, start - x0 - 1, h, "res", 4)

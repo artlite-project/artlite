@@ -152,11 +152,11 @@ class Gemm:
     rec: int = 0
     gsize: int = 0
     ch_off: int = 0
-    x_np: int | None = None
-    y_np: int | None = None
+    x_np: int = 0  # (0: the column's token panels; so is y_np, with a GEGLU's padding)
+    y_np: int = 0
     stf: int = 0
     p0: int = 0
-    npo: int | None = None
+    npo: int = 0  # (0: all from p0)
     conv: ConvSpec | None = None
     ch_step: int = 0
     ch_real: int = 0
@@ -343,6 +343,7 @@ class Gemm:
                         # [A | B] tables)
                         ow = self.nres * D.A_OBJ // 4
                         tab = {Out.ROPE2: ROPE2_TAB, Out.ROPE40: ROPE40_TAB}.get(self.out, ct)
+                        assert self.res is not None  # (the RoPE kinds' tables)
                         out.append({"addr": self.res + t * tab, "nwords": ow, "dims": contig(ow)})
                     elif self.res is not None:  # (the object (sl npass + P0 + p, t))
                         ow = self.nres * D.A_OBJ // 4

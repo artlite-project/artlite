@@ -12,6 +12,7 @@ from ...npu_regs import CORE_CONTROL_RESET, CORE_TILE, MEM_TILE, tile_map
 _START_QUEUES = {0: (*txn.QUEUE[txn.S2MM], *txn.QUEUE[txn.MM2S]), 1: MEM_TILE.start_queues,
                  2: CORE_TILE.start_queues}  # (shim, memory tile, core: DMA start queues)
 _CORE_CONTROL = CORE_TILE.control[0]
+_CORE_LOCKS, _MEM_LOCKS = CORE_TILE.locks, MEM_TILE.locks
 _CORE_DMA_CTRL = CORE_TILE.channel_ctrl  # (a core's DMA channel controls: Reset is bit 1)
 
 
@@ -44,8 +45,8 @@ def prune(cfg: np.ndarray, zero: Collection[int] = ()) -> tuple[np.ndarray, list
         if op == txn.OP_WRITE:
             if off in _START_QUEUES.get(min(row, 2), ()):
                 started.add(tile)
-            lock = ((row >= 2 and CORE_TILE.locks[0] <= off < CORE_TILE.locks[1])
-                    or (row == 1 and MEM_TILE.locks[0] <= off < MEM_TILE.locks[1]))
+            lock = ((row >= 2 and _CORE_LOCKS[0] <= off < _CORE_LOCKS[1])
+                    or (row == 1 and _MEM_LOCKS[0] <= off < _MEM_LOCKS[1]))
             if lock and off % 16 == 0 and tile not in started:
                 if locks.get(reg, 0) == v:
                     drop.add(k)

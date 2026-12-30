@@ -442,6 +442,7 @@ class ExpertPool:
         ring."""
         v = self._pending.pop(k)
         L, at, counts = v.L, v.at, v.counts
+        assert counts is not None, k  # (its routing is known: ``route``)
         (g, row), slot, n = self.row[L], self.slot[L], sum(self._tokens)
         score, old = g.score[row], DECAY ** n
         score *= old

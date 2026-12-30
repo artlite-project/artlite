@@ -1009,7 +1009,7 @@ class Timeline:
         """Per kind of dispatch with samples, the medians (the busiest kinds first)."""
         mhz, rate = self.args.mhz, self.args.rate
         ms = lambda cycles: cycles / (mhz * 1e3)
-        out = []
+        out: list[dict[str, Any]] = []
         for shape in self.shapes.values():
             kind = {"label": shape.label, "design": shape.design, "segments": sum(shape.counts.values()),
                     "dispatches": shape.runs}

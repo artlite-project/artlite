@@ -110,10 +110,10 @@ void {P}_c(void) __attribute__((alias("{P}_a")));
 
 def test_rename_and_errors() -> None:
     ks = KernelSource(_source(2, 8))
-    mlir = f'func.func private @{P}_entry(memref<64xi32>) attributes {{link_with = "kernel.o"}}'
-    assert ks.rename(mlir) == mlir.replace(f"{P}_entry", ks.name(f"{P}_entry"))
+    design = f'{{"functions": {{"{P}_entry": ["64xi32"]}}}}'
+    assert ks.rename(design) == design.replace(f"{P}_entry", ks.name(f"{P}_entry"))
     with pytest.raises(KernelSourceError, match="not defined by the kernel source"):
-        ks.rename(f"@{P}_missing")
+        ks.rename(f'"{P}_missing"')
     with pytest.raises(KernelSourceError, match="used but not defined"):
         KernelSource(f"void {P}_x() {{ {P}_y(); }}")
 

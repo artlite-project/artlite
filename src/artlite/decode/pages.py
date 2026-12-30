@@ -20,24 +20,31 @@ schedule ledger's core rows keep it per commit):
   bytes into a page. The model cores (GDN, attention) are full on the MoE designs and keep their own code.
 """
 
+from __future__ import annotations
+
 import dataclasses
 import functools
 import itertools
 import sys
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import numpy as np
-from aie.iron import Buffer, Lock
-from aie.iron.device import Tile
 
 from .. import settings, txn
 from ..formats import slot
 from ..formats.common import table_copies
+from ..iron import Buffer, Lock, PacketFlow
+from ..iron.device import Tile
+from ..iron.types import array
 from ..operators import cdo, paging
 from ..operators.design import COLS
 from ..overlay import OverlayDevice
 from . import gemv
 from .protocol import PG_BD, PG_CH, PG_PAGE_ID, PG_REQ_ID, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE
+
+if TYPE_CHECKING:
+    from .design import DecodeOverlayOperator
 
 # paged formats whose pages a memtile channel's free BDs hold: one channel for both core halves next to a dense design of 4
 # slots (BDs 4 .. 23, two per format), a channel per core half in a design of 8 (BDs 10 .. 23, 34 .. 47)
@@ -55,19 +62,20 @@ class OverlayPages:
     """The paged code of ``DecodeOverlayOperator`` (a mixin: the design's features and formats as its attributes)."""
 
     @property
-    def route_page(self) -> bool:
+    def route_page(self: DecodeOverlayOperator) -> bool:
         """(moe) Whether the routing is a page of the helper (after the paged formats' pages: their ids from 1): a rotated
         design's, whose helper holds the rotations (``rote`` ..), a states design's (the mixes, the residual stream), or a
         design of 8 slots' (the experts' accumulators and the strips of 8 slots)."""
         return self.moe and (self.rot or self.states or self.slots == 8) and bool(self.paged)
 
-    def helper_feature_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    def helper_feature_pages(self: DecodeOverlayOperator) -> tuple[tuple[str, tuple[str, ...], str], ...]:
         """The helper's pages past the paged formats', in the order of their ids (after the formats': ``helper_page``):
         (name, entries, the resident kernel that calls them). ROUTE (``route_page``); a residual stream's INK (the step,
         the partial sums, the coefficient sets) and MIX (the blends); a combine's HCC (``hcomb``, ``hinj``, ``hengh``:
         phases without tiles), the Engram's sums and gates ENG and QSA's five (``QSA_PAGES``), at 8 slots an hcd's state
         work HCD and an hcu's HCU (resident at 4 slots: ``hsstrip``); the model's (``model_pages``)."""
         p, task = self.pfx, f"{self.pfx}_htask"
+        out: list[tuple[str, tuple[str, ...], str]]
         out = [("ROUTE", (f"{p}_pgr_route",), f"{p}_hbegin")] if self.route_page else []
         if self.ink:
             out += [("INK", (f"{p}_pgr_ink",), task), ("MIX", (f"{p}_pgr_mix",), task)]
@@ -78,40 +86,40 @@ class OverlayPages:
                 out += [("HCD", (f"{p}_pgr_hcd", f"{p}_pgr_hcoef"), task), ("HCU", (f"{p}_pgr_hcu",), task)]
         return (*out, *self.model_pages)
 
-    def helper_page(self, name: str) -> int:
+    def helper_page(self: DecodeOverlayOperator, name: str) -> int:
         """The id of the helper's page ``name`` (``helper_feature_pages``), 0: none."""
         names = [n for n, _, _ in self.helper_feature_pages()]
         return len(self.pages) + 1 + names.index(name) if name in names else 0
 
     @property
-    def ink_page(self) -> int:
+    def ink_page(self: DecodeOverlayOperator) -> int:
         """(states) The id of the helper's INK page, MIX the next (``helper_feature_pages``), 0: none."""
         return self.helper_page("INK")
 
     @property
-    def hc_page(self) -> int:
+    def hc_page(self: DecodeOverlayOperator) -> int:
         """(hc) The id of the helper's HCC page, ENG and QSA's the next (``helper_feature_pages``), 0: none."""
         return self.helper_page("HCC")
 
     @property
-    def hcs_page(self) -> int:
+    def hcs_page(self: DecodeOverlayOperator) -> int:
         """(hc, 8 slots) The id of the helper's HCD page, HCU the next (``helper_feature_pages``), 0: their work resident
         (``hsstrip``)."""
         return self.helper_page("HCD")
 
     @property
-    def model_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    def model_pages(self: DecodeOverlayOperator) -> tuple[tuple[str, tuple[str, ...], str], ...]:
         """The model's pages of the helper (name, entries, the resident kernel that calls them), the last of
         ``helper_feature_pages``."""
         return ()
 
     @property
-    def model_page(self) -> int:
+    def model_page(self: DecodeOverlayOperator) -> int:
         """The id of the model's first page of the helper (``model_pages``), 0: none."""
         return self.helper_page(self.model_pages[0][0]) if self.model_pages else 0
 
     @functools.cached_property
-    def tile_entries(self) -> tuple[dict[str, dict[tuple[str, ...], str]], ...]:
+    def tile_entries(self: DecodeOverlayOperator) -> tuple[dict[str, dict[tuple[str, ...], str]], ...]:
         """Per core half the format pages' entries past the GEMV's: kind -> page (its formats) -> its kernel. The main
         core's: "pgx" an expert down tile's collect (``xpages``; optional), "pga" a down tile's acc of slots 0 .. 3
         (``dpages``), "pgh" an hcu tile's placement (``pgh_pages``), "pgp" the B_PAIR blocks (``pg_pairs``); the helper's:
@@ -127,7 +135,7 @@ class OverlayPages:
                  "pgq": of("pgq", self.pages if self.qtails and self.moe else ())})
 
     @functools.cached_property
-    def entry_index(self) -> dict[str, int]:
+    def entry_index(self: DecodeOverlayOperator) -> dict[str, int]:
         """The kinds of ``tile_entries`` -> their entry's index (the GEMV's: 0), one on every page that has the kind: the
         first where none of these pages has another. pgx's is its own on every page: ``collect`` takes a page with that
         entry for one that collects the tile."""
@@ -143,25 +151,25 @@ class OverlayPages:
         return out
 
     @property
-    def pg_words(self) -> int:
+    def pg_words(self: DecodeOverlayOperator) -> int:
         """The pager's state words (``paging.PageSpec.words``): the page's id and as many entries as a page has."""
         return max(paging.STATE_WORDS, 2 + max(self.entry_index.values(), default=0))
 
     @property
-    def pg_pairs(self) -> bool:
+    def pg_pairs(self: DecodeOverlayOperator) -> bool:
         """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are an entry of the BFP16 page
         (``pgp_bfp16``): an MoE design of 8 slots, its main core's program memory for the experts' epilogues."""
         return self.moe and self.ls == 8 and (self.wide or self.rg) and "BFP16" in self.paged
 
     @property
-    def att_page(self) -> int:
+    def att_page(self: DecodeOverlayOperator) -> int:
         """The main core's page of the attention's gates (``mgate``'s and ``mrelay``'s work: phases without tiles; its id
         after the formats' pages), 0: resident. An MoE design of 8 slots: its main core's program memory for the experts'
         epilogues."""
         return len(self.pages) + 1 if self.gate and self.moe and self.slots == 8 and self.paged else 0
 
     @property
-    def pgh_pages(self) -> tuple[tuple[str, ...], ...]:
+    def pgh_pages(self: DecodeOverlayOperator) -> tuple[tuple[str, ...], ...]:
         """(hc, 8 slots) The main core's format pages with an entry that places an hcu tile's rows into the hold
         buffer's ring (``pgh``, ``cend``): those of the hcu phases' formats (``hcu``)."""
         if not (self.hc and self.slots == 8 and self.paged):
@@ -170,19 +178,19 @@ class OverlayPages:
         return tuple(g for g in self.pages if set(g) & hcu)
 
     @property
-    def pgm_pages(self) -> tuple[tuple[str, ...], ...]:
+    def pgm_pages(self: DecodeOverlayOperator) -> tuple[tuple[str, ...], ...]:
         """(hc, 8 slots: ``hcs_page``) The helper's format pages with an entry that mixes an hcu's rows (``pgm``;
         ``hmix``, K_HTMIX): those of the hcu phases' formats (``hcu``)."""
         hcu = set(self.hcu or self.paged) if self.hcs_page else set()
         return tuple(g for g in self.pages if set(g) & hcu)
 
     @property
-    def helper_pages(self) -> int:
+    def helper_pages(self: DecodeOverlayOperator) -> int:
         """(paged formats) The helper's pages past the formats' (``helper_feature_pages``)."""
         return len(self.helper_feature_pages())
 
     @property
-    def pg_split(self) -> bool:
+    def pg_split(self: DecodeOverlayOperator) -> bool:
         """Whether each core half's pages have a dedicated memtile channel (``pg_channels``), their BDs in both halves of
         the memtile's BDs alike: a design of 8 slots, an MoE design of more than 4 paged formats, or of fewer whose
         pages, the helper's (hyper-connections' eight) among them, are more than PG_CH's BDs from PG_BD on."""
@@ -190,7 +198,7 @@ class OverlayPages:
         return self.slots >= 8 or (self.moe and (n > 4 or 2 * n + self.helper_pages > 48 - PG_BD))
 
     @property
-    def pg_channels(self) -> tuple[int, int]:
+    def pg_channels(self: DecodeOverlayOperator) -> tuple[int, int]:
         """The memtile MM2S channel of each core half's pages: PG_CH (odd: BDs 24-47) for up to 4 paged formats or an MoE
         design, else 4 (even: BDs 0-23; a dense design's memtile channels take BDs 0-3 and 24-39 of them); ``pg_split``: 4
         and 5."""
@@ -200,7 +208,7 @@ class OverlayPages:
         return ch, ch
 
     @property
-    def pg_store(self) -> tuple[int, int, int]:
+    def pg_store(self: DecodeOverlayOperator) -> tuple[int, int, int]:
         """(first BD, store address, bytes) of the page store: PG_BD, PG_STORE, PG_STORE_BYTES for up to 4 paged
         formats; of more, a BD per format and core half up to the channel's last (``pg_channels``' parity: 47 or 23), and
         per format and core half its page's stream (control packets: 1.5 B per byte of code and data, the code at most
@@ -222,18 +230,18 @@ class OverlayPages:
         return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n + self.helper_pages), 0x80000 - size, size
 
     @property
-    def helper_store_pages(self) -> int:
+    def helper_store_pages(self: DecodeOverlayOperator) -> int:
         """(``pg_store``) The helpers' page store's room past the formats' pages, in pages of PG_ROOM: QSA's five
         pages' (``QSA_STORE_PAGES``), an hcd's and an hcu's and, one, a combine's and the Engram's (``hcs_page``), the
         model's (``model_pages``)."""
         return QSA_STORE_PAGES * int(self.qsa > 0) + 3 * int(bool(self.hcs_page)) + len(self.model_pages)
 
     @property
-    def pg_store_page(self) -> int:
+    def pg_store_page(self: DecodeOverlayOperator) -> int:
         """Bytes of a page's stream at most (``pg_store``), its state and wake words included."""
         return -(-(3 * PG_ROOM // 2 + 64) // 64) * 64
 
-    def pg_halves(self) -> tuple[tuple[int, int, int, int], ...]:
+    def pg_halves(self: DecodeOverlayOperator) -> tuple[tuple[int, int, int, int], ...]:
         """Per page store (``pg_split``: per core half, the bytes halved: ``page_store`` splits them by the streams)
         (channel, first BD, store address, bytes)."""
         bd0, base, size = self.pg_store
@@ -243,7 +251,7 @@ class OverlayPages:
         n, main = len(self.pages), (size - qp) // 2
         return ((4, bd0, base, main), (5, 48 - n - self.helper_pages, base + main, size - main))
 
-    def _page_spec(self) -> paging.PageSpec:
+    def _page_spec(self: DecodeOverlayOperator) -> paging.PageSpec:
         """The pager of the paged formats (main core: half 0, helper: half 1)."""
         (h0, c0), (h1, c1) = (paging.request(stream_id=i, channel=ch) for i, ch in zip(PG_REQ_ID, self.pg_channels))
         bd0 = self.pg_store[0]
@@ -252,11 +260,11 @@ class OverlayPages:
                                check=self.page_check, words=self.pg_words)
 
     @property
-    def page_check(self) -> bool:
+    def page_check(self: DecodeOverlayOperator) -> bool:
         """(``ARTLITE_PAGE_CHECK``) The main and helper cores check their calls of page entries (``paging.PageSpec``)."""
         return bool(self.paged) and settings.PAGE_CHECK.get()
 
-    def page_store(self) -> tuple[paging.Store, ...] | None:
+    def page_store(self: DecodeOverlayOperator) -> tuple[paging.Store, ...] | None:
         """The compiled design's page stores (the paged formats' pages of the main cores, then of the helpers; ``pg_split``:
         a store per core half), checked against the design's configuration; None without paged formats."""
         if not self.paged:
@@ -318,7 +326,7 @@ class OverlayPages:
             store.check(values, range(COLS))
         return stores
 
-    def page_prologue(self, stores: tuple[paging.Store, ...]) -> np.ndarray:
+    def page_prologue(self: DecodeOverlayOperator, stores: tuple[paging.Store, ...]) -> np.ndarray:
         """The transaction that makes the pages loadable: the stores and their BDs in every memtile, every paging core's
         state words cleared (a configuration rewrites the slot's start with the startup code)."""
         t = txn.Txn()
@@ -327,7 +335,7 @@ class OverlayPages:
         self.clear_states(t, (self.MAIN_ROW, self.HELPER_ROW))
         return t.words()
 
-    def clear_states(self, t: txn.Txn, rows: tuple[int, ...]) -> None:
+    def clear_states(self: DecodeOverlayOperator, t: txn.Txn, rows: tuple[int, ...]) -> None:
         """The paging cores' state words cleared in every column (``page_check``: the main and helper cores' trap words
         too)."""
         for c in range(COLS):
@@ -336,7 +344,7 @@ class OverlayPages:
                 if self.page_check and row in (self.MAIN_ROW, self.HELPER_ROW):
                     t.write32(txn.tile_address(c, row, PG_STATE + 4 * self.pg_words), 0)
 
-    def load_pages(self, dev: OverlayDevice) -> None:
+    def load_pages(self: DecodeOverlayOperator, dev: OverlayDevice) -> None:
         """The pages loadable before each of ``dev``'s dispatches (``OverlayDevice.set_prologue``; a hang's report names
         each core's: ``watch_pages``); ``page_check``: a dispatch in which a main or helper core called an entry its page
         lacks raises after it (``paging.traps``)."""
@@ -348,15 +356,16 @@ class OverlayPages:
         if self.page_check:
             dev.after = functools.partial(_check_traps, dev, pagers)
 
-    def _page_parts(self) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock], list]:
+    def _page_parts(self: DecodeOverlayOperator) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock],
+                                                          list[PacketFlow]]:
         """(paged formats) Per column the main core's state words and the column's page store, the helper's state words
         (placed buffers), the cores' wake locks and their page and request flows."""
         P, mr, hr = self.PREFIX, self.MAIN_ROW, self.HELPER_ROW
         pg_main, pg_help, locks, flows = {}, {}, [], []
-        st_ty = np.ndarray[(self.pg_words + self.page_check,), np.dtype[np.int32]]  # (``page_check``: the trap)
+        st_ty = array((self.pg_words + self.page_check,), np.int32)  # (``page_check``: the trap)
         for c in range(COLS) if self.paged else ():
             mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
-            store = Buffer(np.ndarray[(self.pg_store[2] // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_pgstore{c}",
+            store = Buffer(array((self.pg_store[2] // 4,), np.int32), tile=mem, name=f"{P}_pgstore{c}",
                            address=self.pg_store[1])
             pg_main[c] = [Buffer(st_ty, tile=main, name=f"{P}_pgst{c}_{mr}", address=PG_STATE), store]
             pg_help[c] = [Buffer(st_ty, tile=helper, name=f"{P}_pgst{c}_{hr}", address=PG_STATE)]

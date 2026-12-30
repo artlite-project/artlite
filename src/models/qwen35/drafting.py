@@ -68,7 +68,9 @@ class MtpDrafting:
         if m.cfg.hc:
             return m.overlay.hc.streams(m.overlay.last_s)[:n].reshape(n, -1)
         if m._rounds is not None:
-            return m._normed(m._hid[:n].copy())
+            hid = m._hid
+            assert hid is not None  # (kept by every step of several lanes)
+            return m._normed(hid[:n].copy())
         return m._normed(np.stack([m.overlay.hidden(-1, s) for s in range(n)]))
 
     def follow(self, n: int, x: np.ndarray) -> None:

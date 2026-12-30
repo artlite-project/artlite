@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from artlite.decode.screen import ScreenedRow
+
 from ..overlay_model import OverlayModel
 from ..sampling import LogitsLike
 from ..structured import Vocab
@@ -88,7 +90,8 @@ def request_options(fields: dict[str, Any]) -> Options | None:
 def _values(row: LogitsLike, ids: list[int], cap: Any) -> np.ndarray:
     """The logits (float64) of tokens ``ids`` in a row (an array, or a screened head's row: exact), under the model's
     soft cap ``cap`` (None: capped already)."""
-    r = row.at(np.asarray(ids, np.int32)) if hasattr(row, "at") else np.asarray(row, np.float32)[np.asarray(ids)]
+    r = row.at(np.asarray(ids, np.int32)) if isinstance(row, ScreenedRow) else \
+        np.asarray(row, np.float32)[np.asarray(ids)]
     r = np.asarray(r, np.float32)
     return np.asarray(cap(r) if cap is not None else r, np.float64)
 
@@ -96,8 +99,10 @@ def _values(row: LogitsLike, ids: list[int], cap: Any) -> np.ndarray:
 def _after(npu: OverlayModel, token: int) -> LogitsLike:
     """The next token's logits after running ``token``: the overlay's raw row (not capped; a screened head's exact
     where read)."""
-    row = npu.steps([token])[0]
-    return row if hasattr(row, "at") else np.array(row, copy=True)
+    out = npu.steps([token])
+    assert out is not None  # (logits=True)
+    row = out[0]
+    return row if isinstance(row, ScreenedRow) else np.array(row, copy=True)
 
 
 def _pieces(v: Vocab) -> dict[bytes, list[int]]:

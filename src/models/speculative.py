@@ -292,7 +292,11 @@ class SpeculativeMixin:
                 else:
                     m, agree, d = ctx.draft(k) if ctx is not None else (0, ONE, [])
                     # (a shared step: the drafter guesses for the lane's share of its slots)
-                    kd = k if b is None else max(min(k, self.share - 1 - c), 0)
+                    kd = k
+                    if b is not None:
+                        share = self.share
+                        assert share is not None  # (a lane with a budget has a share)
+                        kd = max(min(k, share - 1 - c), 0)
                     j = plan.choose(m, len(d), agree=agree, drafter=kd > 0 and self._drafting)
                     mtp = j is None
                     d = self._mtp(token, kd, penalties) if mtp else d[:j]

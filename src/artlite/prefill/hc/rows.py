@@ -7,13 +7,24 @@ walks it to core (c, 2) token-major, a row (H) per object; the core copies each 
 writes to the group's rows."""
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import forever_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import forever_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.design import COLS, steps, stream_walk
@@ -44,22 +55,22 @@ class HcRowsOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, H=self.H)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, H, hc, p = self.T, self.H, self.hc, self.p
         n, blk = T * hc * H, 8 * hc * H
         n_g = T // (8 * COLS)  # token groups per column
-        bf = np.dtype[bfloat16]
-        row_ty = np.ndarray[(H,), bf]
-        k_copy = Kernel(f"{p}_copy", "kernel.o", [row_ty, row_ty])
+        bf = bfloat16
+        row_ty = array((H,), bf)
+        k_copy = Kernel(f"{p}_copy", [row_ty, row_ty])
         walk = stream_walk(blk, [(8, H), (hc, 8 * H), (H // 512, 512), (512, 1)])  # ([token][stream][H])
-        xm = [ObjectFifo(np.ndarray[(blk,), bf], name=f"hr_x{c}", depth=2) for c in range(COLS)]
+        xm = [ObjectFifo(array((blk,), bf), name=f"hr_x{c}", depth=2) for c in range(COLS)]
         x1 = [xm[c].cons().forward(tile=Tile(c, 1), obj_type=row_ty, depth=2, name=f"hr_x1{c}", to_stream=walk)
               for c in range(COLS)]
         om = [ObjectFifo(row_ty, name=f"hr_o{c}", depth=2) for c in range(COLS)]
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(x_f, o_f, kc, t_p):
+        def core(x_f: ObjectFifoHandle, o_f: ObjectFifoHandle, kc: Kernel, t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for _ in steps(n_g * 8 * hc, t_p, 8 * COLS // (8 * hc)):
                     x, o = x_f.acquire(1), o_f.acquire(1)
@@ -70,7 +81,7 @@ class HcRowsOperator(ArtcOperator):
         workers = [Worker(core, [x1[c].cons(), om[c].prod(), k_copy, p_t], tile=Tile(c, 2), stack_size=self.STACK,
                           while_true=False) for c in range(COLS)]
 
-        def seq(x, y, xh, oh):
+        def seq(x: RuntimeData, y: RuntimeData, xh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             tg = TaskGroup()
             for c in range(COLS):  # (a group's block in, its rows out: 8 hc H contiguous each)
                 tap = TensorAccessPattern((n,), c * blk, [1, n_g, blk // 1024, 1024], [0, COLS * blk, 1024, 1])
@@ -80,5 +91,5 @@ class HcRowsOperator(ArtcOperator):
 
         x_h = [f.prod(tile=Tile(c, 0)) for c, f in enumerate(xm)]
         o_h = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(om)]
-        vt = np.ndarray[(n,), bf]
-        return Program(NPU2(), Runtime(seq, [vt, vt, x_h, o_h]), workers=workers).resolve_program()
+        vt = array((n,), bf)
+        return Program(Runtime(seq, [vt, vt, x_h, o_h]), workers=workers).resolve_program()

@@ -3,29 +3,33 @@
 import itertools
 
 import numpy as np
-from aie.dialects.aiex import npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from ...array.model import Module
+from ...iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.recorder import Val
+from ...iron.registers import npu_write32
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, plus_i32, range32, stream_walk
+from ...operators.design import COLS, stream_walk
 from ...operators.kernel_source import kernel_prefix
 from ...operators.kmath import ACC_C
 from ...operators.l1_layout import pin_l1_buffers
@@ -34,7 +38,7 @@ from ...operators.util import Attr, mask64, regions
 # scratchpad parameters
 from .layout import OS, STACK, l1_layout, two_copies, workspace_regions
 from .mode import AttnMode, Kind, swa_groups
-from .ring import MT_BYTES, mt_bytes, ring_memtiles
+from .ring import MT_BYTES, RingMemtile, mt_bytes
 from .shape import P_FG, P_FH, P_FO, P_FQ, P_G0, P_HK, P_P8, P_SW, Shape
 
 _ATTN = templating.load("artlite/prefill/attn/attention.cc.jinja")
@@ -58,7 +62,7 @@ class AttnOperator(ArtcOperator):
     The ring variant (``ring`` H > 0: hi + lo K, a pass per cache group, a history of at most H groups) reads each group
     once: per column the memory tile holds H groups from position 0 (the history's, the rest skipped) and a ring of W + 1
     of the chunk's groups (slot b % (W + 1) group b), and sends every pass the history and the whole ring
-    (``ring.ring_memtiles``); the cores skip the slots outside their window (the chunk's groups max(0, D - W + 1) .. D), so
+    (``ring.RingMemtile``); the cores skip the slots outside their window (the chunk's groups max(0, D - W + 1) .. D), so
     a pass takes its window's key chunks in the slots' order (o, l the same sums in another order: not bit-identical to
     the window variant). A key chunk the cores skip still crosses their input streams: the ring wins from 2048 tokens.
 
@@ -119,13 +123,13 @@ class AttnOperator(ArtcOperator):
         """A scratchpad parameter's name in this design (``part``: its fills' own; the cores' the chunk's)."""
         return f"{name}_{self.part}" if self.part and name in (P_FG, P_FO, P_SW) else name
 
-    def _offset(self, value: object, name: str) -> object:
+    def _offset(self, value: Val, name: str) -> Val:
         """A core's read of the chunk's P_P8 / P_FQ as this part's (``part``: its queries T part positions on)."""
         if not self.part:
             return value
         s = self.shape
         k = self.part * self.T // 8 if name == P_P8 else self.part * (self.T // s.pg) * s.rg // self.cr
-        return plus_i32(value, k)
+        return value + k
 
     def records(self, p0: int) -> int:
         """The cache records of a KV head that the passes of a chunk at p0 stream: from position 0 to the pass's group
@@ -292,28 +296,28 @@ class AttnOperator(ArtcOperator):
             out[P_FO] = s.group // 2 * fg
         return out
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, s, qb, cr, m = self.pfx, self.shape, self.qb, self.cr, self.m
         nd, qh, rb = s.nd, s.qh, qb * s.qh
-        bf, f32 = np.dtype[bfloat16], np.dtype[np.float32]
-        u_ty = np.ndarray[(s.unit // 2,), bf]
-        q_ty = np.ndarray[(rb * s.qunit // 2,), bf]
-        o_ty = np.ndarray[(qb * nd * 36,), bf]  # a head's A panels of the core's blocks
-        om_ty = np.ndarray[(4 * qb * nd * 36,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), f32]
-        wo_ty = np.ndarray[((OS if self.oc == 2 else 0) + 64 * nd * rb,), f32]
-        pp_ty = np.ndarray[(self.pp_bytes,), np.dtype[np.uint8]]
+        bf, f32 = bfloat16, np.float32
+        u_ty = array((s.unit // 2,), bf)
+        q_ty = array((rb * s.qunit // 2,), bf)
+        o_ty = array((qb * nd * 36,), bf)  # a head's A panels of the core's blocks
+        om_ty = array((4 * qb * nd * 36,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), f32)
+        wo_ty = array(((OS if self.oc == 2 else 0) + 64 * nd * rb,), f32)
+        pp_ty = array((self.pp_bytes,), np.uint8)
         win = self.win
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty, wo_ty, np.int32, np.int32, np.int32] + [np.int32] * (
+        k_init = Kernel(f"{p}_init", [ws_ty, wo_ty, np.int32, np.int32, np.int32] + [np.int32] * (
             2 if win else 1 if self.nc else 0))
-        k_seg = Kernel(f"{p}_seg", "kernel.o", [u_ty, ws_ty, np.int32]) if win or self.nc else None
-        k_qsel = Kernel(f"{p}_qsel", "kernel.o", [u_ty, q_ty, np.int32, np.int32])
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, u_ty, u_ty, ws_ty, np.int32, np.int32] if s.kp == 1 else
+        k_seg = Kernel(f"{p}_seg", [u_ty, ws_ty, np.int32]) if win or self.nc else None
+        k_qsel = Kernel(f"{p}_qsel", [u_ty, q_ty, np.int32, np.int32])
+        k_qk = Kernel(f"{p}_qk", [q_ty, u_ty, u_ty, ws_ty, np.int32, np.int32] if s.kp == 1 else
                       [q_ty, u_ty, ws_ty, np.int32, np.int32, np.int32])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [u_ty, ws_ty, wo_ty, pp_ty, np.int32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, wo_ty, o_ty, np.int32])
-        k_gsel = Kernel(f"{p}_gsel", "kernel.o", [u_ty, ws_ty, np.int32]) if s.gate else None
-        k_ssel = Kernel(f"{p}_ssel", "kernel.o", [u_ty, ws_ty, np.int32]) if s.sink else None
+        k_pv = Kernel(f"{p}_pv", [u_ty, ws_ty, wo_ty, pp_ty, np.int32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, wo_ty, o_ty, np.int32])
+        k_gsel = Kernel(f"{p}_gsel", [u_ty, ws_ty, np.int32]) if s.gate else None
+        k_ssel = Kernel(f"{p}_ssel", [u_ty, ws_ty, np.int32]) if s.sink else None
         p_p8 = ScratchpadParameter(self._pn(P_P8), np.int32)
         p_fq = ScratchpadParameter(self._pn(P_FH if self.ring else P_FQ), np.int32)
         p_fg, p_fo = ScratchpadParameter(self._pn(P_FG), np.int32), ScratchpadParameter(self._pn(P_FO), np.int32)
@@ -322,14 +326,13 @@ class AttnOperator(ArtcOperator):
 
         # stream A: the K records (hi + lo: a group's [K obj | padding | K obj], the memtile reads the objects' records)
         ilv = stream_walk(s.unit // 2, [(nd, 36), (2, nd * 36), (36, 1)])  # (per d-block the unit's two halves)
-        if self.ring:  # (a group's K records without the padding; the memory tiles' own buffers: ``ring.ring_memtiles``)
-            ka_ty = np.ndarray[(s.used,), bf]
-            walk = stream_walk(s.used, [(s.used // 576, 576), (576, 1)])
+        if self.ring:  # (a group's K records without the padding; the memory tiles' own buffers: ``ring.RingMemtile``)
+            ka_ty, walk = array((s.used,), bf), None
         elif self.kilv:  # (the group's records, each [d-block][hi | lo])
             n = (s.a_bytes + s.used) // 2
-            ka_ty, walk = np.ndarray[(n,), bf], stream_walk(n, [(n // (nd * 72), nd * 72), (nd, 36), (2, nd * 36), (36, 1)])
+            ka_ty, walk = array((n,), bf), stream_walk(n, [(n // (nd * 72), nd * 72), (nd, 36), (2, nd * 36), (36, 1)])
         elif s.kp == 2:
-            ka_ty = np.ndarray[((s.a_bytes + s.used) // 2,), bf]
+            ka_ty = array(((s.a_bytes + s.used) // 2,), bf)
             walk = stream_walk((s.a_bytes + s.used) // 2, [(2, s.a_bytes // 2), (s.used // 1152, 576), (576, 1)],
                                pad=[(0, 0)] * 3)
         else:  # (a unit's two records interleaved per d-block)
@@ -338,20 +341,29 @@ class AttnOperator(ArtcOperator):
         a3 = {c: ObjectFifo(ka_ty, name=f"la_ka{c}", depth=2) for c in scols}
         # (single K: a core takes a chunk's two K units at once, its two L1 objects; the memtile's end one deeper, so
         # the cores' depth is the stated 2, not the acquire's 3)
-        a1 = {c: a3[c].cons().forward(tile=Tile(c, 1), obj_type=u_ty, depth=3 if s.kp == 1 else 2, name=f"la_k{c}",
-                                      to_stream=walk) for c in scols}
         # stream B: objects of two units, four slices of nd panels (4 V records; 4 Q units: two pairs of row blocks)
         # -> per d half [d-block pair][slice][d-block 2]
         vwalk = stream_walk(s.unit, [(2, nd // 2 * 36), (nd // 4, 72), (4, nd * 36), (72, 1)])
-        b3 = {c: ObjectFifo(np.ndarray[(s.unit,), bf], name=f"la_vb{c}", depth=2) for c in scols}
-        b1 = {c: b3[c].cons().forward(tile=Tile(c, 1), obj_type=u_ty, depth=2, name=f"la_v{c}", to_stream=vwalk)
-              for c in scols}
+        b3 = {c: ObjectFifo(array((s.unit,), bf), name=f"la_vb{c}", depth=2) for c in scols}
+        a_depth, memtiles = 3 if s.kp == 1 else 2, []
+        if self.ring:
+            a1 = {c: ObjectFifo(u_ty, name=f"la_k{c}", depth=a_depth) for c in scols}
+            b1 = {c: ObjectFifo(u_ty, name=f"la_v{c}", depth=2) for c in scols}
+            memtiles = [RingMemtile(self, c, a=(a3[c], a1[c]), b=(b3[c], b1[c])) for c in scols]
+        else:
+            a1 = {c: a3[c].cons().forward(tile=Tile(c, 1), obj_type=u_ty, depth=a_depth, name=f"la_k{c}", to_stream=walk)
+                  for c in scols}
+            b1 = {c: b3[c].cons().forward(tile=Tile(c, 1), obj_type=u_ty, depth=2, name=f"la_v{c}", to_stream=vwalk)
+                  for c in scols}
         o3 = [ObjectFifo(om_ty, name=f"la_o{c}", depth=2) for c in range(COLS)]
         o1 = [o3[c].prod().join([qb * nd * 36 * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"la_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
 
-        def turn(a_h, b_h, o_h, init, qsel, qk, pv, fin, ws, wo, pp, q, p8, fq, me, row, bg, bb, nq, seg=None,
-                 hk=None, full=False, gsel=None):
+        def turn(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, qsel: Kernel,
+                 qk: Kernel, pv: Kernel, fin: Kernel, ws: Buffer, wo: Buffer, pp: Buffer, q: Buffer,
+                 p8: ScratchpadParameter, fq: ScratchpadParameter, me: int, row: int, bg: Val | int, bb: int, nq: int,
+                 seg: Kernel | None = None, hk: ScratchpadParameter | None = None, full: bool = False,
+                 gsel: tuple[Kernel | ScratchpadParameter | int, ...] | None = None) -> None:
             """(a core's share of a pass: its Q units of the pass's nq, its segments and lead (packed), the history, its output;
             ``full``: the packed window's last groups only, ``win`` of them; the ring: the held history's and the ring's
             chunks, every pass)"""
@@ -361,6 +373,7 @@ class AttnOperator(ArtcOperator):
                 b_h.release(1)
             if gsel is not None:  # (the pass's GATE object: two units, the first read)
                 u = b_h.acquire(1)
+                assert isinstance(gsel[0], Kernel)
                 gsel[0](u, ws, gsel[1])
                 b_h.release(1)
                 b_h.acquire(1)
@@ -387,11 +400,11 @@ class AttnOperator(ArtcOperator):
             elif self.ring:
                 n = gq * (self.ring + win + 1)
             elif full:
-                n = plus_i32(n, gq * win)
+                n = n + gq * win
             else:
                 for _ in range(gq):
                     n = n + bg
-            for t in range32(n):  # (a chunk: ``qk`` of its first K unit starts it, ``pv`` of its first V half the softmax)
+            for t in range_(n):  # (a chunk: ``qk`` of its first K unit starts it, ``pv`` of its first V half the softmax)
                 if s.kp == 1:  # (its two K units at once)
                     k = a_h.acquire(2)
                     qk(q, k[0], k[1], ws, t, row)
@@ -412,13 +425,17 @@ class AttnOperator(ArtcOperator):
 
         npg = n_pass // m  # (the chunk's groups)
 
-        def core(a_h, b_h, o_h, init, qsel, qk, pv, fin, ws, wo, pp, q, p8, fq, me, row, *extra):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, qsel: Kernel,
+                 qk: Kernel, pv: Kernel, fin: Kernel, ws: Buffer, wo: Buffer, pp: Buffer, q: Buffer,
+                 p8: ScratchpadParameter, fq: ScratchpadParameter, me: int, row: int,
+                 *extra: Kernel | ScratchpadParameter | int) -> None:
             sk, extra = (extra[-2:], extra[:-2]) if s.sink else (None, extra)
             seg, gs = (extra[:-2], extra[-2:]) if s.gate else (extra, None)
 
             def sinks() -> None:  # (the chunk's SINK object: two units, the first read; the column's heads' sinks)
                 if sk is not None:
                     u = b_h.acquire(1)
+                    assert isinstance(sk[0], Kernel)
                     sk[0](u, ws, sk[1])
                     b_h.release(1)
                     b_h.acquire(1)
@@ -458,7 +475,7 @@ class AttnOperator(ArtcOperator):
                                  *([k_seg, ScratchpadParameter(self._pn(P_HK), np.int32)] if win or self.nc else []),
                                  *([k_gsel, r + 4 * jb(c)] if s.gate else []),
                                  *([k_ssel, qh * c] if s.sink else [])],
-                          tile=Tile(c, 2 + r), stack_size=STACK, dynamic_objfifo_lowering=True, while_true=False)
+                          tile=Tile(c, 2 + r), stack_size=STACK, while_true=False)
                    for c in range(COLS) for r in range(4)]
         n_qs, n_kv, n_a = self.n_qs, self.n_kv, self.n_a
         NH = COLS * qh
@@ -472,8 +489,9 @@ class AttnOperator(ArtcOperator):
 
         n_seg, n_sk = self.n_seg, self.n_sk
 
-        def seq(QS, KV, A, *rest):
-            *extra, ah, bh, oh = rest  # (packed: SEG; sinks: SK)
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
+            *extra, ah, bh, oh, _memtile_ends = rest  # (packed: SEG; sinks: SK)
+            assert isinstance(ah, list) and isinstance(bh, list) and isinstance(oh, list)
             seg, SK = (extra[:-1], extra[-1]) if s.sink else (extra, None)
 
             def kv_part(off: int, n: int = 0, *, sizes: list[int], strides: list[int]) -> ChainPart:
@@ -486,6 +504,7 @@ class AttnOperator(ArtcOperator):
                                  length_parameter=p_fg, length_unit=sizes[2] * sizes[3])
 
             sync_parameters()
+            ring_tasks = [task for m in memtiles for task in m.start()]
             if any(a.startswith("ev_") for a in self.ablate):
                 mc = [int(a[3:]) for a in self.ablate if a.startswith("mc_")]  # (memory-module events, e.g. bank conflicts)
                 ctrl = window_counter_writes(stall=EVENT_MEMORY_STALL if "memstall" in self.ablate else EVENT_LOCK_STALL,
@@ -501,6 +520,8 @@ class AttnOperator(ArtcOperator):
                             group=tg, wait=True)
             if self.ring:
                 ring_fills(QS, KV, seg[0], ah, bh, tg)
+                for task in ring_tasks:
+                    task.free()
                 return
             # (a pass's fills: at most three in flight, within the shim tiles' BDs; packed or gated: two, their SEG / GATE
             # parts more)
@@ -559,7 +580,8 @@ class AttnOperator(ArtcOperator):
                 tp.finish()
             tg.finish()
 
-        def ring_fills(QS: object, KV: object, SEG: object, ah: list, bh: list, tg: TaskGroup) -> None:
+        def ring_fills(QS: RuntimeData, KV: RuntimeData, SEG: RuntimeData, ah: list[ObjectFifoHandle],
+                       bh: list[ObjectFifoHandle], tg: TaskGroup) -> None:
             """The ring variant's fills: per column the held history (groups from position 0, the chunk's first among
             them) once, then pass b's group b (stream A: its K; B: the pass's Q units, SEG, its V), each read once."""
             p_g0, hold = ScratchpadParameter(self._pn(P_G0), np.int32), self.ring
@@ -594,16 +616,15 @@ class AttnOperator(ArtcOperator):
                 tp.finish()
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
-                           *([np.ndarray[(n_seg,), bf]] if win or self.nc else []),
-                           *([np.ndarray[(n_sk,), bf]] if s.sink else []),
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
+                           *([array((n_seg,), bf)] if win or self.nc else []),
+                           *([array((n_sk,), bf)] if s.sink else []),
                            [a3[c].prod(tile=Tile(c, 0)) for c in scols],
                            [b3[c].prod(tile=Tile(c, 0)) for c in scols],
-                           [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        module = Program(NPU2(), rt, workers=workers).resolve_program()
+                           [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
+                           [end for m in memtiles for end in m.ends]])
+        module = Program(rt, workers=workers).resolve_program()
         lay = l1_layout(self)
         pin_l1_buffers(module, fifo=lambda name, depth: next((v for k, v in lay.items() if name.startswith(k)), None),
                        buffer=lambda name: next((v[0] for k, v in lay.items() if name.startswith(k)), None))
-        if self.ring:
-            ring_memtiles(self, module)
         return module

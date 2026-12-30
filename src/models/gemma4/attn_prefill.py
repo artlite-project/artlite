@@ -30,28 +30,31 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
+from ml_dtypes import bfloat16
+
+from artlite.array.model import Module
+from artlite.iron import (
     Buffer,
     Kernel,
     ObjectFifo,
+    ObjectFifoHandle,
     Program,
     Runtime,
+    RuntimeData,
     ScratchpadParameter,
     TaskGroup,
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
-
+from artlite.iron.controlflow import forever_, range_
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.model_config import GemmaConfig
 from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.chain import ChainPart, chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER, range32, stream_walk
+from artlite.operators.design import COLS, MAX_BD_ITER, stream_walk
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.l1_layout import pin_l1_buffers
 from artlite.operators.util import Attr, mask64, regions
@@ -200,20 +203,20 @@ class GemmaPrepOperator(ArtcOperator):
         assert p0 % 32 == 0 and p0 + self.T <= self.cs_positions
         return {QA_CS[k.hd]: 4 * k.rot * p0, QA_KV[k.hd]: k.group // 2 * (guard + p0 // k.pg)}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, lay, k = self.pfx, self.T, self.layout, self.kind
         hd, N, pitch = k.hd, lay.N, lay.pitch
-        bf = np.dtype[bfloat16]
-        row_ty = np.ndarray[(8 * hd,), bf]  # 8 rows of a head
-        cs_ty = np.ndarray[(8 * 4 * k.rot,), bf]  # 8 positions x [cos | sin] fp32 (the parameters: the score constant)
-        qp_ty = np.ndarray[(k.qp // 2,), bf]
-        kr_ty = np.ndarray[(k.rec_k // 2,), bf]
-        vr_ty = np.ndarray[(36 * k.nd,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty])
-        k_q = Kernel(f"{p}_q", "kernel.o", [row_ty, cs_ty, ws_ty, qp_ty])
-        k_k = Kernel(f"{p}_k", "kernel.o", [row_ty, cs_ty, ws_ty, kr_ty])
-        k_v = Kernel(f"{p}_v", "kernel.o", [row_ty, cs_ty, ws_ty, vr_ty])
+        bf = bfloat16
+        row_ty = array((8 * hd,), bf)  # 8 rows of a head
+        cs_ty = array((8 * 4 * k.rot,), bf)  # 8 positions x [cos | sin] fp32 (the parameters: the score constant)
+        qp_ty = array((k.qp // 2,), bf)
+        kr_ty = array((k.rec_k // 2,), bf)
+        vr_ty = array((36 * k.nd,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        k_prm = Kernel(f"{p}_prm", [cs_ty, ws_ty])
+        k_q = Kernel(f"{p}_q", [row_ty, cs_ty, ws_ty, qp_ty])
+        k_k = Kernel(f"{p}_k", [row_ty, cs_ty, ws_ty, kr_ty])
+        k_v = Kernel(f"{p}_v", [row_ty, cs_ty, ws_ty, vr_ty])
         p_cs, p_kv = ScratchpadParameter(QA_CS[hd], np.int32), ScratchpadParameter(QA_KV[hd], np.int32)
         n_tg = T // 8
         roles = {QH * h: "k" for h in range(COLS // QH)} | {QH * h + 2: "v" for h in range(COLS // QH)}
@@ -222,7 +225,7 @@ class GemmaPrepOperator(ArtcOperator):
         a3, a1 = [], []
         for c in range(COLS):
             if c in roles:
-                f = ObjectFifo(np.ndarray[(2 * 8 * hd,), bf], name=f"gp_a{c}", depth=2)
+                f = ObjectFifo(array((2 * 8 * hd,), bf), name=f"gp_a{c}", depth=2)
                 a1.append(f.cons().split([0, 8 * hd], tile=Tile(c, 1), depths=[2, 2], obj_types=[row_ty, row_ty],
                                          names=[f"gp_aq{c}", f"gp_ak{c}"]))
             else:
@@ -234,7 +237,8 @@ class GemmaPrepOperator(ArtcOperator):
         o = [ObjectFifo(qp_ty, name=f"gp_o{c}", depth=od) for c in range(COLS)]
         kv = {c: ObjectFifo(kr_ty if r == "k" else vr_ty, name=f"gp_k{c}", depth=od) for c, r in roles.items()}
 
-        def core(a_h, b_h, o_h, prm, fn, ws):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, prm: Kernel, fn: Kernel,
+                 ws: Buffer) -> None:
             for _ in forever_():
                 n = b_h.acquire(1)
                 prm(n, ws)
@@ -252,18 +256,20 @@ class GemmaPrepOperator(ArtcOperator):
         for c in range(COLS):
             workers.append(Worker(core, [a1[c][0].cons(), b[c].cons(), o[c].prod(), k_prm, k_q,
                                          Buffer(ws_ty, name=f"gp_ws{c}")],
-                                  tile=Tile(c, 2), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False))
+                                  tile=Tile(c, 2), stack_size=self.STACK, while_true=False))
             if c in roles:
                 workers.append(Worker(core, [a1[c][1].cons(), b[c].cons(), kv[c].prod(), k_prm,
                                              k_k if roles[c] == "k" else k_v, Buffer(ws_ty, name=f"gp_wk{c}")],
-                                      tile=Tile(c, 3), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 3), stack_size=self.STACK,
                                       while_true=False))
         n_cs, n_kv, n_qs = self.n_cs, COLS // QH * self.kv_bytes // 2, self.n_qs
         qh = k.qp // 2  # (a token group's Q panels of a column, bf16: rows of 1152 for a shim BD)
         hb, g2 = self.kv_bytes // 2, k.group // 2
         n_grp = T // k.pg
 
-        def seq(G, CS, PRM, QS, KV, ah, bh, oh, kh):
+        def seq(G: RuntimeData, CS: RuntimeData, PRM: RuntimeData, QS: RuntimeData, KV: RuntimeData,
+                ah: list[ObjectFifoHandle], bh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle],
+                kh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):
@@ -296,13 +302,13 @@ class GemmaPrepOperator(ArtcOperator):
                     kh[list(kv).index(c)].drain(KV, tap, offset_parameter=p_kv, group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(n_cs,), bf], np.ndarray[(8 * 4 * k.rot,), bf],
-                           np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf],
+        rt = Runtime(seq, [array((T * N,), bf), array((n_cs,), bf), array((8 * 4 * k.rot,), bf),
+                           array((n_qs,), bf), array((n_kv,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o)],
                            [f.cons(tile=Tile(c, 0)) for c, f in kv.items()]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 _ATTN = templating.load("models/gemma4/attn_prefill.cc.jinja")
@@ -365,25 +371,25 @@ class GemmaAttnOperator(ArtcOperator):
             return {QA_P32: p0 // 32, QA_SW: self.kind.group // 2 * (p0 // 32)}
         return {QA_P8: p0 // 8, QA_FN: p0 // 16 + 2, QA_FO: self.kind.group // 2 * (p0 // 16 + 2)}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         if not self.kind.swa:
             return self._full_artifact()
         p, k, qb = self.pfx, self.kind, self.qb
         nd, hd = k.nd, k.hd
-        bf, f32 = np.dtype[bfloat16], np.dtype[np.float32]
-        q_ty = np.ndarray[(qb * k.qp // 2,), bf]  # the core's query blocks' Q panels
-        qm_ty = np.ndarray[(4 * qb * k.qp // 2,), bf]
-        kv_ty = np.ndarray[(k.unit // 2,), bf]  # a K record, or two V records
-        o_ty = np.ndarray[(qb * nd * 36,), bf]  # ND A panels per query block
-        om_ty = np.ndarray[(4 * qb * nd * 36,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), f32]
-        wo_ty = np.ndarray[(64 * nd * qb,), f32]
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty, wo_ty])
-        k_grp = Kernel(f"{p}_grp", "kernel.o", [ws_ty, np.int32, np.int32, np.int32])
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, kv_ty, ws_ty, np.int32])
-        k_soft = Kernel(f"{p}_soft", "kernel.o", [ws_ty, wo_ty])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [kv_ty, ws_ty, wo_ty, np.int32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, wo_ty, o_ty])
+        bf, f32 = bfloat16, np.float32
+        q_ty = array((qb * k.qp // 2,), bf)  # the core's query blocks' Q panels
+        qm_ty = array((4 * qb * k.qp // 2,), bf)
+        kv_ty = array((k.unit // 2,), bf)  # a K record, or two V records
+        o_ty = array((qb * nd * 36,), bf)  # ND A panels per query block
+        om_ty = array((4 * qb * nd * 36,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), f32)
+        wo_ty = array((64 * nd * qb,), f32)
+        k_init = Kernel(f"{p}_init", [ws_ty, wo_ty])
+        k_grp = Kernel(f"{p}_grp", [ws_ty, np.int32, np.int32, np.int32])
+        k_qk = Kernel(f"{p}_qk", [q_ty, kv_ty, ws_ty, np.int32])
+        k_soft = Kernel(f"{p}_soft", [ws_ty, wo_ty])
+        k_pv = Kernel(f"{p}_pv", [kv_ty, ws_ty, wo_ty, np.int32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, wo_ty, o_ty])
         p_p8 = ScratchpadParameter(QA_P32, np.int32)
         p_sw = ScratchpadParameter(QA_SW, np.int32)
         n_pass, wg = self.n_pass, self.wg
@@ -409,7 +415,9 @@ class GemmaAttnOperator(ArtcOperator):
                                 obj_types=[o_ty] * 4, names=[f"ga_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         ku, vu = k.k_units, k.v_units
 
-        def core(q_h, kv_h, o_h, init, grp, qk, soft, pv, fin, ws, wo, p8, row):
+        def core(q_h: ObjectFifoHandle, kv_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, grp: Kernel,
+                 qk: Kernel, soft: Kernel, pv: Kernel, fin: Kernel, ws: Buffer, wo: Buffer, p8: ScratchpadParameter,
+                 row: int) -> None:
             for _ in forever_():
                 for b in range_(n_pass):
                     q = q_h.acquire(1)
@@ -437,12 +445,13 @@ class GemmaAttnOperator(ArtcOperator):
                 workers.append(Worker(core, [q1[c][r].cons(), kv[c // QH].cons(), o1[c][r].prod(), k_init, k_grp, k_qk,
                                              k_soft, k_pv, k_fin, Buffer(ws_ty, name=f"ga_ws{c}_{r}"),
                                              Buffer(wo_ty, name=f"ga_wo{c}_{r}"), p_p8, r],
-                                      tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + r), stack_size=self.STACK,
                                       while_true=False))
         n_qs, n_kv, n_a = self.n_qs, (n_kv_heads * self.kv_bytes + self.kv_pad) // 2, n_pass * self.pq * COLS * hd * 9 // 16
         hb, g2, uw = self.kv_bytes // 2, k.group // 2, k.unit // 2  # (bf16: a head's cache, a group, a unit)
 
-        def seq(QS, KV, A, qh, kvh, oh):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, qh: list[ObjectFifoHandle],
+                kvh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):  # pass b: token groups 4 qb b .. of the column's head
@@ -457,11 +466,11 @@ class GemmaAttnOperator(ArtcOperator):
                                                     [qb * g2, 0, uw, 1]), offset_parameter=p_sw, group=tg)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(q3)],
                            [f.prod(tile=Tile(QH * h, 0)) for h, f in enumerate(kv3)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        return self._pinned(Program(NPU2(), rt, workers=workers).resolve_program())
+        return self._pinned(Program(rt, workers=workers).resolve_program())
 
     def _full_artifact(self) -> Module:
         """Head_dim 512: a core's two input channels each carry half of the KV head's cache stream, as a fused attention
@@ -475,21 +484,21 @@ class GemmaAttnOperator(ArtcOperator):
         each core copies its own Q object."""
         p, k = self.pfx, self.kind
         nd, hd = k.nd, k.hd
-        bf, f32 = np.dtype[bfloat16], np.dtype[np.float32]
+        bf, f32 = bfloat16, np.float32
         half = k.unit // 4  # (bf16 of a stream object: half a K record, one V record, half a Q object)
-        h_ty = np.ndarray[(half,), bf]
-        q_ty = np.ndarray[(k.qp // 2,), bf]  # the core's Q panels
-        o_ty = np.ndarray[(nd * 36,), bf]  # ND A panels
-        om_ty = np.ndarray[(4 * nd * 36,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), f32]
-        wo_ty = np.ndarray[(64 * nd,), f32]
-        k_init = Kernel(f"{p}_init", "kernel.o", [ws_ty, wo_ty])
-        k_grp = Kernel(f"{p}_grp", "kernel.o", [ws_ty, np.int32, np.int32, np.int32])
-        k_qsel = Kernel(f"{p}_qsel", "kernel.o", [h_ty, h_ty, q_ty, np.int32, np.int32])
-        k_qk = Kernel(f"{p}_qk", "kernel.o", [q_ty, h_ty, h_ty, ws_ty, np.int32])
-        k_soft = Kernel(f"{p}_soft", "kernel.o", [ws_ty, wo_ty])
-        k_pv = Kernel(f"{p}_pv", "kernel.o", [h_ty, h_ty, ws_ty, wo_ty, np.int32])
-        k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, wo_ty, o_ty])
+        h_ty = array((half,), bf)
+        q_ty = array((k.qp // 2,), bf)  # the core's Q panels
+        o_ty = array((nd * 36,), bf)  # ND A panels
+        om_ty = array((4 * nd * 36,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), f32)
+        wo_ty = array((64 * nd,), f32)
+        k_init = Kernel(f"{p}_init", [ws_ty, wo_ty])
+        k_grp = Kernel(f"{p}_grp", [ws_ty, np.int32, np.int32, np.int32])
+        k_qsel = Kernel(f"{p}_qsel", [h_ty, h_ty, q_ty, np.int32, np.int32])
+        k_qk = Kernel(f"{p}_qk", [q_ty, h_ty, h_ty, ws_ty, np.int32])
+        k_soft = Kernel(f"{p}_soft", [ws_ty, wo_ty])
+        k_pv = Kernel(f"{p}_pv", [h_ty, h_ty, ws_ty, wo_ty, np.int32])
+        k_fin = Kernel(f"{p}_fin", [ws_ty, wo_ty, o_ty])
         p_p8 = ScratchpadParameter(QA_P8, np.int32)
         p_fn = ScratchpadParameter(QA_FN, np.int32)
         p_fo = ScratchpadParameter(QA_FO, np.int32)
@@ -506,7 +515,9 @@ class GemmaAttnOperator(ArtcOperator):
         o1 = [o3[c].prod().join([nd * 36 * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"ga_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
 
-        def core(a_h, b_h, o_h, init, grp, qsel, qk, soft, pv, fin, ws, wo, q, p8, fn, me, row):
+        def core(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, init: Kernel, grp: Kernel,
+                 qsel: Kernel, qk: Kernel, soft: Kernel, pv: Kernel, fin: Kernel, ws: Buffer, wo: Buffer, q: Buffer,
+                 p8: ScratchpadParameter, fn: ScratchpadParameter, me: int, row: int) -> None:
             for _ in forever_():
                 for b in range_(n_pass):
                     for i in range_(4 * QH):
@@ -518,7 +529,7 @@ class GemmaAttnOperator(ArtcOperator):
                     init(ws, wo)
                     n = fn.read() + b + b  # (the history's groups, then the chunk's two per pass before this one)
                     x = p8.read() + b + b + b + b
-                    for g in range32(n):
+                    for g in range_(n):
                         grp(ws, g, x, row)
                         for kk in range(ku):
                             kh = a_h.acquire(1)
@@ -543,12 +554,13 @@ class GemmaAttnOperator(ArtcOperator):
                                              k_grp, k_qsel, k_qk, k_soft, k_pv, k_fin, Buffer(ws_ty, name=f"ga_ws{c}_{r}"),
                                              Buffer(wo_ty, name=f"ga_wo{c}_{r}"), Buffer(q_ty, name=f"ga_qb{c}_{r}"),
                                              p_p8, p_fn, QH * r + c % QH, r],
-                                      tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
+                                      tile=Tile(c, 2 + r), stack_size=self.STACK,
                                       while_true=False))
         n_qs, n_kv, n_a = self.n_qs, (n_kv_heads * self.kv_bytes + self.kv_pad) // 2, n_pass * self.pq * COLS * hd * 9 // 16
         hb, ob, qw = self.kv_bytes // 2, OBJ // 2, k.qp // 2  # (bf16: a head's cache, a cache object, a Q object)
 
-        def seq(QS, KV, A, kvh, oh):
+        def seq(QS: RuntimeData, KV: RuntimeData, A: RuntimeData, kvh: list[ObjectFifoHandle],
+                oh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             for c in range(COLS):  # pass b: token groups 4 b .. of the column's head
@@ -577,10 +589,10 @@ class GemmaAttnOperator(ArtcOperator):
                 tp.finish()
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
+        rt = Runtime(seq, [array((n_qs,), bf), array((n_kv,), bf), array((n_a,), bf),
                            [kv3[hs].prod(tile=Tile(c, 0)) for hs, c in streams.items()],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]])
-        return self._pinned(Program(NPU2(), rt, workers=workers).resolve_program())
+        return self._pinned(Program(rt, workers=workers).resolve_program())
 
     def _pinned(self, module: Module) -> Module:
         lay = self.l1_layout()

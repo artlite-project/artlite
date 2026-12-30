@@ -155,7 +155,7 @@ def test_shared_devices() -> None:
             [GP.GdnOutOperator(T=T, cfg=cfg, layout=lay, hslot=HSLOT, cs_off=CS_OFF, gc_rows=4096, t_param=SUB_T)
              for T in sub]]
     for ops in sets:
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)
+        assert len({without_sequences(op.design_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)
 
 
 @pytest.mark.parametrize("size", ["9B", "1B", "9B-shared"])

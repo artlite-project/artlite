@@ -16,11 +16,12 @@ attention's)."""
 
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Buffer, Lock, ObjectFifo, Worker
-from aie.iron.device import Tile
 
 from .. import txn
+from ..array.model import MemType, Module
+from ..iron import Buffer, Lock, ObjectFifo, Worker
+from ..iron.device import Tile
+from ..iron.types import array
 from ..operators import cdo, paging
 from ..operators.design import COLS
 from . import counts
@@ -43,6 +44,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     ATTN_ROW = 5
     ATTN_A_DEPTH = 1  # (the attention cores' cache objects in L1: 2: one arrives while the core works on the other)
     PAGES: bool = False  # (the attention cores' program as code pages: module docstring)
+    attn: Attn | None
 
     def __init__(self, *, attn: Attn | None, tile_bytes: int, **design: object):
         assert attn is None or (attn.a_bytes == tile_bytes and attn.chain == self.CHAIN)
@@ -98,15 +100,15 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         """(paged formats) Their pages' BDs: a page's per core half, the helper's other pages (``helper_pages``)."""
         return 2 * len(self.pages) + self.helper_pages
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         self._aws = {}  # (made per program: ``_aws_of``)
-        return super().get_mlir_artifact()
+        return super().get_design()
 
     def _aws_of(self, c: int) -> Buffer:
         """Column c's attention workspace (an MoE design's main core holds its acc there: ``_acc``)."""
         if c not in self._aws:
             n = self.attn.workspace()["size"] // 4
-            self._aws[c] = Buffer(np.ndarray[(n,), np.dtype[np.int32]], name=f"{self.PREFIX}_aws{c}",
+            self._aws[c] = Buffer(array((n,), np.int32), name=f"{self.PREFIX}_aws{c}",
                                   initial_value=np.zeros(n, np.int32), tile=Tile(c, self.ATTN_ROW))
         return self._aws[c]
 
@@ -119,8 +121,8 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         assert aw["y"] + (SLOTS * self.hidden + 32) * 4 <= aw["size"], aw
         return aw["y"]
 
-    def _acc_type(self) -> type:
-        return np.ndarray[(self.attn.workspace()["size"] // 4,), np.dtype[np.int32]]
+    def _acc_type(self) -> MemType:
+        return array((self.attn.workspace()["size"] // 4,), np.int32)
 
     def _acc(self, c: int) -> Buffer:
         return self._aws_of(c)
@@ -152,10 +154,10 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         if self.attn is None or not self.PAGES:
             return None
         extra = {}
-        P, st_ty = self.PREFIX, np.ndarray[(paging.STATE_WORDS,), np.dtype[np.int32]]
+        P, st_ty = self.PREFIX, array((paging.STATE_WORDS,), np.int32)
         for c in range(COLS):
             mem, core = Tile(c, 1), Tile(c, self.ATTN_ROW)
-            store = Buffer(np.ndarray[(PG_STORE_BYTES // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_apgstore{c}",
+            store = Buffer(array((PG_STORE_BYTES // 4,), np.int32), tile=mem, name=f"{P}_apgstore{c}",
                            address=PG_STORE)
             extra[c] = [Buffer(st_ty, tile=core, name=f"{P}_pgst{c}", address=PG_STATE), store]
             self._locks.append(Lock(core, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}"))

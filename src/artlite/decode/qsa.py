@@ -133,7 +133,13 @@ IDX2_K = 14  # (8 slots: the pool's second IDX object, block b's)
 SUB = 4  # (the attention's sub-steps' slots at most: the gather's rows, ``attn256``)
 
 
-def kernel_consts(dim: int, slots: int, seg: int) -> dict[str, int]:
+def kernel_consts(dim: int, slots: int, seg: int) -> dict[str, object]:
+    """``design.qsa.cc.jinja``'s ``QSA``: the layouts and constants of ``layout_consts``, and as ``G`` the builder's
+    (``qsa_gather.kernel_consts``) with its stream's bytes."""
+    return layout_consts(dim, slots, seg) | {"G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
+
+
+def layout_consts(dim: int, slots: int, seg: int) -> dict[str, int]:
     """The helper's layouts of QSA's objects and its memory (``design.qsa.cc.jinja``'s ``hidx``, ``hscore``, ``hsel``)
     on a design of ``slots`` slots: the IDX object's weights and rotation (byte offsets in its payload), the CSW
     object's rotations, words and bytes, the scratch's Q panels, the x panels' rows (past a chunk's keys), words and K16
@@ -161,10 +167,9 @@ def kernel_consts(dim: int, slots: int, seg: int) -> dict[str, int]:
     return out
 
 
-def gather_consts(seg: int) -> dict[str, object]:
+def gather_consts(seg: int) -> dict[str, int]:
     """The gather's (``hgth``): its commands, the F_ATT and attention words it reads, its compacted rows' bytes, its
-    scratch (state, selection words, runs) and its outputs per sub-step in the x panels, the control stream's
-    (``qsa_gather.kernel_consts``)."""
+    scratch (state, selection words, runs) and its outputs per sub-step in the x panels."""
     groups = seg + 3  # (a sub-step's groups at most, or its last piece's: ``AttnShape.pieces``, chains of 4)
     run = max(np.diff(attn.chain_bounds(groups, 4)))  # (a chain core's range at most, ``AttnShape.bounds``)
     assert seg % 32 == 0  # (a segment's first group: a word of the selection's bits)
@@ -186,8 +191,7 @@ def gather_consts(seg: int) -> dict[str, object]:
             "M_NTAIL": attn.M_NTAIL, "NO_END": NO_END, "SEG": seg,
             "SPLIT_ROUND": attn.SPLIT_ROUND, "QSA_ROW": attn.QSA_ROW, "ROW_BYTES": row, "T": attn.OBJ_BYTES,
             "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_RUNS": runs, "GS_OUT": out_b,
-            "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW,
-            "G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
+            "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW}
 
 
 def max_blocks() -> int:
@@ -248,7 +252,7 @@ class QsaTransfers:
         self.rec = 9 * self.dim  # (a record's bytes: 8 keys of dim / 8 blocks of 9 bytes)
         self.ring = RING * 4 * self.dim  # (IDX's ring bytes)
         self.slots = ov.SLOTS
-        self.k = kernel_consts(self.dim, self.slots, ov.ash.seg)
+        self.k = layout_consts(self.dim, self.slots, ov.ash.seg)
         self.nring = 2 if self.slots == 4 else 4  # (IDX's rings per layer, module docstring)
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY

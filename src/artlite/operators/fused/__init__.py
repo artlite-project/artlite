@@ -4,7 +4,7 @@
 - ``Library`` (``library``): each operator once, never dispatched whole: programs of its entries, assembled on the
   host (``program``).
 
-Their common part is ``elf.FusedElf``; ``layout`` places the named buffers, ``design`` renders the fused MLIR.
+Their common part is ``elf.FusedElf``; ``layout`` places the named buffers, ``design`` renders the fused design.
 """
 
 from .layout import SEGMENT_BYTES

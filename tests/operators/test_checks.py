@@ -1,11 +1,13 @@
 """The build-time checks (operators/checks.py) on canned disassembly, a stack usage file and small designs (no NPU, no
 toolchain), and the disassembly parse they share (operators/objdump.py)."""
 
+import json
 import os
 
 import pytest
 
-from artlite.build_dir import Temps
+from artlite.array import model as M
+from artlite.build_dir import Core, Temps
 from artlite.operators import checks, objdump
 
 # a kernel object: ``entry`` calls ``mid`` (which calls ``leaf``, ``__mulsf3`` and rounds) and ``setter`` (sets the
@@ -136,13 +138,19 @@ def test_rounding_and_libcalls(obj: str) -> None:
     assert checks.library_arithmetic(obj) == {"mid": {"__mulsf3"}}
 
 
-def test_core_frames(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
-    prj = tmp_path / "design.mlir.prj" / "objects_main_core_1_2"
-    prj.mkdir(parents=True)
-    (prj / "objects_main_core_1_2.o").write_bytes(b"")
-    monkeypatch.setattr(objdump, "_run", lambda paths, cwd: f"{paths[0]}:\tfile format elf32-aie2p\n" + DISASSEMBLY)
-    assert checks.core_frames(Temps(str(tmp_path))) == {"1,2": 0x80}
-    assert checks.core_frames(Temps(str(tmp_path / "none"))) == {}
+def _table(path: str, *tiles: str) -> None:
+    """A core table in the build's directory ``path`` whose cores all run ``core_1_2``."""
+    entry = {"program": "core_1_2_0", "function": "core_1_2", "locks": [], "buffers": {}}
+    with open(os.path.join(path, "cores.json"), "w") as f:
+        json.dump({"main": dict.fromkeys(tiles, entry)}, f)
+    open(os.path.join(path, "cores.o"), "wb").close()
+
+
+def test_core_frames(obj: str) -> None:
+    temps = os.path.dirname(obj)
+    assert checks.core_frames(Temps(temps)) == {}
+    _table(temps, "1_2", "2_2")
+    assert checks.core_frames(Temps(temps)) == {Core("main", 1, 2): 0x80, Core("main", 2, 2): 0x80}
 
 
 SOURCE = """
@@ -157,9 +165,9 @@ void k_scalar(int32_t *a, int16_t n) {}
 void k_ptr(int32_t n) {}
 }
 """
-DECLS = {"k_ok": ["memref<8xi32>", "memref<8xi16>", "i32"], "k_bad_ret": ["memref<8xi32>"],
-         "k_arity": ["memref<8xi32>", "i32"], "k_scalar": ["memref<8xi32>", "i32"], "k_ptr": ["memref<8xi32>"],
-         "k_elsewhere": ["i32"]}
+I32, I16 = M.MemType((8,), "i32"), M.MemType((8,), "i16")
+DECLS = {"k_ok": [I32, I16, "i32"], "k_bad_ret": [I32], "k_arity": [I32, "i32"], "k_scalar": [I32, "i32"],
+         "k_ptr": [I32], "k_elsewhere": ["i32"]}
 
 
 def test_signatures() -> None:
@@ -168,47 +176,50 @@ def test_signatures() -> None:
     assert "k_bad_ret: kernel entry points must return void" in errors[0]
     assert "k_arity: 1 parameters in the source, 2 in the design" in errors[1]
     assert "k_scalar arg 1: design i32 (4 B) vs source 'int16_t n' (2 B)" in errors[2]
-    assert "k_ptr arg 0: design memref<8xi32> vs source 'int32_t n'" in errors[3]
+    assert "k_ptr arg 0: design 8xi32 vs source 'int32_t n'" in errors[3]
     assert checks._check_signatures(SOURCE, {"k_ok": DECLS["k_ok"]}) == []
 
 
-MLIR = """module {
-  aie.device(npu2) {
-    func.func private @k(memref<16xi32>, i32)
-    %t = aie.tile(0, 2)
-    %b = aie.buffer(%t) {sym_name = "b"} : memref<16xi32>
-    %c = aie.core(%t) {
-      %v = arith.constant 1 : i32
-      func.call @k(%b, %v) : (memref<16xi32>, i32) -> ()
-      aie.end
-    } {stack_size = 256 : i32}
-    %t2 = aie.tile(1, 2)
-    %c2 = aie.core(%t2) {
-      %v = arith.constant 1 : i32
-      func.call @k(%b, %v) : (memref<16xi32>, i32) -> ()
-      aie.end
-    }
-  }
-}"""
+def _design(kernel: str, args: list, stack: int) -> str:
+    """Two cores that call ``kernel``, the first with ``stack`` bytes of stack."""
+    call = M.Call(kernel, args)
+    types = [I32 if isinstance(a, str) else "i32" for a in args]
+    return M.dumps(M.Module([M.Device("main", tiles=[(0, 2), (1, 2)], buffers=[M.Buffer("b", (0, 2), I32)],
+                                      functions={kernel: types},
+                                      cores=[M.Core((0, 2), [M.For("%1", 0, 4, 1, [call])], stack),
+                                             M.Core((1, 2), [M.Forever([M.If("%1", [call])])])])]))
 
 
 def test_design() -> None:
-    decls, cores = checks.design(MLIR)
-    assert decls == {"k": ["memref<16xi32>", "i32"]}
-    assert cores == [("main", "0,2", 256, {"k"}), ("main", "1,2", checks.DEFAULT_STACK, {"k"})]
+    decls, cores = checks.design(_design("k", ["@b", 1], 256))
+    assert decls == {"k": [I32, "i32"]}
+    assert cores == [(Core("main", 0, 2), 256, {"k"}), (Core("main", 1, 2), 1024, {"k"})]
 
 
-def test_analyze(obj: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,
-                 capsys: pytest.CaptureFixture[str]) -> None:
-    """Errors (a core whose deepest call and own frames exceed its stack) and warnings (rounding, library calls)."""
-    mlir = MLIR.replace("@k", "@entry").replace("memref<16xi32>, i32", "").replace("(%b, %v)", "()").replace(
-        "(memref<16xi32>, i32) -> ()", "() -> ()")
-    errors, warnings = checks.analyze(source=None, mlir_text=mlir, temps=Temps(os.path.dirname(obj)))
-    # entry needs 16 + 32 + 64 = 112 B, + the core's frame (128: no per-core objects) + 64 = 304 B > 256
-    assert len(errors) == 1 and "core (0,2)" in errors[0] and "need 304 B of stack" in errors[0], errors
-    assert len(warnings) == 2 and warnings[0].startswith("kernels that round without setting") and "mid" in warnings[0]
+def test_check_kernels(obj: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Warnings (rounding, library calls) go to stderr, a signature that differs raises."""
+    temps, design = Temps(os.path.dirname(obj)), _design("entry", [], 256)
+    errors, warnings = checks.analyze_kernels(source=None, design_text=design, temps=temps)
+    assert not errors and len(warnings) == 2
+    assert warnings[0].startswith("kernels that round without setting") and "mid" in warnings[0]
     assert "scalar arithmetic through runtime library calls" in warnings[1]
-    checks.check(source=None, mlir_text=mlir.replace("256", "4096"), temps=Temps(os.path.dirname(obj)), label="T")
+    checks.check_kernels(source=None, design_text=design, temps=temps, label="T")
     assert "T: kernels that round without setting" in capsys.readouterr().err
+    with pytest.raises(checks.DesignCheckError, match="T: k_arity: 1 parameters"):
+        checks.check_kernels(source=SOURCE, design_text=_design("k_arity", ["@b", 1], 256), temps=temps, label="T")
     monkeypatch.setenv("ARTLITE_SKIP_CHECKS", "1")
-    checks.check(source=None, mlir_text=mlir, temps=Temps(os.path.dirname(obj)), label="T")
+    checks.check_kernels(source=SOURCE, design_text=_design("k_arity", ["@b", 1], 256), temps=temps, label="T")
+
+
+def test_check_stack(obj: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A core whose deepest call and own frames exceed its stack."""
+    temps = os.path.dirname(obj)
+    _table(temps, "0_2", "1_2")
+    errors = checks.analyze_stack(design_text=_design("entry", [], 256), temps=Temps(temps))
+    # entry needs 16 + 32 + 64 = 112 B, + the core's frame (128) + 64 = 304 B > 256
+    assert len(errors) == 1 and "core (0,2)" in errors[0] and "need 304 B of stack" in errors[0], errors
+    checks.check_stack(design_text=_design("entry", [], 304), temps=Temps(temps), label="T")
+    with pytest.raises(checks.DesignCheckError, match="T: core"):
+        checks.check_stack(design_text=_design("entry", [], 256), temps=Temps(temps), label="T")
+    monkeypatch.setenv("ARTLITE_SKIP_CHECKS", "1")
+    checks.check_stack(design_text=_design("entry", [], 256), temps=Temps(temps), label="T")

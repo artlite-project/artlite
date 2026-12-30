@@ -13,17 +13,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+import numpy.typing as npt
 
 from ... import cache
 
 
-def _bf16(x: object) -> np.ndarray:
+def _bf16(x: npt.ArrayLike) -> np.ndarray:
     """fp32 -> bf16 rounded to nearest even, as fp32 (finite values)."""
     b = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
     return (((b + 0x7FFF + ((b >> 16) & 1)) >> 16) << 16).astype(np.uint32).view(np.float32)
 
 
-def _f32(x: object) -> np.ndarray:
+def _f32(x: npt.ArrayLike) -> np.ndarray:
     return np.asarray(x, np.float32)
 
 

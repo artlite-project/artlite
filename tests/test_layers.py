@@ -14,7 +14,7 @@ from typing import NamedTuple
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 SUBSYSTEMS = ("decode", "dit", "formats", "gemm", "moe", "prefill", "vision")
-FRAMEWORK = ("artlite.operators", "artlite.overlay")
+FRAMEWORK = ("artlite.array", "artlite.iron", "artlite.operators", "artlite.overlay")
 TOOLS = ("server", "diagnose")  # (packages of ``models`` that are commands, not a model)
 
 # a model package that imports another to run that model
@@ -102,6 +102,13 @@ def test_model_packages() -> None:
 
 def test_framework_imports_no_subsystem() -> None:
     assert not [i for i in imports() if any(_within(i.source, f) for f in FRAMEWORK) and _subsystem(i.target)]
+
+
+def test_builder_stands_alone() -> None:
+    """The array builder imports nothing else of the packages, its front end the builder alone."""
+    allowed = {"artlite.array": ("artlite.array",), "artlite.iron": ("artlite.iron", "artlite.array")}
+    assert not [i for i in imports() for package, targets in allowed.items()
+                if _within(i.source, package) and not any(_within(i.target, t) for t in targets)]
 
 
 def test_root_without_framework() -> None:

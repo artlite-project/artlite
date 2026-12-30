@@ -14,11 +14,13 @@ import math
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
+from typing import Protocol
 
 import numpy as np
 
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
+from ..overlay import OverlayDevice
 from .image import Block, Region
 from .protocol import C_LEN
 
@@ -80,11 +82,35 @@ def head_region(lm: Region, cols: int) -> Region:
                   lm.tile_bytes, lm.kc, offset=lm.offset, col_stride=lm.col_stride, half=lm.half, qt=lm.qt)
 
 
+class HeadImage(Protocol):
+    """What ``HeadView`` reads of a model's image."""
+
+    fixed: np.ndarray
+    table: np.ndarray
+
+    def region(self, layer: int, name: str) -> Region: ...
+
+    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> None: ...
+
+
+class HeadRows(Protocol):
+    """What ``HeadTable`` reads of a drafter head: a ``HeadView``, or a drafter's image."""
+
+    vocab: int
+    fixed: np.ndarray
+
+    def head_rows(self) -> np.ndarray: ...
+
+    def region(self, layer: int, name: str) -> Region: ...
+
+    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> None: ...
+
+
 class HeadView:
     """A drafter head (``head_region``) of a model's ``image`` (its "lm" region laid out with ``head_rows``; ``fixed``,
     ``table``, ``repack``: the image's) of ``cols`` rows per column, for ``HeadTable``."""
 
-    def __init__(self, image: object, cols: int):
+    def __init__(self, image: HeadImage, cols: int):
         self.image, self.fixed, self.table = image, image.fixed, image.table
         self.vocab = COLS * cols
         self._lm = head_region(image.region(-1, "lm"), cols)
@@ -108,7 +134,7 @@ class HeadTable:
     the drafter's alone (the model's logits come from none of them), so a lane's ``see`` beside another's step costs
     that step's drafter a guess at most."""
 
-    def __init__(self, view: object, vocab_size: int, device: Callable[[], object]):
+    def __init__(self, view: HeadRows, vocab_size: int, device: Callable[[], OverlayDevice]):
         self.view, self.device = view, device
         self.ids = view.head_rows().reshape(-1)
         self._per = view.vocab // COLS  # (a column's logits)

@@ -461,11 +461,12 @@ C_HRES = CMD.common.alias("C_HRES", C_CSET)  # (8 slots: the helper's hres, whic
 XID = 3  # (moe, bcast) the X stream's packet id (moe: its channel also carries the routing's control packets: ``decode.route.CID``)
 XC_ID, BC_ID, BC_COL, X_CH = 4, 5, 3, 1  # (bcast) the X objects' packet id past the memtile, the broadcast's, its shim, the cores' X channel
 AID, AB_ID, A_MT = 6, 10, 0  # (a_bcast) the A stream's packet id, its first broadcast's, the memtiles' A channel
-# paged formats (``decode.design``'s "Paged formats"): the memtile's page channel, its first page BD (none of aiecc's:
-# ``Store.check``), the store's bytes (of up to 4 paged formats; of more: ``pg_store``); the pager's state words (data
-# memory of the main and helper cores) and wake lock; the stream ids of the pages' and the requests' routes (main, helper)
+# paged formats (``decode.design``'s "Paged formats"): the memtile's page channel, its first page BD (none of the
+# builder's: ``Store.check``), the store's bytes (of up to 4 paged formats; of more: ``pg_store``); the pager's state
+# words (data memory of the main and helper cores) and wake lock; the stream ids of the pages' and the requests' routes
+# (main, helper)
 PG_CH, PG_BD, PG_STORE, PG_STORE_BYTES = 5, 40, 0x78000, 0x8000
-PG_STATE, PG_WAKE = 0xFFE0, 15  # (32-byte aligned: aiecc)
+PG_STATE, PG_WAKE = 0xFFE0, 15  # (a pinned buffer's address: 32-byte aligned, ``array.alloc``)
 PG_PAGE_ID, PG_REQ_ID = (1, 2), (3, 4)
 
 

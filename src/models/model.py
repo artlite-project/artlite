@@ -179,6 +179,7 @@ class Model:
             return self.tokenizer.encode(text)
         if self.vision is None:
             raise ValueError(f"{self.name}: images need its vision encoder (an mmproj file)")
+        assert image_prompt is not None  # (set with ``vision``)
         seq = image_prompt(text, images, self.tokenizer.encode, self.vision.sequence)
         self.vision_ran()
         return seq
@@ -254,6 +255,8 @@ class Model:
                                  "prompt")
             content = [{"type": "text", "text": parts[0]}] if parts[0] else []
             for part, t in zip(media, parts[1:], strict=True):
-                content += [part] + ([{"type": "text", "text": t}] if t else [])
+                content += [part]
+                if t:
+                    content.append({"type": "text", "text": t})
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}]
         return self.chat(messages, think=think, variables=variables)

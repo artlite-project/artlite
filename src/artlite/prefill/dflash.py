@@ -20,28 +20,15 @@ Buffers of the drafter's device by "F" + their name (``buffers``): its weight im
 
 import itertools
 from types import SimpleNamespace
+from typing import Any, Protocol
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
-    Buffer,
-    Kernel,
-    ObjectFifo,
-    Program,
-    Runtime,
-    ScratchpadParameter,
-    TaskGroup,
-    Worker,
-    sync_parameters,
-)
-from aie.iron.controlflow import forever_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from artlite import txn
 from artlite.decode.dflash.core import HD, ND, PAIR, POS_PER_GROUP, REC_K, ROWS_B
 from artlite.decode.dflash.host import angles
+from artlite.decode.dflash.image import DFlashImage, DSpineImage
 from artlite.decode.dflash.overlay import DFlashOverlay
 from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
@@ -50,10 +37,30 @@ from artlite.operators.chain import chained_fill
 from artlite.operators.design import COLS, MAX_BD_ITER, steps
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_bytes
+from artlite.overlay import OverlayDevice
 from artlite.prefill import gemm as PG
 from artlite.prefill.chunks import SUB_T
-from artlite.prefill.drafter import DrafterPrefill
+from artlite.prefill.drafter import DrafterPrefill, Slice, Tok
 from artlite.prefill.norm import PrefillNormOperator
+
+from ..array.model import Module
+from ..iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+    sync_parameters,
+)
+from ..iron.controlflow import forever_
+from ..iron.device import Tile
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 
 QD_KV = "qd_kv"  # bf16 offset of the chunk's first object in a layer's ring
 
@@ -94,18 +101,18 @@ class DFlashPrepOperator(ArtcOperator):
         """The scratchpad parameters of a chunk whose first object lies at ``slot`` of the rings."""
         return {QD_KV: self.obj // 2 * slot}
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         p, T, lay = self.pfx, self.T, self.layout
         N, pitch = lay.N, lay.pitch
-        bf = np.dtype[bfloat16]
-        kv_ty = np.ndarray[(8 * HD,), bf]
-        in_ty = np.ndarray[(2 * 8 * HD,), bf]
-        cs_ty = np.ndarray[(8 * 2 * HD,), bf]
-        rec_ty = np.ndarray[(PAIR // 2,), bf]
-        ws_ty = np.ndarray[(self.workspace()["size"] // 4,), np.dtype[np.float32]]
-        k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty])
-        k_k = Kernel(f"{p}_k", "kernel.o", [kv_ty, cs_ty, ws_ty, rec_ty, np.int32])
-        k_v = Kernel(f"{p}_v", "kernel.o", [kv_ty, ws_ty, rec_ty, np.int32])
+        bf = bfloat16
+        kv_ty = array((8 * HD,), bf)
+        in_ty = array((2 * 8 * HD,), bf)
+        cs_ty = array((8 * 2 * HD,), bf)
+        rec_ty = array((PAIR // 2,), bf)
+        ws_ty = array((self.workspace()["size"] // 4,), np.float32)
+        k_prm = Kernel(f"{p}_prm", [cs_ty, ws_ty])
+        k_k = Kernel(f"{p}_k", [kv_ty, cs_ty, ws_ty, rec_ty, np.int32])
+        k_v = Kernel(f"{p}_v", [kv_ty, ws_ty, rec_ty, np.int32])
         p_kv = ScratchpadParameter(QD_KV, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg = T // 8
@@ -116,7 +123,8 @@ class DFlashPrepOperator(ArtcOperator):
         ok = [ObjectFifo(rec_ty, name=f"dp_ok{c}", depth=2) for c in range(COLS)]
         ov = [ObjectFifo(rec_ty, name=f"dp_ov{c}", depth=2) for c in range(COLS)]
 
-        def core_k(a_h, b_h, o_h, prm, k, ws, t_p):
+        def core_k(a_h: ObjectFifoHandle, b_h: ObjectFifoHandle, o_h: ObjectFifoHandle, prm: Kernel, k: Kernel,
+                   ws: Buffer, t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 n = b_h.acquire(1)
                 prm(n, ws)
@@ -131,7 +139,8 @@ class DFlashPrepOperator(ArtcOperator):
                         a_h.release(1)
                     o_h.release(1)
 
-        def core_v(a_h, o_h, v, ws, t_p):
+        def core_v(a_h: ObjectFifoHandle, o_h: ObjectFifoHandle, v: Kernel, ws: Buffer,
+                   t_p: ScratchpadParameter | None) -> None:
             for _ in forever_():
                 for _ in steps(n_tg // 2, t_p, 16):
                     o = o_h.acquire(1)
@@ -145,12 +154,12 @@ class DFlashPrepOperator(ArtcOperator):
         for c in range(COLS):
             wk, wv = Buffer(ws_ty, name=f"dp_wk{c}"), Buffer(ws_ty, name=f"dp_wv{c}")
             workers.append(Worker(core_k, [a1[c][0].cons(), b[c].cons(), ok[c].prod(), k_prm, k_k, wk, p_t], tile=Tile(c, 2),
-                                  stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False))
-            workers.append(Worker(core_v, [a1[c][1].cons(), ov[c].prod(), k_v, wv, p_t], tile=Tile(c, 3), stack_size=self.STACK,
-                                  dynamic_objfifo_lowering=True, while_true=False))
+                                  stack_size=self.STACK, while_true=False))
+            workers.append(Worker(core_v, [a1[c][1].cons(), ov[c].prod(), k_v, wv, p_t], tile=Tile(c, 3), stack_size=self.STACK, while_true=False))
         n_kv, hb, o2 = COLS * self.hb // 2, self.hb // 2, self.obj // 2
 
-        def seq(G, CS, NRM, KV, ah, bh, kh, vh):
+        def seq(G: RuntimeData, CS: RuntimeData, NRM: RuntimeData, KV: RuntimeData, ah: list[ObjectFifoHandle],
+                bh: list[ObjectFifoHandle], kh: list[ObjectFifoHandle], vh: list[ObjectFifoHandle]) -> None:
             sync_parameters()
             tg = TaskGroup()
             g = self.group
@@ -166,22 +175,32 @@ class DFlashPrepOperator(ArtcOperator):
                                offset_parameter=p_kv, group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(T * N,), bf], np.ndarray[(T * 2 * HD,), bf], np.ndarray[(8 * 2 * HD,), bf],
-                           np.ndarray[(n_kv,), bf],
+        rt = Runtime(seq, [array((T * N,), bf), array((T * 2 * HD,), bf), array((8 * 2 * HD,), bf),
+                           array((n_kv,), bf),
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(a3)],
                            [f.prod(tile=Tile(c, 0)) for c, f in enumerate(b)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(ok)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(ov)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
+
+
+class _Prefill(Protocol):
+    """What the records need of the model's chunk prefill (``prefill.chunks.ChunkPrefill``)."""
+
+    SUB: int
+    sizes: tuple[int, ...]
+    _gemms: dict[tuple, Any]  # (a GEMM object per distinct GEMM: ``gemm.gemm_op``'s)
+
+    def _t(self, T: int) -> int: ...
 
 
 class DFlashPrefill(DrafterPrefill):
     """The records of ``draft``'s cache for chunks of the model's ``prefill`` (its GEMM objects); ``x``: the buffer of a tap
     layer's input rows (``tap_items``)."""
 
-    def __init__(self, draft: DFlashOverlay, prefill: object, *, x: str = "PX"):
+    def __init__(self, draft: DFlashOverlay, prefill: _Prefill, *, x: str = "PX"):
         self.d, self.pf, self.x = draft, prefill, x
-        cfg, img = draft.cfg, draft.image
+        cfg, img = draft.cfg, self._image
         self.H, self.eps = cfg.hidden, cfg.rms_norm_eps
         self.n = len(cfg.taps)
         self.taps = {L: i for i, L in enumerate(cfg.taps)}
@@ -191,6 +210,12 @@ class DFlashPrefill(DrafterPrefill):
         assert self.fc_pitch == self.H // COLS, "fc's rows dense (the residual norm's deltas)"
         self._check_sizes()
         self.ops = {t: self._ops(t) for t in sorted({prefill._t(T) for T in prefill.sizes})}
+
+    @property
+    def _image(self) -> DFlashImage | DSpineImage:
+        image = self.d.image
+        assert isinstance(image, DFlashImage | DSpineImage)  # (``DFlashOverlay.IMAGE``'s)
+        return image
 
     def _check_sizes(self) -> None:
         """The prefill's chunk sizes against the rings' room: a chunk's writes run on past its end by at most ``shape.over``
@@ -207,7 +232,7 @@ class DFlashPrefill(DrafterPrefill):
 
     def _ops(self, t: int) -> SimpleNamespace:
         d, H = self.d, self.H
-        img, eps, pf = d.image, self.eps, self.pf
+        img, eps, pf = self._image, self.eps, self.pf
         r = img.region(-2, "fc")
         fc = PG.plan_phase(img, r, t, pitch=self.fc_pitch, ops=pf._gemms, k_part=r.n_kc // self.n)
         assert fc.parts == self.n, "fc in a K part per tap"
@@ -243,7 +268,7 @@ class DFlashPrefill(DrafterPrefill):
     def _ones(self) -> str:
         return f"FNR[0:{2 * self.H}]"
 
-    def tap_items(self, L: int, T: int, tok: object) -> list[tuple]:
+    def tap_items(self, L: int, T: int, tok: Tok) -> list[tuple]:
         """A chunk's items at layer L's start (``x``: its input), when it is a tap's."""
         if L not in self.taps:
             return []
@@ -251,7 +276,7 @@ class DFlashPrefill(DrafterPrefill):
         op = self.ops[t].tap[self.taps[L]]
         return [(op, tok(self.x, j, op, i=0), self._ones(), tok("FT", j, op, i=2)) for j in range(T // t)]
 
-    def end_items(self, T: int, tok: object, sl: object) -> list[tuple]:
+    def end_items(self, T: int, tok: Tok, sl: Slice) -> list[tuple]:
         """A chunk's last items (module docstring)."""
         t = self.pf._t(T)
         S, o, d = T // t, self.ops[t], self.d
@@ -280,7 +305,7 @@ class DFlashPrefill(DrafterPrefill):
         o = 2 * self.H + self.d.cfg.layers * 8 * 4 * HD
         return f"FNR[{o}:{o + 2 * self.H}]"
 
-    def static(self, dev: object, ov: object) -> None:
+    def static(self, dev: OverlayDevice, ov: object) -> None:
         """FNR's weights."""
         d, n = self.d, 2 * self.H
         fnr = dev.view("FNR")
@@ -297,15 +322,16 @@ class DFlashPrefill(DrafterPrefill):
         o = self.ops[self.pf._t(T)]
         return next(iter(o.prep.values())).params(p0 // POS_PER_GROUP % self.d.shape.ring)
 
-    def before(self, dev: object, p0: int, T: int) -> None:
+    def before(self, dev: OverlayDevice, p0: int, T: int) -> None:
         """The cos / sin of a chunk's positions (FCS: [position][cos | sin] fp32)."""
         cs = angles(self.d.cfg, np.arange(p0, p0 + T))
         dev.view("FCS")[:cs.nbytes] = cs.view(np.uint8).reshape(-1)
         dev.flush("FCS", 0, cs.nbytes)
 
-    def after(self, dev: object, p0: int, n: int, T: int) -> None:
+    def after(self, dev: OverlayDevice, p0: int, n: int, T: int) -> None:
         """After a chunk of n valid tokens of T at p0: what it wrote past the rings' end into their first slots, the open rows of a record
         its last token leaves incomplete."""
+        assert self.d.dev is not None  # (loaded)
         d, dev, G, Tb = self.d, self.d.dev, self.d.shape.ring, self.d.T
         kv = dev.view("KV")
         slot, cnt = p0 // POS_PER_GROUP % G, T // POS_PER_GROUP
@@ -340,7 +366,7 @@ class DFlashPrefill(DrafterPrefill):
     def seconds(self, Ss: float, *, weight_s: float, gemm_s: float, norm_s: float, prep_s: float, cfg_s: float) -> float:
         """Estimated time of a chunk's records (``QwenPrefill.layer_seconds``' constants; Ss sub-chunks)."""
         d = self.d
-        wbytes = d.image.region(-2, "fc").nbytes + sum(d.image.ikv[L].nbytes for L in range(d.cfg.layers))
+        wbytes = d.image.region(-2, "fc").nbytes + sum(self._image.ikv[L].nbytes for L in range(d.cfg.layers))
         return Ss * (weight_s * wbytes + (self.n + 2 * d.cfg.layers) * gemm_s + 2 * (self.n + 1) * norm_s * self.H + prep_s * COLS) + 12 * cfg_s
 
 

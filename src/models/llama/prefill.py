@@ -56,6 +56,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode.image import Region, TileImage
+from artlite.operators.base import ArtcOperator
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
@@ -195,7 +196,7 @@ class LlamaPrefill(ChunkPrefill):
         self._rows()
         self._library()
 
-    def _attn(self, T: int, readout: bool, kv: dict[str, object]) -> PA.AttnOperator | PA.GroupAttnOperator:
+    def _attn(self, T: int, readout: bool, kv: dict[str, PA.Shape | int]) -> PA.AttnOperator | PA.GroupAttnOperator:
         """The flash attention of a chunk of size T: a KV head's cache for 8 cores (``GroupAttnOperator``) where that
         operator takes the model's shape, a KV head a column (``AttnOperator``) where its passes would leave so many of
         those cores without queries that this is faster on a long history (3B: chunks below 512 tokens, Qwen3 0.6B:
@@ -242,9 +243,7 @@ class LlamaPrefill(ChunkPrefill):
             # (a norm's copies: q, k, v and gate, up; o's; down's: of h, the dual GEMM's (``plan_gate_up_pair``'s
             # ``act``), or of GU, the activation on the way)
             (ko,) = {img.region(L, "o").K_in for L in self.layers}
-            # (``dual``: a geometry field, ``gemm.geometry.expose``)
-            dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual)  # ty: ignore[missing-attribute]
-                    for L in self.layers}
+            dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual) for L in self.layers}
             assert len(dual) == 1 and self.gu_dual in (None, dual), "one down rotation (its RO objects)"
             self.gu_dual = dual
             # (16-token items: a short chunk's groups over the cores)
@@ -319,6 +318,7 @@ class LlamaPrefill(ChunkPrefill):
         self.rb = {"PX": 2 * H, "PXN": 2 * self.kh if self.paro else self.pr, "G": 2 * COLS * pitch, "QS": COLS * s.qh * s.qunit // 8,
                    "A": 9 * COLS * s.qh * s.hd // 8, "Y": 2 * COLS * dp, "HP": 9 * PG.input_k(self.img, ("down",)) // 8}
         if self.paro:  # (GU: gate and up's rows; the rotated inputs as the panels they replace)
+            assert self.gu_dual is not None  # (a PARO checkpoint's: set with its ops)
             self.rb |= {"GU": (2 if True in self.gu_dual else 4) * cfg.intermediate_size, "XR": 3 * self.pr, "AR": self.rb["A"],
                         "HR": self.rb["HP"]}
             self.ro_off: dict[tuple[int, str], int] = {}  # (the rotations' objects in RO)
@@ -335,7 +335,7 @@ class LlamaPrefill(ChunkPrefill):
                 k += 1
         self.nw = PA.PrepOperator.nw_bytes(s.hd) if cfg.qk_norm else 0  # (a layer's q / k norm weights: NW)
 
-    def _np(self, key: object) -> str:
+    def _np(self, key: str | tuple[int, str]) -> str:
         o = self.np_off[key]
         return f"NP[{o}:{o + 2 * self.H}]"
 
@@ -357,7 +357,7 @@ class LlamaPrefill(ChunkPrefill):
         ov, s, sl = self.ov, self.shape, self._sl
         t = o.n_in.T  # (a sub-chunk's tokens)
 
-        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0, extra: int = 0) -> str:
+        def tok(buf: str, j: int, op: ArtcOperator, *, i: int, row: int = 0, extra: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]) + extra, op, i=i)
 
         rb, P = self.rb, o.parts
@@ -452,7 +452,7 @@ class LlamaPrefill(ChunkPrefill):
         dev, H = self.ov.dev, self.H
         npb = dev.view("NP").view(np.uint16)
 
-        def put(key: object, w1: str) -> None:
+        def put(key: str | tuple[int, str], w1: str) -> None:
             o = self.np_off[key] // 2
             if self.paro and w1 != "output_norm.weight":  # (in its consumers' rotations)
                 w = np.ones(H, np.float32)

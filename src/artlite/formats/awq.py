@@ -21,14 +21,21 @@ centered at 16) with s per sub-block as the table and adds XS V; the prefill's G
 B planes (w = A q + B) and dequantizes as Q5_K.
 """
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
-from .common import TileFormat
+from .common import KernelFn, TileFormat
 from .q4k import Q4KSlot
 from .q5k import Q5KSlot
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.gemm_q import GemmQOperator
+    from ..iron import Kernel
 
 # GemmQ / GemmQd: the header unit's expansion into A and B, then Q4_K's tile-major dequant
 _GEMM = templating.source("artlite/formats/awq.gemm.cc.jinja")
@@ -49,8 +56,8 @@ class AwqSlot(Q4KSlot):
     def tile_major(self, fmt: str, rows: int, kc: int) -> bool:
         return rows == 16 and kc == 1024
 
-    def gemm_q_header(self, op: object, kernel: object, B_l1_ty: object, ws_ty: object,
-                      st_ty: object) -> tuple[object, object]:
+    def gemm_q_header(self, op: GemmQOperator, kernel: KernelFn, B_l1_ty: MemType, ws_ty: MemType,
+                      st_ty: MemType) -> tuple[Kernel, Kernel]:
         return kernel("hcp", [B_l1_ty, st_ty, np.int32]), kernel("hdr_p4", [st_ty, ws_ty])
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:

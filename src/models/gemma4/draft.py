@@ -138,7 +138,7 @@ class DraftImage(TileImage):
         self.cfg, H = cfg, cfg.hidden_size
         self.d = d = int(m("embedding_length"))
         self.heads, self.ffn = int(m("attention.head_count")), int(m("feed_forward_length"))
-        self.swa = [bool(x) for x in m("attention.sliding_window_pattern")]
+        self.swa = [bool(x) for x in np.asarray(m("attention.sliding_window_pattern"))]
         self.hd = [int(m("attention.key_length_swa")) if s else int(m("attention.key_length")) for s in self.swa]
         self.eps = float(m("attention.layer_norm_rms_epsilon"))
         dims = {True: cfg.head_dim_swa, False: cfg.head_dim_full}

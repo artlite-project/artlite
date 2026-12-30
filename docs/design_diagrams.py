@@ -26,7 +26,7 @@ def how_it_works() -> Fig:
     w, h = 83, 40
     for y, name, when in ((54, "Build", "once"), (140, "Run", "every step"), (226, "Load", "at start")):
         fig.text(14, y, [(name, "t"), (f"  {when}", "s")], "t")
-    for i, (a, b) in enumerate((("operator", ""), ("C++ kernel", "IRON design"), ("Peano", "aiecc"), ("design", "cached"))):
+    for i, (a, b) in enumerate((("operator", ""), ("C++ kernel", "array design"), ("Peano", "array builder"), ("design", "cached"))):
         fig.card(x[i], 64, w, h, a, b, "code" if i == 3 else "", tcls="v" if b and i < 3 else "t", scls="v" if i < 3 else "s")
         fig.arrow("code" if i == 3 else "ctl", (x[i] + w, 84), (x[i] + w + 18, 84))
     fig.card(14, 150, 184, h, "artlite-cli, artlite-server")
@@ -71,9 +71,9 @@ def how_it_works() -> Fig:
 def architecture() -> Fig:
     """The layers from the commands to the hardware, a layer using those under it; dashed: not Artlite's."""
     fig = Fig(desc="Artlite's layers from top to bottom: the commands; the models; the subsystems they share; the overlay runtime "
-              "and the operator framework, which builds with Peano and aiecc; the Python API; its C++ extension, beside which a "
-              "C++ application uses the same C++ library; the library; its shim over the amdxdna driver, or over XRT, which "
-              "runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU")
+              "and the operator framework, which builds with Artlite's array builder and Peano; the Python API; its C++ "
+              "extension, beside which a C++ application uses the same C++ library; the library; its shim over the amdxdna "
+              "driver, or over XRT, which runs on the amdxdna driver on Linux and on the MCDM driver on Windows; the NPU")
     x0, x1, gap, h, pitch = 104, WIDTH - 8, 8, 36, 44
     half, most = (x0 + x1) / 2, x0 + (x1 - x0) * 0.72
     rows: list[tuple[str, list[list[tuple[str, float]]]]] = [  # a band's rows of (name, share of the width)
@@ -82,7 +82,7 @@ def architecture() -> Fig:
             [("models", 1)],
             [("decode", 1), ("prefill", 1), ("moe", 1), ("vision", 1), ("dit", 1), ("gemm", 1), ("formats", 1)],
             [("overlay", 1), ("operators", 1)],
-            [("artlite: Device, Tensor, Program", 0.72), ("Peano, aiecc", 0.28)]]),
+            [("artlite: Device, Tensor, Program", 0.48), ("iron, array", 0.24), ("Peano", 0.28)]]),
         ("C++", [
             [("artlite._native", 0.72), ("your C++ application", 0.28)],
             [("artlite: Kernel, Profiler", 1)],
@@ -106,7 +106,7 @@ def architecture() -> Fig:
             x = float(x0)
             for s, share in cells:
                 w = (x1 - x0 + gap) * share / sum(c[1] for c in cells) - gap
-                outside = s in ("Peano, aiecc", "your C++ application", "XRT")
+                outside = s in ("Peano", "your C++ application", "XRT")
                 if s:
                     fig.rect(x, y, w, h, "free" if outside else "card", 6)
                     fig.text(x + w / 2, y + h / 2 + 4, s, "s" if outside else "t", "middle", w=w - 8)
@@ -119,16 +119,16 @@ def architecture() -> Fig:
 
 def compilation() -> Fig:
     """An operator's two sources, compiled side by side and joined by the link."""
-    fig = Fig(desc="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.mlir, which aiecc lowers "
-              "meanwhile; aiecc links both into main.pdi and insts.bin, or a fused program's designs into one ELF", height=182)
+    fig = Fig(desc="An operator renders kernel.cc, which Peano compiles to kernel.o, and design.json, which the array builder "
+              "lowers meanwhile; the builder links both into main.pdi and insts.bin, or a fused program's designs into one ELF", height=182)
     w, h = 118, 40
     x = [1, 178, 380, 566, 761]
     top, mid, low = 36, 87, 138  # the rows' middles
     fig.card(x[0], mid - 20, w, h, "operator")
     fig.card(x[1], top - 20, w, h, "kernel.cc", tcls="m")
-    fig.card(x[1], low - 20, w, h, "design.mlir", tcls="m")
+    fig.card(x[1], low - 20, w, h, "design.json", tcls="m")
     fig.card(x[2], top - 20, w, h, "kernel.o", kind="code", tcls="m")
-    fig.card(x[3], mid - 20, w, h, "aiecc")
+    fig.card(x[3], mid - 20, w, h, "array builder")
     fig.card(x[4], top - 25, w, 50, "main.pdi", "insts.bin", kind="code", tcls="m", scls="m")
     fig.card(x[4], low - 20, w, h, "ELF", kind="code")
     for y in (top, low):

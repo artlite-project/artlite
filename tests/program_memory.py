@@ -8,12 +8,12 @@ seconds), so a design's room is known before a feature for it is written.
     python -m tests.program_memory --all [--below 512]      # every app's core rows with less room than that
 
 A core row is a design entry's cores of one row (a fused ELF's operator: its entries of one configuration together; the
-overlays have one entry), shown by its column whose code ends highest, the fullest rows first. A core without pages has its resident code (aiecc's link: the core's control code and
-the kernels it calls) and the rest is room. A paged core (``operators.paging``) loads one page at a time into the slot,
+overlays have one entry), shown by its column whose code ends highest, the fullest rows first. A core without pages has
+its resident code (the core's control code and the kernels it calls) and the rest is room. A paged core (``operators.paging``) loads one page at a time into the slot,
 the end of its resident code: each page's room is what is left above it, and the core's room is its fullest page's.
 Optional page entries that ``paging.link`` dropped are listed with their page. The stack: the core's ``stack_size``
 against its deepest call chain (``checks.stack_chain``; a paged core's page entries called from their resident callers),
-its own frame and the startup's (``checks.CORE_FRAME``, ``MAIN_INIT_FRAME``).
+its control code's own frame and the startup's (``checks.core_frames``, ``MAIN_INIT_FRAME``).
 """
 
 import argparse
@@ -58,7 +58,7 @@ class Row:
     pager: paging.Pager | None = None
     page_functions: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     build: Build | None = None
-    device: str = ""  # the core's device in the build's MLIR (a fused ELF has one per array design)
+    device: str = ""  # the core's device in the design (a fused ELF has one per array design)
     detail: str = ""  # the entry's operator's configuration (``kernel_detail``)
 
     @property
@@ -122,32 +122,29 @@ def rows(b: AppBuild) -> list[Row]:
 
 
 @functools.cache
-def _cores(built: Build) -> dict[tuple[str, str], checks.Core]:
-    """A build's cores by device and tile "col,row" (``checks.design``)."""
+def _cores(built: Build) -> dict[Core, checks.DesignCore]:
+    """A build's cores with what the design says of them (``checks.design``)."""
     with built.files(DESIGN) as temps, open(temps.design) as f:
-        return {(c.device, c.tile): c for c in checks.design(f.read())[1]}
+        return {c.core: c for c in checks.design(f.read())[1]}
 
 
 def stack(row: Row) -> tuple[int, int, list[tuple[str, int]]] | None:
     """(the core's stack_size, its deepest need, the deepest chain) of a row's shown core; None without the build's
     stack records."""
     assert row.build is not None
-    where = f"{row.core[0]},{row.core[1]}"
-    core = _cores(row.build).get((row.device, where))
-    if core is None:
-        return None
+    core = _cores(row.build)[Core(row.device, *row.core)]
     with row.build.files(KERNEL, CORES) as temps:
         if not (os.path.exists(temps.object) and os.path.exists(temps.frames)):
             return None
         return _stack(row, core, temps)
 
 
-def _stack(row: Row, core: checks.Core, temps: Temps) -> tuple[int, int, list[tuple[str, int]]]:
-    obj, su, where = temps.object, temps.frames, f"{row.core[0]},{row.core[1]}"
+def _stack(row: Row, core: checks.DesignCore, temps: Temps) -> tuple[int, int, list[tuple[str, int]]]:
+    obj, su = temps.object, temps.frames
     calls = {c: set(es) for c, es in row.pager.calls.items()} if row.pager else None
     usage = checks.stack_usage(obj, su, calls=calls)
     root = max(sorted(core.callees), key=lambda c: usage.get(c, 0), default=None)
-    frame = checks.core_frames(temps).get(where, checks.CORE_FRAME) + checks.MAIN_INIT_FRAME
+    frame = checks.core_frames(temps)[core.core] + checks.MAIN_INIT_FRAME
     if root is None:
         return core.stack, frame, []
     return core.stack, usage.get(root, 0) + frame, checks.stack_chain(obj, su, root, calls=calls)

@@ -440,5 +440,5 @@ class Builder:
         self.slots.pack(self.npu)
         return self.s.finish()
 
-    def transaction(self):
+    def transaction(self) -> Transaction:
         return Transaction(self.npu.dev, self.finish())

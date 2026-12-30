@@ -9,7 +9,7 @@ import io
 import os
 import sys
 import tarfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -18,7 +18,8 @@ else:
 
 SUFFIX = ".zst"
 _C = zstd.CompressionParameter
-_OPTIONS = {_C.compression_level: 3, _C.enable_long_distance_matching: 1, _C.window_log: 27, _C.checksum_flag: 1}
+_OPTIONS: Mapping[int, int] = {_C.compression_level: 3, _C.enable_long_distance_matching: 1, _C.window_log: 27,
+                               _C.checksum_flag: 1}
 _CHUNK = 4 << 20  # bytes that reach zstd at once
 
 

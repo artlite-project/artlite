@@ -1,4 +1,4 @@
-"""Minimal parser of AIE full ELFs (``aiecc --generate-full-elf``) and the patching of their main control program.
+"""Minimal parser of AIE full ELFs (``artlite.array.elf``) and the patching of their main control program.
 
 Handles groups of one ``.ctrltext`` each, uncompressed sections, relocation types 5 and 8 (``patch_control_code``
 rejects anything else rather than load control code it did not patch). ``read_object``: a relocatable object or a linked

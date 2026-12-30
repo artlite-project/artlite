@@ -25,12 +25,18 @@ added to the low bits of a float M of S's sign and exponent, M subtracted again 
 vector unit; 16 gathers of bf16 value pairs: 21). Per unit ``_sb`` writes the rows' M and m; |S| 2^16 stays in
 fp32's range (d is a GGUF's fp16)."""
 
-from typing import ClassVar
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
 from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 
 def pair_words() -> np.ndarray:
@@ -76,15 +82,15 @@ class Iq4Slot(Slot):
         # (two weight objects of up to 8 units in the dequantizing core's L1: 36 KB; MMUL columns <= 128)
         return tiles <= 8
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the unit's scales [i 8][16-row block][64 B] (``_sb``)
         return {"ws": (1, 32 * op.n), "hb": (1, 64)}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert op.R == 16 and op.unit_pitch % 64 == 0, (op.R, op.unit_pitch)
         return unit_kernels(op, kernel, **types)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         return {"UP": op.unit_pitch}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:

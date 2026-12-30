@@ -9,20 +9,16 @@ flushed by its control packets (``fused.ctrlpkt.Loader(reused=True)``) after its
 arrive before the waiting core's (a core north of the lock, or in another column), so those cores are held in reset and
 their locks flushed before any packet.
 
-The lock ids come from the cores' code: aiecc leaves each core's object among the build's intermediates
-(``Temps.core_objects``; entries that share a device: the first one's alone, ``fused.design.render``), and its acquires
-name their lock by an immediate (a core tile's 0-15 the south module's, 16-31 the west's, 32-47 the north's, 48-63 the
-tile's own: mlir-aie's ``getLockLocalBaseIndex``). The kernels (``kernel.o``) are not read: those of a library's
-operators take no locks.
+The locks are those the cores' control code acquires (``build_dir.CoreEntry.locks``; entries that share a device: the
+first one's alone, ``fused.design.render``). The kernels (``kernel.o``) are not read: those of a library's operators take
+no locks.
 """
 
 import json
-import os
 from collections import defaultdict
 
 from .. import cache
-from ..build_dir import CORES, Build, Core, Temps
-from . import objdump
+from ..build_dir import CORE_TABLE, Build, Temps
 
 _DIRECTION = {0: (0, -1), 1: (-1, 0), 2: (0, 1)}  # (lock id // 16: south, west, north: (col, row) offsets)
 
@@ -36,7 +32,7 @@ def load(build: Build) -> Census | None:
             return {int(e): [((c, r), (lc, lr), k) for c, r, lc, lr, k in v] for e, v in json.load(f).items()}
     except (OSError, ValueError):
         pass
-    with build.files(CORES) as temps:
+    with build.files(CORE_TABLE) as temps:
         return keep(build, temps)
 
 
@@ -50,17 +46,13 @@ def keep(build: Build, temps: Temps) -> Census | None:
 
 
 def census(temps: Temps) -> Census | None:
-    """Per library entry with a device of its own, its cores' acquires of a neighbour's lock, from aiecc's per-core
-    objects; None when there are none."""
-    top = temps.project()
-    objects: dict[str, Core] = {os.path.relpath(path, top): core for core, paths in temps.core_objects().items()
-                                if core.entry >= 0 for path in paths}
-    if not objects:
+    """Per runlist entry of the library built in ``temps``, the neighbours' locks its cores acquire (None: no files of a
+    build)."""
+    if not temps.table:
         return None
-    found = objdump.functions_of(sorted(objects), cwd=top)  # (relative to it: no spaces in the file heads)
     out: Census = defaultdict(list)
-    for path, core in objects.items():
-        for k in sorted({k for f in found.get(path, {}).values() for k in f.acquires}):
+    for core, entry in temps.table.items():
+        for k in entry.locks if core.entry >= 0 else ():
             if k < 48:
                 dc, dr = _DIRECTION[k // 16]
                 out[core.entry].append(((core.col, core.row), (core.col + dc, core.row + dr), k % 16))

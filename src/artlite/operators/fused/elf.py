@@ -3,11 +3,13 @@ ELF (``design.render``; cached on disk), and on the NPU the ELF's PDIs, its cont
 parameters) and its hardware context, created at the first dispatch (on XRT at the load: ``backend``).
 """
 
+from __future__ import annotations
+
 import gc
 import os
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
-from typing import Any, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import numpy as np
 
@@ -20,6 +22,9 @@ from ..design import COLS
 from ..kernel_source import translation_unit
 from . import design, layout
 from .layout import BufferLayout, Runlist, distinct, scratch_segments
+
+if TYPE_CHECKING:
+    from ... import Device
 
 SPACES = ("input", "output", "scratch")  # (main's arguments: input, output, then a segment of scratch each)
 
@@ -39,8 +44,8 @@ class FusedElf:
     def __init__(self, *, name: str, runlist: Runlist, inputs: Sequence[str] = (), outputs: Sequence[str] = (),
                  sizes: Mapping[str, int] | None = None, external: Collection[str] = (),
                  expand_load_pdis: bool = True):
-        """``expand_load_pdis=False`` keeps each ConfigureOp a firmware PDI load instead of an array reset and the
-        configuration's writes inlined."""
+        """``expand_load_pdis=False`` configures the array by the firmware's load of a design's PDI instead of an array
+        reset and the configuration's writes in the control program."""
         self.name = name
         self.runlist = list(runlist)
         self.layout = BufferLayout(self.runlist, inputs=inputs, outputs=outputs, sizes=sizes, external=external,
@@ -107,11 +112,10 @@ class FusedElf:
         arg_bytes = [self.layout.space_bytes["input"], self.layout.space_bytes["output"],
                      *(end - start for start, end in self.segments)]
         entries = [(op, [self._arg(n) for n in names]) for op, *names in self.runlist]
-        mlir = design.render(entries, arg_bytes=arg_bytes, library=self.LIBRARY)
+        text = design.render(entries, arg_bytes=arg_bytes, library=self.LIBRARY, expand=self.expand_load_pdis)
         return BuildSpec(kind=BuildKind.FUSED, label=self.name,
-                         source=translation_unit(sources.values()) if sources else None, mlir=mlir,
-                         clang_flags=flags.pop() if flags else (), expand_load_pdis=self.expand_load_pdis,
-                         aiecc_flags=tuple(sorted({f for op in ops for f in op.AIECC_FLAGS})),
+                         source=translation_unit(sources.values()) if sources else None, design=text,
+                         clang_flags=flags.pop() if flags else (),
                          indirect_calls=tuple(sorted({c for op in ops for c in op.INDIRECT_CALLS})),
                          neighbour_locks=self.LIBRARY)
 
@@ -127,7 +131,7 @@ class FusedElf:
         """Planning mode (``precompile.Precompiler``): nothing built (``load`` raises)."""
         return self
 
-    def _attach(self, build: Build, device: object = None) -> Self:
+    def _attach(self, build: Build, device: Device | None = None) -> Self:
         """Bind the ELF's ``build`` (``device``: compile_all's interface, unused)."""
         self.build = build
         return self
@@ -201,7 +205,7 @@ class FusedElf:
         return bo.paddr if self._ctx is None else bo.paddr_in(self._ctx)
 
     def set_params(self, values: Mapping[str, int]) -> None:
-        """Write runtime parameters (``aie.iron.ScratchpadParameter``: int32 by name) for the next dispatch."""
+        """Write runtime parameters (``artlite.iron.ScratchpadParameter``: int32 by name) for the next dispatch."""
         if not values:
             return
         if self._params is None:

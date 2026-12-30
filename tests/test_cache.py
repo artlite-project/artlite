@@ -50,17 +50,15 @@ def _build(name: str, age: float = 0.0, label: str = "L", state: State = State.D
     return built.path
 
 
-FILES = {"kernel.cc": "src", "kernel.o": "obj", "design.mlir": "module {}", "build.log": "log",
-         "design.mlir.prj/elfs_main_core_0_2/elfs_main_core_0_2.elf": "elf",
-         "design.mlir.prj/ldScripts_main_core_0_2.ld.script": "ld",
-         "design.mlir.prj/cdo_main/main_aie_cdo_init.bin": "init"}
+FILES = {"kernel.cc": "src", "kernel.o": "obj", "design.json": "{}", "build.log": "log", "cores.cc": "control",
+         "cores.json": "{}", "cores.o": "obj", "cores/main_0_2.elf": "elf", "cores/main_0_2.ld": "ld"}
 
 
 def _plain_build(name: str, age: float = 0.0, label: str = "L", tc: str | None = None) -> Build:
     """A build as ``operators.build`` makes it, its files plain since ``age`` seconds."""
     built = Build(os.path.join(tc, name) if tc else cache.toolchain_dir(name))
     kind = BuildKind(name.split("_")[0])
-    with built.making(kind=kind, label=label, clang_flags=[], aiecc_flags=[]) as temps:
+    with built.making(kind=kind, label=label, clang_flags=[]) as temps:
         for rel, text in {**FILES, **dict.fromkeys(built.outputs, "output")}.items():
             _file(os.path.join(temps.path, rel), text)
     _age(built.temps, age)
@@ -264,7 +262,7 @@ def test_dry_run_changes_nothing(root: str) -> None:
 
 def test_interrupted_removal(root: str) -> None:
     """An entry renamed into the trash and left there (a killed cleaning) goes with the next cleaning."""
-    _file(cache.toolchain_dir("trash", f"rtc_{HEX16}.1.0", "design.mlir.prj", "f"))
+    _file(cache.toolchain_dir("trash", f"rtc_{HEX16}.1.0", "cores", "f"))
     cache_gc.clean(cache_gc.Policy())
     assert not os.path.exists(cache.toolchain_dir("trash"))
 
@@ -429,8 +427,8 @@ def test_files(root: str) -> None:
     with built.files(KERNEL) as temps:
         assert temps.path == built.temps
     built.pack()
-    names = {KERNEL: {"kernel.cc", "kernel.o"}, DESIGN: {"design.mlir"},
-             CORES: {n for n in FILES if "elfs_" in n or "ldScripts_" in n}}
+    names = {KERNEL: {"kernel.cc", "kernel.o"}, DESIGN: {"design.json"},
+             CORES: {n for n in FILES if n.startswith("cores")}}
     for parts in ((KERNEL,), (KERNEL, DESIGN), (CORES,), (DESIGN, CORES), ()):
         with built.files(*parts) as temps:
             assert _contents(temps.path).keys() == set().union(*(names[p] for p in parts)) if parts else FILES.keys()

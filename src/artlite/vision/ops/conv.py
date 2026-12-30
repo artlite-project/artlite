@@ -340,9 +340,9 @@ class ConvSpec:
         row = [(36, 1), (8, kbw), (self.Li, 36)]
         it = (8 * kbw, nch)
         last = x + ((self.Rc - 1) * self.Li * 2) * L.PANEL
-        chain = [{"addr": self.zero, "nwords": 8 * gw} if col == 0 else
-                 {"addr": last, "nwords": 8 * gw, "dims": row, "base": txn.MEM_WEST, "iteration": it},
-                 {"addr": x, "nwords": self.Rc * 8 * gw, "dims": row + [(0, gw)], "iteration": it}]
+        chain: list[dict] = [{"addr": self.zero, "nwords": 8 * gw} if col == 0 else
+                             {"addr": last, "nwords": 8 * gw, "dims": row, "base": txn.MEM_WEST, "iteration": it},
+                             {"addr": x, "nwords": self.Rc * 8 * gw, "dims": row + [(0, gw)], "iteration": it}]
         if self.stride == 1:
             chain.append({"addr": self.zero, "nwords": 8 * gw} if col == COLS - 1 else
                          {"addr": x, "nwords": 8 * gw, "dims": row, "base": txn.MEM_EAST, "iteration": it})

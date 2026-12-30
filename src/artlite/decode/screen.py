@@ -47,7 +47,7 @@ from ml_dtypes import bfloat16
 
 from .. import _native, settings
 from ..formats import q6h, q8h, tile_format
-from ..gguf_model import GGUFFile
+from ..gguf_model import GGUFFile, QTensor
 
 Z = 6.0  # a logit's bounds: Z sigma_i around its estimate
 K = 64  # the largest logits that are exact when a row is taken as an array (a sampler's own k: ``ScreenedRow.top``)
@@ -91,12 +91,12 @@ def screened(qtype: str, formats: set[str], *, opt_in: bool = False, max_formats
             and (max_formats is None or len(formats | {tile_format(qtype)}) <= max_formats))
 
 
-def half_rows(t: object) -> np.ndarray:
+def half_rows(t: QTensor) -> np.ndarray:
     """A half-precision tensor's rows as (rows, cols) uint16 words (a view of its mapping)."""
     return np.asarray(t.raw).view(np.uint16).reshape(t.rows, t.cols)
 
 
-def plane_rows(t: object) -> np.ndarray:
+def plane_rows(t: QTensor) -> np.ndarray:
     """A half-precision head's Q4_0 plane as GGUF rows (rows, cols / 32 * 18) uint8 (``_native.q4_0_rows``)."""
     out = np.empty((t.rows, t.cols // 32 * 18), np.uint8)
     _native.q4_0_rows(half_rows(t), t.qtype == "BF16", t.cols, out)
@@ -107,6 +107,13 @@ class Screen:
     """The host side of a screened LM head: tensor ``name`` of the file (its rows the token ids'), normed by ``norm``
     (hidden,) fp32 with ``eps`` (None: the head's input as it is, a hyper-connection model's head mixer's output);
     ``n``: the vocabulary's rows."""
+
+    # (a view's, ``view``: the head it is of, its rows whose tokens may change, its sigma over ``Z``, the watched rows'
+    # tokens at its last ``sync``)
+    base: "Screen"
+    watch: np.ndarray
+    zs: np.float32
+    _known: np.ndarray
 
     def __init__(self, gguf: GGUFFile, name: str, norm: np.ndarray | None, eps: float, n: int):
         t = gguf.tensor(name)
@@ -152,6 +159,7 @@ class Screen:
 
     def sync(self) -> None:
         """(a view) The bounds of the watched rows whose tokens changed since the last call."""
+        assert self.tokens is not None  # (a view's)
         now = self.tokens[self.watch]
         moved = now != self._known
         if moved.any():

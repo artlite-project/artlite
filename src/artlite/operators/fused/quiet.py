@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ... import txn
-from ...npu_regs import BD_STRIDE, CORE_TILE, MEM_TILE, TileMap, tile_map
+from ...npu_regs import BD_STRIDE, CORE_TILE, MEM_TILE, CoreTileMap, TileMap, tile_map
 from . import ctrlpkt
 from .bdelide import Run
 from .prune import prune
@@ -61,7 +61,7 @@ def values(writes: list[tuple[int, np.ndarray]], row: int) -> dict[int, int]:
     -> value (its BDs, channels, locks and core control: not its program or data memory)."""
     t, out = tile_map(row), {}
     for addr, words in writes:
-        if addr >= t.bds[0] and not (t.program is not None and t.program[0] <= addr < t.program[1]):
+        if addr >= t.bds[0] and not (isinstance(t, CoreTileMap) and t.program[0] <= addr < t.program[1]):
             out.update((addr + 4 * i, int(w)) for i, w in enumerate(words))
     return out
 

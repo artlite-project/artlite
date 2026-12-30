@@ -59,7 +59,7 @@ def test_split_core_enable() -> None:
     """A core's control writes go to its packets as the values they leave; its enable stays in the transaction, as
     the write of the value it leaves after them (a masked write without them)."""
     t = txn.Txn()
-    for v, m in ((0, 1), (2, 2), (0, 2), (1, 1)):  # (aiecc's: disable, reset, unreset, enable)
+    for v, m in ((0, 1), (2, 2), (0, 2), (1, 1)):  # (disable, reset, unreset, enable)
         t.maskwrite32(core(CORE_TILE.control[0]), v, m)
     t.maskwrite32(txn.tile_address(0, 3, CORE_TILE.control[0]), 1, 1)  # (an enable alone)
     rest, moved = ctrlpkt.split(t.words()[4:])

@@ -14,6 +14,7 @@
 """
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -31,15 +32,14 @@ from . import archive, cache, portable
 
 TEMPS = "temps"
 ARCHIVE = "temps.tar" + archive.SUFFIX
-PRJ = "design.mlir.prj"  # (aiecc's project directory of ``design.mlir``)
 NAME = re.compile(r"(rtc|fused)_[0-9a-f]{16}")
 
 # (what ``Build.files`` is asked for: regular expressions of paths in ``temps/``)
 KERNEL = r"kernel\.(cc|o|su)"
-DESIGN = r"design\.mlir"
+DESIGN = r"design\.json"
 LOG = r"build\.log"
-LOWERED = rf"{re.escape(PRJ)}/input_with_addresses\.mlir"
-CORES = rf"{re.escape(PRJ)}/(elfs|objects|ldScripts)_.+"  # (the cores' programs, objects and link scripts)
+CORES = r"cores(\.(json|cc|o)|/.+)"  # (which core runs which program, their control code, the programs, linker scripts)
+CORE_TABLE = r"cores\.json"
 
 
 class BuildKind(StrEnum):
@@ -71,6 +71,17 @@ class Core(NamedTuple):
         return int(m[1]) if m else -1
 
 
+class CoreEntry(NamedTuple):
+    """What a core runs: its program (a file of ``cores/``), its control code's function in it, the locks that code
+    acquires (by the core's ids: 0-15 the south neighbour's, 16-31 the west's, 32-47 the north's, 48-63 its own), and the
+    design's buffer behind each buffer symbol of the program."""
+
+    program: str
+    function: str
+    locks: list[int]
+    buffers: dict[str, str]
+
+
 @dataclass(frozen=True)
 class Temps:
     """The files of a build's compile, in the directory ``path``."""
@@ -94,51 +105,44 @@ class Temps:
 
     @property
     def design(self) -> str:
-        return os.path.join(self.path, "design.mlir")
+        """The design (``array.model``)."""
+        return os.path.join(self.path, "design.json")
 
     @property
     def log(self) -> str:
         """The compile's commands, their output and what stopped it."""
         return os.path.join(self.path, "build.log")
 
-    @property
-    def lowered(self) -> str:
-        """The design with its buffers' addresses (aiecc's, of a profiled build)."""
-        return self.project("input_with_addresses.mlir")
-
-    def project(self, *parts: str) -> str:
-        """A path in aiecc's project directory."""
-        return os.path.join(self.path, PRJ, *parts)
-
-    def elf(self, core: Core) -> str:
-        """A core's linked program."""
-        return self.project(f"elfs_{core}", f"elfs_{core}.elf")
-
-    def script(self, core: Core) -> str:
-        """The linker script of a core's program."""
-        return self.project(f"ldScripts_{core}.ld.script")
-
-    def core_object(self, core: Core) -> str:
-        """The object of a core's own code (aiecc's: its control code)."""
-        return self.project(f"objects_{core}", f"objects_{core}.o")
+    @functools.cached_property
+    def table(self) -> dict[Core, CoreEntry]:
+        """The cores with a program, sorted, and what each runs (``cores.json``: ``array.build``; none without one)."""
+        try:
+            with open(os.path.join(self.path, "cores.json"), encoding="utf-8") as f:
+                devices = json.load(f)
+        except FileNotFoundError:
+            return {}
+        return dict(sorted((Core(device, *map(int, tile.split("_"))), CoreEntry(**entry))
+                           for device, tiles in devices.items() for tile, entry in tiles.items()))
 
     def cores(self) -> list[Core]:
         """The cores with a program, sorted."""
-        return self._cores("elfs")
+        return list(self.table)
 
-    def core_objects(self) -> dict[Core, list[str]]:
-        """The objects aiecc kept of each core."""
-        out = {}
-        for core in self._cores("objects"):
-            top = self.project(f"objects_{core}")
-            out[core] = sorted(os.path.join(top, n) for n in os.listdir(top) if n.endswith(".o"))
-        return out
+    def elf(self, core: Core) -> str:
+        """A core's linked program (cores with equal programs share it)."""
+        return self._program(core, ".elf")
 
-    def _cores(self, prefix: str) -> list[Core]:
-        top = self.project()
-        names = os.listdir(top) if os.path.isdir(top) else ()
-        found = (re.fullmatch(rf"{prefix}_(\w+)_core_(\d+)_(\d+)", n) for n in names)
-        return sorted(Core(m[1], int(m[2]), int(m[3])) for m in found if m)
+    def script(self, core: Core) -> str:
+        """The linker script of a core's program."""
+        return self._program(core, ".ld")
+
+    def _program(self, core: Core, suffix: str) -> str:
+        return os.path.join(self.path, "cores", self.table[core].program + suffix)
+
+    @property
+    def core_object(self) -> str:
+        """The object of the cores' control code, a function per distinct core."""
+        return os.path.join(self.path, "cores.o")
 
 
 @dataclass(frozen=True)
@@ -278,8 +282,8 @@ class Build:
 
     @contextlib.contextmanager
     def files(self, *parts: str) -> Generator[Temps]:
-        """The files of its compile, those that match one of ``parts`` at least (``KERNEL``, ``DESIGN``, ``LOWERED``,
-        ``CORES``; none: all), to read while its lock is held (not reentrant: never open one build's twice): ``temps/``,
+        """The files of its compile, those that match one of ``parts`` at least (``KERNEL``, ``DESIGN``, ``CORES``;
+        none: all), to read while its lock is held (not reentrant: never open one build's twice): ``temps/``,
         or a copy out of the archive."""
         with self.lock():
             if not self.packed:
@@ -288,7 +292,7 @@ class Build:
             wanted = re.compile("|".join(parts) or ".*", re.DOTALL)
             with self.scratch() as path:
                 archive.read_tree(self.packed_temps, path, wanted=lambda name: wanted.fullmatch(name) is not None,
-                                  top_only=bool(parts) and set(parts) <= {KERNEL, DESIGN, LOG})
+                                  top_only=bool(parts) and set(parts) <= {KERNEL, DESIGN, LOG, CORE_TABLE})
                 yield Temps(path)
 
     def pack(self, *, wait: bool = True) -> bool:
@@ -327,11 +331,11 @@ class Build:
     # -- its making (``operators.build``)
 
     @contextlib.contextmanager
-    def making(self, *, kind: BuildKind, label: str, clang_flags: Sequence[str], aiecc_flags: Sequence[str]) -> Generator[Temps]:
+    def making(self, *, kind: BuildKind, label: str, clang_flags: Sequence[str]) -> Generator[Temps]:
         """Make the build anew, its lock held: the body compiles in the empty ``temps/`` it gets; when it succeeds, the
         outputs it left there are kept and the build is ``done``, when it raises, ``failed`` (``building``: killed)."""
         info = {"kind": kind, "label": label, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "clang_flags": list(clang_flags), "aiecc_flags": list(aiecc_flags)}
+                "clang_flags": list(clang_flags)}
 
         def state(s: State) -> None:
             cache.write_json(os.path.join(self.path, cache.ENTRY_JSON), {**info, "state": s})

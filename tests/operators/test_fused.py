@@ -7,14 +7,16 @@ import time
 import numpy as np
 import pytest
 import torch
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker, sync_parameters
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 import artlite
 from artlite import backend
+from artlite.array import model as M
+from artlite.array.model import Module
+from artlite.iron import Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker, sync_parameters
+from artlite.iron.device import Tile
+from artlite.iron.taplib import TensorAccessPattern
+from artlite.iron.types import array
 from artlite.operators import FusedOperator
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.fused import Library
@@ -119,10 +121,10 @@ class ShiftOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (2 * self.n,), bfloat16), ArgSpec("out", (self.n,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         n = self.n
-        ty = np.ndarray[(n,), np.dtype[bfloat16]]
-        k = Kernel(f"test_shift_{n}", "kernel.o", [ty, ty])
+        ty = array((n,), bfloat16)
+        k = Kernel(f"test_shift_{n}", [ty, ty])
         i_f, o_f = ObjectFifo(ty, name="sh_i"), ObjectFifo(ty, name="sh_o")
         shift = ScratchpadParameter(self.PARAM, np.int32)
 
@@ -140,9 +142,9 @@ class ShiftOperator(ArtcOperator):
             tg.finish()
 
         w = Worker(core, [i_f.cons(), o_f.prod(), k], tile=Tile(0, 2))
-        rt = Runtime(seq, [np.ndarray[(2 * n,), np.dtype[bfloat16]], ty, i_f.prod(tile=Tile(0, 0)),
+        rt = Runtime(seq, [array((2 * n,), bfloat16), ty, i_f.prod(tile=Tile(0, 0)),
                            o_f.cons(tile=Tile(0, 0))])
-        return Program(NPU2(), rt, workers=[w]).resolve_program()
+        return Program(rt, workers=[w]).resolve_program()
 
 
 def test_library_program():
@@ -167,7 +169,7 @@ def test_library_program():
 
 
 def test_library_odd_entries():
-    """A library of an odd number of entries, whose sequence aiecc ends with one more PDI load (``program._cut``)."""
+    """A library of an odd number of entries, whose sequence ends with one more PDI load (``program._cut``)."""
     n = 1024
     ops = [ShiftOperator(n=n), AddOperator(size=n), AddOperator(size=2 * n)]
     lib = Library("t_library_odd", ops).compile().load()
@@ -315,9 +317,9 @@ class ChainOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.size,), bfloat16), ArgSpec("out", (self.size,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
-        ty, arg = (np.ndarray[(k,), np.dtype[bfloat16]] for k in (self.n, self.size))
-        k = Kernel(f"test_double_{self.n}", "kernel.o", [ty, ty])
+    def get_design(self) -> Module:
+        ty, arg = (array((k,), bfloat16) for k in (self.n, self.size))
+        k = Kernel(f"test_double_{self.n}", [ty, ty])
         i_f, ab, o_f = ObjectFifo(ty, name="ch_i"), ObjectFifo(ty, name="ch_ab"), ObjectFifo(ty, name="ch_o")
 
         def core(i_h, o_h, kern):
@@ -335,7 +337,7 @@ class ChainOperator(ArtcOperator):
         workers = [Worker(core, [i_f.cons(), ab.prod(), k], tile=Tile(0, 2)),
                    Worker(core, [ab.cons(), o_f.prod(), k], tile=Tile(0, 3))]
         rt = Runtime(seq, [arg, arg, i_f.prod(tile=Tile(0, 0)), o_f.cons(tile=Tile(0, 0))])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 def test_library_without_reset(monkeypatch):
@@ -462,30 +464,17 @@ def test_library_abort(monkeypatch):
     assert torch.equal(run(), ref)
 
 
-def test_control_packets_encoding(tmp_path):
-    """``ctrlpkt.packets`` encodes a tile's writes as mlir-aie's aie-translate does (stream and control headers with
-    their parity, up to 4 words a packet)."""
-    import os
-    import subprocess
-
-    from artlite.operators import toolchain
+def test_control_packets_encoding():
+    """``ctrlpkt.packets`` encodes a tile's writes with stream and control headers and their parity, up to 4 words a
+    packet (the words MLIR-AIE's aie-translate makes of the same writes)."""
     from artlite.operators.fused import ctrlpkt
 
-    rng = np.random.default_rng(1)
-    writes = [(0x20000, rng.integers(0, 1 << 32, 9, dtype=np.uint64).astype(np.uint32)),
-              (0x20400, rng.integers(0, 1 << 32, 4, dtype=np.uint64).astype(np.uint32))]
-    ops = "\n".join(f"      aiex.control_packet {{address = {(3 << 25) | (4 << 20) | (a + 4 * i)} : ui32, data = "
-                     f"array<i32: {', '.join(str(int(np.int32(v))) for v in d[i:i + 4])}>, opcode = 0 : i32, "
-                     f"stream_id = 0 : i32}}" for a, d in writes for i in range(0, len(d), 4))
-    mlir = tmp_path / "pk.mlir"
-    mlir.write_text(f"module {{\n  aie.device(npu2) {{\n    %t = aie.tile(3, 4) {{controller_id = "
-                    f"#aie.packet_info<pkt_type = 0, pkt_id = {ctrlpkt.ROW_ID[4]}>}}\n    aie.runtime_sequence() {{\n"
-                    f"{ops}\n    }}\n  }}\n}}\n")
-    out = tmp_path / "pk.bin"
-    translate = os.path.join(os.path.dirname(toolchain.aiecc()), "aie-translate")
-    subprocess.run([translate, "--aie-ctrlpkt-to-bin", str(mlir), "-o", str(out)], check=True)
-    want = np.fromfile(out, np.uint32)
-    assert np.array_equal(ctrlpkt.packets(ctrlpkt.ROW_ID[4], writes), want)
+    data = [0x7922E4FF, 0x8306BDF3, 0xC152A866, 0xF35196BB, 0x08EC18CD, 0x24E7A4F6, 0xD2AC6FD2, 0xF2DAB0AE, 0x3FCD72A9,
+            0x4FD42FA0, 0xDE787048, 0x6C5F1F45, 0x45EE6D24]
+    writes = [(0x20000, np.array(data[:9], np.uint32)), (0x20400, np.array(data[9:], np.uint32))]
+    want = [0x8000001E, 0x00320000, *data[:4], 0x8000001E, 0x80320010, *data[4:8], 0x8000001E, 0x80020020, data[8],
+            0x8000001E, 0x80320400, *data[9:]]
+    assert ctrlpkt.packets(ctrlpkt.ROW_ID[4], writes).tolist() == want
 
 
 def _vm_pin() -> int:
@@ -770,9 +759,9 @@ def test_patch_rejects_unknown_relocations():
 def test_without_sequences():
     """The design key of a library's device sharing: the module text without its runtime sequences."""
     from artlite.operators.fused.design import without_sequences
-    text = 'aie.device(npu2) {\n  %t = aie.tile(0, 0)\n  aie.runtime_sequence @sequence(%a: memref<8xi32>) {\n' \
-           '    aiex.npu.write32 {address = 0 : ui32, value = 1 : ui32}\n  }\n  aie.end\n}'
-    assert without_sequences(text) == 'aie.device(npu2) {\n  %t = aie.tile(0, 0)\n  aie.end\n}'
+    sequence = M.Sequence("sequence", [M.MemType((8,), "i32")], [M.Write32(0, 1, 0, 0)])
+    assert without_sequences(M.dumps(M.Module([M.Device("main", [(0, 0)], sequences=[sequence])]))) == \
+        M.dumps(M.Module([M.Device("main", [(0, 0)])]))
 
 
 class _FailingAddOperator(AddOperator):
@@ -780,21 +769,21 @@ class _FailingAddOperator(AddOperator):
         raise RuntimeError("no kernel source")
 
 
-def test_render_mlir(monkeypatch):
-    """A library's designs rendered in processes (``parallel_compile.render_mlir``) equal those rendered here, and an
+def test_render_designs(monkeypatch):
+    """A library's designs rendered in processes (``parallel_compile.render_designs``) equal those rendered here, and an
     operator whose render fails raises its exception here (no NPU)."""
     from artlite import parallel_compile
     monkeypatch.setattr(parallel_compile, "jobs", lambda: 4)
     sizes = [32 * (i + 1) for i in range(parallel_compile.RENDER_PROCESSES_FROM)]
     ops = [AddOperator(size=n) for n in sizes]
     assert all(len(op.arg_specs) == 3 for op in ops)  # (as a prefill's runlists leave them: pickled with the operator)
-    parallel_compile.render_mlir(ops)
-    assert all("_mlir_text" in op.__dict__ and "_kernel_source" in op.__dict__ for op in ops)
+    parallel_compile.render_designs(ops)
+    assert all("_design_text" in op.__dict__ and "_kernel_source" in op.__dict__ for op in ops)
     for op, n in zip(ops, sizes, strict=True):
         here = AddOperator(size=n)
-        assert op.mlir_text() == here.mlir_text() and op.kernel_source().texts == here.kernel_source().texts
+        assert op.design_text() == here.design_text() and op.kernel_source().texts == here.kernel_source().texts
     with pytest.raises(RuntimeError, match="no kernel source"):
-        parallel_compile.render_mlir([AddOperator(size=n) for n in sizes[1:]] + [_FailingAddOperator(size=32)])
+        parallel_compile.render_designs([AddOperator(size=n) for n in sizes[1:]] + [_FailingAddOperator(size=32)])
 
 
 def test_skip_known_bds():
@@ -826,14 +815,13 @@ def test_periodic_unroll(monkeypatch):
     (``repeat.unroll``): copy j = copy 0 + j (copy 1 - copy 0) in its words and its BDs' offsets, the BD and parameter
     words after it moved, its operations counted; a RunOp without one unchanged; copies whose operations differ
     refused."""
-    from aie.dialects import aiex
-
     from artlite import txn
+    from artlite.iron import registers
     from artlite.operators.fused import repeat
     from artlite.operators.fused.bdelide import Run
 
     log: list = []
-    monkeypatch.setattr(aiex, "npu_write32", lambda reg, value, column, row: log.append((reg, value, column, row)))
+    monkeypatch.setattr(registers, "npu_write32", lambda reg, value, column, row: log.append((reg, value, column, row)))
     for i in repeat.periodic(13, head=2, tail=0):  # (a middle of 11: the tail one more, 5 copies)
         log += [i]  # (in turn with the markers)
     assert log == [0, 1, (repeat.SPARE, repeat.PERIODIC | 5 << 16, 1, 0), 2, 3, 4, 5,

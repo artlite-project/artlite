@@ -11,7 +11,7 @@ from typing import ClassVar
 
 from ..operators import templating
 from . import k23
-from .common import Slot, TileFormat
+from .common import TileFormat
 
 _GEMM = templating.source("artlite/formats/q20.gemm.cc.jinja")
 _MMV = templating.source("artlite/formats/q20.mmv.cc.jinja")
@@ -22,7 +22,7 @@ def header_words(nsb: int) -> int:
     return 2 * nsb
 
 
-class Q20Slot(k23.PlanarK23, Slot):
+class Q20Slot(k23.PlanarK23):
     formats = (TileFormat("Q2_0", 25, 72, 32, 1, 64, 8, planes=2, word_major=True, dq_row_cycles=9.0, mmv="q20"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q2_0": _GEMM, "mmv/Q2_0": _MMV}
     ws_bytes = 512  # (per 8-row block: A, B of 16 sub-blocks)

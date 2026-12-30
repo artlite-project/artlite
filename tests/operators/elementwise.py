@@ -7,13 +7,14 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 import numpy as np
-from aie.ir import Module
-from aie.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2
 from ml_dtypes import bfloat16
 from numpy.typing import DTypeLike
 
+from artlite.array.model import Module
+from artlite.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from artlite.iron.controlflow import range_
+from artlite.iron.device import Tile
+from artlite.iron.types import array
 from artlite.operators import kmath
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.design import COLS, ROWS, linear_tap
@@ -22,7 +23,7 @@ from artlite.operators.templating import JINJA_ENV
 
 def vec(n: int, dtype: DTypeLike) -> type[np.ndarray]:
     """The IRON type of a buffer of n elements."""
-    return np.ndarray[(n,), np.dtype[np.dtype(dtype).type]]
+    return array((n,), np.dtype(dtype).type)
 
 
 def stream_design(*, kernel: str, size: int, tile: int, ins: Sequence[DTypeLike], outs: Sequence[DTypeLike], cores: int,
@@ -39,7 +40,7 @@ def stream_design(*, kernel: str, size: int, tile: int, ins: Sequence[DTypeLike]
     names = [f"in{k}" for k in range(len(ins))] + [f"out{k}" for k in range(len(outs))]
     fifos = [[ObjectFifo(vec(tile, dt), name=f"{nm}_{c:02d}", depth=depth) for c in range(cores)]
              for nm, dt in zip(names, types)]
-    fn = Kernel(kernel, "kernel.o", [vec(tile, dt) for dt in types])
+    fn = Kernel(kernel, [vec(tile, dt) for dt in types])
 
     def core(*args: object) -> None:
         *handles, kern = args
@@ -50,9 +51,9 @@ def stream_design(*, kernel: str, size: int, tile: int, ins: Sequence[DTypeLike]
 
     stack = {} if stack_size is None else {"stack_size": stack_size}
     workers = [Worker(core, [*(f[c].cons() for f in fifos[:len(ins)]), *(f[c].prod() for f in fifos[len(ins):]), fn],
-                      **stack) for c in range(cores)]
-    fills = [[f[c].prod() for c in range(cores)] for f in fifos[:len(ins)]]
-    drains = [[f[c].cons() for c in range(cores)] for f in fifos[len(ins):]]
+                      tile=Tile(c % COLS, 2 + c // COLS), **stack) for c in range(cores)]
+    fills = [[f[c].prod(tile=Tile(c % COLS, 0)) for c in range(cores)] for f in fifos[:len(ins)]]
+    drains = [[f[c].cons(tile=Tile(c % COLS, 0)) for c in range(cores)] for f in fifos[len(ins):]]
     taps = [linear_tap(size, c * chunk, chunk) for c in range(cores)]
 
     def seq(*args: object) -> None:
@@ -67,7 +68,7 @@ def stream_design(*, kernel: str, size: int, tile: int, ins: Sequence[DTypeLike]
         tg.finish()
 
     rt = Runtime(seq, [*(vec(size, dt) for dt in types), [*fills, *drains]])
-    return Program(NPU2(), rt, workers=workers).resolve_program()
+    return Program(rt, workers=workers).resolve_program()
 
 
 class StreamOperator(ArtcOperator):
@@ -117,7 +118,7 @@ class StreamOperator(ArtcOperator):
         return ([ArgSpec("in", (self.size,), dt) for dt in self.dtypes_in]
                 + [ArgSpec("out", (self.size,), dt) for dt in self.dtypes_out])
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         return stream_design(kernel=self.kernel_name, size=self.size, tile=self.tile, ins=self.dtypes_in,
                              outs=self.dtypes_out, cores=self.num_columns * self.num_channels,
                              depth=1 if self.tile * self.itemsize > 8192 else 2, stack_size=self.stack_size)

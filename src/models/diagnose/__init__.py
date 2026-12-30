@@ -46,7 +46,7 @@ def become_user(argv: list[str]) -> None:
     os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
     user = system.drop_privileges()
     env = {k: v for k, v in os.environ.items() if not k.startswith("SUDO_")}
-    # (the user's PATH (their aiecc first, as without sudo) and settings: ARTLITE_MODELS_DIR, ARTLITE_CACHE_DIR, ...)
+    # (the user's PATH, as without sudo, and settings: ARTLITE_MODELS_DIR, ARTLITE_CACHE_DIR, ...)
     env.update({k: v for k, v in invoking.items() if k == "PATH" or settings.is_artlite(k)})
     env[settings.DIAGNOSE_ROOT.name] = path
     sys.stderr.write(f"artlite-probe --diagnose: root readings taken; continuing as {user}\n")

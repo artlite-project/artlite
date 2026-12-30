@@ -14,17 +14,29 @@ partials (``P`` of each: the r + hc rows and their padding, in whole 64-byte lin
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, div_i32, plus_i32, range32
+from ...operators.design import COLS
 from ...operators.kernel_source import kernel_prefix
 from ...operators.kmath import SILU
 
@@ -62,30 +74,31 @@ class HcLoOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, R=self.R, P=self.P, hc=self.hc, COLS=COLS, inject=self.inject)
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, R, P, hc, p, inject = self.T, self.R, self.P, self.hc, self.p, self.inject
         n_g = T // (8 * COLS)  # (token groups per column)
-        bf = np.dtype[bfloat16]
+        bf = bfloat16
         lg = R // 8 * 36  # (a group's L panels)
         wg = 8 * hc * 2 if inject else 0  # (a group's W)
-        in_ty = np.ndarray[(COLS * P,), bf]
-        out_ty = np.ndarray[(lg + wg,), bf]
-        st_ty = np.ndarray[(32,), np.dtype[np.float32]]
-        lb_ty = np.ndarray[(8 * R,), bf]
-        y_ty = np.ndarray[(8 * R,), np.dtype[np.float32]]
+        in_ty = array((COLS * P,), bf)
+        out_ty = array((lg + wg,), bf)
+        st_ty = array((32,), np.float32)
+        lb_ty = array((8 * R,), bf)
+        y_ty = array((8 * R,), np.float32)
         tab = SILU.table_words()
-        tab_ty = np.ndarray[(tab.size,), np.dtype[np.uint32]]
-        k_t = Kernel(f"{p}_t", "kernel.o", [in_ty, lb_ty, st_ty, np.int32])
-        k_f = Kernel(f"{p}_f", "kernel.o", [lb_ty, st_ty, out_ty, lb_ty, y_ty, tab_ty, tab_ty])
+        tab_ty = array((tab.size,), np.uint32)
+        k_t = Kernel(f"{p}_t", [in_ty, lb_ty, st_ty, np.int32])
+        k_f = Kernel(f"{p}_f", [lb_ty, st_ty, out_ty, lb_ty, y_ty, tab_ty, tab_ty])
         cores = [(c, h, (n_g - h + 1) // 2) for c in range(COLS) for h in range(2) if n_g > h]
         fi = {(c, h): ObjectFifo(in_ty, name=f"hl_i{c}_{h}", depth=2) for c, h, _ in cores}
         fo = {(c, h): ObjectFifo(out_ty, name=f"hl_o{c}_{h}", depth=2) for c, h, _ in cores}
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_o, kt, kf, lb, st, ts, y, ta, tb, n_k, h, t_p):  # (core h's groups: h, h + 2, ..)
-            for _ in range_(n_k) if t_p is None else range32(div_i32(plus_i32(t_p.read(), 8 * COLS * (1 - h)),
-                                                                     2 * 8 * COLS)):
+        def core(f_i: ObjectFifoHandle, f_o: ObjectFifoHandle, kt: Kernel, kf: Kernel, lb: Buffer, st: Buffer,
+                 ts: Buffer, y: Buffer, ta: Buffer, tb: Buffer, n_k: int, h: int,
+                 t_p: ScratchpadParameter | None) -> None:  # (core h's groups: h, h + 2, ..)
+            for _ in range_(n_k) if t_p is None else range_((t_p.read() + 8 * COLS * (1 - h)) // (2 * 8 * COLS)):
                 for t in range(8):
                     x = f_i.acquire(1)
                     kt(x, lb, st, t)
@@ -104,11 +117,12 @@ class HcLoOperator(ArtcOperator):
                           tile=Tile(c, 2 + h), stack_size=self.STACK) for c, h, n_k in cores]
         row = COLS * self.pitch  # (a token's C row)
 
-        def seq(*a):
+        def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
             if inject:
                 cd, lb, wb, ih, oh = a
             else:
                 cd, lb, ih, oh = a
+            assert isinstance(ih, list) and isinstance(oh, list)
             tg = TaskGroup()
             for i, (c, h, n_k) in enumerate(cores):
                 g0 = c + COLS * h  # (the core's first group)
@@ -124,6 +138,6 @@ class HcLoOperator(ArtcOperator):
 
         i_h = [fi[c, h].prod(tile=Tile(c, 0)) for c, h, _ in cores]
         o_h = [fo[c, h].cons(tile=Tile(c, 0)) for c, h, _ in cores]
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, i_h, o_h])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

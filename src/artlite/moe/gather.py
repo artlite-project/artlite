@@ -28,36 +28,38 @@ Both read their per-layer lists from the host (``plan``): the gather norm the co
 of the scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
 """
 
+from __future__ import annotations
+
 import functools
 
 import numpy as np
-from aie.dialects._aiex_ops_gen import npu_sync as _npu_sync
-from aie.dialects.aiex import _as_i32, npu_maskwrite32, npu_write32
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import (
-    Buffer,
-    Kernel,
-    ObjectFifo,
-    Packet,
-    Port,
-    Program,
-    Runtime,
-    ScratchpadParameter,
-    TaskGroup,
-    Transport,
-    Worker,
-    sync_parameters,
-)
-from aie.iron.controlflow import range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import _native, txn
+from ..array.model import Module
+from ..iron import (
+    S2MM,
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+    sync_parameters,
+)
+from ..iron.controlflow import range_
+from ..iron.device import Tile
+from ..iron.registers import npu_maskwrite32, npu_sync, npu_write32
+from ..iron.taplib import TensorAccessPattern
+from ..iron.types import array
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i32
+from ..operators.design import COLS, ceildiv_i32, stream_walk
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
 from .expert_gemm import N_GROUPS, N_PARAM, Y_BLOCK
@@ -243,23 +245,24 @@ class GatherNormOperator(_Gathered):
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16), ArgSpec("in", (self.E,), bfloat16), *gs,
                 ArgSpec("out", (COLS * self.cap * self.slot,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         E, p, cap, ng = self.E, self.p, self.cap, self.n_groups
-        bf = np.dtype[bfloat16]
-        row_ty = np.ndarray[(E,), bf]
-        wo_ty = np.ndarray[(E + 2 * ng,), bf]  # (the weight; scales: then the column's group scales)
-        grp_ty = np.ndarray[(8 * E,), bf]
-        pan_ty = np.ndarray[(256 // 8 * 36,), bf]  # (a chunk of 256 columns: 32 panels)
-        st_ty = np.ndarray[(256 + 64 + (16 if self.scales else 0),), np.dtype[np.float32]]
-        k_w = Kernel(f"{p}_w", "kernel.o", [st_ty] if self.scales else [wo_ty, row_ty])
-        k_row = Kernel(f"{p}_row", "kernel.o", [row_ty, grp_ty, st_ty, np.int32])
-        k_b = Kernel(f"{p}_b", "kernel.o", [grp_ty, wo_ty if self.scales else row_ty, st_ty, pan_ty, np.int32])
+        bf = bfloat16
+        row_ty = array((E,), bf)
+        wo_ty = array((E + 2 * ng,), bf)  # (the weight; scales: then the column's group scales)
+        grp_ty = array((8 * E,), bf)
+        pan_ty = array((256 // 8 * 36,), bf)  # (a chunk of 256 columns: 32 panels)
+        st_ty = array((256 + 64 + (16 if self.scales else 0),), np.float32)
+        k_w = Kernel(f"{p}_w", [st_ty] if self.scales else [wo_ty, row_ty])
+        k_row = Kernel(f"{p}_row", [row_ty, grp_ty, st_ty, np.int32])
+        k_b = Kernel(f"{p}_b", [grp_ty, wo_ty if self.scales else row_ty, st_ty, pan_ty, np.int32])
         pg = [ScratchpadParameter(f"{N_PARAM}{c}", np.int32) for c in range(COLS)]
-        xf = [ObjectFifo(row_ty, name=f"mgx{c}", depth=2, transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]
+        xf = [ObjectFifo(row_ty, name=f"mgx{c}", depth=2, packet=ctl.XID) for c in range(COLS)]
         wf = [ObjectFifo(wo_ty, name=f"mgw{c}", depth=1) for c in range(COLS)]
         pf = [ObjectFifo(pan_ty, name=f"mgp{c}", depth=2) for c in range(COLS)]
 
-        def core(x_f, w_f, p_f, kw, krow, kb, *rest):
+        def core(x_f: ObjectFifoHandle, w_f: ObjectFifoHandle, p_f: ObjectFifoHandle, kw: Kernel, krow: Kernel,
+                 kb: Kernel, *rest: Buffer | ScratchpadParameter) -> None:
             *wb, st, g, prm = rest  # (wb: the weight's copy; none with scales)
             w = w_f.acquire(1)
             if self.scales:  # (the object held: the weight and the scales)
@@ -269,7 +272,7 @@ class GatherNormOperator(_Gathered):
                 kw(w, wb[0])
                 w_f.release(1)
             n = (prm.read() // (1 << N_GROUPS)) & 0xFFF  # (the column's row groups: ``N_PARAM``'s)
-            for _ in range32(n):
+            for _ in range_(n):
                 for t in range_(8):
                     x = x_f.acquire(1)
                     krow(x, g, st, t)
@@ -284,13 +287,14 @@ class GatherNormOperator(_Gathered):
         workers = [Worker(core, [xf[c].cons(), wf[c].cons(), pf[c].prod(), k_w, k_row, k_b,
                                  *([] if self.scales else [Buffer(row_ty, name=f"mg_w{c}")]),
                                  Buffer(st_ty, name=f"mg_st{c}"), Buffer(grp_ty, name=f"mg_g{c}"), pg[c]],
-                          tile=Tile(c, 2), stack_size=1024, while_true=False, dynamic_objfifo_lowering=True)
+                          tile=Tile(c, 2), stack_size=1024, while_true=False)
                    for c in range(COLS)]
         n_cb, n_xp = COLS * self.cb_words * 2, COLS * cap * self.slot
 
-        def seq(CB, W, *rest):
+        def seq(CB: RuntimeData, W: RuntimeData, *rest: RuntimeData | list[ObjectFifoHandle]) -> None:
             GS = rest[0] if self.scales else None
             xh, wh = rest[-3:-1]
+            assert isinstance(xh, list) and isinstance(wh, list)
             sync_parameters()
             self._route()
             for c in range(COLS):  # (the drains' locks free, their tokens to the controller)
@@ -307,17 +311,17 @@ class GatherNormOperator(_Gathered):
                 else:
                     wh[c].fill(W, wt, group=tg)
                 xh[c].fill(CB, TensorAccessPattern((n_cb,), 2 * c * self.cb_words, [1, 1, 1, 2 * self.b0_words],
-                                                   [0, 0, 0, 1]), packet=(0, ctl.CID), group=tg)
+                                                   [0, 0, 0, 1]), packet=ctl.CID, group=tg)
             tg.finish()
             for c in range(COLS):  # (the last chunk's drain: its token)
-                _npu_sync(_as_i32(c), _as_i32(0), _as_i32(txn.S2MM), _as_i32(0), _as_i32(1), _as_i32(1))
+                npu_sync(S2MM, 0, column=c, row=0)
 
-        rt = Runtime(seq, [np.ndarray[(n_cb,), bf], np.ndarray[(E,), bf],
-                           *([np.ndarray[(2 * COLS * ng,), bf]] if self.scales else []), np.ndarray[(n_xp,), bf],
-                           [xf[c].prod(tile=Tile(c, 0), port=Port.dma(1)) for c in range(COLS)],
-                           [wf[c].prod(tile=Tile(c, 0), port=Port.dma(0)) for c in range(COLS)],
+        rt = Runtime(seq, [array((n_cb,), bf), array((E,), bf),
+                           *([array((2 * COLS * ng,), bf)] if self.scales else []), array((n_xp,), bf),
+                           [xf[c].prod(tile=Tile(c, 0), channel=1) for c in range(COLS)],
+                           [wf[c].prod(tile=Tile(c, 0), channel=0) for c in range(COLS)],
                            [pf[c].cons(tile=Tile(c, 0)) for c in range(COLS)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()
 
 
 def ds_row(ds_pitch: int, K: int) -> int:
@@ -396,24 +400,24 @@ class CombineOperator(_Gathered):
                 ArgSpec("in", (self.T * ds_row(self.ds_pitch, self.K),), bfloat16),
                 ArgSpec("out", (self.T * self.E,), bfloat16)]
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         E, p, T, dp = self.E, self.p, self.T, self.ds_pitch
-        bf = np.dtype[bfloat16]
-        row_ty = np.ndarray[(self.row_n,), bf]
+        bf = bfloat16
+        row_ty = array((self.row_n,), bf)
         dr = ds_row(dp, self.K)
-        obj_ty = np.ndarray[(dr,), bf]  # (a token's ds row and weights)
-        acc_ty = np.ndarray[(E,), np.dtype[np.float32]]
-        k_cs = Kernel(f"{p}_cs", "kernel.o", [obj_ty, acc_ty])
-        k_cy = Kernel(f"{p}_cy", "kernel.o", [row_ty, obj_ty, acc_ty, np.int32])
-        out_ty = np.ndarray[(E,), bf]
-        k_co = Kernel(f"{p}_co", "kernel.o", [acc_ty, out_ty])
+        obj_ty = array((dr,), bf)  # (a token's ds row and weights)
+        acc_ty = array((E,), np.float32)
+        k_cs = Kernel(f"{p}_cs", [obj_ty, acc_ty])
+        k_cy = Kernel(f"{p}_cy", [row_ty, obj_ty, acc_ty, np.int32])
+        out_ty = array((E,), bf)
+        k_co = Kernel(f"{p}_co", [acc_ty, out_ty])
         # (Y's rows: shim -> memtile -> the core in output order: per pass, tile and C object its run)
         passes, vp, tiles, run, _ = self.y_layout
         if self.y_bfp16 and vp == 1:  # (output order already: a pass's row whole, as a tile's run of blocks may end
             tiles, run = 1, tiles * run  # inside a word)
         run = self._units(run)
         order = stream_walk(self.row_n, [(passes, vp * tiles * run), (tiles, run), (vp, tiles * run), (run, 1)])
-        y3 = [ObjectFifo(row_ty, name=f"mcy{c}", depth=2, transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]
+        y3 = [ObjectFifo(row_ty, name=f"mcy{c}", depth=2, packet=ctl.XID) for c in range(COLS)]
         yf = [y3[c].cons().forward(obj_type=row_ty, name=f"mcy1{c}", depth=2, tile=Tile(c, 1), to_stream=order)
               for c in range(COLS)]
         df = [ObjectFifo(obj_ty, name=f"mcd{c}", depth=2) for c in range(COLS)]
@@ -424,14 +428,15 @@ class CombineOperator(_Gathered):
         if p_t is not None:
             assert (unit % COLS == 0) if unit >= COLS else (COLS % unit == 0), (unit, COLS)
 
-        def core(y_f, d_f, o_f, cs, cy, co, acc, t_p):
+        def core(y_f: ObjectFifoHandle, d_f: ObjectFifoHandle, o_f: ObjectFifoHandle, cs: Kernel, cy: Kernel,
+                 co: Kernel, acc: Buffer, t_p: ScratchpadParameter | None) -> None:
             if t_p is not None:
                 n = t_p.read()
-                trips = (times_i32(n, unit // COLS) if unit > COLS else n) if unit >= COLS else \
+                trips = (n * (unit // COLS) if unit > COLS else n) if unit >= COLS else \
                     ceildiv_i32(n, COLS // unit)
             else:
                 trips = None
-            for _ in (range32(trips) if trips is not None else range_(tpc)):
+            for _ in (range_(trips) if trips is not None else range_(tpc)):
                 d = d_f.acquire(1)
                 cs(d, acc)
                 for i in range_(self.K):
@@ -445,11 +450,12 @@ class CombineOperator(_Gathered):
 
         workers = [Worker(core, [yf[c].cons(), df[c].cons(), of[c].prod(), k_cs, k_cy, k_co,
                                  Buffer(acc_ty, name=f"mc_acc{c}"), p_t],
-                          tile=Tile(c, 2), stack_size=1024, while_true=False, dynamic_objfifo_lowering=True)
+                          tile=Tile(c, 2), stack_size=1024, while_true=False)
                    for c in range(COLS)]
         n_cb, n_ds, n_o = COLS * self.cb_words * 2, T * dr, T * E
 
-        def seq(CB, DS, O, yh, dh, oh):
+        def seq(CB: RuntimeData, DS: RuntimeData, O: RuntimeData, yh: list[ObjectFifoHandle],
+                dh: list[ObjectFifoHandle], oh: list[ObjectFifoHandle]) -> None:
             if p_t is not None:
                 sync_parameters()
             self._route()
@@ -457,13 +463,13 @@ class CombineOperator(_Gathered):
             for c in range(COLS):
                 t0 = c * tpc
                 yh[c].fill(CB, TensorAccessPattern((n_cb,), 2 * c * self.cb_words, [1, 1, 1, 2 * self.b0_words],
-                                                   [0, 0, 0, 1]), packet=(0, ctl.CID), group=tg)
+                                                   [0, 0, 0, 1]), packet=ctl.CID, group=tg)
                 dh[c].fill(DS, TensorAccessPattern((n_ds,), t0 * dr, [1, 1, 1, tpc * dr], [0, 0, 0, 1]), group=tg)
                 oh[c].drain(O, TensorAccessPattern((n_o,), t0 * E, [1, 1, tpc, E], [0, 0, E, 1]), group=tg, wait=True)
             tg.finish()
 
-        rt = Runtime(seq, [np.ndarray[(n_cb,), bf], np.ndarray[(n_ds,), bf], np.ndarray[(n_o,), bf],
-                           [y3[c].prod(tile=Tile(c, 0), port=Port.dma(1)) for c in range(COLS)],
-                           [df[c].prod(tile=Tile(c, 0), port=Port.dma(0)) for c in range(COLS)],
+        rt = Runtime(seq, [array((n_cb,), bf), array((n_ds,), bf), array((n_o,), bf),
+                           [y3[c].prod(tile=Tile(c, 0), channel=1) for c in range(COLS)],
+                           [df[c].prod(tile=Tile(c, 0), channel=0) for c in range(COLS)],
                            [of[c].cons(tile=Tile(c, 0)) for c in range(COLS)]])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

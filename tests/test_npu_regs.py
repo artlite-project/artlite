@@ -1,30 +1,28 @@
-"""The tile registers of ``artlite.npu_regs`` against ``xaie2pgbl_params.h`` (the NPU's register map: aie-rt's, in
-aie-codegen ``aie-regdb``'s; shipped in the mlir_aie wheel), and the BD lock fields' decoder."""
+"""The tile registers of ``artlite.npu_regs`` against aie-rt's ``xaie2pgbl_params.h`` (the NPU's register map; the
+lines these tests read: ``data/npu_registers.txt``), and the BD lock fields' decoder."""
 
-import glob
 import os
-import re
-from importlib.util import find_spec
 
 import pytest
 
-from artlite import npu_regs, portable, txn
+from artlite import npu_regs, txn
+from artlite.npu_events import EVENTS, event_code
 from artlite.npu_regs import CORE_TILE, MEM_TILE, SHIM_TILE, BdLocks
 
 _SUFFIXES = ("_MASK", "_DEFVAL", "_LSB", "_WIDTH")
 
 
 class Header:
-    """The register addresses and field positions of the header: ``reg("MEMORY_MODULE_LOCK0_VALUE")``,
+    """The register addresses and field positions of the map: ``reg("MEMORY_MODULE_LOCK0_VALUE")``,
     ``span("CORE_MODULE_STREAM_SWITCH_MASTER_CONFIG_")``: [first, last + 4) of the registers with that prefix."""
 
     def __init__(self, path: str):
         self.defs: dict[str, int] = {}
         with open(path) as f:
             for line in f:
-                m = re.match(r"\s*#define XAIE2PGBL_(\w+)\s+(0x[0-9A-Fa-f]+|\d+)\b", line)
-                if m:
-                    self.defs[m[1]] = int(m[2], 0)
+                if not line.startswith("#"):
+                    name, value = line.split()
+                    self.defs[name] = int(value, 0)
 
     def reg(self, name: str) -> int:
         return self.defs[name]
@@ -46,14 +44,7 @@ class Header:
 
 @pytest.fixture(scope="module")
 def h() -> Header:
-    wheel = find_spec("mlir_aie").submodule_search_locations[0]
-    # (aie-rt's include/xaiengine/, aie-codegen's include/aie_codegen_inc/)
-    found = glob.glob(os.path.join(wheel, "runtime_lib", "*", "xaiengine", "include", "*", "xaie2pgbl_params.h"))
-    if not found:  # (a moved header fails here: a skip would hide it)
-        (pytest.skip if portable.WINDOWS else pytest.fail)("the mlir_aie wheel ships no xaie2pgbl_params.h")
-    h = Header(found[0])
-    assert h.has("CORE_MODULE_CORE_CONTROL"), found[0]
-    return h
+    return Header(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "npu_registers.txt"))
 
 
 def _dma(h: Header, module: str, tile: npu_regs.TileMap, channels: tuple[int, int]) -> None:
@@ -97,7 +88,7 @@ def _switch(h: Header, module: str, tile: npu_regs.TileMap) -> None:
     assert min(v for k, v in h.defs.items() if k.startswith(prefix + "SLAVE_") and k.endswith("_SLOT0")) == tile.slot0
     assert h.reg(prefix + "MASTER_CONFIG_NORTH0") == tile.north0_master
     assert h.reg(prefix + "MASTER_CONFIG_TILE_CTRL") == tile.tile_ctrl_master
-    if tile.south0_slave is not None:
+    if isinstance(tile, npu_regs.ArrayTileMap):
         assert h.reg(prefix + "SLAVE_CONFIG_SOUTH_0") == tile.south0_slave
         assert h.reg(prefix + "SLAVE_SOUTH_0_SLOT0") == tile.south0_slots
     master = prefix + "MASTER_CONFIG_NORTH0"
@@ -116,7 +107,7 @@ def test_core_tile(h: Header) -> None:
     assert h.reg("MEMORY_MODULE_DATAMEMORY") == 0
     assert CORE_TILE.data_bytes <= min(v for k, v in h.defs.items() if k.startswith("MEMORY_MODULE_") and v
                                        and not k.startswith("MEMORY_MODULE_DATAMEMORY") and not k.endswith(_SUFFIXES))
-    assert CORE_TILE.own_locks == range(16) and CORE_TILE.iteration_word is None
+    assert CORE_TILE.own_locks == range(16)
 
 
 def test_memory_tile(h: Header) -> None:
@@ -136,6 +127,7 @@ def test_memory_tile(h: Header) -> None:
 def test_shim_tile(h: Header) -> None:
     _locks_and_bds(h, "NOC_MODULE", SHIM_TILE, 16, 16, 7)
     _switch(h, "PL_MODULE", SHIM_TILE)
+    assert SHIM_TILE.dma == (h.reg("NOC_MODULE_DMA_S2MM_0_CTRL"), h.reg("NOC_MODULE_DMA_MM2S_1_TASK_QUEUE") + 4)
     assert h.reg("PL_MODULE_STREAM_SWITCH_SLAVE_CONFIG_SOUTH_3") == npu_regs.SHIM_SLAVE_SOUTH3
     assert h.reg("NOC_MODULE_MUX_CONFIG") == npu_regs.SHIM_MUX
     assert 1 << h.lsb("NOC_MODULE_MUX_CONFIG_SOUTH3") == npu_regs.SHIM_MUX_SOUTH3_DMA  # (1: the DMA)
@@ -156,9 +148,6 @@ def test_txn_registers(h: Header) -> None:
 def test_counter_registers(h: Header) -> None:
     """The performance counters' control and counter registers of each module (the map is the NPU's, not AM029's),
     its Event_Generate register and its user events."""
-    from aie.utils.trace.events import get_events_for_device
-
-    events = get_events_for_device("npu2p")
     for module, prefix, ctrl in (
         (npu_regs.CORE, "CORE_MODULE_", ("CONTROL0", "CONTROL1")),
         (npu_regs.MEM, "MEMORY_MODULE_", ("CONTROL0",)),
@@ -170,27 +159,25 @@ def test_counter_registers(h: Header) -> None:
             h.reg(f"{prefix}PERFORMANCE_COUNTER{i}") for i in range(module.max_counters)
         ]
         assert module.event_generate == h.reg(prefix + "EVENT_GENERATE")
-        enum = getattr(events, module.events)
-        assert list(module.user_events) == [e.value for e in enum if e.name.startswith("USER_EVENT_")], module.name
+        assert list(module.user_events) == [code for code, name in EVENTS[module.events].items()
+                                            if name.startswith("USER_EVENT_")], module.name
 
 
 def test_core_events(h: Header) -> None:
-    """The core events Artlite programs (mlir-aie's event names for the NPU) and the PC event registers."""
-    from aie.utils.trace.events import get_events_for_device
-
-    ev = get_events_for_device("npu2p").CoreEvent
+    """The core events Artlite programs (aie-rt's names) and the PC event registers."""
+    want = ["TRUE", "INSTR_EVENT_0", "INSTR_EVENT_1", "LOCK_STALL", "MEMORY_STALL", "STREAM_STALL", "ACTIVE",
+            *(f"PC_{k}" for k in range(4))]
     assert [npu_regs.EVENT_TRUE, npu_regs.EVENT_INSTR_0, npu_regs.EVENT_INSTR_1, npu_regs.EVENT_LOCK_STALL,
             npu_regs.EVENT_MEMORY_STALL, npu_regs.EVENT_STREAM_STALL, npu_regs.EVENT_ACTIVE, *npu_regs.EVENT_PC] == [
-        ev.TRUE.value, ev.INSTR_EVENT_0.value, ev.INSTR_EVENT_1.value, ev.LOCK_STALL.value, ev.MEMORY_STALL.value,
-        ev.STREAM_STALL.value, ev.ACTIVE.value, *(getattr(ev, f"PC_{k}").value for k in range(4))]
+        event_code("CoreEvent", name) for name in want]
     assert list(npu_regs.PC_EVENTS) == [h.reg(f"CORE_MODULE_PC_EVENT{k}") for k in range(4)]
     assert npu_regs.PC_VALID == 1 << h.lsb("CORE_MODULE_PC_EVENT0_VALID")
-    assert list(npu_regs.EVENT_PC_RANGE) == [ev.PC_RANGE_0_1.value, ev.PC_RANGE_2_3.value]
-    shim = get_events_for_device("npu2p").ShimTileEvent
+    assert list(npu_regs.EVENT_PC_RANGE) == [event_code("CoreEvent", f"PC_RANGE_{r}") for r in ("0_1", "2_3")]
+    shim = EVENTS["ShimTileEvent"]
     for (d, ch), (a, b) in npu_regs.SHIM_CHANNEL_STALLS.items():
         want = (f"DMA_S2MM_{ch}_STREAM_STARVATION", f"DMA_S2MM_{ch}_MEMORY_BACKPRESSURE") if d == txn.S2MM else \
             (f"DMA_MM2S_{ch}_MEMORY_STARVATION", f"DMA_MM2S_{ch}_STREAM_BACKPRESSURE")
-        assert (shim(a).name, shim(b).name) == want
+        assert (shim[a], shim[b]) == want
 
 
 def test_dma_status(h: Header) -> None:

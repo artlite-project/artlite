@@ -52,13 +52,19 @@ with the same bit 10 cost a cycle (two whole copies: 16 KB). S (8 g + delta) is 
 float (IQ4's: ``iq4``).
 """
 
+from __future__ import annotations
+
 import functools
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
 from ..operators import templating
 from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 FORMATS = (("IQ1_S", 17, 50, 8.0), ("IQ1_M", 18, 56, 11.0))  # (name, fid, GGUF bytes per 256, dq_row_cycles)
 ROWS = 32  # rows of a tile (4 row groups)
@@ -130,7 +136,7 @@ class Iq1Slot(Slot):
     def pass_tiles(self, fmt: str, rows: int, tiles: int) -> bool:
         return tiles <= 4  # (MMUL columns <= 128: a gate / up pass of a whole SiLU group)
 
-    def _ws(self, op: object) -> dict[str, int]:
+    def _ws(self, op: Geometry) -> dict[str, int]:
         """The prefill dequant's scratch (bytes, ``gemm/IQ1_*``'s) and its size. IQ1_S: the deltas' masks WM [i'' 2][n],
         the scales WS [i'' 2][n] bf16. IQ1_M: the gathers' offsets WL [16-row block][ks 8][16] i16, the deltas' masks
         WM [tile][ks 8][32], the scales as WH [block][4][16] u16 and WB [block][4][16] (a call's values g lie in the D
@@ -140,17 +146,17 @@ class Iq1Slot(Slot):
             return {"WM": 0, "WS": 2 * n, "size": 6 * n}
         return {"WL": 0, "WM": 16 * n, "WH": 24 * n, "WB": 32 * n, "size": 36 * n}
 
-    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         # ws: the prep's results (``_ws``); hb: unused; IQ1_M: the grid table's halves (two 16 KB regions: ``gemm_qd``)
         tabs = dict.fromkeys(("tab", "tabb"), (1, code_words()[0].nbytes)) if op.fmt == "IQ1_M" else {}
         return {"ws": (1, self._ws(op)["size"]), "hb": (1, 64), **tabs}
 
-    def qd_kernels(self, op: object, kernel: KernelFn, **types: object) -> DqKernels:
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
         assert op.R == ROWS and op.n == ROWS * op.tiles and op.nm % ROWS == 0, (op.R, op.n, op.tiles, op.nm)
         assert op.unit_pitch == UNITS[op.fmt], op.unit_pitch
         return unit_kernels(op, kernel, **types, sb=False, table=code_words() if op.fmt == "IQ1_M" else None)
 
-    def qd_template_vars(self, op: object) -> dict[str, object]:
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         return {"UP": op.unit_pitch, "UNIT": UNITS[op.fmt], "F": int(op.fmt == "IQ1_M"), "B": PLANES, "MKO": MK,
                 "SCO": SC[op.fmt], "DO": D[op.fmt], **self._ws(op)}
 

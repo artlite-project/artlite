@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FunctionType
+from typing import Any
 
 from .. import parallel_compile, settings
 from ..measure_ii import KernelReport, call_cycles
@@ -226,7 +227,7 @@ def run_worker(spec_path: str, *, compile_only: bool) -> None:
     """Rebuild the operator with the variant's source, compile it, and (unless compile_only) dispatch it."""
     spec = json.loads(Path(spec_path).read_text())
     module, _, qualname = spec["factory"].partition(":")
-    factory = functools.reduce(getattr, qualname.split("."), importlib.import_module(module))
+    factory: Any = functools.reduce(getattr, qualname.split("."), importlib.import_module(module))
     operator = factory(**ast.literal_eval(spec["kwargs"]))
     source = Path(spec["source"]).read_text()
     operator.get_kernel_src = lambda: source  # (the instance attribute shadows the method)

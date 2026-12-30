@@ -26,13 +26,25 @@ streams h and 2 + h; ``G_PAD`` elements past it read).
 """
 
 import numpy as np
-from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
-from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
+from ...array.model import Module
+from ...iron import (
+    Buffer,
+    Kernel,
+    ObjectFifo,
+    ObjectFifoHandle,
+    Program,
+    Runtime,
+    RuntimeData,
+    ScratchpadParameter,
+    TaskGroup,
+    Worker,
+)
+from ...iron.controlflow import forever_, range_
+from ...iron.device import Tile
+from ...iron.taplib import TensorAccessPattern
+from ...iron.types import array
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
@@ -90,27 +102,27 @@ class HcNormOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, H=self.H, C=CH, hc=self.hc, eps=repr(self.eps))
 
-    def get_mlir_artifact(self) -> Module:
+    def get_design(self) -> Module:
         T, H, hc, p, init = self.T, self.H, self.hc, self.p, self.init
         norm = self.mode == "norm"  # (x not written: a group's x' in a core buffer)
         n_g = T // (8 * COLS)  # token groups per column
         nk = H // CH  # chunks per stream row
-        bf = np.dtype[bfloat16]
-        chunk_ty = np.ndarray[(8 * CH,), bf]
-        xm_ty = np.ndarray[((1 if init else 2) * 8 * H,), bf]  # (a step's two streams' block; init: e's group)
-        om_ty = np.ndarray[((nk + 1) * 8 * CH,), bf]  # (O's group object; the call's gamma object)
-        grp_ty = np.ndarray[(8 * H,), bf]
-        gm_ty = np.ndarray[(2 * 8 * H,), bf]
-        pan_ty = np.ndarray[(CH // 8 * 36,), bf]
-        pm_ty = np.ndarray[(2 * CH // 8 * 36,), bf]
-        gam_ty = np.ndarray[(H,), bf]
-        st_ty = np.ndarray[(256 + 64,), np.dtype[np.float32]]
-        ws_ty = np.ndarray[(16,), bf]
-        k_gam = Kernel(f"{p}_gam", "kernel.o", [chunk_ty, gam_ty])
-        k_w = Kernel(f"{p}_w", "kernel.o", [chunk_ty, ws_ty, np.int32])
-        k_a = (Kernel(f"{p}_a0", "kernel.o", [chunk_ty, grp_ty, st_ty, np.int32]) if init or norm else
-               Kernel(f"{p}_a", "kernel.o", [chunk_ty, chunk_ty, ws_ty, grp_ty, st_ty, np.int32]))
-        k_b = Kernel(f"{p}_b", "kernel.o", [grp_ty, gam_ty, st_ty, pan_ty, np.int32])
+        bf = bfloat16
+        chunk_ty = array((8 * CH,), bf)
+        xm_ty = array(((1 if init else 2) * 8 * H,), bf)  # (a step's two streams' block; init: e's group)
+        om_ty = array(((nk + 1) * 8 * CH,), bf)  # (O's group object; the call's gamma object)
+        grp_ty = array((8 * H,), bf)
+        gm_ty = array((2 * 8 * H,), bf)
+        pan_ty = array((CH // 8 * 36,), bf)
+        pm_ty = array((2 * CH // 8 * 36,), bf)
+        gam_ty = array((H,), bf)
+        st_ty = array((256 + 64,), np.float32)
+        ws_ty = array((16,), bf)
+        k_gam = Kernel(f"{p}_gam", [chunk_ty, gam_ty])
+        k_w = Kernel(f"{p}_w", [chunk_ty, ws_ty, np.int32])
+        k_a = (Kernel(f"{p}_a0", [chunk_ty, grp_ty, st_ty, np.int32]) if init or norm else
+               Kernel(f"{p}_a", [chunk_ty, chunk_ty, ws_ty, grp_ty, st_ty, np.int32]))
+        k_b = Kernel(f"{p}_b", [grp_ty, gam_ty, st_ty, pan_ty, np.int32])
         walk = stream_walk(8 * H, [(nk, CH), (8, H), (CH, 1)])  # (a stream's block as chunks)
 
         xm = [ObjectFifo(xm_ty, name=f"hn_x{c}", depth=2) for c in range(COLS)]
@@ -135,7 +147,9 @@ class HcNormOperator(ArtcOperator):
 
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(x_f, o_f, g_f, p_f, kg, kw, ka, kb, gam0, gam1, st, ws, h, t_p):
+        def core(x_f: ObjectFifoHandle, o_f: ObjectFifoHandle, g_f: ObjectFifoHandle | Buffer, p_f: ObjectFifoHandle,
+                 kg: Kernel, kw: Kernel, ka: Kernel, kb: Kernel, gam0: Buffer, gam1: Buffer, st: Buffer, ws: Buffer,
+                 h: int, t_p: ScratchpadParameter | None) -> None:
             gams = (gam0, gam1)
             for _ in forever_():
                 for j in range(2):  # (the gamma object, sent twice: chunk object s is stream s's; core h's h, 2 + h)
@@ -181,13 +195,14 @@ class HcNormOperator(ArtcOperator):
         blk = 8 * row  # (a token group's block of x)
         g36 = row // 8 * 36  # (a token group's panel row)
 
-        def seq(*a):
+        def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
             if init:
                 e, gam, xo, xn, xh, oh, gh, ph = a
             elif norm:
                 x, gam, xn, xh, oh, ph = a
             else:
                 x, o, w, gam, xo, xn, xh, oh, gh, ph = a
+            assert isinstance(xh, list) and isinstance(oh, list) and isinstance(ph, list)
             tg = TaskGroup()
             for c in range(COLS):
                 t0 = 8 * c  # (the column's first token)
@@ -210,6 +225,7 @@ class HcNormOperator(ArtcOperator):
                                                [8 * COLS * COLS * dp, dp, COLS * dp, 1])
                     chained_fill(oh[c], o, [ChainPart(w, wtap), otap], tg)
                 if not norm:
+                    assert isinstance(gh, list)
                     gh[c].drain(xo, TensorAccessPattern((n,), c * blk, [1, n_g, blk // 1024, 1024],
                                                         [0, COLS * blk, 1024, 1]), group=tg, wait=True)
                 # (per group and step j: chunk kc's two streams 2 j, 2 j + 1 -> panels kc 4 CH / 8 + (2 j + h) CH / 8)
@@ -223,6 +239,6 @@ class HcNormOperator(ArtcOperator):
         o_h = [f.prod(tile=Tile(c, 0)) for c, f in enumerate(om)]
         g_h = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(gj)]
         p_h = [f.cons(tile=Tile(c, 0)) for c, f in enumerate(pj)]
-        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        types = [array((s.shape[0],), bf) for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, x_h, o_h, *([] if norm else [g_h]), p_h])
-        return Program(NPU2(), rt, workers=workers).resolve_program()
+        return Program(rt, workers=workers).resolve_program()

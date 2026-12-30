@@ -14,13 +14,14 @@ GemmQd, ``prefill.gemm``), model-independent.
   ``prefill.row_group.row_group_gemm``, column c's outputs from c ``shared_pitch`` on.
 """
 
+from ..decode.image import Region, TileImage
 from ..gemm.geometry import L1Error
 from ..operators.design import COLS
 from ..prefill import gemm as PG
 from ..prefill.row_group import row_group_tiles
 
 
-def gated(region: object) -> bool:
+def gated(region: Region) -> bool:
     """Whether an MoE layer's input region has the shared expert's gate (block "sgate")."""
     return any(b.name == "sgate" for b in region.blocks)
 
@@ -28,7 +29,7 @@ def gated(region: object) -> bool:
 ROUTER_TILES = 10  # most tiles of a router pass (fp32 C of 80 outputs: 64 tokens per core row fit L1)
 
 
-def router_tiles(region: object) -> tuple[int, int]:
+def router_tiles(region: Region) -> tuple[int, int]:
     """(tiles, passes) of the router over a column's router and shared-gate tiles: as few passes as ROUTER_TILES
     allows, of an even tile count each (the MAC's 16-row blocks; the tiles past the column's: never read)."""
     b = region.block("router")
@@ -38,13 +39,13 @@ def router_tiles(region: object) -> tuple[int, int]:
     return tiles + tiles % 2, passes
 
 
-def router_pitch(region: object) -> int:
+def router_pitch(region: Region) -> int:
     """fp32 values per token and column of the router's output (a pass: a pair per two rows)."""
     tiles, passes = router_tiles(region)
     return passes * tiles * region.block("router").R // 2
 
 
-def router_gate(region: object) -> int:
+def router_gate(region: Region) -> int:
     """The shared gate's logit in a column's router output (the pair after the column's experts)."""
     b = region.block("router")
     assert region.rt0["sgate"] == region.rt0["router"] + b.tiles, "the shared gate's tiles after the router's"
@@ -55,7 +56,7 @@ CHUNK_PARAM, CHUNK_UNIT = "moe_t", 256  # a whole-chunk GEMM's token chunks (``G
 # tokens / CHUNK_UNIT, the cores' own chunks of fewer tokens scaled from it
 
 
-def router(region: object, T: int, *, ops: dict | None = None, whole: bool = False, mc_param: str = CHUNK_PARAM,
+def router(region: Region, T: int, *, ops: dict | None = None, whole: bool = False, mc_param: str = CHUNK_PARAM,
            mc_unit: int = CHUNK_UNIT) -> PG.Gemm:
     """The router GEMM of T tokens (module docstring); C in bf16 units: per token COLS router_pitch fp32 values.
     ``whole``: the cores' token count a scratchpad parameter, ``mc_param`` in units of ``mc_unit`` tokens (one design
@@ -77,7 +78,7 @@ def router(region: object, T: int, *, ops: dict | None = None, whole: bool = Fal
     return PG.Gemm(op, region.offset - op.w_skip)
 
 
-def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
+def shared_gate_up(region: Region, T: int, *, width: int, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
     """The shared expert's gate / up GEMM of T tokens on x's hi panels (A of 2 hidden columns: [hi | lo]):
     silu(gate) up as bfp16 panels of ``width`` (the shared expert's) columns, column c's from width / COLS c on.
     ``whole``: as ``router``'s."""
@@ -108,7 +109,7 @@ def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = Non
     return PG.Gemm(op, region.offset - op.w_skip)
 
 
-def shared_pitch(image: object, layers: list[int]) -> int:
+def shared_pitch(image: TileImage, layers: list[int]) -> int:
     """The shared down's output column pitch over the layers: the widest column of row-group tiles in whole passes
     (``prefill.row_group``), in whole 32 values (the combine's 64-byte loads of a column's block)."""
     out = 0

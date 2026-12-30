@@ -16,9 +16,8 @@ from typing import NamedTuple
 from ...txn import HardwareLimitError
 from ..base import ArtcOperator
 
-# Bytes of scratch one runtime-sequence argument may span: a full ELF's relocations carry 32-bit addends (aiebu
-# rejects larger ones), so a larger scratch space (a weight image and a 128K-position KV cache: > 10 GB) is passed as
-# several arguments.
+# Bytes of scratch one runtime-sequence argument may span: a full ELF's relocations carry 32-bit addends, so a
+# larger scratch space (a weight image and a 128K-position KV cache: > 10 GB) is passed as several arguments.
 SEGMENT_BYTES = 0xF000_0000
 
 Runlist = Sequence[tuple]  # (operator, *buffer names): one entry per operator run

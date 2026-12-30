@@ -132,8 +132,7 @@ def on_cpu(cpu: int) -> Generator[None]:
     """The calling thread on CPU ``cpu`` meanwhile (Linux; if its affinity allows that CPU), its affinity restored
     after; else (cpu < 0, Windows) nothing changes."""
     get, put = getattr(os, "sched_getaffinity", None), getattr(os, "sched_setaffinity", None)
-    old = get(0) if get is not None and cpu >= 0 else set()
-    if cpu not in old:
+    if get is None or put is None or cpu < 0 or cpu not in (old := get(0)):
         yield
         return
     put(0, {cpu})

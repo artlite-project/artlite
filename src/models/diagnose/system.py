@@ -174,6 +174,7 @@ def debugfs() -> dict[str, str]:
     out = {}
     gpu = soc_gpu()
     for name in glob.glob("/sys/kernel/debug/dri/*/name") if gpu else ():
+        assert gpu is not None  # (without one: no name to loop over)
         if f"dev={os.path.basename(gpu)}" in read_text(name):
             d = os.path.dirname(name)
             out["amdgpu_pm_info"] = read_text(f"{d}/amdgpu_pm_info")
@@ -269,7 +270,7 @@ def code_state() -> dict[str, object]:
     local = git("log", "--oneline", f"{upstream}..HEAD")
     status = git("status", "--porcelain", "--untracked-files=no")
     versions = {}
-    for pkg in ("mlir_aie", "llvm_aie", "numpy", "ml_dtypes", "nanobind"):
+    for pkg in ("llvm_aie", "numpy", "ml_dtypes", "nanobind"):
         try:
             versions[pkg] = metadata.version(pkg)
         except metadata.PackageNotFoundError:
