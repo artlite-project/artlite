@@ -33,10 +33,10 @@ round, and a round may keep nothing of it): its rounds' tokens less the steps of
 to a balance, and ``LOSS`` steps below the balance's best point it stays out, ``PAUSE`` rounds at first and twice as long
 each time it comes back no better, up to ``RETRY``. Each generation starts a balance (``begin``): its text may be one that
 the drafter guesses better or worse than the last one's. A round's tokens vary by more (1 .. S) than the edge the drafter
-is judged on (15 - 25% over a step of one), so a test of its running rate stops it after a few unlucky rounds: with Inkling
-2's DSpark drafts of seven answers, replayed in random orders, the balance gives 3 - 4% more tokens per second than the
-rate over 20 rounds across generations (1% more than with a rate per generation), about as many as a drafter that never
-stops, and a text the drafter never guesses loses 5 - 6% where that one's loses 15%."""
+is judged on (15 - 25% over a step of one), so a test of its running rate stops it after a few unlucky rounds, and so does
+a small ``LOSS``. The drafts of 21 answers (prose, code, tables, reasoning: DFlash2 on Qwen4) replayed at Qwen4's step times
+and at Inkling 2's: with a loss of 4 the balance gives the tokens per second of a drafter that never stops (of 2: 1% fewer,
+5% on the worst text; of 3 - 8 alike), and a text the drafter never guesses loses 5% where that one's loses 16%."""
 
 from collections.abc import Sequence
 
@@ -67,7 +67,7 @@ SPAN = 2048  # the step times' spans of positions: [0, SPAN), then [SPAN 2^(i - 
 WARM = 4  # a drafter's rounds before its rate competes with the context's drafts (its drafts until then)
 RETRY = 32  # rounds without the drafter after which it drafts again (its rate is measured again)
 PAUSE = 4  # ... the first time its balance stops it (doubled each time it returns no better)
-LOSS, PROBE = 2.0, 1.0  # the steps of one token its rounds may lose before it stops, and once it is back
+LOSS, PROBE = 4.0, 1.0  # the steps of one token its rounds may lose before it stops, and once it is back
 DRAFTER_MATCH = 6  # with a drafter, the context's drafts compete after matches of this many tokens (agent sessions:
 # their first draft accepted 23-62% after shorter ones, 72-89% from 6 on)
 MARGIN = 1.1  # the context's drafts take a round for this many times the tokens per second of a drafter's round, and of
