@@ -360,7 +360,7 @@ def test_phase16(setup16: tuple, phase: str, S: int) -> None:
 # gate / up blocks: a layer per pair of types (the gate's, the up's), each row count of a tile once, in one format and in two
 # (16 slots: no two formats, no tiles of fewer rows, whose row windows its memtile does not hold)
 GU_TYPES = {"k": (("Q4_K", "Q4_K"), ("Q5_K", "Q5_K"), ("Q6_K", "Q6_K"), ("Q8_0", "Q8_0"), ("Q5_K", "Q6_K"), ("Q8_0", "Q4_K")),
-            "k16": (("Q4_K", "Q4_K"), ("Q5_K", "Q5_K")),
+            "k16": (("Q4_K", "Q4_K"), ("Q5_K", "Q5_K"), ("IQ4_XS", "IQ4_XS")),
             "iq": (("IQ4_XS", "IQ4_XS"), ("IQ3_S", "IQ3_S"), ("IQ3_XXS", "IQ3_XXS"), ("IQ2_S", "IQ2_S"), ("IQ1_M", "IQ1_M"),
                    ("IQ4_XS", "IQ3_S"), ("IQ3_XXS", "IQ1_M"))}
 
