@@ -12,48 +12,36 @@ nibbles in pairs per byte (the first one low), in the order of the list.
 
 w = d v[q] (IQ4_NL: d per 32-k group), w = d (ls - 32) v[q] (IQ4_XS), v = ``gguf_model.IQ4_VALUES`` (16 int8 values).
 
-Decode (``mmv/iq4``): a weight panel (8 rows x 8 k) is its 32 code bytes looked up by the gather unit in a table of the
-256 byte values' value pairs [v[lo], v[hi]] (``pair_words``: 16-bit entries, 4x16 gathers, ``common.TAB``): 8 gathers
-per panel, two panels per iteration (II 20, bound by the gathers' DM_ADA port); then the MMUL against the x panels, per
-32-k group the rows' sums c, and y += hilo(sum_i c_i (ls_i - 32)) d (IQ4_XS: the integer scales exact in bf16) or
-y += sum_i c_i d_i (IQ4_NL: bf16 d).
+v is a polynomial of the code q, one 8-bit product a stage (srs: a shift that rounds to even), exact for the 16 codes:
+y1 = srs((q - 16) (q + 78), 4), y2 = srs(y1 q + 1072, 3) (uint8), v = srs(y2 (q - 7) - 81, 3).
+
+Decode (``mmv/iq4``): the weight panels (8 rows x 8 k: 64 codes) of a super-block by the polynomial, II 3 a panel (a
+gather table of the byte values' value pairs: 8 gathers a panel, II 19 per two, and two copies of it in L1); then the
+MMUL against the x panels, per 32-k group the rows' sums c, and y += hilo(sum_i c_i (ls_i - 32)) d (IQ4_XS: the integer
+scales exact in bf16) or y += sum_i c_i d_i (IQ4_NL: bf16 d).
 
 Prefill (``gemm/IQ4_NL``, ``gemm/IQ4_XS``: GemmQd on super-block units, a pass of whole 16-row tiles, MMUL row block t =
-tile t): w = S v rounded once into bfp16, S = d (IQ4_NL) or bf16(d (ls - 32)) (IQ4_XS). No table: v is a polynomial of
-the code with three 8-bit products, exact for the 16 codes, and S v an integer product m v (m: S's 8-bit significand)
-added to the low bits of a float M of S's sign and exponent, M subtracted again (II 11 per two panels, bound by the
-vector unit; 16 gathers of bf16 value pairs: 21). Per unit ``_sb`` writes the rows' M and m; |S| 2^16 stays in
-fp32's range (d is a GGUF's fp16)."""
+tile t): w = S v rounded once into bfp16, S = d (IQ4_NL) or bf16(d (ls - 32)) (IQ4_XS). S v is an integer product m v (m:
+S's 8-bit significand) added to the low bits of a float M of S's sign and exponent, M subtracted again (II 11 per two
+panels, bound by the vector unit; 16 gathers of bf16 value pairs: 21). Per unit ``_sb`` writes the rows' M and m; |S|
+2^16 stays in fp32's range (d is a GGUF's fp16)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-import numpy as np
-
 from ..operators import templating
-from .common import TAB, DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+from .common import DqKernels, KernelFn, Slot, TileFormat, unit_kernels
 
 if TYPE_CHECKING:
     from ..array.model import MemType
     from ..gemm.geometry import Geometry
 
 
-def pair_words() -> np.ndarray:
-    """The decode's table (256 uint32 = 1 KB) of the 16 int8 values v (``IQ4_VALUES``): entry b = [v[b & 15],
-    v[b >> 4]] (int8 pair) at byte 4 b, i.e. per group of 16 entries their 32 bytes twice."""
-    from ..gguf_model import IQ4_VALUES
-
-    v = IQ4_VALUES.view(np.uint8).astype(np.uint16)
-    e = v[np.arange(256) & 15] | v[np.arange(256) >> 4] << 8
-    return np.concatenate([e.reshape(16, 16)] * 2, 1).reshape(-1).view(np.uint32)
-
-
 # GemmQd (prefill) on super-block units of whole 16-row tiles
 GEMM = templating.source("artlite/formats/iq4.gemm.cc.jinja")
 
-# the decode GEMV (``decode.gemv``; the 4x16 gathers: ``mmv/g16``, a super-block's weight panels: ``mmv/iq4w``; the
-# scaling by d: ``mmv/k23``)
+# the decode GEMV (``decode.gemv``; a super-block's weight panels: ``mmv/iq4w``; the scaling by d: ``mmv/k23``)
 _MMV = templating.source("artlite/formats/iq4.mmv.cc.jinja")
 _W = templating.source("artlite/formats/iq4.w.cc.jinja")
 
@@ -97,15 +85,12 @@ class Iq4Slot(Slot):
         return nsb == 4  # (two super-blocks per core)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/k23", "mmv/g16", "mmv/iq4w", "mmv/iq4", f"mmv/{fmt}")
+        return ("mmv/k23", "mmv/iq4w", "mmv/iq4", f"mmv/{fmt}")
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)
         assert R == 16, R  # (2 row groups: the kernels' layout)
-        return {"R4": R, "TAB": TAB}
-
-    def mmv_table(self, fmt: str) -> np.ndarray:
-        return pair_words()
+        return {"R4": R}
 
 
 SLOT = Iq4Slot()

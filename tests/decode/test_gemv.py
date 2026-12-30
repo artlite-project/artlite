@@ -219,8 +219,8 @@ GEMV = [
     ("Q8_0", 9280, 4, ("occamy",), "blk.0.attn_gate.weight"),  # (8 rows: the super-block split)
     ("IQ3_XXS", 9280, 4, ("occamy",), "blk.10.ffn_gate_exps.weight"),  # (23 rows)
     ("Q3_K", 9280, 4, ("occamy",), "blk.0.attn_qkv.weight"),  # (21 rows)
-    ("IQ4_XS", 9280, 4, ("swift",), "blk.0.ffn_down.weight"),  # (16 rows)
-    ("IQ4_NL", 9280, 4, ("random",), "IQ4_NL"),  # (16 rows; no file of ours has IQ4_NL tensors)
+    ("IQ4_XS", 9280, 4, ("random",), "IQ4_XS"),  # (16 rows)
+    ("IQ4_NL", 9280, 4, ("random",), "IQ4_NL"),
     ("IQ3_S", 9280, 4, ("swift",), "blk.0.ffn_gate.weight"),  # (20 rows)
     ("IQ2_XXS", 9280, 4, ("random",), "IQ2_XXS"),  # (24 rows)
     ("IQ2_XS", 9280, 4, ("random",), "IQ2_XS"),
@@ -288,7 +288,7 @@ def test_gemv8_small_stack(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, small_stack=True)
 
 
-GEMV16 = [c for c in GEMV8 if c[0] in ("Q4_K", "Q6_K", "Q6_KH", "BFP16")]
+GEMV16 = [c for c in GEMV8 if c[0] in ("Q4_K", "Q6_K", "Q6_KH", "BFP16", "IQ4_XS", "IQ4_NL")]
 
 
 @pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), GEMV16, ids=[f"{c[0]}-{c[1]}" for c in GEMV16])

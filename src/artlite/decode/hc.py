@@ -227,7 +227,8 @@ class HcTransfers:
     [stream 4][8], the rest of a column's bytes idle), PS (the combine's partial sums: [half][column][slot 4][32]
     fp32, lane b the column's sum of stream b's squares; a half one X object's payload), INJ (the down's inject rows:
     [half][column][slot 4][32], lanes b < hc; ``inj0``: one of zeros, a combine's weights 2 sigmoid(0) = 1), LO (the
-    down's rank rows: [column] state objects; 8 slots: [column][k half 2][k block 16][slot 8][8], ``hlo8``); each with
+    down's rank rows: [column] state objects; a step of more than 4 slots: [column][k half 2][k block 16][slot 8][8],
+    ``hlo8``); each with
     256 bytes before it (an X object reads its payload's 256 bytes before). The step's first combine (``first``,
     M_HCOMB 2, M_HE -2) takes the step's input streams from x (``write_input``) with res zeroed; the slots past the
     step's stay zero in x (``hcomb``).
@@ -353,16 +354,16 @@ class HcTransfers:
         """The metadata object of a mixer's phase ``name`` (hcd_<m>: its streams' x gamma as 4 k ranges, each of
         coefficient set b = 1 / (hc rms_b) from the partial sums object (of one slot one object; of more than 4 slots one
         per half, and the x gamma objects per stream its halves), its rows fp32; hcu_<m>: the 8 columns' partials of the
-        down's rank rows summed (8 slots: two objects a column), then the x gamma objects of the mix)."""
+        down's rank rows summed (more than 4 slots: two objects a column), then the x gamma objects of the mix)."""
         down = name.startswith("hcd")
         flags = F_HSTATES | (F_HCOEF if down else F_HMIX | F_EMITR)
         gr, = mp.groups(self.ov.image.region(L, name), flags, S, block_flags={"down": B_F32} if down else None,
                         slots=self.slots)
         m = gr.meta.copy()
         hs = self.halves(S)
-        m[M_NR], m[M_CSET] = (nr_word(hs), 0) if down else (nr_word(COLS * self.nh), -1)
+        m[M_NR], m[M_CSET] = (nr_word(hs), 0) if down else (nr_word(COLS * hs), -1)
         # (all its X objects, the other cores skip them; of one slot the column's streams' x gamma in one object)
-        m[M_NX] = (hs if down else COLS * self.nh) + (1 if S == 1 else self.hc * hs)
+        m[M_NX] = (hs if down else COLS * hs) + (1 if S == 1 else self.hc * hs)
         m[M_NQ] = m[M_NMIX] = 0
         return m
 
@@ -400,8 +401,8 @@ class HcTransfers:
 
     def rank(self, S: int, m: int) -> np.ndarray:
         """(S, rank) fp32: mixer m's rank rows lo (its columns' partials summed in column order; ``KEEP``)."""
-        nh = self.nh  # (column c: object c; 8 slots: objects 2 c, 2 c + 1, its k halves of [k block][slot 8][8])
-        v = self._read(self.lo[m % len(self.lo)], COLS * nh * XPAY).reshape(COLS, nh, 32 // nh, 4 * nh, 8)[:, :, :, :S]
+        hs = self.halves(S)  # (column c: object c; two halves: objects 2 c, 2 c + 1, its k halves of [k block][slot 8][8])
+        v = self._read(self.lo[m % len(self.lo)], COLS * hs * XPAY).reshape(COLS, hs, 32 // hs, 4 * hs, 8)[:, :, :, :S]
         out = v[0].copy()
         for c in range(1, COLS):
             out += v[c]
@@ -462,7 +463,7 @@ class HcTransfers:
         """Mixer m of layer L (-1, "h": the head's) after its combine: hcd (the partial sums object, the column's x gamma
         objects; out the column's partials of the rank rows into LO, of the inject rows into INJ), hcu (the column's x
         gamma objects, filled before the hcd's sync, then LO's objects; out the mixed input) into phase ``to``'s input.
-        LO holds an X object per column, its partials in the slots' lanes (8 slots: two, ``hlo8``)."""
+        LO holds an X object per column, its partials in the slots' lanes (more than 4 slots: two, ``hlo8``)."""
         ov = self.ov
         dev, h8, nh, hs = ov.dev, self.H // COLS, self.nh, self.halves(S)
         hcx, ps = self.hcx[self.nc % len(self.hcx)], self.ps[(self.nc - 1) % len(self.ps)]
@@ -474,8 +475,8 @@ class HcTransfers:
             self._x(seq, c, ps - 256, hs * XB, DIMS_OBJ if hs > 1 else None)  # (per half of the step)
             self._streams_x(seq, c, hcx + c * self.col + XPAY, S)
         for c in range(COLS):  # (C objects of 32 rows, slot-minor: rows 32 j .. of slot s at k blocks 4 j .. of column c's
-            # object, its slot s; 8 slots: of its objects' [k block][slot 8][8], k blocks 16 apart)
-            if nh == 1:
+            # object, its slot s; more than 4 slots: of its objects' [k block][slot 8][8], k blocks 16 apart)
+            if hs == 1:
                 seq.drain("C", c, dev.address("ACT", lo + c * XPAY), S * 128, (8, 4, 32, 8), 8, (128, 8))
             else:
                 seq.drain("C", c, dev.address("ACT", lo + 2 * c * XPAY), S * 128, (8, 4, 64, 8), 8, (256, 8))
@@ -488,7 +489,7 @@ class HcTransfers:
             self._streams_x(seq, c, hcx + c * self.col + XPAY, S)
         seq.sync()
         for c in range(COLS):
-            self._x(seq, c, lo - 256, COLS * nh * XB, DIMS_OBJ)
+            self._x(seq, c, lo - 256, COLS * hs * XB, DIMS_OBJ)
         for c in range(COLS):
             ov.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=nh > 1)
 

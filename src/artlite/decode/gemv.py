@@ -167,7 +167,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     tables, 240 B less, ~7% more). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of
     8 slots (a design of 16 slots: n 2): each lane's panels and outputs those strides after the previous lane's
     (``slots`` 8); a format of ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane.
-    ``small_stack``: the cores have ``design.STACK8``'s stacks (8 slots with gather tables): kernels whose frames would
+    ``small_stack``: the cores have ``design.STACK8``'s stacks (a design ``tight`` in L1): kernels whose frames would
     not fit take slower forms with smaller frames (Q5_K's tables a call per super-block: "Q5_K.tab")."""
     assert all(supported(f, nsb) for f in fmts), (fmts, nsb)
     assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)

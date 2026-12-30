@@ -122,7 +122,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | Load the dequant pair's last spilled constant (-128) from a bank-1 table walked by two copies | reloads 2 -> 0 but II 40 -> 42: the saved conflicts and the 2 extra cycles cancel out |
 | Place SD 1.5's activation table copies in two regions | its fixed L1 layout has no free 1.6 KB in another region; the table stalls are only ~0.1-0.2% of a UNet step |
 
-## Gather loops (IQ formats: IQ3_S, IQ3_XXS, IQ4)
+## Panel loops of the IQ formats (gathers; IQ4's polynomial)
 
 | idea | result |
 |---|---|
@@ -136,7 +136,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | IQ1_M prefill: two whole copies of the 8 KB table (no gathers of one half that wait for each other) | ~600 against ~707 simulated cycles per 64 rows, for 8 KB more L1: pairs with IQ3_S and IQ3_XXS lose a weight stream's second buffer |
 | IQ3_S decode: a word of 9th bits per 4 panels in the records (a re-layout), with a `vsel` inside the loop instead of `_iq3s_hb` | II 33 instead of 29: 841 vs. 736 + 122 cycles per super-block |
 | Unroll gather loops to 8 panels per iteration (any target II) | not pipelined, spills |
-| IQ3_XXS / IQ4 decode panel loops at target IIs | II 39 / 21 unchanged (their QEY_RS bounds are 30 / 18) |
+| IQ3_XXS decode panel loop at target IIs | II 39 unchanged (its QEY_RS bound is 30) |
 | IQ1 decode: store the panels' vsel8 / vaddsub8 masks in the gather loop and load them as scalars (no `vextract.64`) | each mask needs a `mov` into the mask registers: II 13 vs. 9 per two panels |
 | Do the 8-slot GEMV's scaling inside the MMUL loop (two row groups' sums in accumulators, c = bf16(C) in registers) | II 16 per n, bound by the qwa port (the conversions can no longer use the store slot's `vst.conv`): 376-406 cycles per half super-block vs. 98 + 220 in two loops |
 

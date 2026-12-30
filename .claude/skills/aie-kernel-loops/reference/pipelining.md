@@ -18,6 +18,9 @@ or spills.
   - carry nothing in vector registers across iterations (no software prefetch into `x`), and hold nothing across the
     loop: store a result before it, not after (the prefill attentions' rescale held its 64-lane new maxima for a store
     after the loop: II 14, 8 once stored before it, `al::rescale`);
+  - load an operand once per use where a chain needs it at several stages and the load slots have room: a
+    chain of three products on the same codes ran at II 14 with one load of them, at 3 with a load per product
+    (`formats/iq4.w.cc.jinja`);
   - avoid variable pointer offsets (selects, index math): they need `m` / `r` registers that re-allocation cannot add;
   - make load / store independence provable (distinct `__restrict` parameters, `SKILL.md` section 2).
 - **II above ResMII without spills?** Look for a shared port first: the post-pipeliner's ResMII counts slots only, so

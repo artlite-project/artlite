@@ -219,7 +219,7 @@ __attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__
 {% endif %}
 {{ route }}
 
-// (the helper) The expert object's plan: in its own memory at 8 slots with gather tables (``plan_h``), else the workspace's
+// (the helper) The expert object's plan: in its own memory in a ``tight`` design of 8 slots (``plan_h``), else the workspace's
 [[clang::always_inline]] inline int32_t *{{ p }}_plan({{ p }}_mw *ws)
 {
     return {{ "reinterpret_cast<int32_t *>(%d)" % PLAN_AT if PLAN_AT else "ws->plan" }};

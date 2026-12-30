@@ -184,17 +184,18 @@ __attribute__((noinline)) void {{ p }}_hspan8(const float *__restrict a0, const 
     }
 }
 
-// The helper (8 slots, ``hc``): half kh of a column's rank rows (x: [k block 16][slot 8][8] fp32, k blocks 16 kh ..) into
-// acc's halves (a0: slots 0 .. 3, a1: 4 .. 7, [k block 32][slot 4][8]): stored (first) or added
-__attribute__((noinline)) void {{ p }}_hlo8(const float *__restrict x, float *__restrict a0, float *__restrict a1, int first, int kh)
+// The helper (8 slots, ``hc``): an object of a column's rank rows (x: 32 times 4 slots' [slot 4][8] fp32, in turn q0's and
+// q1's) into acc's halves, their places st floats apart: stored (first) or added
+__attribute__((noinline)) void {{ p }}_hlo8(const float *__restrict x, float *__restrict q0, float *__restrict q1, int first, int st)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict q0 = a0 + 512 * kh, *__restrict q1 = a1 + 512 * kh;
     AIE_LOOP_NO_UNROLL
-    for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<float, 32> v0 = aie::load_v<32>(x + 64 * kb), v1 = aie::load_v<32>(x + 64 * kb + 32);
-        aie::store_v(q0 + 32 * kb, first ? v0 : aie::add(aie::load_v<32>(q0 + 32 * kb), v0));
-        aie::store_v(q1 + 32 * kb, first ? v1 : aie::add(aie::load_v<32>(q1 + 32 * kb), v1));
+    for (int i = 0; i < 16; i++) {
+        const aie::vector<float, 32> v0 = aie::load_v<32>(x + 64 * i), v1 = aie::load_v<32>(x + 64 * i + 32);
+        aie::store_v(q0, first ? v0 : aie::add(aie::load_v<32>(q0), v0));
+        aie::store_v(q1, first ? v1 : aie::add(aie::load_v<32>(q1), v1));
+        q0 += st;
+        q1 += st;
     }
 }
 {% else %}
@@ -501,15 +502,21 @@ void {{ p }}_pgr_hcoef(const int32_t *__restrict cmd, float *__restrict sq)
     {{ p }}_hcoef(al::addr<const float>(cmd[0]), sq + {{ 8 * LS }} + 4 * cmd[2], cmd[1], al::addr<float>(cmd[3]));
 }
 
-// The helper's K_SSTRIP of an hcu (the HCU page of the helper, ``hcs_page`` + 1): object d, column d / 2's rank rows, half
-// d % 2 of their k blocks (``hlo8``: summed in column order into res and hres); after the last silu and the panels (``hcu8``)
+// The helper's K_SSTRIP of an hcu (the HCU page of the helper, ``hcs_page`` + 1): object d of its nr, the columns' rank rows
+// summed in column order into res and hres (slots 0 .. 3, 4 .. 7, [k block 32][slot 4][8] each: ``hlo8``); after the last silu
+// and the panels (``hcu8``). A step of more than 4 slots: column d / 2's, half d % 2 of their k blocks, [k block 16][slot
+// 8][8]; else column d's, [k block 32][slot 4][8]
 void {{ p }}_pgr_hcu(const int32_t *__restrict cmd, al::panel *__restrict xp, float *__restrict t, float *__restrict hres,
                      const int8_t *__restrict oh)
 {
     float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
-    const int d = cmd[2];
-    {{ p }}_hlo8(al::addr<const float>(cmd[0]), acc, hres, d < 2, d & 1);
-    if (d == {{ 2 * COLS - 1 }})
+    const int d = cmd[2], nr = cmd[{{ C_NST }}] & 255, half = 512 * (d & 1);
+    const float *x = al::addr<const float>(cmd[0]);
+    if (nr == {{ COLS }})
+        {{ p }}_hlo8(x, acc, acc + 32, d == 0, 64);
+    else
+        {{ p }}_hlo8(x, acc + half, hres + half, d < 2, 32);
+    if (d == nr - 1)
         {{ p }}_hcu8(acc, hres, xp, t, cmd[{{ C_XC0 }}], cmd[{{ C_HC }}], oh);
 }
 {% else %}

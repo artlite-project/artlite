@@ -299,7 +299,7 @@ TAB_BYTES = 2048
 # ----------------------------------------------------------------------
 
 SOURCES = {
-# 16 table entries by 4x16 gathers (IQ4, IQ3_S)
+# 16 table entries by 4x16 gathers (IQ3_S)
 "mmv/g16": templating.source("artlite/formats/common.mmv_g16.cc.jinja"),
 # the decode GEMV's scale tables and per-super-block scaling of the formats with a bf16 scale per 32-k group (Q4_0, Q4_1,
 # Q8_0)

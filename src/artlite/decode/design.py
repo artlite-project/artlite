@@ -68,9 +68,10 @@ slots, but the residual): the main core's workspace holds the residual of slots 
 the sum of squares and the B operands of the 16-k sums (``ONEHOT``) lie in the core south of it (``HS8_ROW``: the
 model's core there leaves it room), the main core's activation table in the helper's memory (``ACT8_AT``): the main core
 holds a second X object, so that the next object comes in while the helper converts this one's strips (at 8 rows per k
-block the objects double). With gather tables (paged formats, tiles
-of more than 16 rows) every byte counts: the cores' buffers pinned (``l1_8``), one X object, one activation
-copy, smaller stacks (``STACK8``: the pages' frames counted, ``operators.checks``), the residual's pitch 16 past a row.
+block the objects double). With gather tables (paged formats, tiles of more than 16 rows) or hyper-connections (their
+sigmoids take a table) every byte counts (``tight``): the cores' buffers pinned (``l1_8``), one X object (two with
+hyper-connections, for their state objects: ``x_l1_depth``), one activation copy, smaller stacks (``STACK8``: the pages'
+frames counted, ``operators.checks``), the residual's pitch 16 past a row.
 Their memtiles' channels leave a side 14 BDs: each core half's pages have a dedicated channel (``pg_split``). No post
 or packed designs. An MoE design of 8 slots routes on two route objects (slots 0 .. 3, then 4 .. 7, the second's helper
 deals the union), a column's up to 10 items in two chains of 5 on the experts' shim BDs (``moe.steps``: a second control
@@ -293,17 +294,17 @@ def rows_bytes(image: TileImage) -> int:
     return max((r.n_rt for r in image.regions if r.layer >= 0), default=0) * 4 * WIN_FLOATS
 
 # (8 slots) the main core's activation table (SiLU's, GELU's), its two copies in regions 0, 3 of the helper's memory: the
-# room of a second X object (``ACT8_PAGED``: the second one under the pager's state, a paged design without gather tables)
+# room of a second X object (``ACT8_PAGED``: the second one under the pager's state, a paged design not ``tight``)
 ACT8_AT = (0x0800, 0xF9C0)
 ACT8_PAGED = (0x0800, 0xF980)
-# (8 slots with gather tables: ``l1_8``) the main core's table copies in regions 1 (its workspace after it) and 3, the
+# (``tight``: ``l1_8``) the main core's gather table copies in regions 1 (its workspace after it) and 3, the
 # helper's in regions 0 and 3 (its scratch is in the core south of it)
 TAB8 = ((0x74000, 0x7F780), (0x70400, 0x7F780))
 # (an MoE design of qtails, Inkling's: ``_pins``) the main core's A objects in regions 0 and 1, its workspace and sum
 # panels in regions 2 and 3: the DMA writing the next tile meets neither them nor the tile the GEMV reads. The addresses:
 # where a gather table's copies go (region 2's start, region 3; none of Inkling's formats has a table)
 TAB_PIN = ((0x78000, 0x7F780), TAB[1])
-STACK8 = (1536, 1024)  # (8 slots with gather tables) the main and helper cores' stacks (their deepest calls, pages included)
+STACK8 = (1536, 1024)  # (``tight``) the main and helper cores' stacks (their deepest calls, pages included)
 MT_BYTES = 0x80000  # a memtile's bytes
 A_WALK = 63  # (``a_walk``) the A FIFO's objects at most: its locks' largest value
 # (8 slots) the helper's B operands of its 16-k sums ([j][64]: row j ones, ``_hstrip``), in the core south of it
@@ -513,8 +514,10 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.tables = [f for f in self.rows if slot(f).mmv_table(f) is not None]
         # (the tables' copies per core half)
         assert slots != 16 or not self.tables, "designs of 16 slots: formats without gather tables"
-        self.tab = TAB8 if slots == 8 and self.tables else TAB_PIN if self.pin else TAB
-        self.stacks = STACK8 if slots == 8 and self.tables else (self.STACK, self.HELPER_STACK)  # (main, helper)
+        # (8 slots with gather tables or with hyper-connections: L1 pinned byte by byte, ``l1_8``)
+        self.tight = slots == 8 and bool(self.tables or hc)
+        self.tab = TAB8 if self.tight else TAB_PIN if self.pin else TAB
+        self.stacks = STACK8 if self.tight else (self.STACK, self.HELPER_STACK)  # (main, helper)
         assert len([f for f in self.tables if f not in self.paged]) <= 1 and \
             (set(self.tables) <= set(self.paged) or len(self.tables) == 1), (self.tables, self.paged)
         assert not any(set(g) & set(self.tables) for g in self.pages if len(g) > 1), self.pages  # (a page's table slot)
@@ -575,9 +578,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         # thirds (Inkling's slice of 288)
         self.cparts = 2 if self.h8 % 256 == 0 else 3
         assert not moe or self.h8 % (32 * self.cparts) == 0, self.h8
-        # (fp32 per slot: the window adds reach 32 past a row's 16-aligned base, 16 past the row's end; 8 slots with gather
-        # tables: just that, ``l1_8``)
-        self.res_pitch = -(-(self.h8 + (16 if slots == 8 and self.tables else 32)) // 16) * 16
+        # (fp32 per slot: the window adds reach 32 past a row's 16-aligned base, 16 past the row's end; ``tight``:
+        # just that, ``l1_8``)
+        self.res_pitch = -(-(self.h8 + (16 if self.tight else 32)) // 16) * 16
         self.res_slots = 0 if slots == 16 else min(slots, 4)  # (the slots of the residual in the main core's workspace;
         # the others' in hres; 16 slots: in the memtile)
         self.compact = hc and (slots == 8 or self.wide)  # (the main core's program memory, which its format pages need:
@@ -609,9 +612,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     @property
     def plan_h(self) -> bool:
-        """(moe) The expert object's plan in the helper's memory (``l1_8``: 8 slots with gather tables, the main core's
-        room), else in the workspace: only the helper reads and writes it (``hexpert``)."""
-        return bool(self.moe) and self.slots == 8 and bool(self.tables)
+        """(moe) The expert object's plan in the helper's memory (``l1_8``: ``tight``, the main core's room), else in the
+        workspace: only the helper reads and writes it (``hexpert``)."""
+        return bool(self.moe) and self.tight
 
     @property
     def plan_bytes(self) -> int:
@@ -621,20 +624,20 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     @property
     def x_l1_depth(self) -> int:
         """The main core's X objects: two in a design of 8 slots (the next object comes in while the helper converts this
-        one's strips), one with gather tables (``l1_8``: their room) or of 16 slots (the room of its third A object:
+        one's strips), a ``tight`` one (``l1_8``: its room) or of 16 slots (the room of its third A object:
         ``tiles16``); two in a states design (its fp32 state objects: the next one's 4.3 KB come in while the helper
         mixes this one, ``hsacc``)."""
-        return 2 if (self.slots == 8 and not self.tables) or self.states else 1
+        return 2 if (self.slots == 8 and not self.tight) or self.states else 1
 
     @property
     def sig8(self) -> bool:
         """(hc) The helper's sigmoids of an hcu (its mix, ``htmix``, and the silu of its states, ``hcu8``) through the
         sigmoid's table (``kmath.act_vec``: ~40 cycles a 32-lane call, the fp32 sigmoid's ~240; ~1.5e-5 absolute error on
-        average, 1.2e-4 at most), its two copies in the helper's memory (``l1_8``): 8 slots with gather tables."""
-        return bool(self.hc) and self.slots == 8 and bool(self.tables)
+        average, 1.2e-4 at most), its two copies in the helper's memory (``l1_8``): a ``tight`` one."""
+        return bool(self.hc) and self.tight
 
     def l1_8(self) -> dict[str, int]:
-        """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): the workspace
+        """(``tight``) The pinned buffers (local addresses) of the main core (``m_*``): the workspace
         after table copy 0, which starts region 1 (its scratch in region 2), and the sum panels after it (table copy 1
         ends region 3; ``array.alloc`` places the A and X objects: room for one of each in region 0 after the stack, for
         the others after the sum panels); of the helper (``h_*``): table copy 0 after its stack, the x panels, slots
@@ -674,19 +677,19 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     def act8_addresses(self) -> list[int]:
         """(8 slots) The activation table's two copies as the main core reads them in the helper's memory (at
-        0x40000), with gather tables its one copy twice (``l1_8``)."""
+        0x40000), ``tight``: its one copy twice (``l1_8``)."""
         if self.slots == 4:
             return [0, 0]
-        return [0x40000 + self.l1_8()["h_act"]] * 2 if self.tables else [0x40000 + a for a in self._act8_at()]
+        return [0x40000 + self.l1_8()["h_act"]] * 2 if self.tight else [0x40000 + a for a in self._act8_at()]
 
     def _act8_at(self) -> tuple[int, int]:
-        """(8 slots, no gather tables) The activation table's copies in the helper's memory."""
+        """(8 slots, not ``tight``) The activation table's copies in the helper's memory."""
         return ACT8_PAGED if self.paged else ACT8_AT
 
     def res8_addresses(self) -> list[int]:
-        """(8 slots with gather tables) The helper's partial rows (its one RES object, ``l1_8``) as the main core and the
+        """(``tight``) The helper's partial rows (its one RES object, ``l1_8``) as the main core and the
         helper read them (a down tile's blocks: ``xacc``, ``dacc``); else none."""
-        if self.slots != 8 or not self.tables:
+        if not self.tight:
             return []
         return [0x40000 + self.l1_8()["h_res"], 0x70000 + self.l1_8()["h_res"]]
 
@@ -1006,7 +1009,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         m_fifos = [ObjectFifo(c_ty, name=f"{P}_M{c}", depth=2) for c in range(COLS)] if self.msg else []
         r_fifos = [ObjectFifo(rr_ty, name=f"{P}_R{c}", depth=2) for c in range(COLS)] if self.relay else []
         # (16 slots: one buffer, the helper's partial rows of a row tile's chunks accumulated in it)
-        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables else 2) for c in range(COLS)]
+        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if self.tight else 2) for c in range(COLS)]
 
         workers = []
         self._locks: list[Lock] = []  # (the model's: ``_extra_workers``)
@@ -1144,7 +1147,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         if self.slots < 8:
             return []
         words = kmath.TABLES[self.act].table_words()
-        at = [self.l1_8()["h_act"]] if self.tables else list(self._act8_at())
+        at = [self.l1_8()["h_act"]] if self.tight else list(self._act8_at())
         return [Buffer(array((words.size,), np.uint32), name=f"{self.PREFIX}_mact{c}_{i}",
                        tile=Tile(c, self.HELPER_ROW), address=a, initial_value=words) for i, a in enumerate(at)]
 
@@ -1156,7 +1159,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             walk_pools(module, {f"{P}_A{c}" for c in range(COLS)})
         at = self._pins()
         pools: dict[str, list[int]] = {}
-        if s8 and self.tables:  # (``l1_8``)
+        if self.tight:  # (``l1_8``)
             L = self.l1_8()
             for c in range(COLS):
                 at |= {f"{P}_ws{c}": L["m_ws"], f"{P}_xs{c}": L["m_xs"], f"{P}_xp{c}": L["h_xp"], f"{P}_hres{c}": L["h_hres"],

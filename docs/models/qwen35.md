@@ -225,11 +225,10 @@ super-block of the rows a pass dequantizes. Alpha runs as two BFP16 planes (hi +
 Swift 1.5's file (APEX-I-MiniPlus V3, a Qwen3.8-27B fine-tune) keeps the FFN downs in IQ4_XS and the gate / up of the
 first and last sixteen layers in IQ3_S, of the middle thirty-two in IQ3_XXS, the GDN alpha in F32 and its MTP layer in
 Q4_0 / Q4_1. Its 9280-byte tiles hold 16 IQ4_XS rows, 20 IQ3_S rows or 23 IQ3_XXS rows. IQ4_XS and IQ4_NL map 4-bit
-codes through a table of 16 values: the decode looks up two codes per byte by gathers, a prompt's GEMM computes the
-values with an integer polynomial; IQ3_S indexes a 512-entry grid of 4 values each (`formats/iq4.py`,
-`formats/iq3s.py`). With ten tile formats its decode design loads every format's kernel as a code page, each IQ format's
-page bringing its lookup table. With its MTP drafter a step decodes up to 8 tokens (`--spec-type none`: up to 4, a
-design 2% faster per step).
+codes through a table of 16 values, which the kernels compute with an integer polynomial; IQ3_S indexes a 512-entry grid
+of 4 values each (`formats/iq4.py`, `formats/iq3s.py`). With ten tile formats its decode design loads every format's
+kernel as a code page, an IQ3 format's page bringing its lookup table. With its MTP drafter a step decodes up to 8
+tokens (`--spec-type none`: up to 4, a design 2% faster per step).
 
 unsloth's dynamic quantizations of Qwen3.8-27B (UD-IQ4_XS, UD-IQ3_XXS and UD-IQ1_M tested) choose a format per tensor:
 most of a layer in IQ4_XS, Q4_K, Q5_K or Q6_K, some FFN tensors in IQ3_S, IQ3_XXS, Q3_K, IQ2_S, IQ2_XS or IQ2_XXS, and
@@ -310,13 +309,13 @@ Qwen3.8-27B also drafts with Tencent's DSpine block drafter (`-md` its GGUF, Aja
 `artlite/decode/dflash/`'s `DSpineOverlay`). Its blocks are 16 positions long, so the model runs its design of 16 slots
 (a round verifies up to 15 drafts; a step of 9 to 16 tokens takes ~1.2x one of 8) and the drafter that design too: one
 dispatch of ~31 ms a round. It goes with a model of one sequence (not `-np` N), not with a PARO checkpoint (its design
-of 4 slots), and not with a file that has IQ2 to IQ4 tensors (Unsloth's UD-IQ4_XS, Swift 1.5's APEX file): there
-artlite-cli says so and names the DFlash2 drafter. Its cache takes the model's hidden states at layers 2, 17, 32, 47 and
-62 of the last 8192 positions; its head is the screened head's plane, as DFlash2's. A round verifies as many of the 15
-drafts as pay at the measured step times. On 256 greedy tokens after short prompts it is ahead of DFlash2 on code (25.2
-against 23.0 tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4, general text 9.0 against
-9.6): at an equal count of drafts this file's DFlash2 is the more accurate, and DSpine gains where its chains run past 8
-tokens.
+of 4 slots), and not with a file that has IQ1 to IQ3 tensors (Unsloth's UD-IQ4_XS has some, Swift 1.5's APEX file):
+there artlite-cli says so and names the DFlash2 drafter. Its cache takes the model's hidden states at layers 2, 17, 32,
+47 and 62 of the last 8192 positions; its head is the screened head's plane, as DFlash2's. A round verifies as many of
+the 15 drafts as pay at the measured step times. On 256 greedy tokens after short prompts it is ahead of DFlash2 on code
+(25.2 against 23.0 tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4,
+general text 9.0 against 9.6): at an equal count of drafts this file's DFlash2 is the more accurate, and DSpine gains
+where its chains run past 8 tokens.
 
 Every qwen35 model, with a drafter or not, also takes draft tokens from the prompt where the text repeats it
 (`models/drafts.py`, [artlite-cli](../cli.md#text)); a step of them leaves the GDN states uncommitted as a drafter's

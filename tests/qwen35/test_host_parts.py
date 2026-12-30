@@ -144,7 +144,7 @@ def test_dspine_files() -> None:
     plain = skeletons.path(qwen_gguf(size="3.8-27B"))
     drafter = qwen_dspine_of(plain)
     assert drafter is not None and slots(plain, drafter) == 16
-    with pytest.raises(ValueError, match="gate and up tensors of two formats in a layer and .*IQ4_XS tensors: use a "
+    with pytest.raises(ValueError, match="gate and up tensors of two formats in a layer and .*IQ3_XXS tensors: use a "
                                          r"DFlash2 drafter \(-md .*DFlash2.*\.gguf\)"):
         slots(skeletons.path(unsloth_qwen_gguf()), drafter)
     with pytest.raises(ValueError, match="F32 matrices and IQ3_S, .*: use a DFlash2 drafter"):

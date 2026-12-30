@@ -1,27 +1,35 @@
 // ---- A super-block's weight panels of the 4-bit table formats (IQ4_NL, IQ4_XS: formats/iq4.py), the codes
-// [i][s][g][r][4 B] by the gather unit through the format's table of the byte values' value pairs
+// [i][s][g][r][4 B] through a polynomial of the code with the format's 16 values
 
-// Their dispatchers' scratch: the weight panels w, in place of them the sums c, the scales sct, the table copies'
-// addresses ta (``table_bases``)
-{{ region_struct(p ~ "_iq4_s", {"w": 0, "c": 0, "sct": 4096, "ta": 8000, "size": 8064}, c="bfloat16", sct="bfloat16",
-                 ta="int32_t") }}
+// Their dispatchers' scratch: the weight panels w, in place of them the sums c, the scales sct
+{{ region_struct(p ~ "_iq4_s", {"w": 0, "c": 0, "sct": 4096, "size": 4352}, c="bfloat16", sct="bfloat16") }}
 
-// The 64 weight panels of a super-block (codes [i][s][g][32 B], two panels per 64-byte load) -> wp [i][s][g][64 B]: per
-// panel its 32 bytes' entries (4 b + the copies' bases), 8 gathers
-__attribute__((noinline)) void {{ p }}_iq4_w(const uint8_t *__restrict codes, const uint32_t *__restrict tab_ab,
-                                             const uint32_t *__restrict tab_cd, uint8_t *__restrict wp)
+// The 64 weight panels of a super-block (codes [i][s][g][32 B]) -> wp [i][s][g][64 B]: v(q) by three 8-bit products,
+// each rounded to 8 bits (exact for the 16 codes). q1, q2, q3: the codes, three times: each product loads its own, so
+// no value waits for a later one (II 3, the bound of the vector and store slots; one load for all three: 14)
+__attribute__((noinline)) void {{ p }}_iq4_w(const uint8_t *__restrict q1, const uint8_t *__restrict q2,
+                                             const uint8_t *__restrict q3, uint8_t *__restrict wp)
 {
-    const v16int32 b16 = al::table_b16(tab_ab, tab_cd);
-    const v64int8 four = broadcast_to_v64int8(4);
-    const v64uint8 __aie_dm_resource_a *__restrict pi = (const v64uint8 __aie_dm_resource_a *)codes;
-    v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    using I8 = aie::vector<int8, 64>;
+    const uint4 __aie_dm_resource_a *__restrict p1 = (const uint4 __aie_dm_resource_a *)q1;
+    const uint4 __aie_dm_resource_a *__restrict p2 = (const uint4 __aie_dm_resource_a *)q2;
+    const uint4 __aie_dm_resource_a *__restrict p3 = (const uint4 __aie_dm_resource_a *)q3;
+    int8 __aie_dm_resource_c *__restrict pw = (int8 __aie_dm_resource_c *)wp;
+    const I8 m16 = aie::broadcast<int8, 64>(-16), p78 = aie::broadcast<int8, 64>(78), m7 = aie::broadcast<int8, 64>(-7);
+    const aie::accum<acc32, 64> e2(aie::broadcast<int8, 64>(67), 4), e3(aie::broadcast<int8, 64>(-81), 0);  // (1072, -81)
     AIE_PREPARE_FOR_POSTPIPELINING
-    for (int t = 0; t < 32; t++) {  // (II 19: QEY_RS 18, the gathers' 16 and the stores)
-        const v64acc32 q = mul_elem_64_2(*pi++, four);
-        pw[0] = (v64int8)::shuffle({{ p }}_g16w(add((v16int32)extract_v16acc32(q, 0), b16)),
-                                   {{ p }}_g16w(add((v16int32)extract_v16acc32(q, 1), b16)), T256_2x2_lo);
-        pw[1] = (v64int8)::shuffle({{ p }}_g16w(add((v16int32)extract_v16acc32(q, 2), b16)),
-                                   {{ p }}_g16w(add((v16int32)extract_v16acc32(q, 3), b16)), T256_2x2_lo);
-        pw += 2;
+    for (int t = 0; t < 64; t++) {
+        // (a uint4 pointer steps by bytes)
+        const I8 a = aie::unpack(aie::load_v<64>(p1)).template cast_to<int8>();
+        const I8 b = aie::unpack(aie::load_v<64>(p2)).template cast_to<int8>();
+        const I8 c = aie::unpack(aie::load_v<64>(p3)).template cast_to<int8>();
+        const I8 y1 = aie::mul(aie::add(a, m16), aie::add(a, p78)).template to_vector<int8>(4);
+        const aie::vector<uint8, 64> y2 = aie::mac(e2, y1, b).template to_vector<uint8>(3);
+        aie::store_v(pw, aie::mac(e3, y2, aie::add(c, m7)).template to_vector<int8>(3));
+        p1 += 32;
+        p2 += 32;
+        p3 += 32;
+        pw += 64;
     }
 }

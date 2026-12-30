@@ -492,12 +492,12 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
 - **Re-encode losslessly**: store the 7-bit sign field and its implied parity as the prefix XOR `c` (the 8 signs are
   `c ^ (c << 1)`), which costs 5 ops per 64 fields instead of a sum of 6 shifts. Write the XOR as `^` on the native
   vectors (3 ops; `aie::bit_xor`: 5).
-- **16-bit entries** (`load_4x16`: 2 B per entry, 4 B per entry and copy; IQ4's value pairs and IQ3_S's grid as
-  nibbles, `formats/iq4.py`, `iq3s.py`): an instruction's entries land in halfword 0 of its 64-bit lanes, and
-  `shuffle(c0, c1, T16_16x4_lo)` puts those of two concatenated pairs in order (16 entries per shuffle, `mmv/g16`).
+- **16-bit entries** (`load_4x16`: 2 B per entry, 4 B per entry and copy; IQ3_S's grid as nibbles, `iq3s.py`): an
+  instruction's entries land in halfword 0 of its 64-bit lanes, and `shuffle(c0, c1, T16_16x4_lo)` puts those of two
+  concatenated pairs in order (16 entries per shuffle, `mmv/g16`).
   Using two shuffles instead (`T32_16x2_lo`, then `T16_32x2_lo`) left a 4-panel loop unallocatable at every II. An index
-  byte covers at most 2 values of a 4-bit code, so IQ4 needs 8 gathers per panel (II 20-21 per 2 panels, bound 17 by
-  DM_ADA).
+  byte covers at most 2 values of a 4-bit code: 8 gathers per panel (II 20-21 per 2 panels, bound 17 by DM_ADA), where
+  a polynomial of the code takes 3 cycles (below).
 - **A 9th index bit** (IQ3_S's 512-entry grid): add it on the MMUL together with the offsets,
   `mac_elem_64_2(bits, 8, mul_elem_64_2(idx, 4))`, from bits stored as bytes 0 / 128 by a separate loop. A `sel` from a
   scalar 64-bit mask inside the gather loop left it unpipelined (RecMII 48 in the physical mode). For the prefill's
@@ -537,7 +537,9 @@ the lookup formats there or near it (scheduled cycles: IQ4_XS 748 -> 459, IQ3_XX
 - **A small table as an exact integer polynomial of the code** (IQ4, `iq4.gemm`): 16 levels fit a chain of three 8-bit
   products with rounding shifts, `y1 = srs((q - 16)(q + 78), 4)`, `y2 = srs(y1 q + 1072, 3)`, `v = srs(y2 (q - 7) - 81, 3)`:
   no gathers, no table in L1, II 21 -> 11 per 2 panels (vec-bound). The constants
-  come from an exhaustive search over the shifts; two products reach these levels only with factors past 8 bits.
+  come from an exhaustive search over the shifts; two products reach these levels only with factors past 8 bits. The
+  decode's int8 panels (`iq4.w`) take II 3 a panel (vec and st slots) against the gathers' 9.5, and the table's place in
+  L1 is free; each product loads the codes itself (aie-kernel-loops `pipelining.md` "Post-RA register rules").
 - **The scale on the integer multiplier, as an fp32's low bits**: with |S| = m 2^e (m 8 bits) and M = 1.5 2^(e + 23), the
   bits of M plus the integer m v are the bits of M + S v, and subtracting M in fp32 leaves S v exactly, rounded once by
   the bfp16 push. It saves the bf16 form of v (two shuffles and an OR a panel) and the bf16 scale per lane. M needs

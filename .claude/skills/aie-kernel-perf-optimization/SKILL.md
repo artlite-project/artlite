@@ -128,7 +128,7 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
   takes `o`'s loads). Run the softmax in pipelined passes with no per-lane constants, with its range reduction in the
   score loop's epilogue. Keep `o` in two copies one region apart, and move rare paths out of line (88 -> 15.1 ms per
   layer; qwen35 1B 9.95 -> 4.95 ms; LFM3 11.4 -> 9.6 ms).
-- **R14 Weight panels from gathers** (IQ3_XXS's grid, IQ3_S's grid, IQ4's value pairs): upshift indices into an
+- **R14 Weight panels from gathers** (IQ3_XXS's grid, IQ3_S's grid): upshift indices into an
   accumulator on the load, load the masks for several panels with one vector load, use a lossless re-encoding that
   removes decode steps, and move the decode's MMUL into a separate loop (4596 -> ~2300 cycles per half tile). Order
   16-bit entries with one `T16_16x4_lo` shuffle, apply a 9th index bit on the MMUL from precomputed bytes, and count the

@@ -14,7 +14,7 @@
 w = d v, d per 16-k group.
 
 Three int8 min / max and three multiplies a panel of 8 rows x 8 k: II 6 per two panels in the decode and 12 in the
-prefill (a gather table of the byte values' value pairs, as in IQ4_NL's decode: 8 gathers a panel, II 19 per two); the odd
+prefill (a gather table of the byte values' value pairs: 8 gathers a panel, II 19 per two); the odd
 form 4 s - clip(s, 4) - 2 clip(s, 6) takes four min / max (II 8 and 18). No min / max form of two exists.
 
 Decode (``mmv/NVFP4``): the weight panels (``_nv_w``), then the MMUL against the x panels, per 16-k group the rows' sums c

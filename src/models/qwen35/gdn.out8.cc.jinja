@@ -30,9 +30,11 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     float *__restrict sz = ws->vt;
 {% if gsig %}
     const bfloat16 *__restrict pz = ws->zr;
+    const int zs = {{ D // 2 }} * (st->ns + (st->br >> 8));  // (a half's values of the step's slots)
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ 8 * D }}; i += {{ GL }})
-        aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz + i)).template to_vector<float>()));
+        if ((i & {{ 4 * D - 1 }}) < zs)
+            aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz + i)).template to_vector<float>()));
 {% else %}
     {{ p }}_silu(ws->zr, ws->cc.h, sz, st);
     {{ p }}_silu(ws->zr + {{ 4 * D }}, ws->cc.h, sz + {{ 4 * D }}, st);
