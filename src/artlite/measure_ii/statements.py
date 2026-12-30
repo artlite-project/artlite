@@ -34,23 +34,9 @@ class Sources:
         return self.known[path]
 
     def resolve(self, path: str) -> Path:
-        """A DebugLoc file: the measured source when it names it relatively (as the compile command did). Clang writes a
-        file under its working directory relative to it: a header of the precompiled header (shared, built from
-        whichever directory came first: ``Artlite/src/artlite/include/mem.h``) resolves against the directories
-        around the source and Artlite's headers."""
+        """A DebugLoc file: absolute, or the measured source where the compile command names it relatively."""
         candidate = Path(path)
-        if candidate.is_absolute():
-            return candidate
-        if candidate.name == self.source.name:
-            return self.source
-        if not candidate.exists():
-            for base in (*self.source.resolve().parents, *_INCLUDE.parents):
-                if (base / candidate).is_file():
-                    return base / candidate
-        return candidate
-
-
-_INCLUDE = Path(__file__).resolve().parents[1] / "include"
+        return self.source if not candidate.is_absolute() and candidate.name == self.source.name else candidate
 
 
 def _loop_statement(statements: list[Statement], line: int, column: int) -> Statement | None:

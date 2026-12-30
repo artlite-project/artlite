@@ -20,6 +20,10 @@ class Compilation:
 # probabilities. Metadata only: the code is the same.
 BRANCH_PROBABILITIES = ("-Xclang", "-fbasic-block-address-map", "-mllvm", "-pgo-analysis-map=br-prob")
 
+# source paths in the remarks and the line tables stay absolute: clang writes one relative to the directory it shares with
+# the compilation directory (a checkout and a cache below one home), where it names no file
+ABSOLUTE_PATHS = "-fdebug-compilation-dir=/"
+
 COMPILE_TIMEOUT = 240  # seconds (the largest translation unit, a Qwen4 prefill library's 585 KB, takes ~52 s alone,
 # over 120 s beside other builds on every core)
 
@@ -79,6 +83,7 @@ def compile_kernel(source: Path, *, clang_cmd: list[str], yaml_path: Path) -> Co
         f"-foptimization-record-file={yaml_path}",
         f"-foptimization-record-passes={_REMARK_PASSES}",
         *BRANCH_PROBABILITIES,
+        ABSOLUTE_PATHS,
         "-o",
         str(annotated_path),
     ]
