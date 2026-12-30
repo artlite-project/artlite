@@ -9,10 +9,12 @@ Per row, from the file's codes at load (``_native.screen_stats``): rho_i = sum a
 share of a logit the plane lacks in the mean (~0.083: a row's largest logits are 8% short, 2 - 3 logits of a token's
 best), and what is left once that is put back, a deviation sigma_i = sqrt(mean a^2 (r - rho (p + r))^2) |g| / (1 - rho)
 (~0.75 of a logit on Qwen3.6-35B-A3B; a Q4_0 plane's: rho ~0, and its largest 32-value block's deviation of what it
-rounds away, ``_native.screen_stats_plane``: the input's outlier channels put a row's error in a few blocks). So a logit lies within ``Z`` sigma_i of its estimate, the screened value / (1 -
-rho_i): its bounds (of a generation's 200 K largest logits the furthest lay 4.7 sigma off; without rho the largest
-logits lie 4 - 6 sigma low). The rows computed exactly for the k largest logits (``Screen.candidates``; the passes
-over the vocabulary: ``_native.screen_*``, which read the logits and the rows' numbers and write nothing):
+rounds away, ``_native.screen_stats_plane``: the input's outlier channels put a row's error in a few blocks). So a
+logit lies within ``Z`` sigma_i of its estimate, the screened value / (1 - rho_i): its bounds (of a generation's 200 K
+largest logits the furthest lay 4.7 sigma off; without rho the largest logits lie 4 - 6 sigma low). The rows computed
+exactly for the k largest logits (``Screen.candidates``; a mask's by the passes ``_native.screen_*``, which read the
+logits and the rows' numbers and write nothing; without one in one native call, several slots' at once on the threads
+the runtime keeps: ``Screen.tops``, a drafter's block or a round's step):
 
 1. the ``SEEDS`` largest screened ones (2 k where that is more, ``SEED_MAX`` at most: a sampler of all tokens' k of
    1000 took 2000 rows, 2.5 ms a token on Inkling 2, against 0.4 ms; step 3 still takes the window's): the largest of
@@ -108,12 +110,10 @@ class Screen:
     (hidden,) fp32 with ``eps`` (None: the head's input as it is, a hyper-connection model's head mixer's output);
     ``n``: the vocabulary's rows."""
 
-    # (a view's, ``view``: the head it is of, its rows whose tokens may change, its sigma over ``Z``, the watched rows'
-    # tokens at its last ``sync``)
+    # (a view's, ``view``: the head it is of, its rows whose tokens may change, its sigma over ``Z``)
     base: "Screen"
     watch: np.ndarray
     zs: np.float32
-    _known: np.ndarray
 
     def __init__(self, gguf: GGUFFile, name: str, norm: np.ndarray | None, eps: float, n: int):
         t = gguf.tensor(name)
@@ -142,6 +142,14 @@ class Screen:
         self.rows = 0  # (rows computed exactly so far)
         self.taken = 0  # (choices so far: ``candidates``)
         self.tokens: np.ndarray | None = None  # (a view's: the token of each of its rows, ``view``)
+        self._held: np.ndarray | None = None  # (int32: those of its last ``sync``, its bounds' and its exact rows')
+        self.cols, self.qtype = t.cols, t.qtype
+        self.native = self._choices()
+
+    def _choices(self) -> _native.ScreenHead:
+        """The native side of the unmasked choices, over this screen's arrays."""
+        return _native.ScreenHead(self.raw, self.qtype, self.cols, self.scale, self.bound, self.blocks, self._held, ROWS,
+                                  WINDOW)
 
     def view(self, tokens: np.ndarray, norm: np.ndarray | None, eps: float, watch: np.ndarray, *, z: float = Z) -> "Screen":
         """This head over the rows of ``tokens`` (a drafter head's: the token of each of its logits, ``head.HeadTable.ids``,
@@ -153,19 +161,21 @@ class Screen:
         v.n, v.norm, v.eps = len(tokens), None if norm is None else np.ascontiguousarray(norm, np.float32), eps
         v.scale, v.bound = self.scale[tokens], self.bound[tokens] * v.zs
         v.blocks = np.empty(4 * -(-v.n // _native.SCREEN_BLOCK), np.float32)
-        v._known = tokens[v.watch].copy()
+        v._held = tokens.astype(np.int32)
+        assert 0 <= v._held.min() and v._held.max() < len(self.scale), v._held
         _native.screen_blocks(v.scale, v.bound, v.blocks)
+        v.native = v._choices()
         return v
 
     def sync(self) -> None:
         """(a view) The bounds of the watched rows whose tokens changed since the last call."""
-        assert self.tokens is not None  # (a view's)
+        assert self.tokens is not None and self._held is not None  # (a view's)
         now = self.tokens[self.watch]
-        moved = now != self._known
+        moved = now != self._held[self.watch]
         if moved.any():
             rows, t = self.watch[moved], now[moved]
             self.scale[rows], self.bound[rows] = self.base.scale[t], self.base.bound[t] * self.zs
-            self._known = now.copy()
+            self._held[rows] = t
             _native.screen_blocks(self.scale, self.bound, self.blocks)
 
     def input(self, x: np.ndarray) -> np.ndarray:
@@ -176,31 +186,35 @@ class Screen:
         x = np.asarray(x, np.float64)
         return (x * (1.0 / np.sqrt(np.dot(x, x) / x.size + self.eps)) * self.norm).astype(np.float32)
 
+    def _resident(self) -> None:
+        """The head's rows of the file in memory (once, after the loader gave the file's pages back:
+        ``GGUFFile.release``)."""
+        if self._populate is not None:
+            self._populate()
+            self._populate = None
+
     def exact(self, ids: np.ndarray, g: np.ndarray) -> np.ndarray:
         """The exact logits (len(ids),) fp32 of the tokens ``ids`` against the head's input g: the file's rows, read in
         place (``_native.screen_exact``: ~0.1 us per 1024 columns of a row)."""
-        if self._populate is not None:  # (once, after the loader gave the file's pages back: ``GGUFFile.release``)
-            self._populate()
-            self._populate = None
+        self._resident()
         self.rows += len(ids)
-        if self.tokens is not None:  # (a view's rows: their tokens')
-            ids = self.tokens[ids]
+        if self._held is not None:  # (a view's rows: their tokens')
+            ids = self._held[ids]
         if self.half:
             return _native.screen_exact_half(self.raw, self.bf16, np.ascontiguousarray(ids, np.int32), g)
         if self.q8:
             return _native.screen_exact_q8(self.raw, np.ascontiguousarray(ids, np.int32), g)
         return _native.screen_exact(self.raw, np.ascontiguousarray(ids, np.int32), g)
 
-    def _above(self, bits: np.ndarray, gnorm: float, thr: float, mask: np.ndarray | None) -> np.ndarray:
-        """The rows whose upper bound reaches thr (``mask``: of the allowed ones), ascending (int32; a copy)."""
+    def _above(self, bits: np.ndarray, gnorm: float, thr: float, mask: np.ndarray) -> np.ndarray:
+        """The allowed rows whose upper bound reaches thr, ascending (int32; a copy)."""
         ids = np.empty(IDS, np.int32)  # (the call's own buffer: several sequences' choices run on separate threads)
         n = _native.screen_above(bits, self.scale, self.bound, gnorm, thr, ids, mask)
         if n <= len(ids):
             return ids[:n].copy()
         up = self._upper(bits, gnorm) >= thr
-        if mask is not None:
-            up &= np.unpackbits(mask.view(np.uint8), count=self.n, bitorder="little").astype(bool)
-        return np.flatnonzero(up).astype(np.int32)
+        return np.flatnonzero(up & np.unpackbits(mask.view(np.uint8), count=self.n, bitorder="little").astype(bool)
+                              ).astype(np.int32)
 
     def _upper(self, bits: np.ndarray, gnorm: float, ids: np.ndarray | slice = slice(None)) -> np.ndarray:
         """The upper bounds of the rows ``ids`` (fp32)."""
@@ -212,81 +226,74 @@ class Screen:
         screened logits (n,) bf16 and the head's input g: their tokens (int32, in no order) and exact logits (fp32).
         ``mask``: of the tokens a vocabulary bitmask allows (``models.sampling.Mask.bits``): every step among them, the
         k largest of those as exact as an unmasked choice's."""
-        bits, gnorm = screened.view(np.uint16), float(np.linalg.norm(g))
-        seeds = min(max(SEEDS, 2 * k), SEED_MAX, self.n)
-        if mask is None:  # (the seeds' pass also takes each block's largest logit, which the other passes skip by)
-            ids, xmax = np.empty(seeds, np.int32), np.empty(len(self.blocks) // 4, np.float32)
-            _native.screen_seeds(bits, ids, xmax)
+        bits, gnorm, seeds = screened.view(np.uint16), float(np.linalg.norm(g)), self._seeds(k)
+        if mask is None:
+            self._resident()
+            ids, e = self.native.candidates(bits, g, gnorm, k, seeds)
+            self.rows += len(ids)
         else:
-            ids, xmax = _native.top_logits(bits, seeds, mask=mask)[1], None
-        e = self.exact(ids, g)
-        if not len(e):
-            return ids, e
-        lo = float(e.max())
-        if xmax is None:
-            thr = max(lo, _native.screen_lower(bits, self.scale, self.bound, gnorm, mask))
+            ids = _native.top_logits(bits, seeds, mask=mask)[1]
+            e = self.exact(ids, g)
+            if not len(e):
+                return ids, e
+            thr = max(float(e.max()), _native.screen_lower(bits, self.scale, self.bound, gnorm, mask))
             ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
-        else:  # (screen_reach's lower bound is the largest one wherever that is above lo)
-            more, up, lower = self._reach(bits, gnorm, lo, ids, xmax)
-            thr = max(lo, lower)
-            ids, e = self._more(bits, gnorm, thr, ids, e, g) if more is None else self._add(
-                bits, gnorm, ids, e, g, more[up >= thr])
-        if k > 1:
-            thr = float(e.max()) - WINDOW
-            if len(e) >= k:
-                thr = max(thr, float(np.partition(e, -k)[-k]))
-            if xmax is None or (r := self._reach(bits, gnorm, thr, ids, xmax))[0] is None:
+            if k > 1:
+                thr = float(e.max()) - WINDOW
+                if len(e) >= k:
+                    thr = max(thr, float(np.partition(e, -k)[-k]))
                 ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
-            else:
-                ids, e = self._add(bits, gnorm, ids, e, g, r[0])
         self.taken += 1
         return ids, e
 
-    def _reach(self, bits: np.ndarray, gnorm: float, thr: float, ids: np.ndarray, xmax: np.ndarray
-               ) -> tuple[np.ndarray | None, np.ndarray, float]:
-        """The rows not in ids whose upper bound reaches thr, ascending, their upper bounds, and the largest lower bound
-        of the blocks visited (``_native.screen_reach``; past ``IDS`` rows: None, the upper bounds empty)."""
-        more, up = np.empty(IDS, np.int32), np.empty(IDS, np.float32)  # (the call's own buffers: as ``_above``'s)
-        n, lower = _native.screen_reach(bits, self.scale, self.bound, self.blocks, xmax, gnorm, thr, np.sort(ids),
-                                        more, up)
-        if n > IDS:
-            return None, up[:0], lower
-        return more[:n], up[:n], lower
+    def _seeds(self, k: int) -> int:
+        """Step 1's rows for the k largest logits."""
+        return min(max(SEEDS, 2 * k), SEED_MAX, self.n)
 
-    def _add(self, bits: np.ndarray, gnorm: float, ids: np.ndarray, e: np.ndarray, g: np.ndarray, more: np.ndarray
-             ) -> tuple[np.ndarray, np.ndarray]:
-        """(ids, e) and the rows ``more`` (ascending), exact (``ROWS`` at most: the highest upper bounds)."""
-        if len(more) > ROWS:  # (``_upper``'s bounds, which rank ties as ``_more`` does)
+    def _more(self, bits: np.ndarray, gnorm: float, thr: float, ids: np.ndarray, e: np.ndarray, g: np.ndarray,
+              mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(ids, e) and the allowed rows whose upper bound reaches thr (``ROWS`` at most: the highest upper bounds),
+        exact."""
+        more = self._above(bits, gnorm, thr, mask)
+        more = more[~np.isin(more, ids)]
+        if len(more) > ROWS:
             more = np.sort(more[np.argpartition(self._upper(bits, gnorm, more), -ROWS)[-ROWS:]])
         if not len(more):
             return ids, e
         return np.concatenate([ids, more]), np.concatenate([e, self.exact(more, g)])
-
-    def _more(self, bits: np.ndarray, gnorm: float, thr: float, ids: np.ndarray, e: np.ndarray, g: np.ndarray,
-              mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """(ids, e) and the rows whose upper bound reaches thr (``ROWS`` at most: the highest upper bounds; ``mask``: of
-        the allowed ones), exact."""
-        more = self._above(bits, gnorm, thr, mask)
-        more = more[~np.isin(more, ids)]
-        return self._add(bits, gnorm, ids, e, g, more)
 
     def top(self, screened: np.ndarray, g: np.ndarray, k: int, mask: np.ndarray | None = None
             ) -> tuple[np.ndarray, np.ndarray]:
         """The k largest logits of a slot, fp32, descending (equal ones: the lower token first), and their tokens
         (int32): the exact ones (``candidates``), then, where fewer than k lie in the window, the largest screened ones
         of the other tokens (their estimates), below them (``mask``: of the allowed tokens)."""
+        if mask is None:
+            return self.tops(screened[None], g[None], k)[0]
         ids, e = self.candidates(screened, g, k, mask)
-        if not len(ids):
-            return e, ids
         order = np.lexsort((ids, -e))[:k]
-        v, i = e[order], ids[order]
-        if len(i) < min(k, self.n):
-            sv, si = _native.top_logits(screened.view(np.uint16), min(k + len(ids), self.n), mask=mask)
-            keep = ~np.isin(si, ids)
-            sv, si = sv[keep][:k - len(i)], si[keep][:k - len(i)]
-            v = np.concatenate([v, np.minimum(sv * self.scale[si], np.nextafter(e.min(), np.float32(-np.inf)))])
-            i = np.concatenate([i, si])
-        return v, i
+        return self._filled(screened, e[order], ids[order], k, mask)
+
+    def tops(self, screened: np.ndarray, g: np.ndarray, k: int) -> list[tuple[np.ndarray, np.ndarray]]:
+        """``top`` of several slots (their screened logits (slots, n), their inputs (slots, hidden)), at once: shared by
+        the threads the runtime keeps for short runs (``_native.ScreenHead.tops``)."""
+        self._resident()
+        out, rows = self.native.tops(screened.view(np.uint16), g, np.array([np.linalg.norm(x) for x in g], np.float32), k,
+                                     self._seeds(k))
+        self.rows += rows
+        self.taken += len(out)
+        return [self._filled(x, v, i, k) for x, (v, i) in zip(screened, out, strict=True)]
+
+    def _filled(self, screened: np.ndarray, v: np.ndarray, i: np.ndarray, k: int, mask: np.ndarray | None = None
+                ) -> tuple[np.ndarray, np.ndarray]:
+        """``top``'s logits v and tokens i of a slot, all its exact ones where they are fewer than k: then the largest
+        screened ones of the other tokens too."""
+        if not len(i) or len(i) >= min(k, self.n):
+            return v, i
+        sv, si = _native.top_logits(screened.view(np.uint16), min(k + len(i), self.n), mask=mask)
+        keep = ~np.isin(si, i)
+        sv, si = sv[keep][:k - len(i)], si[keep][:k - len(i)]
+        below = np.nextafter(v.min(), np.float32(-np.inf))
+        return np.concatenate([v, np.minimum(sv * self.scale[si], below)]), np.concatenate([i, si])
 
     def logits(self, screened: np.ndarray, g: np.ndarray, k: int) -> np.ndarray:
         """A slot's logits (n,) fp32: the k largest exact (``candidates``), the others their estimates, below the k-th
@@ -379,6 +386,12 @@ class Screened:
         self.shape = screened.shape
         self._of = (screen, screened, x, alive)
         self._rows = [ScreenedRow(screen, s, xi, alive) for s, xi in zip(screened, x, strict=True)]
+
+    def ready(self, k: int, a: int, b: int) -> None:
+        """The k largest logits of slots a .. b - 1 taken at once (``Screen.tops``), for their ``top(k)``."""
+        rows, (screen, screened, _, _) = self._rows[a:b], self._of
+        for r, (v, i) in zip(rows, screen.tops(screened[a:b], np.stack([r._input() for r in rows]), k), strict=True):
+            r._top = (k, v, i)
 
     def take(self, a: int, b: int) -> "Screened":
         """Slots a .. b - 1 over copies of the NPU's rows: valid past the overlay's next dispatch of logits (several

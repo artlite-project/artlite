@@ -1,5 +1,5 @@
 // Sampling on the host (``models.sampling``): the candidates of a choice in one pass over a vocabulary's logits, the
-// choice, a draft's probability. One thread, AVX-512 (-march=znver5: CMakeLists.txt).
+// choice, a draft's probability. One thread but for screen_tops and q4_0_rows, AVX-512 (-march=znver5: CMakeLists.txt).
 //
 // The pass compares 32 bf16 (16 fp32) logits per instruction as ordered integer keys against a threshold, the k-th
 // largest key of the candidates so far: a logit above it is a candidate. Once the candidates fill a buffer of 4 k,
@@ -7,11 +7,13 @@
 // and the pass runs at the rate the logits come from memory.
 
 #include "artlite/sampling.h"
+#include "artlite/pack_run.h"
 #include "platform.h"
 
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -688,6 +690,121 @@ void screen_exact_half(const uint16_t* w, bool bf16, size_t stride, const int32_
     }
     out[r] = float(total);
   }
+}
+
+namespace {
+
+// The exact logits of a screened head's rows ids (of its n logits) onto the end of values.
+void append_exact(const ScreenHead& h, const int32_t* ids, size_t m, const float* g, std::vector<float>& values) {
+  thread_local std::vector<int32_t> rows;
+  if (h.tokens) {
+    rows.resize(m);
+    for (size_t j = 0; j < m; j++) rows[j] = h.tokens[ids[j]];
+    ids = rows.data();
+  }
+  const size_t at = values.size();
+  values.resize(at + m);
+  float* out = values.data() + at;
+  switch (h.rows) {
+    case ScreenHead::Rows::Q6_K:
+      return screen_exact(static_cast<const uint8_t*>(h.raw), h.stride, ids, m, g, h.cols, out);
+    case ScreenHead::Rows::Q8_0:
+      return screen_exact_q8(static_cast<const uint8_t*>(h.raw), h.stride, ids, m, g, h.cols, out);
+    case ScreenHead::Rows::BF16:
+    case ScreenHead::Rows::F16:
+      return screen_exact_half(static_cast<const uint16_t*>(h.raw), h.rows == ScreenHead::Rows::BF16, h.stride, ids, m, g,
+                               h.cols, out);
+  }
+}
+
+}  // namespace
+
+void screen_candidates(const ScreenHead& h, const uint16_t* x, const float* g, float gnorm, size_t k,
+                       const ScreenLimits& limits, std::vector<int32_t>& ids, std::vector<float>& values) {
+  thread_local std::vector<float> xmax, up;
+  thread_local std::vector<int32_t> skip, more;
+  thread_local std::vector<uint64_t> order;
+  xmax.resize((h.n + SCREEN_BLOCK - 1) / SCREEN_BLOCK);
+  ids.resize(std::min(limits.seeds, h.n));
+  values.clear();
+  if (ids.empty()) return;
+  screen_seeds(x, h.n, ids.size(), ids.data(), xmax.data());
+  append_exact(h, ids.data(), ids.size(), g, values);
+  auto largest = [&] { return *std::max_element(values.begin(), values.end()); };
+  // (the rows not taken yet whose upper bound reaches lo, and the largest lower bound of the blocks visited)
+  auto reach = [&](float lo) {
+    skip = ids;
+    std::sort(skip.begin(), skip.end());
+    more.resize(std::max<size_t>(more.capacity(), 4096));
+    for (float lower;;) {
+      up.resize(more.size());
+      const size_t c = screen_reach(x, h.scale, h.bound, h.blocks, xmax.data(), h.n, gnorm, lo, skip.data(), skip.size(),
+                                    more.data(), up.data(), more.size(), &lower);
+      const bool fits = c <= more.size();
+      more.resize(c);
+      up.resize(c);
+      if (fits) return lower;
+    }
+  };
+  // (the rows of ``more`` whose upper bound reaches lo, exact; past ``limits.rows`` of them the highest upper bounds)
+  auto take = [&](float lo) {
+    size_t c = 0;
+    for (size_t j = 0; j < more.size(); j++)
+      if (up[j] >= lo) {
+        more[c] = more[j];
+        up[c++] = up[j];
+      }
+    if (c > limits.rows) {
+      order.resize(c);
+      for (size_t j = 0; j < c; j++) order[j] = candidate(key(up[j]), uint32_t(more[j]));
+      std::nth_element(order.begin(), order.begin() + limits.rows, order.end(), std::greater<>());
+      c = limits.rows;
+      for (size_t j = 0; j < c; j++) more[j] = int32_t(index_of(order[j]));
+      std::sort(more.begin(), more.begin() + c);
+    }
+    ids.insert(ids.end(), more.begin(), more.begin() + c);
+    append_exact(h, more.data(), c, g, values);
+  };
+  const float lo = largest();
+  take(std::max(lo, reach(lo)));  // (reach's lower bound is the largest of all rows' wherever that is above lo)
+  if (k > 1) {
+    float thr = float(double(largest()) - double(limits.window));
+    if (values.size() >= k) {
+      up = values;
+      std::nth_element(up.begin(), up.begin() + (k - 1), up.end(), [](float a, float b) { return key(a) > key(b); });
+      thr = std::max(thr, up[k - 1]);
+    }
+    reach(thr);
+    take(thr);
+  }
+}
+
+void screen_tops(const ScreenHead& h, const uint16_t* x, size_t pitch, const float* g, const float* gnorm, size_t m,
+                 size_t k, const ScreenLimits& limits, float* values, int32_t* ids, size_t* count, size_t* exact) {
+  std::atomic<size_t> next{0};
+  const std::function<void()> work = [&] {
+    thread_local std::vector<int32_t> rows;
+    thread_local std::vector<float> logits;
+    thread_local std::vector<std::pair<int32_t, float>> by_row;
+    for (size_t s; (s = next.fetch_add(1)) < m;) {
+      screen_candidates(h, x + s * pitch, g + s * h.cols, gnorm[s], k, limits, rows, logits);
+      const size_t c = std::min(k, rows.size());
+      by_row.resize(rows.size());
+      for (size_t j = 0; j < rows.size(); j++) by_row[j] = {rows[j], logits[j]};
+      std::partial_sort(by_row.begin(), by_row.begin() + c, by_row.end(), [](const auto& a, const auto& b) {
+        const int32_t ka = key(a.second), kb = key(b.second);
+        return ka != kb ? ka > kb : a.first < b.first;
+      });
+      for (size_t j = 0; j < c; j++) {
+        ids[s * k + j] = by_row[j].first;
+        values[s * k + j] = by_row[j].second;
+      }
+      count[s] = c;
+      exact[s] = rows.size();
+    }
+  };
+  const unsigned threads = unsigned(std::min<size_t>(m, std::max(1u, std::thread::hardware_concurrency() / 2)));
+  if (threads < 2 || !pack::run_kept(threads, work)) work();
 }
 
 }  // namespace artlite

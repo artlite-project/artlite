@@ -1611,14 +1611,11 @@ class QwenConfig:
         scale = np.float32(np.power(np.float32(self.rope_base), np.float32(-2.0 / self.rope_dims)))
         n = self.rope_dims // 2
         p = np.asarray(positions, np.float32)
-        th = np.repeat(p.reshape(-1, 1), 3, 1) if p.ndim < 2 else p.copy()
         s = self.rope_sections
         comp = [1 if i % 3 == 1 and i < 3 * s[1] else 2 if i % 3 == 2 and i < 3 * s[2] else 0 for i in range(n)]
-        out = np.empty((th.shape[0], n), np.float32)
-        for i in range(n):
-            out[:, i] = th[:, comp[i]]
-            th = (th * scale).astype(np.float32)
-        return out
+        th = np.full((p.shape[0], 3, n), scale, np.float32)  # (each component's angles: its products, left to right)
+        th[:, :, 0] = p.reshape(-1, 1) if p.ndim < 2 else p
+        return np.ascontiguousarray(np.multiply.accumulate(th, axis=2)[:, comp, np.arange(n)])
 
 
 @dataclass(frozen=True)

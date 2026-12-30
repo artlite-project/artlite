@@ -1,6 +1,7 @@
 """The transactions of the decode overlays' steps (``ModelOverlay.keys``, ``prepare``) and what a checkpoint keeps, on
 the fake device (``txn_dump.fake_npu``) from the model files' skeletons: no model files, no compile, no NPU."""
 
+import dataclasses
 import types
 from collections.abc import Callable
 from unittest import mock
@@ -147,7 +148,8 @@ def test_parts(app: str) -> None:
         def built(key: StepKey) -> tuple[np.ndarray, ...]:
             ov._steps.clear()
             st = ov._transaction(key)
-            return st.tr.words, st.panels.array(), st.chains.array(), st.ring.array(), np.asarray(st.qsa if ov.qsa else ())
+            return (st.tr.words, st.panels.array(), st.chains.array(), st.ring.array(),
+                    *(dataclasses.astuple(st.qsa) if st.qsa else ()))
 
         ov._pieces = first = Issued()
         issued = [built(k) for k in keys]

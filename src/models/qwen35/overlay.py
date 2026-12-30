@@ -105,7 +105,7 @@ from artlite.moe.pool import ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers
 from artlite.operators import cdo
 from artlite.operators.design import COLS
-from artlite.overlay import Sequence, Transaction, WeightBuffer
+from artlite.overlay import Sequence, Transaction, WeightBuffer, bd_lines
 
 from . import gdn
 from .conv_state import HSLOT, ConvHandoff, check_slot
@@ -762,6 +762,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         st.tr = Transaction(self.dev, seq.words())
         if self.qsa:
             st.qsa = self.qsa.bds()
+        if st.ring:
+            st.ring_lines = bd_lines(st.ring.array()[:, 0])
         if self.ash is not None:
             st.patch = self.attn_steps.patch_tables(st)
         if st.panels:
@@ -850,10 +852,12 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         if self.blocks:
             self.gdn_steps.patch_panels(st, p)
         if st.ring:  # (the Engram's history rows of p, ``HcTransfers.patch``)
-            st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring.array(), p) & ~63))
+            self.hc.patch(st.tr.words, st.ring.array(), p)
+            st.tr.flush_lines(st.ring_lines)
         if st.qsa is not None:  # (QSA's ring slots of the positions, the pooled block's record, lane and rotation: its
             # first position's; a step that selects: its sizes, its CSW objects, ``QsaTransfers``)
-            st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S, st.b) & ~63))
+            self.qsa.patch(st.tr.words, st.qsa, p, st.S, st.b)
+            st.tr.flush_lines(st.qsa.lines)
             if self.qsa.selects(p, st.S):
                 self.qsa.write_csw(st.b, p, st.S, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
             for b in set(self.qsa.pair(p, st.S)):

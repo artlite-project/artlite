@@ -72,7 +72,7 @@ from .. import txn
 from ..operators.bfp16 import block_values
 from ..operators.design import COLS
 from ..operators.util import rup
-from ..overlay import PatchRows, Sequence
+from ..overlay import PatchRows, Sequence, bd_lines
 from . import attn256 as attn
 from . import qsa_gather as QG
 from .attn256_steps import NO_END
@@ -206,6 +206,19 @@ def long_m() -> int:
     return LONG_M or max_blocks() // SEL_KEYS
 
 
+@dataclasses.dataclass(eq=False)
+class QsaRows:
+    """The transfers of a step's transaction that its position patches (``QsaTransfers.bds``): their BD word indices
+    ``at``, what each one's address takes from its layer (``home``), its combination of column, kind and slot (``part``:
+    a row of ``keys``) and the transaction's cache lines that hold their words."""
+
+    at: np.ndarray
+    home: np.ndarray
+    keys: np.ndarray
+    part: np.ndarray
+    lines: np.ndarray
+
+
 @dataclasses.dataclass(frozen=True)
 class Shape:
     """A step's QSA sizes at p .. p + S - 1: its slots' complete blocks at most (``nb``), the score phase's chunks
@@ -284,10 +297,14 @@ class QsaTransfers:
         self.nrec = records(mp)
         self.idx = {(L, h): take("GOBJ", 256 + self.junk + self.ring) + 256 for L in self.layers
                     for h in range(self.nring)}
+        self.ipitch = self.idx[self.layers[0], 1] - self.idx[self.layers[0], 0]
+        assert all(o == self.idx[L, 0] + h * self.ipitch for (L, h), o in self.idx.items()), "QSA: IDX's rings"
         self.recs = {L: take("GOBJ", 256 + self.nrec * self.rec + XB) + 256 for L in self.layers}  # (KEYS[L])
         # (past the last KEYS: the prefill's pooled-key slices, ``prefill.qsa.QsaPoolOperator``'s ``pad``)
         take("GOBJ", self.ov.KV_PAD // (RING * KEYS) * self.rec)
         self.csw = {(L, b): take("ACT", XB) + 256 for L in self.layers for b in (0, 1)}  # (payloads; per step buffer)
+        self.cpitch = self.csw[self.layers[0], 1] - self.csw[self.layers[0], 0]
+        assert all(o == self.csw[L, 0] + b * self.cpitch for (L, b), o in self.csw.items()), "QSA: CSW's buffers"
         self.qi = take("ACT", 256 + self.nqi * XPAY) + 256  # (the slots' queries: [slot][heads dim] bf16)
         self.krow = rup(max(2 * BLOCKS_J * self.jmax, 2 * SEL_KEYS * self.mmax), 64)
         self.k16 = take("ACT", 256 + self.slots * self.krow) + 256
@@ -617,36 +634,42 @@ class QsaTransfers:
         b = self.pooled(p, S)
         return (b - 1 if self.slots == 8 and b and RING * b - 1 >= p else b), b
 
-    def bds(self) -> np.ndarray:
-        """The step's transfers that the position patches (``begin`` on): (BD word index, layer, column, kind, slot)
-        each."""
-        return self.rows.array()
+    def bds(self) -> QsaRows:
+        """The step's transfers that the position patches (``begin`` on)."""
+        at, L, c, kind, s = self.rows.array().T
+        # (an address: the layer's object plus an offset that every layer has: ``patch`` computes those once)
+        home = np.zeros(len(at), np.int64)
+        for of, kinds in (({x: self.idx[x, 0] for x in self.layers}, (RING_K, IDX_K, IDX2_K)),
+                          (self.recs, (REC_IN, REC_OUT, SC_KEYS)), ({x: self.csw[x, 0] for x in self.layers}, (CSW_K,))):
+            sel = np.isin(kind, kinds)
+            home[sel] = [of[x] for x in L[sel].tolist()]
+        keys, part = np.unique(np.stack([c, kind, s], 1), axis=0, return_inverse=True)
+        return QsaRows(at, home, keys, part.reshape(-1), bd_lines(at))
 
     # ------------------------------------------------------------------
     # A step's position
     # ------------------------------------------------------------------
 
-    def patch(self, words: np.ndarray, bds: np.ndarray, p: int, S: int, buf: int = 0) -> np.ndarray:
-        """The transfers ``bds`` (``bds``) of a step of S slots at position p in its transaction's words (``buf``: its
-        transaction buffer's CSW objects): slot s's raw keys into ring slot q % 4 of ring q // 4 % ``nring`` (q = p + s);
+    def patch(self, words: np.ndarray, rows: QsaRows, p: int, S: int, buf: int = 0) -> None:
+        """The transfers ``rows`` (``bds``) of a step of S slots at position p in its transaction's words (their lines,
+        ``QsaRows.lines``, still to flush; ``buf``: its transaction buffer, whose CSW objects it reads: a step's two
+        transactions share ``rows``): slot s's raw keys into ring slot q % 4 of ring q // 4 % ``nring`` (q = p + s);
         the pooled blocks' (``pair``: b0, b) metadata object (4 slots: lane b % 8; 8 slots: module docstring's q), their
         rings IDX[L][b0 % nring] (and IDX[L][b % nring]) and KEYS' window from record b0 // 8 in, the record (two)
         out; the score's metadata of j chunks, its windows and keys out, the select's metadata of m objects, its K16
         windows and bits out (``Shape``); the attention's QSA objects from their cores' first groups
-        (``attn256_steps.att_words``' g0). Returns the words' byte offsets (to flush)."""
-        at, L, c, kind, s = bds.T
+        (``attn256_steps.att_words``' g0)."""
+        c, kind, s = rows.keys.T
         sh = Shape.of(p, S)
         b0, b = self.pair(p, S)
         q = p + s
         dev, ash = self.ov.dev, self.ov.ash
-        g = (p + s) // attn.POS_PER_GROUP  # (an attention object's: its sub-step's first slot's group, ``bounds``)
-        ug, gi = np.unique(g, return_inverse=True)
-        bnd = np.array([ash.bounds(x) if ash.splits(x) else [0] * (ash.nph + 1) for x in ug.tolist()], np.int64)
-        g0 = bnd[gi, c % ash.nph]
-        csw = np.array([self.csw[x, buf] for x in L.tolist()], np.int64)
-        ring = np.select([kind == RING_K, kind == IDX2_K], [q // RING, np.full(len(at), b)], b0) % self.nring
-        idx = np.array([self.idx[x, h] for x, h in zip(L.tolist(), ring.tolist(), strict=True)], np.int64)
-        rec = np.array([self.recs[x] for x in L.tolist()], np.int64)
+        bnd = np.zeros((S, ash.nph), np.int64)  # (an attention object's slot's group's bounds, ``bounds``)
+        for i in range(S):
+            if ash.splits(g := (p + i) // attn.POS_PER_GROUP):
+                bnd[i] = ash.bounds(g)[:ash.nph]
+        g0 = bnd[s, c % ash.nph]
+        ring = np.select([kind == RING_K, kind == IDX2_K], [q // RING, b], b0) % self.nring * self.ipitch
         a = dev.address("ACT")
         j, m = sh.j, sh.m
         meta_sel = np.array([self.meta_sel[min(int(x), self.slots - 1), m] for x in s.tolist()], np.int64)
@@ -656,18 +679,17 @@ class QsaTransfers:
             [kind == RING_K, kind == META_K, (kind == IDX_K) | (kind == IDX2_K), kind == REC_IN, kind == REC_OUT,
              kind == SC_META, kind == SC_KEYS, kind == SC_OUT, kind == SEL_META, kind == SEL_K16, kind == SEL_OUT,
              kind == CSW_K],
-            [go + idx + 4 * (self.dim // COLS) * c + 4 * self.dim * (q % RING),
-             np.full(len(at), a + self.meta[lanes]), go + idx - 256, go + rec + b0 // KEYS * self.rec - 256,
-             go + rec + b0 // KEYS * self.rec, np.full(len(at), a + self.meta_s[j, self.qi_objects(S)]),
-             go + rec - 256 + OBJ_RECS * self.rec * CHUNK * j * c, a + self.k16 + 384 * j * c, a + meta_sel,
-             a + self.k16 + s * self.krow - 256, a + self.bm + s * self.bmrow, a + csw - 256],
+            [go + ring + 4 * (self.dim // COLS) * c + 4 * self.dim * (q % RING), a + self.meta[lanes], go + ring - 256,
+             go + b0 // KEYS * self.rec - 256, go + b0 // KEYS * self.rec, a + self.meta_s[j, self.qi_objects(S)],
+             go - 256 + OBJ_RECS * self.rec * CHUNK * j * c, a + self.k16 + 384 * j * c, a + meta_sel,
+             a + self.k16 + s * self.krow - 256, a + self.bm + s * self.bmrow,
+             a + buf * self.cpitch - 256],
             a + self.bm + s * self.bmrow + (g0 & ~3))
         n = np.select([kind == RING_K, kind == REC_OUT, kind == SC_KEYS, kind == SC_OUT, kind == SEL_K16,
                        kind == SEL_OUT],
                       [2 * C_LEN, self.rec * self.slots // 4, CHUNK * j * XB, S * 384 * j, m * XB,
                        2 * 2 * C_LEN * m], XB)
-        self.ov.bd_words(words, at, addr, n)
-        return np.concatenate([4 * at, 4 * at + 8])
+        self.ov.bd_words(words, rows.at, rows.home + addr[rows.part], n[rows.part])
 
     def rotation(self, b: int, cs: np.ndarray) -> None:
         """The rotation [cos 32 | sin 32] (fp32, ``decode.attn256.rope_cs``) of block b's first position into its

@@ -5,6 +5,7 @@
 #include <functional>
 #include <vector>
 
+#include "artlite/error.h"
 #include "artlite/kernel.h"
 #include "artlite/shim.h"
 #include "bindings/bindings.h"
@@ -122,6 +123,25 @@ void bind_dispatch(nb::module_& m) {
           "watch", [](PyKernel& self, std::vector<uint32_t> words) { self.k.watch(std::move(words)); }, "words"_a,
           "Words of the design's own (column, row, address: 3 values each) that a long dispatch's wait reads with the "
           "hang probe's registers (set_hang_probe; DispatchError.registers); on XRT nothing.");
+  // --- The words of a transaction's transfers (a step's position: artlite.decode.model) ---
+  m.def(
+      "bd_words",
+      [](Array<uint32_t> words, Array<const int64_t> at, Array<const int64_t> address, Array<const int64_t> nbytes) {
+        const size_t n = at.shape(0), size = words.shape(0);
+        if (address.shape(0) != n || nbytes.shape(0) != n) throw artlite::Error("bd_words: an address and a length per BD");
+        for (size_t i = 0; i < n; i++) {
+          const uint64_t w = uint64_t(at.data()[i]), a = uint64_t(address.data()[i]), b = uint64_t(nbytes.data()[i]);
+          if (w >= size || w + 2 >= size || a >> 48 || !b || b % 4 || b >> 34) return int64_t(i);
+          uint32_t* bd = words.data() + w;
+          bd[0] = uint32_t(b / 4);
+          bd[1] = uint32_t(a);
+          bd[2] = (bd[2] & 0xFFFF0000u) | uint32_t(a >> 32);
+        }
+        return int64_t(-1);
+      },
+      "words"_a.noconvert(), "at"_a, "address"_a, "nbytes"_a,
+      "The length, address low and address high of BDs at words[at ..] (word 2's packet bits stay); -1, or the first BD "
+      "that does not fit the words or the hardware.");
 }
 
 }  // namespace artlite::bindings

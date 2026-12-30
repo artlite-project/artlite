@@ -318,6 +318,7 @@ class SpeculativeMixin:
                     f, more = f[:len(d)], more[:max(len(d) - len(f), 0)]
                     if mtp:
                         self._chains = self._chains[:len(d)]
+                penalties.ready(raw, sampling.k, c, c + len(d) + 1)
                 new: list[int] = []
                 for i in range(len(d) + 1):
                     new.append(choose(raw[c + i], self.softcap))

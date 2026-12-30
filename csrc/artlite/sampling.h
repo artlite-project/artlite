@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace artlite {
 
@@ -123,5 +124,37 @@ void screen_stats_plane(const uint16_t* w, bool bf16, size_t stride, const uint8
 /// The exact logits out[j] = w[ids[j]] . g of m half-precision rows (fp32 products, rows ``stride`` words apart).
 void screen_exact_half(const uint16_t* w, bool bf16, size_t stride, const int32_t* ids, size_t m, const float* g,
                        size_t cols, float* out);
+
+/// A screened head as its choices take it: the file's rows (``raw``, ``stride`` from row to row: bytes, of half-precision
+/// rows words), the row of each of the n logits (``tokens``; null: its index), their scales and bounds and the blocks'
+/// extremes (``screen_blocks``).
+struct ScreenHead {
+  enum class Rows { Q6_K, Q8_0, BF16, F16 } rows;
+  const void* raw;
+  size_t stride, cols;
+  const int32_t* tokens;
+  const float *scale, *bound, *blocks;
+  size_t n;
+};
+
+/// The rows a choice computes exactly (``artlite.decode.screen``'s SEEDS .. ROWS): the first step's, a later step's at
+/// most, and how far below the largest logit the last step reaches.
+struct ScreenLimits {
+  size_t seeds, rows;
+  float window;
+};
+
+/// The rows computed exactly for the k largest logits of a slot, from its screened logits x (n bf16) and the head's
+/// input g (cols) with its norm (``artlite.decode.screen``'s three steps): their indices, in the order they were taken,
+/// and their exact logits.
+void screen_candidates(const ScreenHead& h, const uint16_t* x, const float* g, float gnorm, size_t k,
+                       const ScreenLimits& limits, std::vector<int32_t>& ids, std::vector<float>& values);
+
+/// The k largest of ``screen_candidates`` of m slots (their screened logits ``pitch`` words apart, their inputs cols
+/// apart), descending (equal ones: the lower index first), into values and ids (m rows of k), slot s's number of them
+/// into count[s] (k at most) and of its rows computed exactly into exact[s]: the slots shared by the caller and the
+/// threads kept for short runs (``pack::run_kept``; all on the caller while those are taken).
+void screen_tops(const ScreenHead& h, const uint16_t* x, size_t pitch, const float* g, const float* gnorm, size_t m,
+                 size_t k, const ScreenLimits& limits, float* values, int32_t* ids, size_t* count, size_t* exact);
 
 }  // namespace artlite

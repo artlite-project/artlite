@@ -15,7 +15,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite import _native
-from artlite.decode.screen import SEEDS, ScreenedRow
+from artlite.decode.screen import SEEDS, Screened, ScreenedRow
 
 from .sequence import MEDIA, token_ids
 
@@ -241,6 +241,12 @@ class Penalties:
         v, i = self._top(logits, k + len(ban), cap, rows=rows, where=where)
         keep = ~np.isin(i, ban)
         return v[keep][:k], i[keep][:k]
+
+    def ready(self, raw: np.ndarray | Screened, k: int, a: int, b: int) -> None:
+        """A step's rows a .. b - 1 before their ``top(k)``, one after the other's token: a screened head's candidates
+        of all of them at once (``Screened.ready``), where neither a mask nor the recent tokens change them."""
+        if isinstance(raw, Screened) and b - a > 1 and self.mask is None and not self.counts:
+            raw.ready(k + len(self.sampling.banned), a, b)
 
     def _top(self, logits: LogitsLike, k: int, cap: float = 0.0, *, rows: np.ndarray | None = None,
              where: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:

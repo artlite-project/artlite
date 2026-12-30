@@ -125,6 +125,23 @@ def test_top(head: tuple) -> None:
             assert np.array_equal(ids, ids2) and np.array_equal(e, e2), k
 
 
+def test_tops(head: tuple) -> None:
+    """Several slots' choices taken at once (``Screen.tops``, ``Screened.ready``: a drafter's block, a round's step) are
+    those of each slot alone, of every row of a step or of some of them."""
+    sc = head[0]
+    x = np.stack(_inputs(head))
+    screened = np.stack([_row(head, r)[0].screened for r in x])
+    for k in (1, 16, 200):
+        alone = [sc.top(s, sc.input(r), k) for s, r in zip(screened, x, strict=True)]
+        together = sc.tops(screened, np.stack([sc.input(r) for r in x]), k)
+        step = SC.Screened(sc, screened, x, lambda: True)
+        step.ready(k, 1, len(x))
+        assert step[0]._top is None
+        for i, (v, t) in enumerate(alone):
+            for got in (together[i], step[i].top(k)):
+                assert np.array_equal(got[0], v) and np.array_equal(got[1], t), (k, i)
+
+
 def test_arrays(head: tuple) -> None:
     """A row as an array: every logit exact; ``dense``: the largest exact, the others screened and below them."""
     for x in _inputs(head):

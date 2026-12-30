@@ -861,11 +861,7 @@ class DFlashOverlay(ModelOverlay):
             return [_native.top_logits(logits[i].view(np.uint16), k, 0.0, rows=ids) for i in range(1, n + 1)]
         self.screen.sync()
         x = (self.phase_rows((-1, "gate"), self.SLOTS, range(1, n + 1)).astype(np.uint32) << 16).view(np.float32)
-        out = []
-        for i in range(1, n + 1):
-            v, r = self.screen.top(logits[i], self.screen.input(x[i - 1]), k)
-            out.append((v, ids[r]))
-        return out
+        return [(v, ids[r]) for v, r in self.screen.tops(logits[1:n + 1], np.stack([self.screen.input(r) for r in x]), k)]
 
     def gates(self) -> np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The block's selector gates (8, rank) fp32."""

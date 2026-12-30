@@ -1,11 +1,13 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
+#include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -45,6 +47,84 @@ const uint32_t* mask_arg(const std::optional<Mask>& mask, size_t n) {
   if (mask->shape(0) < (n + 31) / 32) throw artlite::Error("mask: a bit per logit (uint32 words)");
   return mask->data();
 }
+
+// A screened head over the arrays of an ``artlite.decode.screen.Screen``, which it keeps.
+class HeadChoices {
+ public:
+  using Raw = nb::ndarray<nb::ro, nb::ndim<2>, nb::device::cpu>;
+
+  HeadChoices(Raw raw, const std::string& qtype, size_t cols, Floats scale, Floats bound, Floats blocks,
+              std::optional<Ints> tokens, size_t rows, float window)
+      : raw_(raw), scale_(scale), bound_(bound), blocks_(blocks), tokens_(tokens), rows_(rows), window_(window) {
+    using Rows = artlite::ScreenHead::Rows;
+    const size_t n = scale.shape(0);
+    Rows of;
+    size_t need;  // (elements of a row)
+    if (qtype == "Q6_K")
+      of = Rows::Q6_K, need = cols / 256 * 210;
+    else if (qtype == "Q8_0")
+      of = Rows::Q8_0, need = cols / 32 * 34;
+    else if (qtype == "BF16" || qtype == "F16")
+      of = qtype == "F16" ? Rows::F16 : Rows::BF16, need = cols;
+    else
+      throw artlite::Error("ScreenHead: a Q6_K, Q8_0, F16 or BF16 head");
+    const bool half = of == Rows::BF16 || of == Rows::F16;
+    if (raw.dtype() != (half ? nb::dtype<uint16_t>() : nb::dtype<uint8_t>()) || raw.stride(1) != 1 ||
+        need > raw.shape(1) || cols % (of == Rows::Q6_K ? 256 : of == Rows::Q8_0 ? 32 : 16))
+      throw artlite::Error("ScreenHead: the head's rows as its type stores them");
+    if (bound.shape(0) != n || (tokens ? tokens->shape(0) != n : n > raw.shape(0)) ||
+        blocks.shape(0) != 4 * ((n + artlite::SCREEN_BLOCK - 1) / artlite::SCREEN_BLOCK))
+      throw artlite::Error("ScreenHead: a scale, a bound and a row per logit, 4 numbers per block of SCREEN_BLOCK");
+    head_ = {of,           raw.data(),    size_t(raw.stride(0)), cols, tokens ? tokens->data() : nullptr,
+             scale.data(), bound.data(), blocks.data(),         n};
+  }
+
+  // The slots' choices: (values, ids, exact) of artlite::screen_tops, a (values, ids) pair per slot.
+  nb::tuple tops(HalfRows logits, Array<const float, 2> g, Floats gnorm, size_t k, size_t seeds) const {
+    const size_t m = logits.shape(0);
+    if (logits.shape(1) != head_.n || logits.stride(1) != 1 || g.shape(0) != m || g.shape(1) != head_.cols ||
+        gnorm.shape(0) != m || !k)
+      throw artlite::Error("ScreenHead.tops: a slot's bf16 logits, the head's input and its norm each");
+    k = std::min(k, head_.n);
+    std::vector<float> values(m * k);
+    std::vector<int32_t> ids(m * k);
+    std::vector<size_t> count(m), exact(m);
+    {
+      nb::gil_scoped_release release;
+      artlite::screen_tops(head_, logits.data(), size_t(logits.stride(0)), g.data(), gnorm.data(), m, k,
+                           {seeds, rows_, window_}, values.data(), ids.data(), count.data(), exact.data());
+    }
+    nb::list out;
+    size_t taken = 0;
+    for (size_t s = 0; s < m; s++) {
+      out.append(nb::make_tuple(owned(std::vector<float>(&values[s * k], &values[s * k] + count[s])),
+                                owned(std::vector<int32_t>(&ids[s * k], &ids[s * k] + count[s]))));
+      taken += exact[s];
+    }
+    return nb::make_tuple(out, taken);
+  }
+
+  // A slot's rows computed exactly: (ids, values) of artlite::screen_candidates.
+  nb::tuple candidates(Array<const uint16_t> logits, Floats g, float gnorm, size_t k, size_t seeds) const {
+    if (logits.shape(0) != head_.n || g.shape(0) != head_.cols)
+      throw artlite::Error("ScreenHead.candidates: the slot's bf16 logits and the head's input");
+    std::vector<float> values;
+    std::vector<int32_t> ids;
+    {
+      nb::gil_scoped_release release;
+      artlite::screen_candidates(head_, logits.data(), g.data(), gnorm, k, {seeds, rows_, window_}, ids, values);
+    }
+    return nb::make_tuple(owned(std::move(ids)), owned(std::move(values)));
+  }
+
+ private:
+  Raw raw_;
+  Floats scale_, bound_, blocks_;
+  std::optional<Ints> tokens_;
+  size_t rows_;
+  float window_;
+  artlite::ScreenHead head_;
+};
 
 }  // namespace
 
@@ -309,6 +389,18 @@ void bind_sampling(nb::module_& m) {
       "raw"_a.noconvert(), "bf16"_a, "ids"_a, "g"_a,
       "The exact logits of rows ids of a half-precision matrix (bf16 or fp16 words) against g (cols,) fp32: "
       "artlite::screen_exact_half.");
+  nb::class_<HeadChoices>(m, "ScreenHead",
+                         "A screened head's choices (artlite.decode.screen.Screen's arrays, read at every call): the "
+                         "rows each computes exactly at most a step, and how far below the largest logit it reaches.")
+      .def(nb::init<HeadChoices::Raw, const std::string&, size_t, Floats, Floats, Floats, std::optional<Ints>, size_t,
+                    float>(),
+           "raw"_a.noconvert(), "qtype"_a, "cols"_a, "scale"_a.noconvert(), "bound"_a.noconvert(),
+           "blocks"_a.noconvert(), "tokens"_a.noconvert().none(), "rows"_a, "window"_a)
+      .def("tops", &HeadChoices::tops, "logits"_a.noconvert(), "g"_a, "gnorm"_a, "k"_a, "seeds"_a,
+           "Per slot (its bf16 logits' bits, its head input and that one's norm) the k largest exact logits, "
+           "descending, and their ids; and how many rows were computed exactly: artlite::screen_tops.")
+      .def("candidates", &HeadChoices::candidates, "logits"_a.noconvert(), "g"_a, "gnorm"_a, "k"_a, "seeds"_a,
+           "A slot's rows computed exactly for its k largest logits, and their logits: artlite::screen_candidates.");
   // --- An image's initial noise (models.moss_image.sampling) ---
   m.def(
       "torch_randn",

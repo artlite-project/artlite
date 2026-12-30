@@ -38,7 +38,7 @@ from typing import Any, ClassVar, NamedTuple
 import numpy as np
 from ml_dtypes import bfloat16
 
-from .. import txn
+from .. import _native, txn
 from ..formats import has_tile_format, tile_format
 from ..gguf_model import GGUFFile, tensor_f32
 from ..operators.design import COLS
@@ -296,6 +296,7 @@ class ModelOverlay:
         self._pieces: dict[Hashable, Piece] = {}  # (the parts that several of them have: ``Sequence.part``)
         self._metas_s: tuple[int, int] = (0, 0)  # (the S and start the phases' metadata objects were written for)
         self._meta_bytes: dict[tuple[int, int], tuple] = {}  # (S, start) -> the objects' ACT bytes (``_metas``)
+        self._meta_diffs: dict[tuple, tuple] = {}  # (two keys of those) -> the second's bytes that differ, their lines
         self.last_s = 1
         self.screen: Screen | None = None  # (a screened LM head's host side: ``_logits``)
         self._lm_runs = 0  # (dispatches of logits so far: a ``Screened`` head reads its own buffers)
@@ -509,11 +510,12 @@ class ModelOverlay:
         flushed; the objects' span takes ~6 ms to flush."""
         key = (S, self.start)
         idx, val = self._meta_of(S)
-        old = self._meta_bytes.get(self._metas_s)
-        if old is not None and self._metas_s[1] == self.start:
-            ch = val != old[1]
-            self.dev.view("ACT")[idx[ch]] = val[ch]
-            self.dev.flush_lines("ACT", idx[ch])
+        if self._metas_s in self._meta_bytes and self._metas_s[1] == self.start:
+            if (ch := self._meta_diffs.get((self._metas_s, key))) is None:
+                new = np.flatnonzero(val != self._meta_bytes[self._metas_s][1])
+                ch = self._meta_diffs[self._metas_s, key] = (idx[new], val[new], np.unique(idx[new] & ~63))
+            self.dev.view("ACT")[ch[0]] = ch[1]
+            self.dev.flush_at("ACT", ch[2])
         else:
             self.dev.view("ACT")[idx] = val
             self.dev.flush("ACT", int(idx[0]), int(idx[-1]) + 1 - int(idx[0]))
@@ -830,13 +832,9 @@ class ModelOverlay:
     def bd_words(words: np.ndarray, at: np.ndarray, address: np.ndarray, nbytes: np.ndarray) -> None:
         """``txn.bd_words`` of many BDs at once: length in words, address low, high at words[at ..] (the word's packet
         bits stay: a fill on a packet-switched stream keeps its header)."""
-        assert np.all(nbytes > 0) and np.all(nbytes % 4 == 0)
-        if at.size and (int(at.max()) + 2 >= words.size or int(address.max()) >> 48):
-            raise HardwareLimitError(f"a BD at word {int(at.max())} of {words.size}, address {int(address.max()):#x}: "
-                                     f"the transaction holds the BD, whose address is 48 bits")
-        words[at] = nbytes // 4
-        words[at + 1] = address & 0xFFFFFFFF
-        words[at + 2] = words[at + 2] & 0xFFFF0000 | address >> 32
+        if (bad := _native.bd_words(words, at, address, nbytes)) >= 0:
+            raise HardwareLimitError(f"a BD at word {int(at[bad])} of {words.size}: {int(nbytes[bad])} bytes at "
+                                     f"{int(address[bad]):#x}: words inside the transaction, the address 48 bits")
 
     # ------------------------------------------------------------------
     # Run

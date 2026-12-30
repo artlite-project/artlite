@@ -562,18 +562,17 @@ class HcTransfers:
         if rest is not None:
             rest()
 
-    def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
+    def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> None:
         """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per slot s
         (its position u = p + s), stream and column the class u mod 3's rows of positions u - 9, u - 6, u - 3 (rows
         q + R - 3 .. q + R - 1 of its 2 R, q = u / 3 mod R, R = ``rrows``, a row the mirror of the one R before it) in,
         the position's normed row out into rows q and q + R (over position u - 3 R's). A step's rows past its accepted
         ones, a rejected draft's (or all of them: a run that does not count, ``moe.mailbox``), overwrite none that the
         next step reads: that one reads back to position p - 9, a step of S slots overwrites up to position p + S - 1 -
-        3 R's (R 5 for S up to 4, 8 for 8). Returns the words' byte offsets (to flush)."""
+        3 R's (R 5 for S up to 4, 8 for 8). The words' lines are still to flush."""
         at, c, t, kind, s = bds.T
         u, R = p + s, self.rrows
         q = u // 3 % R
         base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + u % 3) * 2 * R * self.row
         addr = base + np.select([kind == 0, kind == 1], [(q + R - 3) * self.row - 256, q * self.row], (q + R) * self.row)
         self.ov.bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
-        return np.concatenate([4 * at, 4 * at + 8])

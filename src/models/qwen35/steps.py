@@ -12,7 +12,8 @@ from typing import NamedTuple
 import numpy as np
 
 from artlite.decode.attn256_steps import AttnStep
-from artlite.overlay import PatchRows
+from artlite.decode.qsa import QsaRows
+from artlite.overlay import PatchRows, bd_lines
 
 
 class StatePanel(NamedTuple):
@@ -53,7 +54,7 @@ class PanelTable:
     @classmethod
     def of(cls, panels: np.ndarray) -> "PanelTable":
         at, offset, nbytes, drain = panels.T.copy()
-        return cls(at, offset, nbytes, drain.astype(bool), np.unique(np.concatenate([4 * at, 4 * at + 8]) & ~63))
+        return cls(at, offset, nbytes, drain.astype(bool), bd_lines(at))
 
 
 @dataclasses.dataclass(eq=False)
@@ -68,4 +69,5 @@ class Step(AttnStep):
     chained: tuple | None = None  # (per chain the sequence, slots and half ``chains`` are patched for: ``patch_chains``)
     ring: PatchRows = dataclasses.field(default_factory=lambda: PatchRows(5))  # (the Engram's history transfers:
     # ``decode.hc.HcTransfers.engram``)
-    qsa: np.ndarray | None = None  # (QSA's transfers that a position patches: ``decode.qsa.QsaTransfers.bds``)
+    ring_lines: np.ndarray | None = None  # (the transaction's cache lines that ``ring`` patches)
+    qsa: QsaRows | None = None  # (QSA's transfers that a position patches: ``decode.qsa.QsaTransfers.bds``)

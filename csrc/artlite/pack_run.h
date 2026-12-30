@@ -91,9 +91,9 @@ void run_items(const Items& items, Views& views, unsigned threads,
                const std::function<std::function<void(size_t)>()>& make);
 
 /// ``f`` on the caller and on up to n - 1 of the threads kept for short runs (packings that read no file, the MoE
-/// prefill's routing): those that wake before the caller's ``f`` returns, so ``f`` takes its work from what they share
-/// until none is left. Returns once every thread that runs it has; false, without running it, while another caller's run
-/// holds the threads (``run_items`` then starts threads of its own). ``f`` must not throw.
+/// prefill's routing, a screened head's choices): those that wake before the caller's ``f`` returns, so ``f`` takes its
+/// work from what they share until none is left. Returns once every thread that runs it has; false, without running it,
+/// while another caller's run holds the threads (``run_items`` then starts threads of its own). ``f`` must not throw.
 bool run_kept(unsigned n, const std::function<void()>& f);
 
 }  // namespace artlite::pack

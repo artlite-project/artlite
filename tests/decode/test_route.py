@@ -12,6 +12,7 @@ from artlite.decode import route as MR
 from artlite.decode.model import ModelOverlay
 from artlite.operators.design import COLS
 from artlite.operators.fused.ctrlpkt import slot
+from artlite.txn import HardwareLimitError
 
 from . import route_ref as RR
 
@@ -215,6 +216,13 @@ def test_bd_words_packet() -> None:
     words[2] = 1 << 30 | 6 << 19 | 0x12
     ModelOverlay.bd_words(words, np.array([0]), np.array([0x34_5678_9ABC], np.int64), np.array([64], np.int64))
     assert words[:3].tolist() == [16, 0x5678_9ABC, 1 << 30 | 6 << 19 | 0x34]
+
+
+@pytest.mark.parametrize("at, address, nbytes", [(6, 0, 64), (-1, 0, 64), (0, 1 << 48, 64), (0, 0, 0), (0, 0, 66)])
+def test_bd_words_limits(at: int, address: int, nbytes: int) -> None:
+    """A BD past the transaction's words, an address past 48 bits and a length of no whole words are refused, by name."""
+    with pytest.raises(HardwareLimitError, match=f"a BD at word {at} of 8: {nbytes} bytes"):
+        ModelOverlay.bd_words(np.zeros(8, np.uint32), np.array([3, at]), np.array([0, address]), np.array([64, nbytes]))
 
 
 def test_packet_words_header() -> None:

@@ -139,6 +139,12 @@ ARRAY = "A"  # (the stream whose tasks the array pushes too, ``Sequence.device_t
 Channel = tuple[int, str | tuple[int, int]]
 
 
+def bd_lines(at: np.ndarray) -> np.ndarray:
+    """The cache lines of a transaction (byte offsets, no repeats: ``Transaction.flush_lines``) that hold the words
+    ``ModelOverlay.bd_words`` writes of the BDs at the words ``at``."""
+    return np.unique(np.concatenate([4 * at, 4 * at + 8]) & ~63)
+
+
 class PatchRows:
     """Rows of ``width`` integers in the order they were added: the transfers of a transaction that its owner patches
     before a run. A row starts with a transfer's BD word index (``Sequence.fill``); what follows is the owner's."""

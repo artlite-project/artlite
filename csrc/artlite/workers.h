@@ -1,7 +1,7 @@
 #pragma once
 
 // Threads kept for short runs of host work (workers.cpp): a packing of an expert or two, the MoE prefill's routing
-// (pack_run.h's run_kept), a few reads of a model file (file_reads.cpp).
+// and a screened head's choices (pack_run.h's run_kept), a few reads of a model file (file_reads.cpp).
 
 #include <atomic>
 #include <functional>
