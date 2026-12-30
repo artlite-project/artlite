@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from artlite import coredump, npu_regs, overlay, timeline, txn
+from artlite.build_dir import Build
 from artlite.decode import route as MR
 from artlite.dit.seq import IDLE, ROOM, DitSeq
 from artlite.operators.design import COLS, ROWS
@@ -309,19 +310,29 @@ def test_resolve_range() -> None:
     assert timeline.resolve(None, 4, 4, "0x1e0-0x590") == (0x1E0, 0x590, "0x1e0-0x590")
 
 
-def test_resolve_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_pages() -> None:
     """A function by name: the resident code's (a page's ELF lists those too), or a page's where no other page of the
     core has code; one where another page's code lies is refused."""
     resident = [(0x20, 0x400, "core_4_4"), (0x400, 0x800, "mm_q6k")]
-    page = lambda fs, end: coredump.Image("p.elf", resident + fs, bytes(end - 0x800), code_at=0x800)
+    page = lambda fs, end: coredump.Image("p.elf", b"", resident + fs, bytes(end - 0x800), code_at=0x800)
     pages = {"Q4_K": page([(0x800, 0x900, "pg_q4k"), (0x900, 0xA00, "mm_q4k")], 0xA00),
              "Q6_K": page([(0x800, 0x880, "pg_q6k"), (0x880, 0xC00, "mm_q6k_tail")], 0xC00),
              "Q8_0": page([(0x800, 0x810, "pg_q8")], 0x810)}
-    monkeypatch.setattr(coredump, "core_devices", lambda prj: {(4, 4): ("main",)})
-    monkeypatch.setattr(coredump, "core_elf", lambda prj, dev, c, r: "main.elf")
-    monkeypatch.setattr(coredump, "read_image", lambda path: coredump.Image(path, resident, bytes(0x800), 0))
-    monkeypatch.setattr(coredump, "page_image", lambda design, pg, name: pages[name])
-    design = coredump.Design("/nonexistent", pages=(coredump.Pages(0x800, 0, ((4, 4),), tuple(pages)),))
+
+    class Programs(coredump.Programs):
+        def __init__(self, design: coredump.Design) -> None:
+            self.design = design
+
+        def devices(self, col: int, row: int) -> list[str]:
+            return ["main"]
+
+        def core(self, device: str, col: int, row: int) -> coredump.Image:
+            return coredump.Image("main.elf", b"", resident, bytes(0x800), 0)
+
+        def page(self, pages_: coredump.Pages, name: str) -> coredump.Image:
+            return pages[name]
+
+    design = Programs(coredump.Design(Build("/nonexistent"), pages=(coredump.Pages(0x800, 0, ((4, 4),), tuple(pages)),)))
     assert timeline.resolve(design, 4, 4, "mm_q6k") == (0x400, 0x800, "mm_q6k")
     with pytest.raises(ValueError, match="pages Q6_K of core"):
         timeline.resolve(design, 4, 4, "mm_q4k")  # (Q6_K's code lies there too; Q8_0's ends before it)
