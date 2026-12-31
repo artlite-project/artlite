@@ -13,9 +13,6 @@ on its first image and kept in the cache directory too. An image's embeddings ar
 conversation's image runs the encoder once.
 """
 
-import time
-from collections.abc import Iterable, Iterator
-
 import numpy as np
 from PIL import Image
 
@@ -33,9 +30,10 @@ from artlite.vision.weights import gguf_getter
 from artlite.vision.windows import TOKEN_PX
 
 from ..image_encoder import NpuImageEncoder
+from ..images import Grid
 from . import encoder as V
 from .conv import GW_MAX
-from .host import MAX_TOKENS, Grid, image_pixels, token_bounds
+from .host import MAX_TOKENS, image_pixels, token_bounds
 
 PROJECTORS = ("lfm3vl",)  # the mmproj projector types (``clip.projector_type``) of the encoder
 
@@ -49,6 +47,7 @@ class NpuVision(NpuImageEncoder[V.Encoder]):
     KIND = "lfm3vl"
     MODULES = ("models.lfm3vl.npu",)
     MOST_TOKENS = MAX_TOKENS  # (also a video's pairs' most)
+    MOST_PER_ROW = GW_MAX
     markup = ("<|vision_start|>", "<|vision_end|>")  # (around an image's tokens: llama.cpp's mtmd, the chat template's)
 
     def __init__(self, path: str, *, min_tokens: int | None = None, max_tokens: int | None = None, load: bool = True):
@@ -80,39 +79,3 @@ class NpuVision(NpuImageEncoder[V.Encoder]):
         if grid.gw > GW_MAX:
             raise ValueError(f"an image of {grid.gw} tokens per row (at most {GW_MAX})")
         return px, grid
-
-    def pairs(self, frames: Iterable[np.ndarray]) -> list[np.ndarray]:
-        """A video's frames (H, W, 3) uint8 at its size (``host.VideoPlan``; an array of them, or as they are decoded:
-        ``models.video.Frames``) -> each pair's embeddings (its merged tokens in raster order): two frames a temporal
-        patch, an odd last one alone (both kernels on it, as an image). Pairs encode as soon as they are there: two at a
-        time where they run as one (``Encoder.packs``: small pairs, a long video's), a lone last one with itself."""
-        keep: list[int] = []  # (per run the pairs whose embeddings it gives: a lone last pair runs with itself)
-
-        def runs() -> Iterator[tuple[np.ndarray, bool]]:
-            held, ready, packs = [], [], False
-            for i, f in enumerate(frames):
-                if f.shape[1] // TOKEN_PX > GW_MAX:
-                    raise ValueError(f"a video of {f.shape[1] // TOKEN_PX} tokens per row (at most {GW_MAX})")
-                if i == 0:
-                    packs = self.encoder.packs(f.shape[0] // TOKEN_PX, f.shape[1] // TOKEN_PX)
-                held.append(f)
-                if len(held) == 2:
-                    ready.append(np.stack(held))
-                    held = []
-                if len(ready) == 1 + packs:
-                    keep.append(len(ready))
-                    yield (np.stack(ready), True) if packs else (ready[0], False)
-                    ready = []
-            if ready:  # (packs: a lone pair)
-                keep.append(1)
-                yield np.stack(ready * 2), True
-            if held:  # (the odd last frame: an image)
-                keep.append(1)
-                yield held[0], False
-        out = []
-        t0 = time.perf_counter()
-        for emb in self.encoder.stream(runs()):
-            n = keep.pop(0)
-            out.extend(emb[:n] if emb.ndim == 3 else [emb])
-        self.results.add(time.perf_counter() - t0, len(out))
-        return out

@@ -33,7 +33,7 @@ The ViTs on this layout (Qwen3-VL's, Inkling 2's) share their attention's keys, 
 
 import re
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -56,6 +56,7 @@ WIN = 128  # (windows of a band: 8 columns x 2 halves x 8 lanes)
 TOKEN_PX = 32  # (a merged token's pixels per side: patches of 16, merged 2 x 2)
 PIX, ONE, KP = 768, 768, 832  # (a patch's inputs (c, ky, kx) of 3 x 16 x 16; the constant input 1, in a dedicated
 # bfp16 block; the panels' K: whole k-tiles)
+ONE2, KP2 = 1536, 1600  # (a video pair's: its two frames' inputs, then the constant)
 UPC, DNC = 960, 640  # (a ViT merger's output chunks: its first GEMM's (3 passes a row), its second's (2))
 PIECE_BAND_LAYERS = 16  # (a piece's band-layers at most: its build time)
 PIECE_MS = 500.0  # (a dispatch's estimated time at most)
@@ -523,6 +524,40 @@ class WindowEncoder:
         for i, at in plan:
             self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
         return self.embeddings(lay)
+
+    def packs(self, gh: int, gw: int) -> bool:
+        """Whether two of a video's pairs of gh x gw windows run as one (``Layout.two``)."""
+        return False
+
+    def stream(self, items: Iterable[tuple[np.ndarray, bool]]) -> Iterator[np.ndarray]:
+        """``__call__`` of each (px, two) of ``items`` in turn (a generator's too: a video's pairs as its frames are
+        decoded), on a thread while the NPU runs one: the next one's inputs taken and computed, the last one's outputs
+        read into embeddings."""
+        def prep(it: Iterator[tuple[np.ndarray, bool]]) -> tuple | None:
+            x = next(it, None)
+            if x is None:
+                return None
+            px, two = x
+            lay = self.layout(px, two)
+            return px.ndim == 4 + two, lay, self.inputs(lay, px)
+        it = iter(items)
+        done = None
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(prep, it)
+            while (got := job.result()) is not None:
+                pair, lay, inputs = got
+                job = pool.submit(prep, it)
+                plan = self.schedule(lay.nb, pair)
+                for n, data in inputs.items():
+                    self.npu.write(n, data)
+                for i, at in plan:
+                    self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
+                if done is not None:
+                    yield done.result()
+                done = pool.submit(self._merge, lay, self._outputs(lay))
+            if done is not None:
+                yield done.result()
+
 
 def patch_panels(lay: Layout, px: np.ndarray, name: str, *, kp: int, one: int, patch: int = 16,
                  tag: str = "pix") -> dict[str, np.ndarray]:

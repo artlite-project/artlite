@@ -237,7 +237,7 @@ class Model:
         if (images or videos) and self.vision is None:
             raise ValueError(f"{self.name}: images and videos need a vision encoder (an mmproj file)")
         if videos and not self.capabilities.video:
-            raise ValueError(f"{self.name}: no video input (LFM3-VL's and LFM3-Omni's mmproj)")
+            raise ValueError(f"{self.name}: no video input (LFM3-VL's, LFM3-Omni's and Qwen3-VL's mmproj)")
         if audio and self.audio is None:
             raise ValueError(f"{self.name}: audio needs a speech encoder (an mmproj file)")
         media = media_parts(images=images, videos=videos, audio=audio)

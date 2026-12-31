@@ -15,7 +15,6 @@ token counts (``models.lfm3vl.host``, ``models.lfm3a.host``) and zero rows."""
 import os
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Iterable
 
 import numpy as np
@@ -25,12 +24,14 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig, LfmConfig, lfm3omni_gguf, lfm3omni_mmproj, lfm3vl_gguf, lfm3vl_mmproj
 from models import video as VD
 from models.audio import load_audio
+from models.images import Grid
 from models.lfm.lfm import Lfm
 from models.lfm3a import host as A
 from models.lfm3a import speech as S
 from models.lfm3vl import host as Q
 from models.sequence import MEDIA, Sequence, load_image
 from models.tokenizer import BpeTokenizer, chat_prompt
+from models.video_plan import Videos
 
 from ..common import ASTRONAUT, SPEECH_CLIP, normalized, video_file, video_frames
 from ..goldens.media import golden
@@ -56,12 +57,12 @@ class _Vision:
 
     def sequence(self, image: str) -> Sequence:
         px = Q.image_pixels(load_image(image), min_tokens=self.min_tokens, max_tokens=self.max_tokens)
-        g = Q.Grid(px.shape[0] // 32, px.shape[1] // 32)
+        g = Grid(px.shape[0] // 32, px.shape[1] // 32)
         return g.sequence(np.zeros((g.tokens, self.hidden), np.float32))
 
     def pairs(self, frames: Iterable[np.ndarray]) -> list[np.ndarray]:
         fr = list(frames)
-        g = Q.Grid(fr[0].shape[0] // 32, fr[0].shape[1] // 32)
+        g = Grid(fr[0].shape[0] // 32, fr[0].shape[1] // 32)
         return [np.zeros((g.tokens, self.hidden), np.float32) for _ in range(0, len(fr), 2)]
 
 
@@ -88,7 +89,7 @@ def _host(model: str, mmproj: str, audio: bool) -> Lfm:
     m.bos = int(m.gguf.meta["tokenizer.ggml.bos_token_id"])
     m.vision = _Vision(mmproj, m.cfg.hidden_size)
     m.audio = _Audio(m.cfg.hidden_size) if audio else None
-    m._videos = OrderedDict()
+    m._videos = Videos()
     return m
 
 
@@ -104,6 +105,7 @@ CASES = {
     "video-sound": [("video", "astronaut"), ("text", "Describe what you see and hear.")],
     "video-silent": [("video", "silent"), ("text", "What happens in the video?")],
     "video-odd": [("text", "Two videos:"), ("video", "odd-25fps"), ("video", "ntsc-start")],
+    "video-cut": [("video", "cut"), ("text", "What happens?")],  # (7 of 10 planned frames: ends inside a pair)
     "vl-video": [("video", "big-1080p"), ("text", "What happens in the video?")],  # (LFM3-VL-2B: frames only)
 }
 
@@ -254,7 +256,7 @@ def _video_float64(path: str) -> np.ndarray:
     rows split per pair."""
     data = VD.read(path)
     info = VD.probe(data)
-    plan = Q.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=True)
+    plan = Q.video_plan(info.n_frames, info.fps, info.width, info.height, heard=True)
     fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
     track = VD.soundtrack(data, info)
     rows, split = None, None

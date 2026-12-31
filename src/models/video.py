@@ -1,10 +1,10 @@
 """A video file's frames and soundtrack, read by ffprobe and ffmpeg (system tools on PATH) with llama.cpp's commands
 (mtmd's video helper), so that a prompt's frames and samples are llama-server's for the same file.
 
-- ``probe``: the first video stream's size, rate (``r_frame_rate`` as a float32, llama.cpp's float), frame count
-  (``nb_frames``; a container that does not record it: the stream's packets counted), start time, and whether its
-  frames keep to their rate (``regular``: each within a quarter of a frame of its slot from the file's start, none of
-  its packets discarded).
+- ``probe``: the first video stream's size (as ffmpeg gives its frames: turned by the display matrix's rotation), rate
+  (``r_frame_rate`` as a float32, llama.cpp's float), frame count (``nb_frames``; a container that does not record it:
+  the stream's packets counted), start time, and whether its frames keep to their rate (``regular``: each within a
+  quarter of a frame of its slot from the file's start, none of its packets discarded).
 - ``Frames``: the frames at given indices (display order; an index may repeat), as RGB, scaled to a size by ffmpeg's
   bicubic (B 0, C 0.5: the closest to Pillow's) with accurate rounding and full chroma interpolation when the size is
   not the video's, as ffmpeg decodes them (a thread drains its output, so that it decodes ahead while the frames are
@@ -43,13 +43,15 @@ class VideoError(ValueError):
 @dataclass(frozen=True)
 class Info:
     """A video stream: ``width`` x ``height`` pixels, ``fps`` frames a second (a float32's value), ``n_frames`` frames,
-    ``start`` its start time in seconds; ``regular``: ffmpeg's constant-rate output is its frames, each once."""
+    ``start`` its start time in seconds; ``shown``: its size with the pixels' aspect ratio applied (a chat's frames are
+    scaled from it); ``regular``: ffmpeg's constant-rate output is its frames, each once."""
 
     width: int
     height: int
     fps: float
     n_frames: int
     start: float
+    shown: tuple[int, int]
     regular: bool = False
 
 
@@ -78,9 +80,10 @@ def _rate(s: str) -> float:
 
 def probe(data: bytes) -> Info:
     """The first video stream of a file's bytes (module docstring)."""
-    r = _run([_tool("ffprobe"), "-v", "quiet", "-select_streams", "v:0", "-show_entries",
-              "stream=width,height,r_frame_rate,nb_frames,start_time:format=start_time:packet=pts_time,flags", "-of",
-              "compact", *INPUT[:2], INPUT[3]], data)
+    entries = ("stream=width,height,sample_aspect_ratio,r_frame_rate,nb_frames,start_time:stream_side_data=rotation:"
+               "format=start_time:packet=pts_time,flags")
+    r = _run([_tool("ffprobe"), "-v", "quiet", "-select_streams", "v:0", "-show_entries", entries, "-of", "compact",
+              *INPUT[:2], INPUT[3]], data)
     stream, file, pts, packets, dropped = {}, {}, [], 0, False
     for line in r.stdout.decode(errors="replace").splitlines():
         kind, _, rest = line.partition("|")
@@ -92,19 +95,24 @@ def probe(data: bytes) -> Info:
                 dropped = True
             else:
                 pts.append(float(t))
-        elif kind in ("stream", "format"):
-            (stream if kind == "stream" else file).update(kv)
+        elif kind in ("stream", "format", "side_data"):  # (the stream's side data: on its line or, by FFmpeg's
+            (file if kind == "format" else stream).update(kv)  # version, on lines of their own)
     num = lambda kv, k, f, d: f(kv[k]) if kv.get(k, "N/A") not in ("N/A", "") else d
     width, height = num(stream, "width", int, 0), num(stream, "height", int, 0)
     fps = _rate(stream.get("r_frame_rate", ""))
     if width <= 0 or height <= 0 or fps <= 0:
         raise VideoError("not a video file (ffprobe found no video stream)")
+    a, _, b = stream.get("sample_aspect_ratio", "").partition(":")
+    sar = int(a) / int(b) if a.isdigit() and b.isdigit() and int(b) else 1.0
+    shown = int(np.rint(width * sar)) if 0.1 <= sar <= 10 else width, height  # (llama.cpp's bounds)
+    if int(next((v for k, v in stream.items() if k.endswith("rotation")), 0)) % 180 == 90:
+        width, height, shown = height, width, shown[::-1]
     n = num(stream, "nb_frames", int, 0) or packets  # (a container without the count: the packets counted)
     if n <= 0:
         raise VideoError("a video without frames")
     slots = (np.sort(np.asarray(pts, np.float64)) - num(file, "start_time", float, 0.0)) * fps - np.arange(len(pts))
     regular = bool(pts) and not dropped and bool(np.abs(slots).max() < 0.25)
-    return Info(width, height, fps, n, num(stream, "start_time", float, 0.0), regular)
+    return Info(width, height, fps, n, num(stream, "start_time", float, 0.0), shown, regular)
 
 
 def _select(frames: list[int]) -> str:
@@ -150,6 +158,7 @@ class Frames:
         self.q: queue.Queue = queue.Queue(ahead)
         self.stop = threading.Event()
         self.errors = b""  # (the end of ffmpeg's messages)
+        self.got = 0  # (the frames taken so far)
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             widen_pipe(self.proc.stdout.fileno(), self.CHUNK)
@@ -210,15 +219,14 @@ class Frames:
     def __iter__(self) -> Iterator[np.ndarray]:
         """The frames; VideoError: none decoded, or ffmpeg exited with an error status."""
         w, h = self.size
-        got = 0
         while (raw := self.q.get()) is not None:
-            got += 1
+            self.got += 1
             yield np.frombuffer(raw, np.uint8).reshape(h, w, 3)
         status = self.proc.wait()
         self.drainer.join()
-        if got == 0 or status:
+        if self.got == 0 or status:
             err = self.errors.decode(errors="replace").strip()[-200:]
-            what = "decoded no frame" if got == 0 else f"exited with status {status}"
+            what = "decoded no frame" if self.got == 0 else f"exited with status {status}"
             raise VideoError(f"ffmpeg {what}: {err}")
 
     def close(self) -> None:

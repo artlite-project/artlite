@@ -143,9 +143,9 @@ def arg_parser() -> argparse.ArgumentParser:
     vis.add_argument("--image", action="append", default=[],
                      help=f"an image file (repeatable): where the prompt has {MEDIA_MARKER}, else before it")
     vis.add_argument("--video", action="append", default=[],
-                     help=f"a video file (repeatable; LFM3-VL's and LFM3-Omni's mmproj; FFmpeg's ffmpeg and ffprobe on "
-                          f"PATH): where the prompt has {MEDIA_MARKER}, else before it, after the images; LFM3-Omni hears "
-                          "its soundtrack")
+                     help=f"a video file (repeatable; LFM3-VL's, LFM3-Omni's and Qwen3-VL's mmproj; FFmpeg's ffmpeg and "
+                          f"ffprobe on PATH): where the prompt has {MEDIA_MARKER}, else before it, after the images; "
+                          "LFM3-Omni hears its soundtrack")
     vis.add_argument("--max-slices", type=int,
                      help="an image's slices at most (MiniCPM-V; default: the mmproj's, 9; the model card uses 36)")
     vis.add_argument("--image-min-tokens", type=int,

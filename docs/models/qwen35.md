@@ -337,9 +337,9 @@ ggml-org's Q8_0 for d3-lite and d3-nano: the one of the model's repository, whos
 Qwen3.6-35B-A3B, their towers F16; the router pairs a directory with the tower inside it). An image is resized whole, as
 transformers' processor and llama.cpp resize it: its sides to multiples of 32 pixels at its aspect, between
 `--image-min-tokens` and `--image-max-tokens` tokens of 32 x 32 pixels (at most 16384; default the mmproj's limits
-where it has them, d3's 64 and 1600, else llama.cpp's 8 and 4096; a 1024 x 768 photo is 768 tokens, a phone's
-12-megapixel photo 4015, a 4K frame at its own size 8160). Its tokens take the
-official M-RoPE positions (rows and columns from the position after `<|vision_start|>`; llama.cpp's are the same).
+where it has them, d3's 64 and 1600, else 8 and 4096, where llama.cpp stops at 2116; a 1024 x 768 photo is 768 tokens, a
+phone's 12-megapixel photo 4015, a 4K frame at its own size 8160). Its tokens take the official M-RoPE positions (rows
+and columns from the position after `<|vision_start|>`; llama.cpp's are the same).
 
 The encoder (`qwen3vl/encoder.py`) runs on the vision overlay (in a separate hardware context): 27 layers of
 attention over all of the image's 16 x 16 patches (a 2-D RoPE in each head; Qwen3.5-0.8B's and 2B's smaller towers, d3's:
@@ -361,6 +361,20 @@ embeddings are kept, so a chat's next turns do not run it again. The embeddings 
 (float64) encoder, llama.cpp's ~0.7%; a few tokens are much further off in both, wherever the encoder's last layer
 half switches on a huge activation, and the language model hardly notices: its answer stays close to llama.cpp's own
 (teacher-forced over a description: KL 0.006, argmax agreement 0.95).
+
+### Videos (Qwen3.5 / 3.6 / 3.8, Qwen4)
+
+```bash
+artlite-cli -m lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf \
+    --mmproj lmstudio-community/Qwen3.5-9B-GGUF/mmproj-Qwen3.5-9B-BF16.gguf --video clip.mp4 -p "What happens in the video?"
+```
+
+A video (`--video`, artlite-server's `input_video` / `video_url` parts; FFmpeg's `ffmpeg` and `ffprobe` on PATH) is read
+as llama.cpp and Qwen3-VL's processor read it, and as [LFM3-VL's](lfm3.md#videos): 2 frames a second, at least 4 and at
+most 768, all at one size whose pixels over every frame stay under ~25 Mpx; consecutive frames in pairs, each pair one
+"image" after its timestamp (`<0.5 seconds>`), whose two frames the encoder's patch embedding takes together. A prompt
+has llama.cpp's tokens and M-RoPE positions. The soundtrack is not read. The last videos' embeddings are kept, so a
+chat's next turns do not run them again.
 
 ## Images (MiniCPM-V 4.7)
 

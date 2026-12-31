@@ -68,13 +68,13 @@ with a warning that names them: its output may be wrong.
 | | Llama 3.1 8B Instruct | lmstudio-community Q4_K_M; bartowski Q4_K_S; z-lab's PARO checkpoint (int4) |
 | | MiniCPM5-1B, MiniCPM5-2B ([MiniCPM5](minicpm5.md)) | openbmb Q4_K_M |
 | gemma4 | Gemma 4 E4B it | ggml-org Q4_0, with its MTP drafter; z-lab's PARO checkpoint (int4) |
-| qwen35 | Qwen3.5 9B | lmstudio-community Q4_K_M; unsloth's MTP Q4_K_M, with its MTP layer as the drafter |
+| qwen35 | Qwen3.5 9B | lmstudio-community Q4_K_M, its mmproj BF16 (images, videos); unsloth's MTP Q4_K_M, with its MTP layer as the drafter |
 | | Qwen3.5 0.8B | Qwen's checkpoint directory (BF16, with its MTP block); z-lab's PARO checkpoint (int4) |
 | | Qwen3.6 27B | lmstudio-community Q4_K_M, with ggml-org's MTP drafter (Q4_0); its mmproj BF16 (images) |
 | | Qwen3.8 27B | lmstudio-community Q4_K_M, with its MTP layer as the drafter; its mmproj BF16 (images); unsloth UD-IQ4_XS (gate / up in two formats, IQ2 tensors), UD-IQ3_XXS, UD-IQ1_M (IQ1_S, IQ1_M tensors); Launch80's PARO checkpoint (int5) |
 | | Swift 1.5 (Qwen3.8 27B fine-tune, uncensored) | IsValorum APEX-I-MiniPlus V3 (IQ4_XS / IQ3_S / IQ3_XXS FFN), with its MTP layer as the drafter |
 | | MiniCPM-V 4.7 1B | openbmb Q4_K_M, its mmproj f16 (16x, 4x) |
-| | vllm-sr d3-lite, d3-nano (decision models: [`/v1/systemone`](../server.md#decisions)) | ggml-org Q8_0, their mmproj Q8_0 (images) |
+| | vllm-sr d3-lite, d3-nano (decision models: [`/v1/systemone`](../server.md#decisions)) | ggml-org Q8_0, their mmproj Q8_0 (images, videos) |
 | | Kev-4B (decision model: [`/v1/systemone`](../server.md#decisions)) | ggml-org Q4_K_M |
 | qwen35moe | Qwen3.6 35B-A3B | lmstudio-community Q4_K_M, with ggml-org's MTP drafter (Q4_0); its mmproj BF16 (images); z-lab's PARO checkpoint (int4) |
 | | Occamy 1.0 (Qwen3.6 35B-A3B fine-tune, abliterated) | IsValorum APEX-I-MiniPlus V2.1 (IQ3_XXS / Q3_K experts), with its MTP drafter (Q4_K_M); its mmproj Q8_0 (images) |

@@ -8,8 +8,9 @@ stream of the weights (``models.qwen35.overlay.QwenOverlay``): the projections o
 the full attention and its KV cache on the attention cores. The host reads the tokens' embedding rows from the mapped
 file and samples from the logits.
 
-A prompt is token ids or a ``sequence.Sequence`` (token ids and embedding rows with M-RoPE positions: images, MiniCPM-V's
-or Qwen3-VL's): each cache slot's position (``QwenOverlay.rope``) comes from it, the text after it from its ``next`` on.
+A prompt is token ids or a ``sequence.Sequence`` (token ids and embedding rows with M-RoPE positions: MiniCPM-V's
+images, Qwen3-VL's images and videos): each cache slot's position (``QwenOverlay.rope``) comes from it, the text after it
+from its ``next`` on.
 
 With a DFlash2 drafter (``dflash``, a separate file, ``model_config.qwen_dflash_of``), a round's drafts come from one
 dispatch of a dedicated design: the drafter runs its block of 8 positions over its cache of the model's last 2048 positions
@@ -48,7 +49,9 @@ their quantization's size; nothing is written to disk. The load allocates the bu
 thread while the tokenizer, the designs (found through the render manifest) and the overlay's other buffers load.
 """
 
+import dataclasses
 import functools
+import hashlib
 import itertools
 import logging
 import os
@@ -72,21 +75,23 @@ from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenCon
 from artlite.moe.pool import GROUP_CHUNKS, fit_slots
 from artlite.overlay import WeightBuffer
 
+from .. import video
 from ..dflash import DFlashDrafting
 from ..lanes import alone
 from ..minicpmv import host as minicpmv_host
 from ..minicpmv import npu as minicpmv_npu
-from ..model import QWEN_MARKERS, Model
+from ..model import QWEN_MARKERS, Capabilities, Model, message_parts
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel, Readout
 from ..qwen3vl import host as qwen3vl_host
 from ..qwen3vl import npu as qwen3vl_npu
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Penalties, Sampling
-from ..sequence import MEDIA, Sequence, token_ids
+from ..sequence import MEDIA, Sequence, splice_media, token_ids
 from ..spec_options import drafter_type
 from ..templating import TEMPLATE_KEY, closes_thought, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
+from ..video_plan import Videos, video_sequence
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
 from .drafting import MtpDrafting
 from .image import QwenImage
@@ -665,8 +670,11 @@ class Qwen(Model):
         self.cfg = QwenConfig.from_gguf(self.gguf)
         self.generates = not (readout or readout_model(self.gguf.meta, self.gguf.arch))
         # (a readout model drafts nothing: its prompts only)
+        self.minicpmv = self.cfg.rope_section_order == "zyxt"
         if self.cfg.hc:
             self.name = "Qwen4"
+        elif self.minicpmv:
+            self.name = "MiniCPM-V 4.7"
         E = self.cfg.n_experts
         fit = moe_slots is None and self.cfg.moe and self.generates  # (--moe-slots not given: fitted to the free
         # memory, where a pool may run)
@@ -727,9 +735,7 @@ class Qwen(Model):
         self.weights: WeightBuffer | None = WeightBuffer(image) if self._fit is None else None
         self.tokenizer = BpeTokenizer(self.gguf, preserved=self.markers)
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.minicpmv = self.cfg.rope_section_order == "zyxt"
-        if self.minicpmv:
-            self.name = "MiniCPM-V 4.7"
+        self._videos = Videos()  # (``video_sequence``'s last videos)
         if mmproj is not None:
             clip = ClipConfig.from_gguf(open_mmproj(mmproj))
             if clip.projection_dim != self.cfg.hidden_size:
@@ -759,8 +765,55 @@ class Qwen(Model):
         return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
                            template=self.chat_template, **variables)
 
+    @property
+    def capabilities(self) -> Capabilities:
+        """(Qwen3-VL's towers take videos)"""
+        return dataclasses.replace(super().capabilities, video=isinstance(self.vision, qwen3vl_npu.NpuVision))
+
     def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Sequence:
-        return self.image_ids(text, messages, self._image_prompt)
+        parts = message_parts(messages)
+        videos = [p["video"] for p in parts if p.get("type") == "video"]
+        if not videos:
+            return self.image_ids(text, messages, self._image_prompt)
+        if not self.capabilities.video:
+            raise ValueError(f"{self.name}: videos need Qwen3-VL's vision encoder (an mmproj file)")
+        images = [p["image"] for p in parts if p.get("type") == "image"]
+        try:
+            return splice_media(text, {qwen3vl_host.IMAGE_PAD: [self.vision.sequence(im) for im in images],
+                                       qwen3vl_host.VIDEO: [self.video_sequence(v) for v in videos]},
+                                self.tokenizer.encode)
+        finally:
+            self.vision_ran()
+
+    def media_tokens(self, data: bytes, kind: str) -> Sequence:
+        """A media file as a decision prompt reads it where its text has ``MEDIA_MARKER`` (llama.cpp's mtmd): an image
+        (``image_tokens``) or a video (``video_sequence``: no markers around it)."""
+        if kind == "image":
+            return self.image_tokens(data)
+        if kind != "video" or not self.capabilities.video:
+            raise ValueError(f"{self.name}: {kind} needs an mmproj with its encoder")
+        try:
+            return self.video_sequence(data)
+        finally:
+            self.vision_ran()
+
+    def video_sequence(self, src: str | bytes) -> Sequence:
+        """A video (a file or its bytes) as the language model's tokens (``models.qwen3vl.host``: its frames' pairs
+        through the vision encoder); the last ones are kept (``Videos``)."""
+        data = video.read(src)
+        return self._videos.get(hashlib.sha256(data).digest(), lambda: self._read_video(data))
+
+    def _read_video(self, data: bytes) -> Sequence:
+        """(``video_sequence`` of a file's bytes, not kept)"""
+        info = video.probe(data)
+        # (vllm-d3's frames as stored, its runner's; a chat's as shown: llama-server's)
+        d3 = self.gguf.meta.get(f"{self.gguf.arch}.decision.type") == "vllm-d3"
+        w, h = (info.width, info.height) if d3 else info.shown
+        plan = qwen3vl_host.video_plan(info.n_frames, info.fps, w, h, d3=d3)
+        grid = qwen3vl_host.Grid(plan.grid.gh, plan.grid.gw)  # (each pair at an image's M-RoPE positions)
+        with video.Frames(data, info, plan.indices, (plan.width, plan.height)) as frames:
+            pairs = [grid.sequence(e) for e in self.vision.pairs(frames)]
+        return video_sequence(pairs, plan.stamps()[:len(pairs)], self.tokenizer.encode)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*), else the model card's."""

@@ -109,22 +109,24 @@ class Encoder:
         return np.stack([((2 * i + r) * pw + (2 * j + c)).reshape(-1) for r in (0, 1) for c in (0, 1)], 1)
 
     def embed(self, pixels: np.ndarray | torch.Tensor) -> torch.Tensor:
-        """The patch embedding of pixels (3, H, W) (normalized, llama.cpp's inp_raw) plus the learned positions:
-        (ph pw, hidden) in raster order."""
+        """The patch embedding of pixels (normalized, llama.cpp's inp_raw) plus the learned positions: (ph pw, hidden)
+        in raster order. An image (3, H, W) takes both temporal kernels, a video's pair of frames (2, 3, H, W) kernel t
+        on frame t."""
         P, H = self.patch, self.hidden
         x = torch.as_tensor(np.asarray(pixels), dtype=self.dtype)
-        ph, pw = x.shape[1] // P, x.shape[2] // P
-        kern = (self.w("v.patch_embd.weight") + self.w("v.patch_embd.weight.1")).reshape(H, 3, P, P)
-        e = torch.nn.functional.conv2d(x[None], kern, stride=P)[0]
+        ph, pw = x.shape[-2] // P, x.shape[-1] // P
+        k0, k1 = (self.w(n).reshape(H, 3, P, P) for n in ("v.patch_embd.weight", "v.patch_embd.weight.1"))
+        conv = lambda img, k: torch.nn.functional.conv2d(img[None], k, stride=P)[0]
+        e = conv(x, k0 + k1) if x.ndim == 3 else conv(x[0], k0) + conv(x[1], k1)
         x = e.reshape(H, -1).T + self.w("v.patch_embd.bias").reshape(-1)
         return x + torch.from_numpy(pos_rows(self.w("v.position_embd.weight").numpy(), ph, pw)).to(self.dtype)
 
     def forward(self, pixels: np.ndarray | torch.Tensor, trace: dict[str, torch.Tensor] | None = None) -> torch.Tensor:
-        """Pixels (3, H, W) (normalized) -> the image's embeddings (ph pw / 4, projection_dim), the merged grid in
-        raster order. ``trace``: the intermediates ("inp_pos_emb", "layer_out-<il>", "post_ln" in raster order of
-        the patches, "merged" (windows, 4 hidden))."""
+        """Pixels (3, H, W) of an image or (2, 3, H, W) of a video's pair (normalized) -> its embeddings (ph pw / 4,
+        projection_dim), the merged grid in raster order. ``trace``: the intermediates ("inp_pos_emb",
+        "layer_out-<il>", "post_ln" in raster order of the patches, "merged" (windows, 4 hidden))."""
         P = self.patch
-        ph, pw = np.asarray(pixels).shape[1] // P, np.asarray(pixels).shape[2] // P
+        ph, pw = np.asarray(pixels).shape[-2] // P, np.asarray(pixels).shape[-1] // P
         tr = trace if trace is not None else {}
         x = self.embed(pixels)
         tr["inp_pos_emb"] = x

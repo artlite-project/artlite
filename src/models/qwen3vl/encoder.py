@@ -4,11 +4,12 @@ layers ``artlite.vision.vit``'s, channels and heads padded there).
 
 The network (llama.cpp's ``clip_graph_qwen3vl``, transformers' ``Qwen3VLVisionModel``): an image of ph x pw patches of
 16 pixels (both even: ``host.target_size``), the patch embedding (a Conv3d of two temporal kernels on a still image:
-their sum), the learned 48 x 48 position embedding interpolated bilinearly (align corners) to the grid, the layers of
-attention over all of the image's patches with a 2-D RoPE (vision mode: in each head of d dims, dims i and i + d / 2 a
-pair, turned by y s^i for i < d / 4 and by x s^(i - d / 4) above, s = 10000^(-4 / d)), post_ln per patch, then each 2 x
-2 window's patches (0, 0), (0, 1), (1, 0), (1, 1) merged (4 hidden) -> mm.0 -> GELU (erf: transformers' ``nn.GELU``) ->
-mm.2 (the language model's width): one token per window, raster order.
+their sum; on a video's pair of frames a kernel each), the learned 48 x 48 position embedding interpolated bilinearly
+(align corners) to the grid, the layers of attention over all of the image's patches with a 2-D RoPE (vision mode: in
+each head of d dims, dims i and i + d / 2 a pair, turned by y s^i for i < d / 4 and by x s^(i - d / 4) above,
+s = 10000^(-4 / d)), post_ln per patch, then each 2 x 2 window's patches (0, 0), (0, 1), (1, 0), (1, 1) merged
+(4 hidden) -> mm.0 -> GELU (erf: transformers' ``nn.GELU``) -> mm.2 (the language model's width): one token per window,
+raster order.
 
 Towers (``tower``: ``vit.Vit`` widths from the mmproj): 27 layers of 1152, 16 heads of 72, FFN 4304 (Qwen3.5 9B+, 3.6,
 3.8: C 1280, FFN 4480); 24 of 1024, 16 heads of 64, FFN 4096 (Qwen3.5-2B's, d3-nano: C 1280, FFN 4160); 12 of 768, 12
@@ -21,9 +22,9 @@ to DDR in the merged layout for the merger's MLP: ``windows.merger``).
 
 RoPE: the Q and K GEMMs turn each head's pairs in their epilogue (``ops.Gemm(out="rope")``): a head's 80 channels are
 its first d / 2 dims, zeros to 40, its last d / 2, zeros (``rope_heads``: the q, k rows; the dot products do not
-change), the residual stream brings each band's cos | sin tile (``inputs``). The patch embedding takes the pixels' exact 8-bit
-integers (q = p - 128, the normalization folded into its weights), the patch embedding and the MLP hi + lo weights
-(``ops.Gemm``); positions are the patch embedding's residual (host rows, bf16).
+change), the residual stream brings each band's cos | sin tile (``inputs``). The patch embedding takes the pixels'
+exact 8-bit integers (q = p - 128, the normalization folded into its weights), the patch embedding and the MLP hi + lo
+weights (``ops.Gemm``); positions are the patch embedding's residual (host rows, bf16).
 
 Precision (``artlite.vision.vit``'s): per merged token ~4% from the float64 encoder (median; 512 x 512: p90 ~12%), as
 the CPU at the overlay's rounding points; a few tokens 0.3-2.8x their norm off (the last layer's massive activation:
@@ -32,7 +33,8 @@ at 512 x 512 a total of 0.07-0.10, whichever tokens the last bits pick), where l
 
 Dispatches (``Encoder``: ``windows.WindowEncoder``): a program per nb (built on first use): nb 1 runs as one dispatch;
 larger images as the patch embedding, pieces of ``layers_per_piece(nb)`` layers (one dispatch each: well under the
-driver's 2 s), the final merger.
+driver's 2 s), the final merger. A video's pair of frames runs a separate patch embedding (KP 1600: ``patch_weights(
+pair=True)``); its other pieces are the image's.
 """
 
 import math
@@ -60,7 +62,7 @@ from artlite.vision.vit import (
 )
 from artlite.vision.vit import vit_level as level
 from artlite.vision.weights import Wt, computed, f32, take, values
-from artlite.vision.windows import KP, ONE, PIX, Layout, Names, out_width
+from artlite.vision.windows import KP, KP2, ONE, ONE2, PIX, Layout, Names, out_width
 
 PATCH = 16
 PIECE_COST = (1.6, 0.15)  # (a layer of the 1152 tower ~1.6 nb + 0.15 nb^2 ms: ``windows.piece_layers``)
@@ -104,12 +106,13 @@ def layer_weights(get: Callable[[str], Wt | np.ndarray], il: int, vt: Vit = VIT)
 
 
 def weights(get: Callable[[str], Wt | np.ndarray], layers: int, proj: int, vt: Vit = VIT) -> dict:
-    """Every padded weight of the encoder: "patch" (``patch_weights``), per layer il its ``layer_weights``, "post"
-    (post_ln's gamma, beta), "up" / "down" (mm.0 on the merged 4 x C channels -> FUP, mm.2 FUP -> ``out_width``) and
-    their biases; "layers", "proj", "vit" (the widths). Matrices as ``get`` gives them (``weights.Wt``: views of the
+    """Every padded weight of the encoder: "patch", "patch2" (``patch_weights``: an image's, a video pair's), per layer
+    il its ``layer_weights``, "post" (post_ln's gamma, beta), "up" / "down" (mm.0 on the merged 4 x C channels -> FUP,
+    mm.2 FUP -> ``out_width``) and their biases; "layers", "proj", "vit" (the widths). Matrices as ``get`` gives them (``weights.Wt``: views of the
     file), never materialized."""
     md = W.vit_merger(vt)
-    w: dict = {"patch": patch_weights(get, vt), "layers": layers, "proj": proj, "vit": vt,
+    w: dict = {"patch": patch_weights(get, vt), "patch2": patch_weights(get, vt, pair=True), "layers": layers,
+               "proj": proj, "vit": vt,
                **{il: layer_weights(get, il, vt) for il in range(layers)}}
     w["post_g"], w["post_b"] = (pad(f32(get(f"v.post_ln.{n}")).reshape(-1), vt.C) for n in ("weight", "bias"))
     w["up"] = pad(blocks4(get("mm.0.weight"), 1, vt.H, vt.C), md.FUP, md.merged)
@@ -119,15 +122,18 @@ def weights(get: Callable[[str], Wt | np.ndarray], layers: int, proj: int, vt: V
     return w
 
 
-def patch_weights(get: Callable[[str], Wt | np.ndarray], vt: Vit = VIT) -> dict[str, Wt | np.ndarray]:
+def patch_weights(get: Callable[[str], Wt | np.ndarray], vt: Vit = VIT, pair: bool = False
+                  ) -> dict[str, Wt | np.ndarray]:
     """The patch embedding as a GEMM of the integer panels of ``Layout.patches`` (KP inputs -> C): the two temporal
-    kernels summed, the normalization x = (p / 255 - 0.5) / 0.5 = a q + o of q = p - 128 (a = 1 / 127.5, o = 1 / 255)
-    folded in: input k < 768 the weights' column k times a, input 768 (the constant 1) their offset sum_k w_k o
-    (computed on the host at every load, ``weights.computed``); the bias."""
+    kernels summed (``pair``: a video's pair of frames, KP2 inputs: kernel t on frame t's 768), the normalization x =
+    (p / 255 - 0.5) / 0.5 = a q + o of q = p - 128 (a = 1 / 127.5, o = 1 / 255) folded in: input k < 768 the weights'
+    column k times a, input 768 (1536; the constant 1) their offset sum_k w_k o (computed on the host at every load,
+    ``weights.computed``); the bias."""
     C = vt.C
-    w = (values(get("v.patch_embd.weight")).astype(np.float64) +
-         values(get("v.patch_embd.weight.1")).astype(np.float64)).reshape(vt.H, PIX)
-    return {"w": computed("qwen3vl.patch", folded_patch([w], c=C, kp=KP, one=ONE)),
+    w0, w1 = (values(get(n)).astype(np.float64).reshape(vt.H, PIX) for n in ("v.patch_embd.weight",
+                                                                           "v.patch_embd.weight.1"))
+    wt = folded_patch([w0, w1], c=C, kp=KP2, one=ONE2) if pair else folded_patch([w0 + w1], c=C, kp=KP, one=ONE)
+    return {"w": computed("qwen3vl.patch2" if pair else "qwen3vl.patch", wt),
             "b": pad(f32(get("v.patch_embd.bias")).reshape(-1), C)}
 
 
@@ -159,21 +165,23 @@ def layers_per_piece(nb: int, layers: int = 27) -> int:
     return W.piece_layers(nb, layers, PIECE_COST)
 
 
-def patch_embed(bd: Builder, w: dict[str, np.ndarray], nm: Names, nb: int, vt: Vit = VIT) -> None:
-    """The patch embedding of nb bands: per band a GEMM of the host's patch panels (DDR image <p>.pix.b) with the
-    position rows (<p>.pos.b) as its residual -> the residual's bands before layer 0 and their records."""
+def patch_embed(bd: Builder, w: dict[str, np.ndarray], nm: Names, nb: int, vt: Vit = VIT, *, pair: bool = False) -> None:
+    """The patch embedding of nb bands: per band a GEMM of the host's patch panels (DDR image <p>.pix.b; ``pair``: a
+    video pair's, <p>.pixp.b, w its ``patch_weights``) with the position rows (<p>.pos.b) as its residual -> the
+    residual's bands before layer 0 and their records."""
     lv = level(nb)
     C = vt.C
     out = Bands(lv, nm.x(0), C)
-    pn, cn = lv.pn(KP), lv.ct(C)
+    kp = KP2 if pair else KP
+    pn, cn = lv.pn(kp), lv.ct(C)
     for b in range(nb):
-        pi, ri = bd.ddr(f"{nm.p}.pix.{b}", COLS * pn), bd.ddr(f"{nm.p}.pos.{b}", COLS * cn)
-        pt = alloc(bd, lv, KP, "pn")
+        pi, ri = bd.ddr(f"{nm.p}.{'pixp' if pair else 'pix'}.{b}", COLS * pn), bd.ddr(f"{nm.p}.pos.{b}", COLS * cn)
+        pt = alloc(bd, lv, kp, "pn")
         x = alloc(bd, lv, C)
         bd.op({c: ColOps(fills=[MemTask([{"addr": pt.addr, "nwords": pn // 4}], ddr=(pi + c * pn, pn, None)),
                                MemTask([{"addr": x.addr, "nwords": cn // 4}], ddr=(ri + c * cn, cn, None))])
                for c in range(COLS)}, {})
-        rec = gemm(bd, pt, w["w"], w["b"], name=f"{nm.p}.patch", out=x, res=x, ln=True, hilo=True)
+        rec = gemm(bd, pt, w["w"], w["b"], name=f"{nm.p}.patch{'2' if pair else ''}", out=x, res=x, ln=True, hilo=True)
         free(bd, pt)
         out.store(bd, b, x, rec)
 
@@ -191,8 +199,8 @@ class Encoder(W.WindowEncoder):
         super().__init__(npu, w, max_bands=max_bands, name=name, state=state, store=store,
                          kv_bytes=kv_bytes(level(max_bands), W.keys_of("", self.vt)))
 
-    def patch_embed(self, bd: Builder, nb: int) -> None:
-        patch_embed(bd, self.w["patch"], self.nm, nb, self.vt)
+    def patch_embed(self, bd: Builder, nb: int, pair: bool = False) -> None:
+        patch_embed(bd, self.w["patch2" if pair else "patch"], self.nm, nb, self.vt, pair=pair)
 
     def layers(self, bd: Builder, nb: int, il: range) -> None:
         W.vit_layers(bd, self.w, self.nm, nb, il, self.kv, self.vt)
@@ -204,6 +212,8 @@ class Encoder(W.WindowEncoder):
         return layers_per_piece(nb, self.nl)
 
     def pixel_panels(self, lay: Layout, px: np.ndarray) -> dict[str, np.ndarray]:
+        if px.ndim == 4:  # (a video's pair)
+            return W.patch_panels(lay, px, self.nm.p, kp=KP2, one=ONE2, tag="pixp")
         return W.patch_panels(lay, px, self.nm.p, kp=KP, one=ONE)
 
     def size_inputs(self, lay: Layout, size: tuple[int, int]) -> dict[str, np.ndarray]:

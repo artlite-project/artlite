@@ -36,7 +36,7 @@ PROJECTORS = ("qwen3vl_merger",)  # the mmproj projector types (``clip.projector
 class NpuVision(NpuImageEncoder[V.Encoder]):
     """The vision encoder and projector of an mmproj file (projector ``qwen3vl_merger``) on the NPU; an image's merged
     tokens between ``min_tokens`` and ``max_tokens`` (llama.cpp's ``--image-min-tokens`` / ``--image-max-tokens``;
-    default the mmproj's image_min / max_pixels / 1024 where it has them, else 8 and 4096: llama.cpp's)."""
+    default the mmproj's image_min / max_pixels / 1024 where it has them, else 8 and 4096)."""
 
     KIND = "qwen3vl"
     MODULES = ("models.qwen3vl.npu",)

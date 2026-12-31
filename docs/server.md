@@ -57,8 +57,8 @@ Images (a model with `--mmproj`: [Qwen3.5 / 3.6 / 3.8, Qwen4](models/qwen35.md#i
 base64 alone, or an http(s) URL, which the server reads (10 MB and 10 seconds at most, from public addresses; with
 `--media-allow-private-urls` from this machine and its network too); the web UI attaches them; the decision models d3
 and d1 take data URIs alone ([below](#decisions)); audio (LFM3-Audio, LFM3-Omni: [below](#speech)) as `input_audio`
-parts or `audio_url` data URIs; videos (LFM3-VL-2B, LFM3-Omni-2B: [the models](models/lfm3.md#videos); FFmpeg's
-`ffmpeg` and `ffprobe` on the server's PATH) as `input_video` or `video_url` parts (`{"data": ...}` or `{"url": ...}`:
+parts or `audio_url` data URIs; videos ([LFM3-VL-2B, LFM3-Omni-2B](models/lfm3.md#videos), [Qwen3.5 / 3.6 / 3.8,
+Qwen4](models/qwen35.md#videos-qwen35--36--38-qwen4); FFmpeg's `ffmpeg` and `ffprobe` on the server's PATH) as `input_video` or `video_url` parts (`{"data": ...}` or `{"url": ...}`:
 a data URL or base64), as llama-server takes them (`/props`' `modalities.video`); and a chat's `modalities` with
 `"audio"` gets a spoken reply. A model without an image encoder answers 400 to an image in the last user message; an
 image before it, or in a tool's result, becomes a line of text that tells the model so, and the conversation goes on.
@@ -941,7 +941,7 @@ Images:
 |---|---|
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`; Qwen4: `mmproj-BF16.gguf`; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`; d3: `mmproj-vllm-d3-lite-Q8_0.gguf`; d1-2B: `mmproj-d1-2B-Q8_0.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`): images in chat messages ([models](models/qwen35.md#images-qwen35--36--38-qwen4)), pictures in decision requests ([Decisions](#decisions)), audio ([Speech](#speech)) |
 | `--media-allow-private-urls` | an `image_url` may lead to this machine or its network (default: public addresses only) |
-| `--image-min-tokens N`, `--image-max-tokens N` | an image's tokens of 32 x 32 pixels at least / at most (Qwen3-VL's and LFM3-VL's mmproj; default the mmproj's limits where it has them, d3's 64 / 1600, else 8 / 4096 for Qwen3-VL, 64 / 4096 for LFM3-VL, llama.cpp's; d1-2B 64 / 1600: its runner's); Inkling 2's mmproj: tokens of 40 x 40 pixels at most, default 4096 (a larger image resized) |
+| `--image-min-tokens N`, `--image-max-tokens N` | an image's tokens of 32 x 32 pixels at least / at most (Qwen3-VL's and LFM3-VL's mmproj; default the mmproj's limits where it has them, d3's 64 / 1600, else 8 / 4096 for Qwen3-VL, 64 / 4096 for LFM3-VL, where llama.cpp stops at 2116 by default; d1-2B and d1-Omni-2B first downscale a picture above 1638400 pixels, their mmproj's `image_input_max_pixels`); Inkling 2's mmproj: tokens of 40 x 40 pixels at most, default 4096 (a larger image resized) |
 | `--max-slices N` | an image's slices at most (MiniCPM-V; default: the mmproj's, 9; the model card uses 36) |
 
 Image generation ([above](#images)):

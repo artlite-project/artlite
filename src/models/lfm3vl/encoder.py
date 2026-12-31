@@ -38,8 +38,7 @@ embeddings 0.0005: ``tests/lfm3vl``).
 """
 
 import math
-from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 
 import numpy as np
 
@@ -70,7 +69,7 @@ from artlite.vision.vit import (
     vit_level,
 )
 from artlite.vision.weights import Wt, cat, computed, eye, f32, take, values
-from artlite.vision.windows import KP, ONE, PIX
+from artlite.vision.windows import KP, KP2, ONE, ONE2, PIX
 
 from .conv import conv_ddr_bytes, conv_shift, conv_strip, conv_window, dw_masks, windows_of
 
@@ -79,7 +78,6 @@ EPS = 1e-5
 THETA = 1e6
 QSCALE = 1.4426950408889634 / math.sqrt(HD)  # (the queries' scale: the softmax in log2 units)
 PATCH = 16
-ONE2, KP2 = 1536, 1600  # (a video pair's: its two frames' inputs, then the constant)
 MERGER = W.Merger(H=H, C=C, eps=1e-6, up=(1280, 1280, 1280, 320), dn=640)  # (mm.0's 4096 outputs in 4160)
 PIECE_COST = (0.7, 0.05)  # (a layer ~ 0.7 nb + 0.05 nb^2 ms: its GEMMs, its attention over every key)
 CONV_PROBE = "v.blk.{il}.conv2d_in_proj.weight"  # (a conv layer's tensor: ``vit.kinds_of``)
@@ -401,35 +399,6 @@ class Encoder(W.WindowEncoder):
         the attention command holds the images' masks (``ops.Attention``: at most 32 key groups, 4 bands)."""
         one, two = W.Layout(gh, gw), W.Layout(gh, gw, True)
         return two.nb < 2 * one.nb and two.nb <= self.max_bands and self._keys(two).attention(level(two.nb)).ng <= 32
-
-    def stream(self, items: Iterable[tuple[np.ndarray, bool]]) -> Iterator[np.ndarray]:
-        """``__call__`` of each (px, two) of ``items`` in turn (a generator's too: a video's pairs as its frames are
-        decoded), on a thread while the NPU runs one: the next one's inputs taken and computed, the last one's outputs
-        read into embeddings."""
-        def prep(it: Iterator[tuple[np.ndarray, bool]]) -> tuple | None:
-            x = next(it, None)
-            if x is None:
-                return None
-            px, two = x
-            lay = self.layout(px, two)
-            return px.ndim == 4 + two, lay, self.inputs(lay, px)
-        it = iter(items)
-        done = None
-        with ThreadPoolExecutor(1) as pool:
-            job = pool.submit(prep, it)
-            while (got := job.result()) is not None:
-                pair, lay, inputs = got
-                job = pool.submit(prep, it)
-                plan = self.schedule(lay.nb, pair)
-                for n, data in inputs.items():
-                    self.npu.write(n, data)
-                for i, at in plan:
-                    self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
-                if done is not None:
-                    yield done.result()
-                done = pool.submit(self._merge, lay, self._outputs(lay))
-            if done is not None:
-                yield done.result()
 
     def shift(self, tag: str, lay: W.Layout) -> int:
         return conv_shift(str(tag), lay.gw)

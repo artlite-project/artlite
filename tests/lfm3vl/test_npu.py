@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from artlite.gguf_model import GGUFFile
+from models.images import Grid
 from models.lfm.lfm import Lfm
 from models.lfm3vl import host as Q
 from models.sequence import MEDIA
@@ -38,7 +39,7 @@ def case() -> tuple:
     answer = tok.encode(ANSWER)
     gold = golden(MODEL, MMPROJ, ASTRONAUT, text.replace(PAD, "<__media__>"), answer=answer)
     raw = gold.tensor("inp_raw", 0)
-    grid = Q.Grid(raw.shape[1] // 32, raw.shape[2] // 32)
+    grid = Grid(raw.shape[1] // 32, raw.shape[2] // 32)
     head, tail = text.split(Q.IMAGE)
     seq = tok.encode(head) + grid.sequence(gold.embd(0)) + tok.encode(tail)
     want = torch.from_numpy(np.asarray(gold.logits, np.float32)[-len(answer) - 1:-1].copy())

@@ -82,6 +82,7 @@ VIDEOS = {
     "short": ("200x120", "10", 1.0, True, 0.0),  # (4 frames at least)
     "big-1080p": ("1920x1080", "30", 7.0, True, 0.0),  # (14 frames over the pixel bound: scaled down)
     "silent": ("480x272", "24", 4.0, False, 0.0),  # (no audio stream)
+    "cut": ("320x240", "10", 8.0, True, 0.0),  # (cut without encoding: fewer frames shown than stored, an odd count)
     "astronaut": ("960x540", "25", 14.2, True, 0.0),
     "astronaut-silent": ("960x540", "25", 14.2, False, 0.0),
     "astronaut-small": ("320x180", "25", 4.0, False, 0.0),  # (8 frames of 60 tokens: a decision's prompt)
@@ -114,12 +115,19 @@ def video_file(name: str) -> str:
         if audio:
             cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:beep_factor=4:duration={sec + start}"]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"] + (["-c:a", "aac"] if audio else [])
-    path = os.path.join(VIDEOS_DIR, f"{name}-{hashlib.sha256(repr(cmd).encode()).hexdigest()[:12]}.mp4")
+    cut = ["-ss", "1.3", "-t", "3.8", "-c", "copy"] if name == "cut" else []
+    cmd += ["-g", "30"] if cut else []
+    path = os.path.join(VIDEOS_DIR, f"{name}-{hashlib.sha256(repr(cmd + cut).encode()).hexdigest()[:12]}.mp4")
     if os.path.exists(path):
         return path
     os.makedirs(VIDEOS_DIR, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp.mp4"
+    if cut:
+        subprocess.run([*cmd, tmp + ".whole.mp4"], check=True)
+        cmd = ["ffmpeg", "-v", "error", "-y", *cut[:2], "-i", tmp + ".whole.mp4", *cut[2:]]
     subprocess.run([*cmd, tmp], check=True)
+    if cut:
+        os.remove(tmp + ".whole.mp4")
     os.replace(tmp, path)
     for f in os.listdir(VIDEOS_DIR):  # (the video's earlier versions)
         if f.startswith(name + "-") and len(f) == len(os.path.basename(path)) and f != os.path.basename(path):

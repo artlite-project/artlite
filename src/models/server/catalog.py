@@ -561,8 +561,9 @@ class Catalog:
             return []
 
     def _media(self, mmproj: str) -> list[str]:
-        """What an encoder file takes and gives: ``image``, ``audio``, ``video`` (an LFM3-VL tower), ``speech`` (a speech
-        generator: audio out); ``image`` when its header cannot be read (and a checkpoint directory's tower)."""
+        """What an encoder file takes and gives: ``image``, ``audio``, ``video`` (LFM3-VL's and Qwen3-VL's towers),
+        ``speech`` (a speech generator: audio out); ``image`` when its header cannot be read (and a checkpoint
+        directory's tower)."""
         if os.path.isdir(mmproj):
             return ["image"]
         try:
@@ -570,7 +571,7 @@ class Catalog:
         except (OSError, ValueError, AssertionError, KeyError):
             return ["image"]
         return ["image"] * bool(h.get("projector")) + ["audio"] * bool(h.get("audio")) + \
-            ["video"] * (h.get("projector") == "lfm3vl") + ["speech"] * bool(h.get("speech"))
+            ["video"] * (h.get("projector") in ("lfm3vl", "qwen3vl_merger")) + ["speech"] * bool(h.get("speech"))
 
     # ------------------------------------------------------------------
     # Names

@@ -171,7 +171,7 @@ def test_catalog_qwen3vl(tmp_path: object) -> None:
     write_gguf(f"{d}/org/q-GGUF/mmproj-f16.gguf", arch="clip", n_embd=128, projector="other_projector")
     entries = catalog_of(d, tmp_path).scan()
     assert os.path.basename(entries["org/q-GGUF:Q4_K_M"].mmproj) == "mmproj-q-BF16.gguf"
-    assert entries["org/q-GGUF:Q4_K_M"].media == ["image"]
+    assert entries["org/q-GGUF:Q4_K_M"].media == ["image", "video"]
 
 
 def test_catalog_split(tmp_path: object, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -200,7 +200,8 @@ def test_catalog_split(tmp_path: object, monkeypatch: pytest.MonkeyPatch, caplog
     assert list(entries) == ["bartowski/q-GGUF:Q8_0", "ista/q-GGUF:IQ3_S", "unsloth/q-GGUF/v2:Q4_0", IQ4,
                              "unsloth/q-GGUF:Q4_K_XL"]
     e = entries[IQ4]
-    assert e.path == first and e.name == "q-UD-IQ4_XS" and e.mmproj == f"{u}/mmproj-BF16.gguf" and e.media == ["image"]
+    assert e.path == first and e.name == "q-UD-IQ4_XS" and e.mmproj == f"{u}/mmproj-BF16.gguf" and \
+        e.media == ["image", "video"]
     assert cat.argv(e) == ["-m", first, "-a", IQ4, "--mmproj", e.mmproj]
     assert cat.find("unsloth/q-GGUF/UD-IQ4_XS/q-UD-IQ4_XS-00001-of-00002.gguf") is e
     assert e.header["n_params"] == 96 * 256 + 96  # (both files' tensors)

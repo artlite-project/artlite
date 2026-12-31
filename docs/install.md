@@ -20,7 +20,7 @@ from the file a window at a time, and the tools' load line ends with both figure
 | libdrm | the runtime's build links it (`pkg-config libdrm`; the package `libdrm-dev`, on Fedora `libdrm-devel`) |
 | CMake 3.20 or newer, a C++23 compiler that knows Zen 5 (`-march=znver5`: GCC 14+, Clang 19+) | the runtime and its Python bindings |
 | Python 3.12 to 3.14 (the toolchain wheel's versions), [uv](https://docs.astral.sh/uv/) | uv downloads this Python and installs everything else into a venv |
-| FFmpeg (optional) | videos in prompts ([LFM3-VL, LFM3-Omni](models/lfm3.md#videos)): `ffmpeg` and `ffprobe` on PATH read their frames and soundtrack, with llama.cpp's commands (llama.cpp's video input needs them too); without them a video is an error that names them |
+| FFmpeg (optional) | videos in prompts ([LFM3-VL, LFM3-Omni](models/lfm3.md#videos), [Qwen3.5 / 3.6 / 3.8, Qwen4](models/qwen35.md#videos-qwen35--36--38-qwen4)): `ffmpeg` and `ffprobe` on PATH read their frames and soundtrack, with llama.cpp's commands (llama.cpp's video input needs them too); without them a video is an error that names them |
 
 `uv sync` installs the AIE toolchain (Peano: the `llvm_aie` wheel) into the venv; XRT and Vitis are not needed.
 llguidance (structured output) comes as a wheel for Linux and Windows: no Rust toolchain.

@@ -1,4 +1,4 @@
-"""LFM3-VL's videos (``models.lfm3vl.host.VideoPlan``: frames in pairs, one temporal patch each): the float64 encoder of
+"""LFM3-VL's videos (``models.video_plan``: frames in pairs, one temporal patch each): the float64 encoder of
 a pair (``ref.Encoder`` on its two frames: kernel t on frame t; an odd last frame alone, both kernels on it) against
 llama.cpp's pair embeddings (libmtmd), within llama.cpp's own distance from float64 as on images. On LFM3-VL-2B's BF16
 tower: llama.cpp's CPU runs a Q8_0 file's matmuls on 8-bit activations, 3-11% from float64 (a still image's 3-4%), too
@@ -36,7 +36,7 @@ def pair_pixels(path: str, heard: bool = False) -> list[np.ndarray]:
     """A video's pairs as the encoder's inputs: (2, 3, H, W) per pair, (3, H, W) for an odd last frame (normalized)."""
     data = VD.read(path)
     info = VD.probe(data)
-    plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=heard)
+    plan = H.video_plan(info.n_frames, info.fps, info.width, info.height, heard=heard)
     fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
     out = []
     for p in plan.pairs(len(fr)):
@@ -80,7 +80,7 @@ def test_npu_pairs(request: pytest.FixtureRequest, mmproj: str) -> None:
     for name in ("odd-25fps", "astronaut") if mmproj == "BF16" else ("odd-25fps",):
         data = VD.read(video_file(name))
         info = VD.probe(data)
-        plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=True)
+        plan = H.video_plan(info.n_frames, info.fps, info.width, info.height, heard=True)
         fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
         out = v.pairs(fr)
         assert len(out) == len(plan.pairs()) and all(e.shape[0] == plan.grid.tokens for e in out)

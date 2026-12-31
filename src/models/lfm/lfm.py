@@ -24,7 +24,6 @@ ASR and speech output are calls that hold the device (lane 0's sequence).
 
 import dataclasses
 import hashlib
-from collections import OrderedDict
 from collections.abc import Iterator
 from collections.abc import Sequence as Seq
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +53,7 @@ from ..sampling import Mask, Sampling
 from ..sequence import Sequence, splice_media
 from ..templating import TEMPLATE_KEY, file_template, render_template, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
+from ..video_plan import Videos, video_sequence
 from .image import LfmImage
 from .overlay import LfmOverlay
 from .prefill import LfmPrefill
@@ -63,7 +63,6 @@ SAMPLING = {"temp": 0.1, "top_k": 50, "penalty_repeat": 1.1}
 # a d1 decision model's images at most where its mmproj bounds no input image (``image_input_max_pixels``): its runner's
 # ``d1_vision_max_pixels``, 1638400, the budget it was trained and is served at
 D1_IMAGE_TOKENS = 1600
-KEEP_VIDEOS = 2  # (videos whose sequences are kept)
 REPLY_FRAMES = 2048  # (a spoken reply's speech frames at most: ``speech.interleave``)
 
 
@@ -156,7 +155,7 @@ class Lfm(Model):
         self.bos = int(self.gguf.meta["tokenizer.ggml.bos_token_id"])
         self.kv_k = kv_k
         self._npu = None
-        self._videos: OrderedDict[bytes, Sequence] = OrderedDict()  # (``video_sequence``'s last videos)
+        self._videos = Videos()  # (``video_sequence``'s last videos)
         toks = self.gguf.strings("tokenizer.ggml.tokens")
         self.banned = tuple(toks.index(t) for t in a_host.TEXT_ONLY_BANNED if t in toks)
         if mmproj is not None:
@@ -329,22 +328,17 @@ class Lfm(Model):
     def video_sequence(self, src: str | bytes, *, soundtrack: bool = True) -> Sequence:
         """A video (a file or its bytes) as the language model's tokens (``models.lfm3vl.host``: its frames' pairs
         through the vision encoder, ``NpuVision.pairs``; with LFM3-Omni's mmproj, which has the speech encoder too, its
-        soundtrack's rows after each pair, unless ``soundtrack`` is false). The last ``KEEP_VIDEOS`` videos' sequences
-        are kept (a conversation's video runs the encoders once)."""
+        soundtrack's rows after each pair, unless ``soundtrack`` is false); the last ones are kept (``Videos``)."""
         data = video.read(src)
-        key = hashlib.sha256(data).digest() + bytes([soundtrack])
-        if key in self._videos:
-            self._videos.move_to_end(key)
-            return self._videos[key]
+        return self._videos.get(hashlib.sha256(data).digest() + bytes([soundtrack]),
+                                lambda: self._read_video(data, soundtrack))
+
+    def _read_video(self, data: bytes, soundtrack: bool) -> Sequence:
+        """(``video_sequence`` of a file's bytes, not kept)"""
         info = video.probe(data)
         heard = self.audio is not None  # (the mmproj hears a video: LFM3-Omni's prompt layout)
-        plan = vl_host.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=heard)
-        got = [0]
-
-        def counted(frames: Iterator[np.ndarray]) -> Iterator[np.ndarray]:
-            for f in frames:
-                got[0] += 1
-                yield f
+        w, h = info.shown if soundtrack else (info.width, info.height)  # (a decision's frames as stored: llama-server's)
+        plan = vl_host.video_plan(info.n_frames, info.fps, w, h, heard=heard)
         rows = None
         with ThreadPoolExecutor(1) as pool, video.Frames(data, info, plan.indices, (plan.width, plan.height)) as fr:
             # (ffmpeg decodes the frames while the soundtrack is read and encoded; the pairs encoded as they come)
@@ -352,18 +346,17 @@ class Lfm(Model):
             if track is not None:  # (the soundtrack up to the planned pairs' end)
                 cut = plan.slices(len(track))[:len(plan.pairs())][-1][1]
                 emb = self.audio.embeddings(track[:cut])
-            embd = self.vision.pairs(counted(fr))
+            embd = self.vision.pairs(fr)
         if track is not None:
             slices = plan.slices(len(track))[:len(embd)]
+            if fr.got % 2 and fr.got < len(plan.indices):  # (llama.cpp's: no sound after half of a planned pair)
+                slices[-1] = (slices[-1][0], slices[-1][0])
             if slices[-1][1] != cut:  # (the stream ended early: fewer pairs)
                 emb = self.audio.embeddings(track[:slices[-1][1]])
             rows = [a_host.clip_sequence(emb[b:e]) for b, e in plan.rows(slices, len(emb))]
         grid = plan.grid
         pairs = [grid.sequence(e) for e in embd]
-        seq = self._videos[key] = vl_host.video_sequence(pairs, plan.stamps(got[0]), self.tokenizer.encode, rows)
-        if len(self._videos) > KEEP_VIDEOS:
-            self._videos.popitem(last=False)
-        return seq
+        return video_sequence(pairs, plan.stamps()[:len(pairs)], self.tokenizer.encode, rows)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*), else the model card's."""

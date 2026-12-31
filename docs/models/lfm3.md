@@ -116,7 +116,7 @@ image tokens take the encoder's rows in place of token embeddings (one position 
 (artlite-cli and [artlite-server](../server.md), whose chat messages then take `image_url` parts) loads the
 encoder. An image is resized whole, as transformers' processor and llama.cpp resize it: its sides to multiples of 32
 pixels at its aspect, between `--image-min-tokens` and `--image-max-tokens` tokens of 32 x 32 pixels (defaults 64 and
-4096, llama.cpp's; a 1024 x 768 photo is 768 tokens).
+4096; llama.cpp stops at 2116 unless told otherwise; a 1024 x 768 photo is 768 tokens).
 
 The encoder (`lfm3vl/encoder.py`) runs on the vision overlay (in a separate hardware context): 14 layers over the
 image's 16 x 16 patches, 8 of them a gated depthwise 3 x 3 convolution over the patch grid (a dedicated op on the cores:
@@ -163,7 +163,8 @@ artlite-cli -m LiquidAI/LFM3-VL-2B-GGUF/LFM3-VL-2B-QAD-Q4_0.gguf \
 
 A video (`--video`, artlite-server's `input_video` / `video_url` parts) needs FFmpeg's `ffmpeg` and `ffprobe` on PATH,
 which read its frames and its soundtrack with llama.cpp's commands, so that a prompt is llama-server's for the same file
-(its frames bit for bit, its token ids). As transformers' and llama.cpp's processors sample a video: 2 frames a second,
+(its frames bit for bit, its token ids); a phone's rotated video is read upright, and one with a pixel aspect ratio at
+the size it is shown in. As transformers' and llama.cpp's processors sample a video: 2 frames a second,
 at least 4 and at most 768 (LFM3-Omni-2B, which hears the soundtrack: 384), all at one size whose pixels over every
 frame stay under ~25 Mpx (a 30 s 720p video's frames are 832 x 480); consecutive frames in pairs, each pair one "image"
 whose two frames the encoder's patch embedding takes together, after a timestamp (`<0.5 seconds>`). LFM3-Omni hears the
