@@ -72,7 +72,7 @@ thought again, continues the cache. A budget of 0 ends the thought at once; wher
 as its prompt without a thought, the server uses that prompt. With `reasoning_control: true`, the control route ends the
 thought on demand (the web UI's button). A request's effort (chat's `reasoning_effort`, Responses' `reasoning.effort`,
 Anthropic's `output_config.effort`) sets the budget when the chat template renders no effort levels itself (Qwen3.5 /
-3.6, Gemma 4, LFM3, MiniCPM-V, MiniCPM5; Qwen3.8, Qwen4, Spark-X and Inkling 2 render their own): `none` disables the
+3.6, Gemma 4, LFM3, MiniCPM5; Qwen3.8, Qwen4, Spark-X and Inkling 2 render their own): `none` disables the
 thought, `minimal` gives 0 tokens, `low` 1024, `medium` 4096, and `high` and above the server's budget. Inkling 2 writes
 a short thought even at effort `none` (its template's budget is 0). `continue_final_message` (`true`, `"content"` or
 `"reasoning_content"`) continues the last message, an assistant's, from where its content (or its thought) ends, as the
@@ -378,7 +378,8 @@ output](#options-and-their-probabilities).
 A decision model (a GGUF file with `{arch}.decision.*` metadata and a `systemone` template) answers `/v1/systemone`
 as llama-server does (TypeSafe's System One API): a `state` (text, a JSON value or chat messages) and `questions`, each
 `{"type": "choice" | "score" | "noul", "instructions", "criteria"}` (a choice's options as an object, a score's 2 to
-10 levels as a list, a noul's optional `true` / `false` descriptions). Each question is one forward pass over its
+10 levels as a list, a noul's optional `true` / `false` descriptions; d1 has more types: [below](#d1s-typed-answers)).
+Each question is one forward pass over its
 prompt, no token generated: a choice's `choice`, `probabilities` and `confidence`, a score's expected level `score`,
 `legend`, `probabilities` and `confidence`, a noul's probability of true `noul`; `usage.input_tokens` counts every
 question's prompt. `/v1/models` reports such a model's `output_modalities` as `["decisions"]`, and its text routes (chat,
@@ -400,7 +401,7 @@ token's and each option's rows) and vllm-decision2 (a joint head over the rows a
 question), computed on the host from the prompt's output rows. Of the published files, vllm-sr's d3-lite and d3-nano
 (ggml-org's Q8_0), ggml-org's Kev-4B (Q4_K_M), Decision-2.0-Kai-0.6B (llama.cpp's converter run on vllm-sr's
 checkpoint: vllm-sr's own GGUF is a fork's format), LiquidAI's d1-2B (Q4_0, Q4_K_M, Q8_0) and d1-Omni-2B (Q8_0) run. A vllm-d3 model reads a prompt whole (its attention is non-causal): one prefill chunk of
-at most 2048 tokens (a longer prompt: 400), and it generates no text (d3-lite: a question of 103 / 256 / 1024 prompt
+at most 4096 tokens (a longer prompt: 400), and it generates no text (d3-lite: a question of 103 / 256 / 1024 prompt
 tokens in 31 / 37 / 109 ms, HTTP included); other types' questions share the state's tokens through the prompt cache. A request's questions run packed as embeddings' texts do: a vllm-d3 model's whole prompts;
 on a causal Qwen3.5 model the state once, then the questions packed after it, each continuing the state's Gated
 DeltaNet and attention state, or the questions' whole prompts packed, whichever the estimates say is faster (Kev-4B, 8
@@ -409,19 +410,20 @@ a 150-650-token state: 1.6-2.1x faster, the same answers). Other types (laya, cl
 answer 501.
 
 Pictures (a d3 or d1 model started with its `--mmproj`; the router pairs the mmproj of the model's directory by
-itself): a request's `images` (or `files`) as data URIs, or a chat state's messages with `image_url` parts, at most 8;
-they head the state, each through the vision encoder once ([d3](models/qwen35.md#decision-models-vllm-d3-kev),
+itself): a request's `images` (or `files`) as data URIs, or a chat state's messages with `image_url` parts, at most 8
+files (d1: 16); they head the state, each through the vision encoder once ([d3](models/qwen35.md#decision-models-vllm-d3-kev),
 [d1](models/lfm3.md#d1-2b-decision-model)), as llama-server places them (`usage.input_tokens` counts their tokens).
 The answers are llama-server's within the model's usual difference (d1-2B Q4_0 57 / 57, d3-lite 56 / 57, d3-nano
 57 / 57 on 57 questions about pictures); a question about a 512 x 512 picture takes 68-104 ms through the server
 (1280 x 1280: 0.5-1.1 s), 8 questions about it 126 ms (d1, one sequence) to 561 ms (d3-nano). A file's
-`decision.temperature.image` (llama-server's), where it has one, calibrates a request with pictures. A d1 model's
-requests also take videos (data URIs, a chat state's `video_url` parts: their frames, as d1's runner reads them; FFmpeg
-on PATH), and d1-Omni's audio clips (data URIs, `input_audio` parts) and spoken questions (a question's
+`decision.temperature.image` (llama-server's), where it has one, calibrates a request with pictures.
+Both also take videos (data URIs in `files`, or d3's in `videos`; a chat state's `video_url` parts; FFmpeg on PATH):
+their frames, as each model's runner reads them (d3: 4 to 32 frames of at most 196 tokens a pair, after its pictures).
+d1-Omni takes audio clips (data URIs in `files` or `audio`, `input_audio` parts) and spoken questions (a question's
 `instructions` an `input_audio` part: heard where its text would be, after the state's media), as llama-server
 reads them (d1-Omni-2B Q8_0: all 9 answers about a clip, a picture with a spoken question and a video llama-server's, the
-probabilities within 0.024). Without the encoder they take, pictures, video and audio answer 501, as do audio and video
-for the other types.
+probabilities within 0.024). Without the encoder they take, pictures, video and audio answer 501, as do the
+media that a type does not read.
 
 A d1 model reads a request's questions the way d1's own runner and llama-server do (its `set` attention): the state
 once, then up to 16 questions after it in one sequence, each answered at its last token. The state's tokens see every
@@ -429,6 +431,31 @@ token; a question's tokens see the state and that question. A request's `"set_si
 questions share a sequence: `1` reads each question alone (its probabilities then differ by up to ~0.25 from those in a
 sequence). A sequence is one prefill chunk of at most 4096 tokens (a question that would take it further starts the next
 one). A choice's `confidence` is its probability and a score is the median level (d1's API).
+
+### d1's typed answers
+
+d1-2B and d1-Omni-2B also answer these, as llama-server does, calibrated by the tables in their files:
+
+| question | fields | answer |
+|---|---|---|
+| `choice` with `"multiple": true` | `criteria` | `choices`: the options that apply (0.5 or more), each option's `probabilities` |
+| `number` | `range` `[low, high]`, `step` (at most 128 values), `unit` | `number`: the median estimate, `interval`: the 10th and 90th percentiles, `unit` |
+| `box` | | `box`: `top`, `bottom`, `left`, `right` as fractions of the picture (`null`: `found` is below 0.5), `found`, `confidence` |
+| `boxes` | `max` (1 to 16, default 16) | `boxes` in reading order, `count`, `at_least` (all that were read are there: there may be more), `presence` |
+
+A `box` or `boxes` question needs exactly one picture in the request. The request's options: `score_readout` (`median`,
+`mean` or `argmax`: how a score's level is read) and `abstain_below` (a share from 0 to 1: a choice with an "I don't
+know" option takes it where the best other option has less than this share of the others' probability).
+
+```bash
+curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '{
+  "state": "The kettle arrived in nine days and I paid 45 euros for it.",
+  "questions": {
+    "days": {"type": "number", "instructions": "How long did the delivery take?", "range": [0, 30], "step": 1,
+             "unit": "days"},
+    "about": {"type": "choice", "multiple": true, "instructions": "What does the review mention?",
+              "criteria": {"delivery": null, "price": null, "colour": null}}}}'
+```
 
 ## Speech
 

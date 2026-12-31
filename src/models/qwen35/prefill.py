@@ -136,6 +136,8 @@ SIZES = SMALL + tuple(range(SUB, 2049, SUB))  # chunk sizes (a flash attention d
 # an MoE model's: its experts' weights stream once per chunk, so a prompt of up to 4096 tokens runs as one (Qwen4's 3000
 # tokens: 1.97 s as 3072, 2.33 s as two of 1536; 2078 tokens: 1.53 s as 2304, 1.79 s as 64 + 2048)
 MOE_SIZES = SIZES + tuple(range(2048 + SUB, 4097, SUB))
+# a non-causal model's (vllm-d3): its prompt is one chunk, with a video's frames up to ~3400 tokens
+WHOLE_SIZES = SIZES + (3072, 4096)
 SPLIT_T = 2304  # a chunk size of the split attention (``SPA.SplitAttnOperator``: 24 passes of 96, 9 sub-chunks)
 SPLIT_PREP = 384  # tokens per AttnPrep of a split chunk (whole 96-query passes; a BD repeats per 8 tokens, at most 64 times)
 MAX_T = MOE_SIZES[-1]
@@ -157,7 +159,8 @@ ATTN_CYC_SPLIT = 1770  # (the split attention: cycles per 32-key group of a 96-q
 
 class QwenPrefill(ChunkPrefill):
     """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (empty: ``SIZES``, an MoE model's
-    ``MOE_SIZES``; those within the overlay's caches: a larger chunk's transfers leave them); ``run`` runs one."""
+    ``MOE_SIZES``, a non-causal model's ``WHOLE_SIZES``; those within the overlay's caches: a larger chunk's transfers
+    leave them); ``run`` runs one."""
 
     SUB, SMALL, MAX_T, MIN_TOKENS, NAME, KV_PAD = SUB, SMALL, MAX_T, 3, "qwen_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
@@ -171,7 +174,7 @@ class QwenPrefill(ChunkPrefill):
         """draft, dflash: an MTP drafter, a DFlash2 drafter whose records a chunk writes; precise: the attention's P as
         hi + lo panels (``prefill.attn256.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
         output's own rounding: the readout models); pack: packed chunks of every size (``run_packed``)."""
-        default = MOE_SIZES if overlay.cfg.moe else SIZES
+        default = MOE_SIZES if overlay.cfg.moe else SIZES if overlay.cfg.causal else WHOLE_SIZES
         # (the split attention's chunks where it applies: a chat model's prefill alone)
         self.split = SPA.applies(overlay.cfg) and not precise and not pack and draft is None and dflash is None
         if self.split:
@@ -230,8 +233,8 @@ class QwenPrefill(ChunkPrefill):
                                             kv_pad=pad, t_param=CHUNK_T, periodic=True)
                      for T in self.sizes} if self.att else {}
         pack = pack and not cfg.moe and draft is None and dflash is None  # (a dense model's prefill alone)
-        self.pack_sizes = self.sizes if pack else ()
-        self.span = self.sizes[-1] if pack else 0  # (the attention streams a packed chunk whole: any input that fits)
+        self.pack_sizes = tuple(T for T in self.sizes if T <= SIZES[-1]) if pack else ()
+        self.span = self.pack_sizes[-1] if pack else 0  # (the attention streams a packed chunk whole: any input that fits)
         self.pattn = {T: AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal,
                                                 pp=2 if precise else 1, pack=True, kv_pad=pad, t_param=CHUNK_T,
                                                 periodic=True)

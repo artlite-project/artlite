@@ -169,7 +169,7 @@ Nothing is written to disk. The prefill's buffers (a chunk's activations) take 0
 vllm-sr's d3-lite (Qwen3.5-0.8B's shapes) and d3-nano (2B) answer questions about a state with the logits of the
 options' label tokens at a prompt's last token ([artlite-server's `/v1/systemone`](../server.md#decisions); no text
 generation). Their full-attention layers are non-causal (`qwen35.attention.causal` false): a prompt runs whole in one
-prefill chunk (up to 2048 tokens) whose attention passes see all of its tokens, the padding after them masked; the Gated
+prefill chunk (up to 4096 tokens) whose attention passes see all of its tokens, the padding after them masked; the Gated
 DeltaNet layers stay recurrent. Every tensor of ggml-org's files is Q8_0 (8-row tiles; gate / up in passes of half a
 group; d3-lite's down, of its ffn 3584, reads 3.5 of a row's 4 tiles), and the weights go to the NPU without the LM head
 (an option label's logit is the host's: 0.59 instead of 0.87 GB, d3-nano 1.56 instead of 2.14). On 320 questions (SST-2,

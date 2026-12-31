@@ -393,14 +393,21 @@ curl http://127.0.0.1:8080/v1/systemone -H "Content-Type: application/json" -d '
 
 A request's pictures (`images`, or a chat state's `image_url` parts: [Decisions](../server.md#decisions)) head its
 state, each its tokens between `<|vision_start|>` and `<|vision_end|>`, as d1's runner and llama-server place them.
-A picture takes 64 to 1600 tokens of 32 x 32 pixels (d1's runner's budget, which it was trained at; llama-server reads
-up to 4096: `--image-max-tokens 1600` there gives the same sizes); a state with its pictures fits one chunk of 4096
-tokens. A video (a data URI, a chat state's `video_url` part) is its frames' pairs, as d1's runner reads them
-([Videos](#videos)), without its soundtrack.
+A picture above 1638400 pixels is first downscaled to as many (the mmproj's `image_input_max_pixels`: d1's runner's
+budget, which it was trained at), then resized as [LFM3-VL's](#lfm3-vl-2b-images): 64 to about 1600 tokens of 32 x 32
+pixels, as llama-server reads it; a state with its pictures fits one chunk of 4096 tokens. A video (a data URI, a chat
+state's `video_url` part) is its frames' pairs, as d1's runner reads them ([Videos](#videos)): without its soundtrack,
+at the stored size (a pixel aspect ratio is not applied).
+
+Besides a choice, a score and a yes / no probability, d1 reads several options at once, a number in a range, the box of
+a thing in a picture and the boxes of every one of them ([typed answers](../server.md#d1s-typed-answers)), all from the
+same forward pass: a number is read at one position (the distribution over up to 128 values), several options at one
+each, a box at 5 (whether it is there, then its edges in thousandths of the picture). A sequence's questions are read at
+256 positions at most, as llama-server's.
 
 LiquidAI's d1-Omni-2B is d1 with LFM3-Omni's encoders (`LiquidAI/d1-Omni-2B-GGUF`: `d1-Omni-2B-Q8_0.gguf`, its mmproj
-`mmproj-d1-Omni-2B-Q8_0.gguf`): a request's media can also be audio clips (data URIs, `input_audio` parts; a video
-still its frames alone, as d1's runner reads it), and a question can be spoken (its `instructions` an `input_audio`
+`mmproj-d1-Omni-2B-Q8_0.gguf`): a request's media can also be audio clips (data URIs, `input_audio` parts; at another
+sample rate than 16 kHz resampled by a windowed sinc, as d1's runner does; a video still its frames alone), and a question can be spoken (its `instructions` an `input_audio`
 part: heard where its text would be), as llama-server reads them. Against llama-server on the CPU, each question
 alone: the same answer on 316 of the 320 text questions above (the other four near ties, within 0.02), the largest
 difference in a probability 0.033 (median 0.004); about media the same on all 9, within 0.030. Through the
