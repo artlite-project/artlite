@@ -17,7 +17,7 @@ vocabulary, chat template and weights, read from the safetensors at every load: 
 `Qwen3ForCausalLM`, `LlamaForCausalLM`, `Qwen3_5ForConditionalGeneration` (its MTP block as the drafter),
 `MossTranscribeDiarizeForConditionalGeneration` (speech: [MOSS-Transcribe-Diarize](moss.md)); BF16, F16 or F32
 weights run as BFP16 tiles, as a BF16 GGUF does. Tested: Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
-lmstudio-community/Llama-3.2-1B-Instruct (the same logits as their converted GGUFs), OpenMOSS-Team/MOSS-Transcribe-Diarize
+unsloth/Llama-3.2-1B-Instruct (the same logits as their converted GGUFs), OpenMOSS-Team/MOSS-Transcribe-Diarize
 (its audio tower as the mmproj, [transcription](moss.md)).
 
 ParoQuant (PARO) checkpoints, int4 or int5 (`int5-bitplane`) with groups of 128 (`quantization_config.quant_method`

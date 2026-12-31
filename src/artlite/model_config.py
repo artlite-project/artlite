@@ -538,7 +538,7 @@ def inkling_mmproj_of(model: str) -> str | None:
 # Hugging Face checkpoint directories (``artlite.hf_model``: a directory opens as a model file): bf16 / fp16 originals,
 # and z-lab's ParoQuant (PARO) checkpoints
 HF_CHECKPOINTS = {"qwen3-0.6B": "Qwen/Qwen3-0.6B", "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
-                  "llama-1B": "lmstudio-community/Llama-3.2-1B-Instruct",
+                  "llama-1B": "unsloth/Llama-3.2-1B-Instruct",
                   "qwen3-0.6B-paro": "z-lab/Qwen3-0.6B-PARO", "qwen3-8B-paro": "z-lab/Qwen3-8B-PARO",
                   "qwen3.5-0.8B-paro": "z-lab/Qwen3.5-0.8B-PARO", "qwen3.8-27B-paro": "z-lab/Qwen3.8-27B-PARO",
                   "qwen3.8-27B-paro-int5": "Launch80/Qwen3.8-27B-PARO-int5",
