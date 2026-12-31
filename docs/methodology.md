@@ -24,8 +24,8 @@ were measured so, else each runtime's fastest.
 | machine | ASUS ROG Flow Z13 (2025, GZ302EA), BIOS 314 |
 | processor | AMD Ryzen AI Max+ 395: 16 Zen 5 cores, Radeon 8060S iGPU, XDNA 2 NPU |
 | memory | 128 GB LPDDR5X-8000, 256-bit (256 GB/s) |
-| OS | Gentoo Linux, kernel 7.2.9 (7.2.14 from 2026-11-10, 7.3.5 for the runs from 2026-11-22) |
-| NPU driver and firmware | `amdxdna` from AMD's xdna-driver (2.21.70-790-g49fe4e13; 2.21.70-873-gca385d85 for the runs from 2026-11-22), NPU firmware 1.1.2.65 (xdna-driver's build, `npu.dev.sbin`; linux-firmware's `npu_7.sbin` 1.1.2.65 measures the same) |
+| OS | Gentoo Linux, kernel 7.2.9 (7.2.14 from 2026-11-10, 7.3.5 from 2026-11-22, 7.3.9 for the runs from 2026-12-21) |
+| NPU driver and firmware | `amdxdna` from AMD's xdna-driver (2.21.70-790-g49fe4e13; 2.21.70-873-gca385d85 from 2026-11-22, 2.21.70-973-gd382dec9 for the runs from 2026-12-21), NPU firmware 1.1.2.65 (xdna-driver's build, `npu.dev.sbin`; linux-firmware's `npu_7.sbin` 1.1.2.65 measures the same) |
 | power | ACPI platform profile `performance` in both of its handlers (amd-pmf and asus-wmi: `/sys/class/platform-profile/*/profile`; `/sys/firmware/acpi/platform_profile` reads `custom` when they differ); NPU power mode: the driver's default for Artlite (it sets none), `turbo` for FastFlowLM and OpenFlowLM |
 
 One NPU job at a time, with no other heavy CPU load.
@@ -99,6 +99,7 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | MiniCPM5 2B | Q4_K_M | [openbmb/MiniCPM5-2B-GGUF](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF/blob/main/MiniCPM5-2B-Q4_K_M.gguf) `MiniCPM5-2B-Q4_K_M.gguf` | `ec2d58016400` | 2026-12-23 |
 | MiniCPM5 1B | Q4_K_M | [openbmb/MiniCPM5-1B-GGUF](https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/blob/main/MiniCPM5-1B-Q4_K_M.gguf) `MiniCPM5-1B-Q4_K_M.gguf` | `81b64d05a23b` | 2026-12-23 |
 | Inkling 2 Mini | UD-Q4_K_XL | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file) `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (saved as `Inkling-2-Mini-UD-Q4_K_XL.gguf`), its drafter [`dspark-Inkling-2-Mini-Q8_0.gguf`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/main/dspark-Inkling-2-Mini-Q8_0.gguf) | `e64276656f07`, `3da00cf7c31b` | 2026-12-25 |
+| gpt-oss-20b | Q4_K_M | [unsloth/gpt-oss-20b-GGUF](https://huggingface.co/unsloth/gpt-oss-20b-GGUF/blob/main/gpt-oss-20b-Q4_K_M.gguf) `gpt-oss-20b-Q4_K_M.gguf` | `c27536640e41` | 2027-01-01 |
 | Qwen4 35B-A3B | UD-IQ4_XS | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, its vision encoder [`mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf), its DFlash2 drafter [`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf) (its MTP layer is in the first file) | `9ac1d6d20765`, `419b93856e79`, `db3ccef72749`, `6105d5449d57` | 2026-12-31 |
 
 sha256: the first 12 hex digits of the file's, the same as Hugging Face's LFS object id (a checkpoint directory: its
@@ -125,6 +126,7 @@ the date of the runs, with the toolchain pinned then:
 | 2026-12-23 | 1.5.1.dev71+gfdd9578 | 22.0.0.2026121001+ec00ccf6 |
 | 2026-12-25 | 1.5.1.dev82+g242d498 | 23.0.0.2026122301+a4c2bbf4 |
 | 2026-12-31 | (none: Artlite's array builder) | 23.0.0.2026122301+a4c2bbf4 |
+| 2027-01-01 | (none: Artlite's array builder) | 23.0.0.2026122301+a4c2bbf4 |
 
 The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama files but the BF16 ones and 3B Q3_K_M,
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and
