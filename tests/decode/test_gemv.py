@@ -44,7 +44,8 @@ PACK = [("Q4_0", 9216, 2), ("Q8_0", 9216, 2), ("Q4_K", 9280, 4), ("Q5_K", 9280, 
         ("IQ2_XS", 9280, 4), ("IQ2_S", 9280, 4), ("IQ2_S", 9216, 4), ("IQ1_S", 9280, 4), ("IQ1_M", 9280, 4),
         ("IQ1_S", 9216, 4), ("Q6_KH", 9280, 4), ("Q4_1_64", 9216, 4), ("NVFP4", 9216, 4), ("NVFP4", 9280, 4),
         ("Q8_0H", 9216, 4), ("Q2_0", 9280, 4), ("MXFP4", 9216, 4), ("MXFP4", 8704, 4), ("MXFP4", 4352, 4),
-        ("MXFP4", 9216, 2), ("Q5_0", 9216, 4), ("Q5_0", 8704, 4), ("Q5_0", 704, 4), ("Q5_0", 9216, 2)]
+        ("MXFP4", 9216, 2), ("Q5_0", 9216, 4), ("Q5_0", 8704, 4), ("Q5_0", 704, 4), ("Q5_0", 9216, 2),
+        ("Q5_1", 9216, 4), ("Q5_1", 9280, 4), ("Q5_1", 768, 4), ("Q5_1", 9216, 2)]
 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "NSB"), PACK, ids=[f"{f}-{s}-nsb{n}" for f, s, n in PACK])
@@ -75,7 +76,8 @@ def test_pack_native(qtype: str, S_BYTES: int, NSB: int) -> None:
 # (GGUF type, tile bytes, rows per tile row G): an MoE's downs (K 256 and 512 in tiles of 1024 columns)
 GROUPS = [("Q4_K", 9280, 4), ("Q6_K", 9280, 4), ("Q4_K", 9280, 2), ("Q6_K", 9280, 2), ("Q3_K", 9280, 4),
           ("IQ3_XXS", 9280, 4), ("Q5_K", 9280, 2), ("Q4_1_64", 9216, 4), ("Q2_0", 9280, 2), ("MXFP4", 9216, 2),
-          ("MXFP4", 9216, 4), ("MXFP4", 9216, 8), ("Q5_0", 9216, 4), ("Q5_0", 9216, 8), ("Q4_0", 9280, 2), ("Q4_1", 9280, 4)]
+          ("MXFP4", 9216, 4), ("MXFP4", 9216, 8), ("Q5_0", 9216, 4), ("Q5_0", 9216, 8), ("Q4_0", 9280, 2), ("Q4_1", 9280, 4),
+          ("Q5_1", 9280, 4)]
 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "G"), GROUPS, ids=[f"{f}-G{g}" for f, _, g in GROUPS])
@@ -105,7 +107,7 @@ def test_pack_native_groups(qtype: str, S_BYTES: int, G: int) -> None:
 
 
 @pytest.mark.parametrize(("fmt", "S_BYTES"), [("MXFP4", 9216), ("MXFP4", 8704), ("Q5_0", 9216), ("Q5_0", 8704),
-                                              ("Q4_0", 9216), ("Q4_1", 9216)])
+                                              ("Q4_0", 9216), ("Q4_1", 9216), ("Q5_1", 9216)])
 def test_pack_native_k_slice(fmt: str, S_BYTES: int) -> None:
     """A K of part of a super-block (2880 columns, 90 GGUF blocks) through the packer's K slice, 3 chunks of 1024: as the
     numpy packer packs the rows' fields, zero fields past the row's end (weights of exactly zero there)."""
@@ -147,7 +149,8 @@ def test_pack_native_bias(fmt: str, S_BYTES: int, NSB: int, nch: int, G: int) ->
                                                                   ("Q8_0", 2880, 3, 1, 0), ("MXFP4", 480, 1, 2, 0),
                                                                   ("MXFP4", 480, 1, 2, 2), ("Q5_0", 416, 1, 2, 1),
                                                                   ("Q4_0", 2880, 3, 1, 0), ("Q4_1", 2880, 3, 1, 0),
-                                                                  ("Q4_0", 416, 1, 2, 1), ("Q4_1", 416, 1, 2, 1)])
+                                                                  ("Q4_0", 416, 1, 2, 1), ("Q4_1", 416, 1, 2, 1),
+                                                                  ("Q5_1", 2880, 3, 1, 0), ("Q5_1", 416, 1, 2, 1)])
 def test_pack_native_digits(fmt: str, cols: int, nch: int, G: int, digit0: int) -> None:
     """A value per row as weights in the row's padding columns: the tiles of the rows with GGUF blocks of its digits
     (``pack_ref.digit_blocks``) after them, which add up to it: to the last bits of an fp32 or half the least fp16 scale from
@@ -240,8 +243,9 @@ def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:
         return per(f["d"], 32) * (q - 8)
     if fmt == "Q5_0":
         return per(f["d"], 32) * (q - 16)
-    if fmt in ("Q4_1", "Q4_1_64"):
-        return per(f["d"], 32) * (q - 8) + per(centered(f["d"], f["m"], 8), 32)
+    if fmt in ("Q4_1", "Q4_1_64", "Q5_1"):
+        z = 16 if fmt == "Q5_1" else 8
+        return per(f["d"], 32) * (q - z) + per(centered(f["d"], f["m"], z), 32)
     if fmt == "Q8_0":
         return per(f["d"], 32) * q
     if fmt == "Q2_0":
@@ -317,6 +321,7 @@ GEMV = [
     ("MXFP4", 9280, 4, ("random",), "MXFP4"),
     ("Q5_0", 9216, 4, ("gpt-oss",), "blk.0.attn_q.weight"),  # (13 rows)
     ("Q5_0", 9280, 4, ("random",), "Q5_0"),
+    ("Q5_1", 9280, 4, ("random",), "Q5_1"),  # (12 rows)
     ("Q8_0H", 9216, 4, ("inkling",), "output.weight"),  # (16 rows: the high plane of a Q8_0 head)
     ("Q8_0H", 9280, 4, ("random",), "Q8_0"),
     ("Q2_0", 9280, 4, ("random",), "Q2_0"),  # (32 rows; Qwen4-35B-A3B-GSQ-RCO's K builds hold it in routed experts only)
@@ -443,7 +448,7 @@ GROUPS = [
 GROUPS = [(*c, 4) for c in GROUPS] + [
     (f, 9280, 4, ("random",), f, slots) for slots in (4, 8)
     for f in ("Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS",
-              "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4", "Q5_0", "Q4_0", "Q4_1", "Q4_1_64")
+              "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4", "Q5_0", "Q5_1", "Q4_0", "Q4_1", "Q4_1_64")
     if slots == 4 or f in mmv.GEMV8_FORMATS] + [("BFP16", 9216, 4, ("random", "wide"), "BF16", slots) for slots in (4, 8)]
 
 

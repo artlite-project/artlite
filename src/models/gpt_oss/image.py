@@ -1,5 +1,6 @@
 """The weight image of a gpt-oss model (``moe.image.AttentionMoeImage``): tiles over K chunks of 1024 columns (``KC``),
-objects of 9216 B (16 rows of MXFP4 or Q4_K, 13 of Q5_0, BFP16's and Q8_0's 8).
+objects of 9216 B (16 rows of MXFP4 or Q4_K, 14 of Q4_0 or Q4_1, 13 of Q5_0, 11 of Q5_1, 8 of BFP16 and Q8_0: q's, k's
+and v's types leave room for biases, ``gemv.tile_rows_of``).
 
 The hidden size (2880) is no whole number of K chunks or of the columns' C objects: the decode runs on ``VK`` = 3072
 channels whose last 192 are zeros, 384 a column. The tensors' rows of 2880 columns are padded with zeros at load (whole
@@ -33,6 +34,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from artlite.decode.gemv import BIASED, tile_rows_of
 from artlite.decode.image import TileImage, column_rows, f32_planes, group_rows
 from artlite.decode.protocol import C_LEN
 from artlite.decode.route import column_experts
@@ -47,7 +49,6 @@ KC = 1024  # K chunk of a tile
 VK = 3 * KC  # the decode's channels: the hidden size padded to whole K chunks, 384 a column
 PARTS = 3  # the parts of an expert half's FFN outputs (480 each: a row group's 512 with zeros)
 EXPERT_PARTS = tuple((f"exp_gu{p or ''}", f"exp_down{p or ''}") for p in range(PARTS))  # their regions
-BIASED = ("Q5_0", "Q8_0")  # the types of q, k and v: their tiles end in room for the rows' biases, and the packer writes digits
 NORMS = {"qkv": "attn_norm", "moe_in": "post_attention_norm"}  # a layer's normed phases: their RMSNorm
 
 
@@ -84,8 +85,9 @@ class GptOssImage(AttentionMoeImage):
                                       f"{E} experts of {F}: this code takes gpt-oss-20b's shape")
         if vocab is None:
             vocab = -(-cfg.vocab_size // (COLS * C_LEN)) * COLS * C_LEN
-        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=VK, tile_bytes=FORMATS["BFP16"].tile_bytes(KC // 256),
-                         vocab=vocab)
+        S = FORMATS["BFP16"].tile_bytes(KC // 256)
+        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=VK, tile_bytes=S, vocab=vocab,
+                         max_rows={f: tile_rows_of(f, S, KC // 256, bias=True) for f in BIASED})
         self._down_rows: dict[int, np.ndarray] = {}  # (R -> the slabs' down rows: every layer's)
         self._gu_rows = [part_gu_rows(E, F, p) for p in range(PARTS)]
         for L in self.layers:
@@ -130,6 +132,10 @@ class GptOssImage(AttentionMoeImage):
         self._planes.update(planes)
         self._add(L, "moe_in", [("router", planes, f32_planes(column_experts(E)))], H)
         gu, down = (b + "ffn_gate_exps.weight", b + "ffn_up_exps.weight"), b + "ffn_down_exps.weight"
+        for name in (*gu, down):  # (the prefill's expert GEMMs are planned for MXFP4's tiles of 16 rows)
+            if self.fmt(name) != "MXFP4":
+                raise NotImplementedError(f"{self.gguf.path}: {name}: experts of type {self.qtype(name)}: gpt-oss's are "
+                                          "MXFP4 (as in OpenAI's checkpoint and the published files)")
         n, K = F // 2 // PARTS, KC // 2
         self.view(down, 0, cols=F // 2)  # (a row of the view: a half's columns, 2 (e H + o) + h of the file's row e H + o)
         R = self.R[self.fmt(down)]

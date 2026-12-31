@@ -408,11 +408,11 @@ def _ratio(img: object, region: object) -> torch.Tensor:
 
 
 # (format, tiles per pass): super-block unit formats in passes no test file holds (IQ3_S and IQ4 outside gate / up, IQ2;
-# NVFP4: random blocks, every scale byte; MXFP4; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only; Q5_0:
-# Q5_K's planar path with its own header kernel), and Q5_K's and P5_128's dequant at 64 and at 96 rows of the MMUL
+# NVFP4: random blocks, every scale byte; MXFP4; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only; Q5_0, Q5_1:
+# Q5_K's planar path with their own header kernel; Q4_1: 14-row tiles, planar), and Q5_K's and P5_128's dequant at 64 and at 96 rows of the MMUL
 UNIT = [("IQ3_S", 6), ("IQ4_NL", 8), ("IQ4_XS", 4), ("IQ2_XXS", 6), ("IQ2_XS", 3), ("IQ2_S", 6), ("IQ1_S", 4),
         ("IQ1_M", 3), ("NVFP4", 8), ("NVFP4", 3), ("Q2_0", 3), ("Q5_K", 4), ("Q5_K", 7), ("P5_128", 4),
-        ("MXFP4", 4), ("MXFP4", 3), ("Q5_0", 4), ("Q5_0", 7)]
+        ("MXFP4", 4), ("MXFP4", 3), ("Q5_0", 4), ("Q5_0", 7), ("Q5_1", 4), ("Q5_1", 7), ("Q4_1", 4)]
 
 
 @pytest.mark.parametrize(("fmt", "tiles"), UNIT, ids=[f"{f}-t{t}" for f, t in UNIT])

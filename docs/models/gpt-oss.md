@@ -26,11 +26,11 @@ $ARTLITE_MODELS_DIR/unsloth/gpt-oss-20b-GGUF/   unsloth/gpt-oss-20b-GGUF
     gpt-oss-20b-Q4_K_M.gguf                     (11.6 GB)
 ```
 
-unsloth's Q6_K, Q8_0, UD-Q4_K_XL, UD-Q6_K_XL and UD-Q8_K_XL and ggml-org's MXFP4 load too: a file's queries, keys and
-values must be Q5_0 or Q8_0. Refused as they load, with a message that names the type: unsloth's Q2_K, Q2_K_L, Q3_K_S,
-Q3_K_M, Q4_0, Q4_1, Q4_K_S, Q5_K_S, Q5_K_M and F16 (other types there). They offer little: the experts, most of every
-file, are the same MXFP4 values in all of them, so the smaller files save at most 0.2 GB over Q4_K_M. The models
-directory: [Installation](../install.md#models-directory).
+unsloth's Q4_0, Q4_1, Q4_K_S, Q5_K_S, Q5_K_M, Q6_K, Q8_0, UD-Q4_K_XL, UD-Q6_K_XL and UD-Q8_K_XL and ggml-org's MXFP4
+load too: a file's queries, keys and values must be Q4_0, Q4_1, Q5_0, Q5_1 or Q8_0, its experts MXFP4. Refused as they
+load, with a message that names the type: unsloth's Q2_K, Q2_K_L, Q3_K_S, Q3_K_M and F16 (other types there). They offer
+little: the experts, most of every file, are the same MXFP4 values in all of them, so the smaller files save at most 0.2
+GB over Q4_K_M. The models directory: [Installation](../install.md#models-directory).
 
 ## Thinking and tools
 

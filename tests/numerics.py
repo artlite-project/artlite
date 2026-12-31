@@ -164,11 +164,11 @@ def q8_k(x: object) -> np.ndarray | torch.Tensor:
 
 def ggml_act(x: object, qtype: str) -> np.ndarray | torch.Tensor:
     """x as llama.cpp's CPU matmul of a ``qtype`` weight reads it (the weight type's ``vec_dot_type``): Q8_0 blocks for
-    Q8_0, Q4_0, Q4_1 (Q8_1: their values with sums), Q5_0, IQ4_NL, Q2_0, MXFP4 and NVFP4, Q8_K for the K-quants and IQ4_XS, bf16 for BF16, fp16 for F16, x
+    Q8_0, Q4_0, Q5_0, Q4_1, Q5_1 (Q8_1: their values with sums), IQ4_NL, Q2_0, MXFP4 and NVFP4, Q8_K for the K-quants and IQ4_XS, bf16 for BF16, fp16 for F16, x
     for F32."""
     if qtype == "F32":
         return x
-    if qtype in ("Q8_0", "NVFP4", "MXFP4", "Q4_0", "Q4_1", "Q5_0", "IQ4_NL", "Q2_0"):
+    if qtype in ("Q8_0", "NVFP4", "MXFP4", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "IQ4_NL", "Q2_0"):
         return q8_0(x)
     if qtype in ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"):
         return q8_k(x)

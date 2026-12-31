@@ -56,11 +56,11 @@ They draft with their MTP block (the repository has no DFlash2 drafter). After 1
 from llama.cpp's serial run is 0.022 for IQ3_S (llama.cpp's batched run: 0.027) and 0.026 for Q3_K (0.021); a
 decode step takes 48.8 ms (IQ3_S) and 52.1 ms (Q3_K).
 
-Other builds run as well (`-m` with the file's path): those of llama.cpp's `llama-quantize`, with an importance matrix or
-without, in one file or split, whose tensors mix the K, IQ, Q4_0, Q8_0, BF16 and F32 types, with or without an MTP block,
-also where a layer's experts have their gate and up projections in two different types (as in most of bartowski's builds,
-Q4_K_M among them). Their n-gram table may be of any of those types, of Q4_1, Q5_0, Q5_1 or Q2_0. A file is refused as it
-loads, with the tensor named, when a weight outside the n-gram table is of a type without a kernel (Q4_1, Q5_0, Q5_1).
+Other builds run as well (`-m` with the file's path): those of llama.cpp's `llama-quantize`, with an importance matrix
+or without, in one file or split, whose tensors mix the K, IQ, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, BF16 and F32 types, with or
+without an MTP block, also where a layer's experts have their gate and up projections in two different types (as in most
+of bartowski's builds, Q4_K_M among them). Their n-gram table may be of any of those types or of Q2_0. A file is refused
+as it loads, with the tensor named, when a weight is of a type without a kernel.
 
 The models directory: [Installation](../install.md#models-directory).
 

@@ -1,8 +1,8 @@
 # Llama 3 on the NPU
 
-Llama-3.2-1B-Instruct, Llama-3.2-3B-Instruct and Llama-3.1-8B-Instruct (the shapes and the llama3 RoPE scaling come
-from the GGUF file's metadata), GGUF files of Q4_K_M / Q4_K_S, Q5_K_M, Q6_K, Q4_0, Q4_1, Q3_K_M / Q3_K_L, Q2_K and
-BF16 weights (BF16 tensors as bfp16 tiles). Running them: [artlite-cli](../cli.md).
+Llama-3.2-1B-Instruct, Llama-3.2-3B-Instruct and Llama-3.1-8B-Instruct (the shapes and the llama3 RoPE scaling come from
+the GGUF file's metadata), GGUF files of Q4_K_M / Q4_K_S, Q5_K_M, Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q3_K_M / Q3_K_L, Q2_K
+and BF16 weights (BF16 tensors as bfp16 tiles). Running them: [artlite-cli](../cli.md).
 
 ## Speed
 

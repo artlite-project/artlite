@@ -104,8 +104,8 @@ def line_window(carry: tuple[tuple[int, int], ...], n_out: int) -> int:
 
 def planar(fmt: str, rows: int, kc: int) -> bool:
     """GemmQdOperator reads these tiles through the planar gather (any row count: the memtile collects a
-    k-tile's 32-byte planes, or words of word-major tiles, of the pass's rows, ``TileFormat.planes``): Q5_K, Q6_K,
-    Q2_K, Q3_K, and Q4_0 / Q4_1 tiles of other than 16 rows or of 512 columns."""
+    k-tile's 32-byte planes, or words of word-major tiles, of the pass's rows, ``TileFormat.planes``): Q2_K, Q3_K,
+    Q5_0, Q5_1, Q5_K, Q6_K, and Q4_0 / Q4_1 tiles of other than 16 rows or of 512 columns."""
     return slot(fmt).planar(fmt, rows, kc)
 
 

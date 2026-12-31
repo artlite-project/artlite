@@ -1,6 +1,8 @@
 {% from "artlite/formats/common.macros.cc.jinja" import store_chain with context %}
 // Pass 1: the codes of super-block sb -> scr (h 0 .. 3: the qh nibbles masked by 1 .. 8): per step its low-nibble plane
-// (both row groups: 256 B apart in the tile, 128 B in scr), then the qh plane transposed once and its 4 masks in turn
+// (both row groups: 256 B apart in the tile, 128 B in scr), then the qh plane transposed once and its 4 masks in turn (R: the
+// tile's rows)
+template <int R>
 __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uint8_t *__restrict scr)
 {
     const uint8_t *__restrict s = src;
@@ -15,7 +17,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
         {{ p }}_tr8<32>(s + 256, u0, u1, u2, u3);
         {{ p }}_put8<512>(d, o0, o1, o2, o3);
         {{ p }}_put8<512>(d + 128, u0, u1, u2, u3);
-        s += {{ 32 * R5 }};
+        s += 32 * R;
         d += (j & 1) ? 224 : 32;  // (ql j: [j / 2][g][j % 2])
     }
     v16int32 o0, o1, o2, o3, u0, u1, u2, u3;  // (s: the qh plane)

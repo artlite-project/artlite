@@ -130,8 +130,10 @@ def test_minicpm5_large_scores(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> Non
     ({r"_down_exps\.|_shexp\.|attn_[qo]": "Q8_0", r"attn_v\.": "Q5_K"}, "Q8_0"),
     ({r"_up_exps\.": "Q5_K"}, ""), ({r"_gate_exps\.": "IQ3_S", r"_up_exps\.": "IQ4_XS"}, ""),
     ({r"_up_exps\.|_shexp\.": "Q8_0", r"_gate_exps\.": "Q5_K"}, ""),
-    ({r"_(gate|down)_exps\.": "IQ3_XXS", r"_up_exps\.": "IQ2_S", r"_up_shexp\.": "Q6_K"}, "")],
-    ids=["gate-up", "down", "Q4_K+Q5_K", "IQ3_S+IQ4_XS", "Q5_K+Q8_0", "IQ3_XXS+IQ2_S-shared"])
+    ({r"_(gate|down)_exps\.": "IQ3_XXS", r"_up_exps\.": "IQ2_S", r"_up_shexp\.": "Q6_K"}, ""),
+    ({r"_down_(sh)?exps?\.": "Q4_1", r"_(gate|up)_exps\.": "Q5_1"}, ""),
+    ({r"_down_(sh)?exps?\.": "Q5_1", r"_(gate|up)_exps\.": "Q4_0"}, "")],
+    ids=["gate-up", "down", "Q4_K+Q5_K", "IQ3_S+IQ4_XS", "Q5_K+Q8_0", "IQ3_XXS+IQ2_S-shared", "Q4_1-downs", "Q5_1-downs"])
 def test_minicpm5_expert_formats(types: dict[str, str], resident: str) -> None:
     """A layer's FFN with the experts in several formats: one's kernels stay in program memory (``resident``: which, with
     Q4_K's, 16-row tiles, a code page that the slot still holds at its tiles), the others' are code pages; gate and up in

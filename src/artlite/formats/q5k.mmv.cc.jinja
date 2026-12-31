@@ -111,7 +111,7 @@ __attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const al::pane
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
-        {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
+        {{ p }}_q5k_tr<{{ R5 }}>(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
         {{ p }}_q5k_mm(al::step<32>(xp, u), xs + HI, scr->w, c, u);
         {{ p }}_sc(c, tab + 256 * u, {{ "yu" if rg else "y" }}, 128, 8, {{ 2 * L }});
     }

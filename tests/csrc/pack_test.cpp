@@ -43,6 +43,7 @@ const Format kFormats[] = {
     {"NVFP4", TileFormat::NVFP4, 144},        {"Q8_0H", TileFormat::Q8_0H, 272},
     {"Q2_0", TileFormat::Q2_0, 72},           {"MXFP4", TileFormat::MXFP4, 136},
     {"Q5_0", TileFormat::Q5_0, 176},
+    {"Q5_1", TileFormat::Q5_1, 192},
     {"BFP16/BF16", TileFormat::BFP16_BF16, 512}, {"BFP16/F16", TileFormat::BFP16_F16, 512},
     {"BFP16/F32", TileFormat::BFP16_F32, 1024},
 };

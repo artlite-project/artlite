@@ -32,25 +32,25 @@ if TYPE_CHECKING:
 
 # GemmQd: the 6-bit scale expansion (``gemm/scales6``) and the planar kernels
 _GEMM = templating.source("artlite/formats/q5k.gemm.cc.jinja")
-# its dequant (P5_128's too: ``formats.awq``)
+# its dequant (P5_128's, Q5_0's and Q5_1's too: ``formats.awq``, ``formats.q50``)
 _DQ = templating.source("artlite/formats/q5k.dq.cc.jinja")
 
 
 # the decode GEMV (``decode.gemv``)
 _MMV = templating.source("artlite/formats/q5k.mmv.cc.jinja")
-_CODES = templating.source("artlite/formats/q5k.codes.cc.jinja")  # (its codes and their MMULs: Q5_0's too)
+_CODES = templating.source("artlite/formats/q5k.codes.cc.jinja")  # (its codes and their MMULs: Q5_0's and Q5_1's too)
 
 
-def dq_table() -> np.ndarray:
-    """``_dq``'s constants (int32 words), 640 bytes for steps 0, 1, then for steps 2, 3: per step s the mask of bit s of
-    a qh nibble; 134 and 128 (their product: 0x4300, the bf16 bits of 128.0); bf16 -128 and 1; per step the 4x8x16
+def dq_table(z: int = 0) -> np.ndarray:
+    """``_dq``'s constants for w = A (q - z) + B (int32 words), 640 bytes for steps 0, 1, then for steps 2, 3: per step s the
+    mask of bit s of a qh nibble; 134 and 128 (their product: 0x4300, the bf16 bits of 128.0); bf16 -(128 + z) and 1; per step the 4x8x16
     MMUL's x [r 4][8 bytes] (the operand's lower half), which takes nibble row r (16 nibbles: two rows of 8 k) of a
     panel's codes with weight 1 and of its masked qh (rows 4 on) with 16 >> s."""
     out = []
     for steps in ((0, 1), (2, 3)):
         out += [np.full(64, 0x11 << s, np.uint8) for s in steps]
         out += [np.full(64, v, np.uint8) for v in (134, 128)]
-        out += [np.full(64, v, bfloat16).view(np.uint8) for v in (-128.0, 1.0)]
+        out += [np.full(64, v, bfloat16).view(np.uint8) for v in (-128.0 - z, 1.0)]
         for s in steps:
             x = np.zeros((8, 2, 4), np.uint8)  # [r][codes | qh][nibble row]
             x[range(4), 0, range(4)] = 1
@@ -63,6 +63,7 @@ class Q5KSlot(Slot):
     formats = (TileFormat("Q5_K", 6, 176, 16, 1, 160, 16, planes=5, plane_major=True, ws_planes=2,
                           dq_row_cycles=7.7, mmv="q5k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q5_K": _GEMM, "gemm/q5k_dq": _DQ, "mmv/q5kc": _CODES, "mmv/Q5_K": _MMV}
+    dq_z: ClassVar[int] = 0  # (``_dq``'s code center: its w = A (q - z) + B)
 
     def hdr_direct(self, fmt: str, nsb: int) -> bool:
         return True  # (the scale planes)
@@ -75,13 +76,13 @@ class Q5KSlot(Slot):
     def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
                    D_ty: MemType) -> DqKernels:
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty)
-        table = dq_table()
+        table = dq_table(self.dq_z)
         ex_ty = array(table.shape, np.int32)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty]), collect=True,
                          unit=False, ex_ty=ex_ty, ex_init=table, qt=kernel("hqt", [hb_ty]) if op.qt else None)
 
     def qd_template_vars(self, op: Geometry) -> dict[str, object]:
-        return {"qt": int(bool(op.qt))}
+        return {"qt": int(bool(op.qt)), "dq_z": self.dq_z}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

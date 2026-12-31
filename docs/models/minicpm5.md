@@ -47,13 +47,12 @@ $ARTLITE_MODELS_DIR/openbmb/MiniCPM5-1B-GGUF/          openbmb/MiniCPM5-1B-GGUF
 Files of the 1B and 2B load in any format Llama's do ([Llama 3](llama3.md)), other uploaders' too: a `llama` file with
 MiniCPM5's vocabulary runs as a MiniCPM5.
 
-Most published files of the 15B load: those whose tensors mix the K, IQ, Q4_0, Q8_0 and BF16 types, also where the
-quantizer gave the gate and up projections of a layer's experts, or of its shared expert, two different types (most of
-bartowski's, Q4_K_M, Q5_K_M and Q6_K among them, and most of maternion's). Refused as they load, with a message that names
-the tensor or the types: files with Q4_1 down projections (bartowski's and mradermacher's Q4_0 and Q4_1), files of more
-than eight tile formats (some IQ2 and IQ3 mixes: bartowski's IQ2_S), and files with separate scales (NVFP4). OpenBMB's
-`-LCO` files (experts packed for a fork of llama.cpp) and its DSpark drafter are not supported. The models directory:
-[Installation](../install.md#models-directory).
+Most published files of the 15B load: those whose tensors mix the K, IQ, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and BF16 types,
+also where the quantizer gave the gate and up projections of a layer's experts, or of its shared expert, two different
+types (most of bartowski's, Q4_K_M, Q5_K_M and Q6_K among them, and most of maternion's). Refused as they load, with a
+message that names the tensor or the types: files of more than eight tile formats (some IQ2 and IQ3 mixes: bartowski's
+IQ2_S), and files with separate scales (NVFP4). OpenBMB's `-LCO` files (experts packed for a fork of llama.cpp) and its
+DSpark drafter are not supported. The models directory: [Installation](../install.md#models-directory).
 
 ## Thinking and tools
 

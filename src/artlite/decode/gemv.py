@@ -73,13 +73,17 @@ def scr_bytes(slots: int) -> int:
 SCR_BYTES = 8192  # a core's scratch: transposed codes, tables, partial sums
 RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S",
               "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "Q8_0", "Q4_1", "Q4_1_64", "P4_128", "NVFP4", "MXFP4", "Q5_0",
-              "BFP16")  # (``render(rg=)``) the
+              "Q5_1", "BFP16")  # (``render(rg=)``) the
 # formats of row-group tiles (B_G4: an MoE's expert downs, ``moe.image``; HC mixers, ``decode.hc``)
 RG_ALL = ("Q8_0H",)  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
 B_TWO = 1 << 30  # (``render(lanes=)``) the dispatcher's format word: lane 1 too (a step of more than 8 slots; else lane 0 alone)
 LANE_FORMATS = ("Q4_K", "Q6_K")  # (``render(lanes=)``) the formats whose kernels take a step's lanes themselves (the work that
 # does not depend on x once a tile); the others run once per lane
-NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "Q5_0", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
+NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "Q5_0", "Q5_1", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
+
+
+BIASED = ("Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0")  # the formats of linear layers with biases (gpt-oss's q, k and v: GGML's affine
+# types, which the packer also writes digits of, ``Block.digits``): their tiles keep room for them (``bias_room``)
 
 
 def supported(fmt: str, nsb: int) -> bool:
@@ -104,10 +108,16 @@ def helper_y(fmt: str, nsb: int) -> int:
     return slot(fmt).mmv_helper_y(fmt, nsb)
 
 
-def tile_rows_of(fmt: str, tile_bytes: int, nsb: int) -> int:
-    """Rows of a format's tile in the decode GEMV (a row-split format's are fixed: ``row_split``)."""
+def bias_room(fmt: str, bias: bool) -> int:
+    """The bytes that a format's tiles leave for their rows' biases (``decode.image.Block.bias``: 16 fp32 at the end) in a
+    design whose tiles may have them (bias: ``decode.design``'s ``row_bias``)."""
+    return 64 if bias and fmt in BIASED else 0
+
+
+def tile_rows_of(fmt: str, tile_bytes: int, nsb: int, *, bias: bool = False) -> int:
+    """Rows of a format's tile in the decode GEMV (a row-split format's are fixed: ``row_split``; bias: ``bias_room``)."""
     rs = row_split(fmt, nsb)
-    r = FORMATS[fmt].rows(tile_bytes, nsb, rs)
+    r = FORMATS[fmt].rows(tile_bytes - bias_room(fmt, bias), nsb, rs)
     assert not rs or r == rs, (fmt, tile_bytes, nsb, r)
     return r
 
@@ -151,7 +161,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
            pg: paging.PageSpec | None = None, rg: bool = False, yb: int = 64, slots: int = SLOTS,
            tab: tuple[tuple[int, int], tuple[int, int]] | None = None, rg_all: bool = False,
            compact: tuple[str, ...] = (), pages: tuple[tuple[str, ...], ...] = (),
-           lanes: tuple[int, int, int, int] | None = None, small_stack: bool = False) -> str:
+           lanes: tuple[int, int, int, int] | None = None, small_stack: bool = False, bias: bool = False) -> str:
     """The kernel source of ``{p}_mmv<H>`` for the tile formats ``fmts`` (tiles of ``tile_bytes`` over nsb
     super-blocks): the frame and the slots' ``mmv/<fmt>`` sources (``Slot.mmv_parts``). ``paged``: formats whose kernels
     are code pages (``pg``: their pager); ``pages``: their pages in page-id order (from 1), the formats of each (default:
@@ -169,7 +179,8 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     8 slots (a design of 16 slots: n 2): each lane's panels and outputs those strides after the previous lane's
     (``slots`` 8); a format of ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane.
     ``small_stack``: the cores have ``design.STACK8``'s stacks (a design ``tight`` in L1): kernels whose frames would
-    not fit take slower forms with smaller frames (Q5_K's tables a call per super-block: "Q5_K.tab")."""
+    not fit take slower forms with smaller frames (Q5_K's tables a call per super-block: "Q5_K.tab"). ``bias``: the tiles
+    of the ``BIASED`` formats leave room for biases (``bias_room``)."""
     assert all(supported(f, nsb) for f in fmts), (fmts, nsb)
     assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)
     assert not small_stack or slots == 8, (small_stack, slots)
@@ -184,7 +195,9 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
         for f in s.formats:
             if f.name in fmts:
                 parts += [x for x in s.mmv_parts(f.name, nsb) if x not in parts]
-                var.update(s.mmv_vars(f.name, tile_bytes, nsb))
+                v = s.mmv_vars(f.name, tile_bytes - bias_room(f.name, bias), nsb)
+                assert all(var.get(k, x) == x for k, x in v.items()), (f.name, v, var)  # (Q5_K's and Q5_0's rows are one)
+                var.update(v)
     if tab is not None:
         var["TAB"] = tab
     pager = paging.source(p, wake=pg.wake, request=True, check=pg.state if pg.check else None, words=pg.words) if paged else ""

@@ -68,7 +68,7 @@ __attribute__((noinline)) void {{ p }}_p5r(uint8_t *__restrict a, const al::pane
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         const int sb = 2 * hi + u;
-        {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
+        {{ p }}_q5k_tr<{{ R5 }}>(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
         {{ p }}_p5_tab(a, xh, tab, y, sb);
         {{ p }}_q5k_mm(al::step<32>(xp, u), xh, scr->w, c, u);
         {{ p }}_sc(c, tab, y, 128, 8, {{ 2 * L }});

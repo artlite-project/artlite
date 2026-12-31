@@ -20,11 +20,14 @@ from . import ref
 VOCAB = 1024
 STEPS = (1, 2, 4, 3, 4, 4, 2, 4)
 # (q and k, v, the output of layer 0, of layer 1, the LM head)
-FILES = {"Q6_K": ("Q8_0", "Q8_0", "Q6_K", "Q6_K", "Q8_0"),
+FILES = {"Q4_0": ("Q4_0", "Q4_0", "Q4_0", "Q4_0", "Q8_0"), "Q4_1": ("Q4_1", "Q4_1", "Q4_1", "Q4_1", "Q8_0"),
+         "Q4_K_S": ("Q5_0", "Q5_1", "Q4_K", "Q4_K", "Q8_0"), "Q5_K_M": ("Q5_1", "Q8_0", "Q5_K", "Q5_K", "Q8_0"),
+         "Q5_K_S": ("Q5_1", "Q5_1", "Q5_K", "Q5_K", "Q8_0"), "Q6_K": ("Q8_0", "Q8_0", "Q6_K", "Q6_K", "Q8_0"),
          "UD-Q4_K_XL": ("Q5_0", "Q8_0", "Q4_K", "Q6_K", "Q8_0"), "UD-Q8_K_XL": ("Q8_0", "Q8_0", "Q8_0", "Q8_0", "F16")}
-REFUSED = {"Q4_0": ("Q4_0", "Q4_0", "Q4_0", "Q4_0", "Q8_0"), "F16": ("F16", "F16", "F16", "F16", "F16"),
+REFUSED = {"IQ4_NL": ("IQ4_NL", "IQ4_NL", "Q3_K", "Q3_K", "Q8_0"), "F16": ("F16", "F16", "F16", "F16", "F16"),
            "Q3_K": ("Q5_0", "Q5_0", "Q3_K", "Q3_K", "Q8_0")}
-NORM = {"Q5_0": 0.3, "Q8_0": 0.04, "Q4_0": 1.0, "F16": 1.0}  # (the attention norm's weights by q's type: q and k of ~1.5)
+# (the attention norm's weights by q's type: q and k of ~1.5)
+NORM = {"Q5_0": 0.3, "Q5_1": 0.3, "Q8_0": 0.04, "Q4_0": 1.0, "Q4_1": 0.5, "IQ4_NL": 1.0, "F16": 1.0}
 
 
 def _file(types: tuple[str, ...]) -> GGUFFile:
@@ -39,6 +42,14 @@ def test_gpt_oss_types_refused(name: str) -> None:
     """Types whose tiles do not hold the biases, before anything is packed (host only)."""
     with pytest.raises(NotImplementedError, match=rf"attn_\w+\.weight: no tiles of type {name}"):
         GptOssImage(_file(REFUSED[name]), layers=[0, 1], vocab=VOCAB)
+
+
+@pytest.mark.parametrize("name", ["gate", "up", "down"])
+def test_gpt_oss_experts_refused(name: str) -> None:
+    """Experts of another type than MXFP4 (host only)."""
+    g = GGUFFile(random_gguf(gpt_oss_gguf(), types={rf"ffn_{name}_exps\.weight": "Q4_0"}, fill="^$"))
+    with pytest.raises(NotImplementedError, match=rf"ffn_{name}_exps\.weight: experts of type Q4_0"):
+        GptOssImage(g, layers=[0], vocab=VOCAB)
 
 
 @pytest.mark.parametrize("name", FILES)

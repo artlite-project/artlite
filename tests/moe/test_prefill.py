@@ -61,8 +61,8 @@ MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times 
 # experts (``FILLED`` of them; the other expert tensors zeros), "<gate>+<up>" for a format: gate and up in two, down in
 # the gate's (the published Qwen4 builds' most frequent pairs, the largest weight objects, of which a core holds one, and
 # tiles of rows past a window)
-RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "MXFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S",
-          "IQ2_XS", "IQ2_XXS", "IQ1_M", "IQ1_S")
+RANDOM = ("BF16", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "MXFP4", "IQ4_NL", "IQ4_XS", "IQ3_S",
+          "IQ3_XXS", "IQ2_S", "IQ2_XS", "IQ2_XXS", "IQ1_M", "IQ1_S")
 SPLIT = ("Q4_K+Q5_K", "IQ3_S+IQ4_XS", "IQ4_XS+Q4_K", "IQ3_XXS+IQ2_S", "Q5_K+Q8_0", "Q8_0+Q6_K", "Q2_K+Q3_K", "IQ1_S+IQ4_XS")
 FILLED = 4
 INKLING = "inkling"  # (its router alone: no shared expert, sigmoid gating with a bias per expert)

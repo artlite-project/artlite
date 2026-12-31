@@ -430,8 +430,11 @@ def _mxfp4(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndar
 
 
 def _q50(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-    d = bf16_u16(f["d"]).astype(np.uint16).reshape(R, nsb // 2, 16)  # [row][pair][8 of sb 2 p | 8 of sb 2 p + 1]
-    return [np.ascontiguousarray(d.transpose(1, 0, 2)).view(np.uint8), q5k_codes(f["q"], R, nsb)]
+    def plane(v: np.ndarray) -> np.ndarray:  # [pair][row][8 of sb 2 p | 8 of sb 2 p + 1]
+        return np.ascontiguousarray(bf16_u16(v).astype(np.uint16).reshape(R, nsb // 2, 16).transpose(1, 0, 2)).view(np.uint8)
+
+    m = [plane(centered(f["d"], f["m"], 16))] if fmt == "Q5_1" else []
+    return [plane(f["d"]), *m, q5k_codes(f["q"], R, nsb)]
 
 
 def _q6h(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:

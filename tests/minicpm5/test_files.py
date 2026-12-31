@@ -71,7 +71,6 @@ def _file(tmp_path: Path, change: Callable[[Skeleton], None] | None) -> str:
 
 # name -> (the change, the error, its reason)
 REFUSED: dict[str, tuple[Callable[[Skeleton], None], type[Exception], str]] = {
-    "q4_1-downs": (_retype(".ffn_down_exps.weight", "Q4_1"), NotImplementedError, "no decode kernel of row groups"),
     "packed-experts": (_pack_experts, NotImplementedError, "moe_exps_packed"),
     "tied-head": (_drop_tensor("output.weight"), NotImplementedError, r"no output\.weight"),
     "no-tensor": (_drop_tensor("blk.3.attn_q.weight"), ValueError, r"no tensor blk\.3\.attn_q\.weight"),

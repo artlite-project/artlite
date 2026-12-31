@@ -1,29 +1,32 @@
-// Q5_0 (GemmQd: formats/q50.py): Q5_K's weight objects and planar gather (formats/q5k.gemm.cc.jinja), with the header's
-// planes [pair p][g {{ n }}][8 words]: the bf16 d of the 8 32-k groups of super-block 2 p, then of 2 p + 1. _hcp collects
-// their planes {{ hp0 }} .. 4 in hb ([kt][plane][ii][g] words: a header word w in slot w / 2, word w % 2), _hdr_sb expands
-// a super-block's scales for Q5_K's _dq, whose w = A q + B is d (q - 16) with A = d, B = -16 d.
+{% set q5m = fmt == "Q5_1" %}
+{% set hdr0 = 5 - (nsb if q5m else nsb // 2) - hp0 %}
+// {{ fmt }} (GemmQd: formats/q50.py): Q5_K's weight objects and planar gather (formats/q5k.gemm.cc.jinja), with the header's
+// planes [pair p][g {{ n }}][8 words]: the bf16 d of the 8 32-k groups of super-block 2 p, then of 2 p + 1{{ "; then the planes of their
+// offsets m' the same way" if q5m else "" }}. _hcp collects their planes {{ hp0 }} .. 4 in hb ([kt][plane][ii][g] words: a header word w in
+// slot w / 2, word w % 2), _hdr_sb expands a super-block's scales for Q5_K's _dq with its codes centered: w = A (q - 16) + B
+// with A = d, B = {{ "m'" if q5m else "0" }}.
 {% include "gemm/hcp" %}
 
-// super-block sb's scales of the pass's rows: ws [16-row block][A | B][group i 8][row 16] = d, -16 d (both exact; zero
-// for the padding rows, whose words are zero)
+// super-block sb's scales of the pass's rows: ws [16-row block][A | B][group i 8][row 16] = d, {{ "m'" if q5m else "0" }} (zero for the padding
+// rows, whose words are zero)
 void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int32_t sb)
 {
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<bfloat16, 32> m16 = aie::broadcast<bfloat16, 32>(-16.0f);
     // (the super-block's words 0 .. 3 of its pair's record: words 4 (sb % 2) .., slots 2 (sb % 2) and the next)
-    const uint32_t *__restrict w = hb + {{ 2 * hs }} * (sb & 1) + {{ 2 * n }} * ({{ 5 - nsb // 2 - hp0 }} + (sb >> 1));
+    const uint32_t *__restrict w = hb + {{ 2 * hs }} * (sb & 1) + {{ 2 * n }} * ({{ hdr0 }} + (sb >> 1));
+    const auto pairs = [](const uint32_t *__restrict v) __attribute__((always_inline)) {  // (16 rows' groups 2 j, then 2 j + 1)
+        const aie::vector<bfloat16, 32> b = aie::load_v<16>(v).template cast_to<bfloat16>();
+        return aie::concat(aie::filter_even(b, 1), aie::filter_odd(b, 1)).template extract<32>(0);
+    };
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < {{ n // 16 }}; g++) {
         AIE_LOOP_UNROLL_FULL
         for (int j = 0; j < 4; j++) {  // (word j: groups 2 j, 2 j + 1 of 16 rows)
-            const aie::vector<bfloat16, 32> v =
-                aie::load_v<16>(w + {{ hs }} * (j / 2) + {{ n }} * (j % 2)).template cast_to<bfloat16>();
-            const aie::vector<bfloat16, 32> d = aie::concat(aie::filter_even(v, 1), aie::filter_odd(v, 1));
-            aie::store_v(ws + 32 * j, d);
-            aie::store_v(ws + 128 + 32 * j, aie::mul(d, m16).template to_vector<bfloat16>());
+            const uint32_t *__restrict wj = w + {{ hs }} * (j / 2) + {{ n }} * (j % 2);
+            aie::store_v(ws + 32 * j, pairs(wj));
+            aie::store_v(ws + 128 + 32 * j, {{ "pairs(wj + %d)" % (n * nsb) if q5m else "aie::zeros<bfloat16, 32>()" }});
         }
         w += 16;
         ws += 256;
