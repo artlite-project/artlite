@@ -35,7 +35,7 @@ class NpuGptOss(OverlayModel):
     ``sequences``: the sequences the device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of
     each; their generations share decode steps)."""
 
-    STEP_COST = (1.0, 1.33, 1.51, 1.67)  # (steps of 1 .. 4 slots at 1K: 47.5 ms for one; each slot's own experts)
+    STEP_COST = (1.0, 1.38, 1.58, 1.78)  # (steps of 1 .. 4 slots at 1K: 41.7 ms for one; each slot's own experts)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
     @property

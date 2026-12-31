@@ -68,15 +68,19 @@ and MiniCPM5 (`decode/attn.py`) and the MoE layers of Flint, MiniCPM5 and Qwen3.
   prefill's kernels put the integer in a block-float value's mantissa and the power in its exponent, without rounding.
 - The hidden size (2880) does not divide into the tiles' 1024 columns, so it is padded to 3072. The padding columns of
   the weights hold the biases a second time, for the prefill, whose inputs are ones there.
+- The LM head (Q8_0 or Q6_K; 0.62 GB as Q8_0, a quarter of what a step would stream) is screened
+  (`artlite/decode/screen.py`): the NPU reads the upper part of each row, about half of a Q8_0 head, and the host
+  computes the logits that can be among the largest exactly from the file's rows (how:
+  [Qwen3.5](qwen35.md#how-the-npu-path-works)). `ARTLITE_LM_SCREEN=0` reads the whole head on the NPU.
 - The prompt runs on a prefill (`prefill.py`, `GptOssPrefill`): chunks of up to 8192 tokens as matrix products on the
   same weights, the attention a cache group of 128 positions at a time, and per layer the router, the host's routing of
   the chunk's tokens and the experts' work lists, writing the caches the decode continues from.
 
 Memory: the weights the NPU streams are re-laid-out into device buffers at load, in memory, at their quantization's
-size: 12.6 GB; nothing is written to disk. A decode step of one token streams 1.15 GB of dense weights and the 4 experts
-of each layer, 2.6 GB in all. The KV caches take 41.5 KB per position (K as hi + lo blocks); past 16384 positions of
+size: 12.3 GB; nothing is written to disk. A decode step of one token streams 0.80 GB of dense weights and the 4 experts
+of each layer, 2.2 GB in all. The KV caches take 41.5 KB per position (K as hi + lo blocks); past 16384 positions of
 capacity the sliding-window layers' caches are rings of 16384 positions (0.35 GB) and the full layers' take 20.7 KB per
-position: 1.0 GB at 32K, 1.7 GB at 64K, 3.1 GB at 128K. RAM in all: 14.1 GB at a 4K context, 17.5 GB at 128K; up to 4 GB
+position: 1.0 GB at 32K, 1.7 GB at 64K, 3.1 GB at 128K. RAM in all: 13.7 GB at a 4K context, 17.2 GB at 128K; up to 5 GB
 more while it loads. With the rings a conversation goes back only to a checkpoint (artlite-server takes them: 11.5 MB
 each).
 
@@ -84,17 +88,17 @@ each).
 
 `artlite-server -np N` (up to 4): the NPU holds N sequences' KV caches, and a decode step's slots are tokens of the
 requests that generate (`models/lanes.py`). The dense weights stream once for all of them, and a layer runs the union of
-their experts: a step of 2 / 3 / 4 requests takes 1.33x / 1.51x / 1.67x a step of one, so 2 and 4 requests get 1.4x and
-2.0x one request's tokens per second in all: [artlite-server](../server.md#several-requests-at-a-time). There is no
+their experts: a step of 2 / 3 / 4 requests takes 1.38x / 1.58x / 1.78x a step of one, so 2 and 4 requests get 1.3x and
+1.8x one request's tokens per second in all: [artlite-server](../server.md#several-requests-at-a-time). There is no
 drafter model; a step's free slots take draft tokens from the context, where the text repeats a part of it (code
-rewritten with one change: 41.6 tokens per second instead of 21.0).
+rewritten with one change: 44.6 tokens per second instead of 23.9).
 
 ## Speed and accuracy (Strix Halo)
 
 | | 1K | 8K | 32K | 64K |
 |---|---|---|---|---|
-| time to the first token (`artlite-bench`, random tokens) | 0.60 s | 4.29 s | 25.3 s | 76.2 s |
-| generation (greedy, 256 tokens, essay summary) | 20.9 tokens/s | | 15.9 tokens/s | |
+| time to the first token (`artlite-bench`, random tokens) | 0.59 s | 4.31 s | 25.3 s | 76.2 s |
+| generation (greedy, 256 tokens, essay summary) | 24.3 tokens/s | | 17.6 tokens/s | |
 
 Accuracy against llama.cpp's decode of the same file on the CPU, over the first 128 tokens of 12 essays:
 
@@ -105,8 +109,9 @@ Accuracy against llama.cpp's decode of the same file on the CPU, over the first 
 | llama.cpp's own prompt graph | KL 0.011 |
 
 The decode is about as close to llama.cpp as llama.cpp's two paths are to each other. The prefill rounds more, in many
-places of about the same size: weights and inputs as blocks of 8-bit mantissas, partial sums in bf16. Both answer 36 of
-40 short questions (arithmetic, dates, counting) right greedily, and get the same four wrong.
+places of about the same size: weights and inputs as blocks of 8-bit mantissas, partial sums in bf16. Of 40 short
+questions (arithmetic, dates, counting), answered greedily, llama.cpp gets 36 right and the NPU 35: the same four wrong
+in both, and one more on the NPU, where two next tokens were almost equally likely.
 
 At temperature 0 a thought can repeat itself until the token limit, in llama.cpp too: the model is made for temperature
 1, its default here.

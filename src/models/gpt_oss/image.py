@@ -19,7 +19,8 @@ Column-major, per layer L and column c (= KV head c) in a step's order:
 - "moe_in" (normed: ``post_attention_norm``): "router", the rows of the column's 4 experts as BFP16 planes (``moe.image``);
   no shared expert;
 
-and "lm": rows vocab / 8 c .. of ``output``, the vocabulary padded to whole C objects per column (201088 -> 201216).
+and "lm": rows vocab / 8 c .. of ``output``, the vocabulary padded to whole C objects per column (201088 -> 201216), a
+Q8_0 or Q6_K head as its high plane (``decode.screen``).
 
 The experts' slabs: a half h of an expert holds outputs 1440 h .. of its FFN's 2880 in ``PARTS`` = 3 parts of 480, each a
 gate / up region ("exp_gu", "exp_gu1", "exp_gu2": 15 windows of [32 gate | 32 up], 960 rows) and a down region
@@ -35,6 +36,7 @@ import numpy as np
 from artlite.decode.image import TileImage, column_rows, f32_planes, group_rows
 from artlite.decode.protocol import C_LEN
 from artlite.decode.route import column_experts
+from artlite.decode.screen import plane, screened
 from artlite.formats import FORMATS
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import GptOssConfig
@@ -68,7 +70,7 @@ def part_gu_rows(experts: int, ffn: int, part: int) -> np.ndarray:
 
 class GptOssImage(AttentionMoeImage):
     """The weight image of a gpt-oss GGUF file (layers: the layers to lay out, default all; vocab: LM rows, default the
-    padded vocabulary)."""
+    padded vocabulary). ``screen``: the LM head is its high plane (``decode.screen``)."""
 
     order: np.ndarray | None = None
 
@@ -88,10 +90,13 @@ class GptOssImage(AttentionMoeImage):
         self._gu_rows = [part_gu_rows(E, F, p) for p in range(PARTS)]
         for L in self.layers:
             self._layer(L)
-        self.lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
+        self.lm = lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
+        # (the logits that matter exactly on the host: ``decode.screen``; every format of the design a code page)
+        self.screen = screened(self.qtype(lm), self.formats(), opt_in=True, max_formats=None)
         rows = column_rows(self.vocab)
         self._norm(-1, "lm")
-        self._add(-1, "lm", [("lm", (self.lm,), np.where(rows < cfg.vocab_size, rows, -1))], cfg.hidden_size)
+        self._add(-1, "lm", [("lm", (lm,), np.where(rows < cfg.vocab_size, rows, -1),
+                              *((plane(self.qtype(lm)),) if self.screen else ()))], cfg.hidden_size)
         self._place()
 
     # ------------------------------------------------------------------

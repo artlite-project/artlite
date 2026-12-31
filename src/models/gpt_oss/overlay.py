@@ -27,7 +27,7 @@ from artlite.decode.attn import Attn, rope_tables, score_bits
 from artlite.decode.attn_overlay import CacheKind, CacheUse
 from artlite.decode.model import paged_formats
 from artlite.decode.protocol import F_BIAS, F_RBIAS, SLOTS
-from artlite.decode.screen import Screened
+from artlite.decode.screen import Screen, Screened
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import GptOssConfig
 from artlite.moe.image import expert_downs, tall_formats
@@ -72,6 +72,9 @@ class GptOssOverlay(AttentionMoeOverlay):
                                        eps=cfg.rms_norm_eps, attn=at, moe=(cfg.n_experts, cfg.n_experts_used),
                                        gate_up=img.gate_up_tiles(), paged=paged_formats(gguf, fmts), tall=tall_formats(img),
                                        downs=expert_downs(img))
+        if img.screen:
+            self.screen = Screen(gguf, img.lm, self.f32("output_norm.weight"), cfg.rms_norm_eps,
+                                 min(self.vocab, cfg.vocab_size))
         self.pg = at.pg[self.hd]  # positions per cache group
         self.guard = -(-(cfg.sliding_window - 1) // self.pg)  # (groups before a sliding-window cache's first one)
         full = -(-max_positions // self.pg)
@@ -117,6 +120,10 @@ class GptOssOverlay(AttentionMoeOverlay):
 
     def _rope(self, kind: int, positions: list[int]) -> np.ndarray:
         return rope_tables(self.inv_freq, positions, self.hd // 2)
+
+    def _lm_x(self, S: int) -> np.ndarray:
+        """(without the padding channels)"""
+        return np.ascontiguousarray(super()._lm_x(S)[:, :self.cfg.hidden_size])
 
     def step(self, x: np.ndarray, *args: Any, **kw: Any) -> np.ndarray | Screened | None:
         """(x: (S, hidden), padded with zeros here, or (S, VK))"""

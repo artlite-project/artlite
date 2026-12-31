@@ -26,7 +26,7 @@ from .image import EXPERT_PARTS, KC, PARTS
 from .overlay import KV_PAD, GptOssOverlay
 
 SIZES = (128, *range(FlashMoePrefill.SUB, FlashMoePrefill.ATTN_T + 1, FlashMoePrefill.SUB), 4096, 6144, 8192)  # chunk sizes
-STEP_S = (0.0475, 0.0632, 0.0717, 0.0795)  # the decode steps of 1 .. 4 tokens (at position 1024)
+STEP_S = (0.0417, 0.0576, 0.0658, 0.0743)  # the decode steps of 1 .. 4 tokens (at position 1024)
 
 
 class GptOssPrefill(FlashMoePrefill):

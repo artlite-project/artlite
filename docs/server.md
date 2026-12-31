@@ -678,7 +678,7 @@ in a queue:
 | Gemma 4 E4B Q4_0, `--spec-type none` | 18.0 | 32.5 | 57.8 |
 | Flint | 37.4 | 43.3 | 52.7 |
 | MiniCPM5-15B-A2.5B Q4_K_M | 36.3 | 47.0 | 58.8 |
-| gpt-oss-20b Q4_K_M | 20.9 | 29.3 | 41.6 |
+| gpt-oss-20b Q4_K_M | 24.1 | 32.0 | 44.0 |
 | MiniCPM5-2B Q4_K_M | 43 | 78 | 127 |
 | MiniCPM5-1B Q4_K_M | 106 | 160 | 261 |
 | LFM3 1.7B QAD-Q4_0 | 57.0 | 94.4 | 156 |

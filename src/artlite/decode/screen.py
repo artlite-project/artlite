@@ -64,7 +64,7 @@ FILE_FORMATS = 3  # a screened head: in files of this many tile formats at most 
 # an LM head's GGUF type -> its plane's tile format
 PLANES = {q6h.SOURCE: "Q6_KH", q8h.SOURCE: "Q8_0H", "F16": "Q4_0", "BF16": "Q4_0"}
 HALF = ("F16", "BF16")  # (heads whose plane the image quantizes at load: ``derived``)
-OPT_IN = (q8h.SOURCE,)  # (heads screened only where a model's image asks: ``screened(opt_in=)``, Inkling's)
+OPT_IN = (q8h.SOURCE,)  # (heads screened only where a model's image asks: ``screened(opt_in=)``, Inkling's, gpt-oss's)
 
 
 def screens(qtype: str) -> bool:
