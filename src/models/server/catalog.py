@@ -30,11 +30,9 @@ Drafters (``mtp-``, ``dspark-``, ``dflash-``, ``eagle3-``: their models find the
 encoders (architecture ``clip``) are not separate models. An encoder goes with a model of its directory, or of a folder
 of one quantization in it, whose class takes its projector type (``Model.projectors``) and its width; of several, the
 one of the shortest name (``mmproj-model-f16.gguf``, not ``mmproj-model-f16-4x.gguf``); a checkpoint directory with a
-vision tower (``hf_model.has_vision_tower``) is its own. A Qwen4 paired with its encoder drafts with its MTP block: the
-DFlash2 drafter takes no images (a preset's empty ``mmproj`` gives it back). Reading a header takes ~0.1 s (its
-vocabulary's strings are skipped one by one): the headers are cached in ``<cache>/server/models.json`` by path and the
-size and modification time of each of the model's files (``stamp``), with each model's last load time (the web UI's
-loading bar).
+vision tower (``hf_model.has_vision_tower``) is its own. Reading a header takes ~0.1 s (its vocabulary's strings are
+skipped one by one): the headers are cached in ``<cache>/server/models.json`` by path and the size and modification
+time of each of the model's files (``stamp``), with each model's last load time (the web UI's loading bar).
 
 The preset file is llama-server's (``--models-preset``): an INI file whose ``[*]`` section holds options of every
 model, a section named by a model's id or alias the options of that model, and any other section a separate model,

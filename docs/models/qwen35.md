@@ -302,8 +302,8 @@ cost pays on 256 greedy tokens after short prompts: 1.4x the MTP layer's rate on
 on math, 1.3x on JSON, 1.2x on general text, 1.04x on essays without branches. On long prose it is ahead of the MTP
 layer (32K-token prompts: 6.73 against 6.64 tokens/s on three prompts) and slightly ahead on recorded agent sessions
 (11.8 against 11.6), whose text reaches back past its window. It takes no drafts from the context: wherever the context
-could guess, the block already does. A prompt cache's checkpoints hold its cache (27 MB each). A model with images (an
-mmproj file) drafts without it: its positions in an image are not the drafter's.
+could guess, the block already does. A prompt cache's checkpoints hold its cache (27 MB each). It drafts after images
+too (an mmproj file loaded), an image's tokens in its cache like any others.
 
 Qwen3.8-27B also drafts with Tencent's DSpine block drafter (`-md` its GGUF, Ajay9o9's conversion above;
 `artlite/decode/dflash/`'s `DSpineOverlay`). Its blocks are 16 positions long, so the model runs its design of 16 slots

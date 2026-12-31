@@ -14,8 +14,9 @@ from its ``next`` on.
 
 With a DFlash2 drafter (``dflash``, a separate file, ``model_config.qwen_dflash_of``), a round's drafts come from one
 dispatch of a dedicated design: the drafter runs its block of 8 positions over its cache of the model's last 2048 positions
-and produces up to 7 drafts (an MTP chain: a dispatch per draft). Wherever the drafter's file exists (``Qwen``) and no
-mmproj is loaded, it replaces the file's MTP block, whose regions the image then leaves out. Its rates by text:
+and produces up to 7 drafts (an MTP chain: a dispatch per draft). Its positions are the cache slots', an image's tokens
+among them: its RoPE sees distances alone, which M-RoPE changes only across an image. Wherever the drafter's file exists
+(``Qwen``), it replaces the file's MTP block, whose regions the image then leaves out. Its rates by text:
 docs/models/qwen35.md, docs/models/qwen4.md.
 
 A prompt runs in chunks of up to 2048 tokens through the prefill (``models.qwen35.prefill.QwenPrefill``:
@@ -626,7 +627,7 @@ class Qwen(Model):
     ``image_min_tokens`` / ``image_max_tokens``: an image's merged tokens, default 8 .. 4096), MiniCPM-V's for its
     language model (``models.minicpmv.npu.NpuVision``; ``max_slices``: an image's slices at most, default the file's);
     ``spec_type``, ``draft_model``: the drafter (``spec_options.drafter_type``): auto, the model's DFlash2 drafter
-    (``model_config.qwen_dflash_of``; not with images) where its file exists, a dense model's has an MTP block (the
+    (``model_config.qwen_dflash_of``) where its file exists, a dense model's has an MTP block (the
     drafter's head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or
     it is Qwen4 (its design of 8 slots for the drafter's block: ``NpuQwen``; on prose its MTP block is faster), or it is
     a dense model's PARO checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as
@@ -682,10 +683,8 @@ class Qwen(Model):
         if moe_slots and not 0 < moe_slots < E:
             raise ValueError(f"{path}: --moe-slots of 1 .. {E} (its MoE layers' experts)"
                              if E else f"{path}: --moe-slots is an MoE model's (no experts)")
-        kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
-                else "none")
-        if kind == "draft-dflash" and mmproj is not None:
-            raise ValueError(f"{mmproj}: images in prompts go without a DFlash2 drafter (its taps have no M-RoPE positions)")
+        kind = (drafter_type(spec_type, draft_model, () if self.minicpmv else ("draft-mtp", "draft-dflash"), self.name)
+                if self.generates else "none")
         if kind == "draft-dflash" and self.cfg.moe and not self.cfg.hc:
             raise ValueError(f"{path}: a DFlash2 drafter drafts for a dense model or Qwen4, not for this MoE model "
                              "(its image has no drafter head): --spec-type draft-mtp drafts with its MTP drafter")
@@ -696,7 +695,7 @@ class Qwen(Model):
             raise ValueError(f"{path}: tiles of more than 16 rows ({', '.join(wide)}), which the DFlash2 drafter's "
                              "design of 8 slots does not take: --spec-type draft-mtp drafts with its MTP block")
         self.dflash = (draft_model or qwen_dflash_of(path) if kind == "draft-dflash" else
-                       qwen_dflash_of(path) if kind == "auto" and mmproj is None and not wide
+                       qwen_dflash_of(path) if kind == "auto" and not wide
                        and (self.cfg.hc or not self.cfg.moe and (self.paro or self.cfg.nextn_layers and self._eight()))
                        else None)
         if kind == "draft-dflash" and self.dflash is None:

@@ -126,8 +126,6 @@ def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
         q = Qwen(model, spec_type=spec, draft_model=draft)
         img = q.weights.image
         assert (q.dflash, q.mtp, img.mtp_layer, img.screen) == (dflash, mtp, -1, True), spec
-    with pytest.raises(ValueError, match="images in prompts"):
-        Qwen(model, mmproj="mmproj.gguf", spec_type="draft-dflash")
     with pytest.raises(ValueError, match="a draft-dflash drafter, not draft-mtp"):
         Qwen(model, spec_type="draft-mtp", draft_model=path)
     iq1m = size_gguf("ud-iq1m")

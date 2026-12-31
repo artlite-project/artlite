@@ -95,9 +95,8 @@ step after it 64.1 ms, in 30.7 GB of RAM; a 1046023-token prompt (`-c 1048576`) 
 ## Drafting
 
 Qwen4 drafts with its DFlash2 drafter where unsloth's file is in the models directory
-(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB), else (or with `--spec-type draft-mtp`, with `--mmproj`: the
-drafter's taps have no M-RoPE positions for an image's tokens, or for a file of experts under 4 bits per weight:
-[model files](#model-files)) with its MTP block; how the drafts are checked and kept: [qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10).
+(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB), after images too, else (or with `--spec-type draft-mtp`, or for a
+file of experts under 4 bits per weight: [model files](#model-files)) with its MTP block; how the drafts are checked and kept: [qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10).
 
 The MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of each of the four
 residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and around an MoE
@@ -152,8 +151,9 @@ Either drafter also takes draft tokens from the prompt where the text repeats it
 
 With its mmproj (`--mmproj`, unsloth's `mmproj-BF16.gguf`) Qwen4 takes images through the Qwen3-VL vision encoder
 ([qwen35](qwen35.md#images-qwen35--36--38-qwen4)); an image's tokens enter the n-gram hash as its image token, as in
-llama.cpp. artlite-server's [router mode](../server.md#several-models-router-mode) pairs the mmproj by itself, so there
-Qwen4 drafts with its MTP block; an empty `mmproj` in a preset file leaves the images out and lets it draft with DFlash2.
+llama.cpp. artlite-server's [router mode](../server.md#several-models-router-mode) pairs the mmproj by itself.
+After an image DFlash2 is ahead of the MTP block on structured answers (an invoice as a Markdown table: 54 against 43
+tokens/s) and behind it on descriptions (26 against 32), as after text.
 An image of more than 4096 tokens is resized under that bound first: through artlite-server a question
 about a 4K frame gets its first token after 6.73 s (resized to 2720 x 1536), and after 19.0 s at its own size (8160
 tokens: `--image-max-tokens 8160` or more); smaller photos: [below](#speed-and-accuracy-strix-halo).

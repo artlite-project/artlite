@@ -18,11 +18,12 @@ from models.sampling import Sampling
 from models.tokenizer import BpeTokenizer
 
 from .. import np_ops
-from ..common import essays
+from ..common import ASTRONAUT, essays
 from ..goldens.text import golden
 from ..model_files import require
 from ..numerics import rel, rel_max
 from . import dflash_ref
+from .qwen4_goldens import MMPROJ
 
 pytestmark = pytest.mark.slow  # the whole 35B on llama.cpp's CPU
 
@@ -116,6 +117,38 @@ def test_rounds() -> None:
     assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
     assert m.overlay.SLOTS == 8
     assert (len(out) - 1) / rounds > 4.5, (len(out), rounds)
+
+
+def test_image_rounds() -> None:
+    """Greedy rounds after an image (its tokens in the drafter's cache at their slots, not at their M-RoPE positions),
+    then over a second turn: the text of one-token steps on the same design, more than 1.5 tokens a round
+    (a description: 2.04)."""
+    model, path = _files()
+    require(MMPROJ)
+    app = Qwen(model, mmproj=MMPROJ, spec_type="draft-dflash", draft_model=path)
+    m = app.load(capacity=2048)
+    m.lookup = False
+    most = m.DRAFTS
+    first: list[dict[str, object]] = [{"role": "user", "content": [
+        {"type": "image", "image": ASTRONAUT}, {"type": "text", "text": "Describe the image in detail."}]}]
+    turns = [first, [*first, {"role": "assistant", "content": "An astronaut on a horse."},
+                     {"role": "user", "content": "Write a Python function that returns the colours in it."}]]
+    for messages in turns:
+        seq = app.chat(messages)
+        out: dict[int, list[int]] = {}
+        for drafts in (most, 0):
+            m.DRAFTS = drafts
+            m.reset()
+            before = m.accepted
+            logits = m.forward(seq)
+            m.prepare(len(seq))
+            out[drafts] = list(m.generate(logits, 160, Sampling(temp=0.0), seq))
+            if drafts:
+                rounds = len(out[drafts]) - 1 - (m.accepted - before)
+                print(f"{len(seq)} tokens, {len(out[drafts])} in {rounds} rounds: {(len(out[drafts]) - 1) / rounds:.2f} a round")
+                assert (len(out[drafts]) - 1) / rounds > 1.5
+        a, b = out.values()
+        assert a == b, next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), "length")
 
 
 def test_wide_tiles() -> None:

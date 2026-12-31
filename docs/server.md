@@ -755,8 +755,7 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   folder) that matches its type and
   width (Qwen3.5 / 3.6 / 3.8, Qwen4: Qwen3-VL's; LFM3-VL-2B: its own; MiniCPM-V 4.7: its own, `mmproj-model-f16.gguf`,
   preferred over the 4x one; Inkling 2: its own, `mmproj-F16.gguf`; LFM3-Audio-2B: its speech encoder, and
-  `/v1/models` lists the model's `audio` input). With it, Qwen4 and Qwen3.8 27B draft with their MTP layer, since their
-  DFlash2 drafters take no images: an empty `mmproj` in a preset (below) gives the DFlash2 drafter back, for text only.
+  `/v1/models` lists the model's `audio` input).
 - **Loading.** A request for a model that is not loaded loads it and waits. `--models-max` models (default 1) are
   loaded at a time: a load first unloads the least recently used model that has no request running, or waits for
   one, so a model is never unloaded under a request. Each model runs in a separate server process, with the
