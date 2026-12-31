@@ -72,9 +72,10 @@ thought again, continues the cache. A budget of 0 ends the thought at once; wher
 as its prompt without a thought, the server uses that prompt. With `reasoning_control: true`, the control route ends the
 thought on demand (the web UI's button). A request's effort (chat's `reasoning_effort`, Responses' `reasoning.effort`,
 Anthropic's `output_config.effort`) sets the budget when the chat template renders no effort levels itself (Qwen3.5 /
-3.6, Gemma 4, LFM3, MiniCPM5; Qwen3.8, Qwen4, Spark-X and Inkling 2 render their own): `none` disables the
+3.6, Gemma 4, LFM3, MiniCPM5; Qwen3.8, Qwen4, Spark-X, Inkling 2 and gpt-oss render their own): `none` disables the
 thought, `minimal` gives 0 tokens, `low` 1024, `medium` 4096, and `high` and above the server's budget. Inkling 2 writes
-a short thought even at effort `none` (its template's budget is 0). `continue_final_message` (`true`, `"content"` or
+a short thought even at effort `none` (its template's budget is 0), and gpt-oss always thinks (`none` and `minimal` are
+its `low`, more than `high` is `high`). `continue_final_message` (`true`, `"content"` or
 `"reasoning_content"`) continues the last message, an assistant's, from where its content (or its thought) ends, as the
 chat template renders it (the web UI's Continue), and the answer is the new text; a conversation that ends with an
 assistant's message is continued the same way (`--prefill-assistant`, on by default: Anthropic's prefill). Not provided:
@@ -84,8 +85,9 @@ Tool calls (OpenAI's function calling): a request's `tools` go to the model's ch
 writes come back as `message.tool_calls` (streamed: `delta.tool_calls`, a call's id and name first, then its
 arguments) with `finish_reason: tool_calls`; the results go back as `role: tool` messages. Qwen3.5 / 3.6 / 3.8, Qwen4,
 MiniCPM-V 4.7, Occamy and LFM3 (Qwen's XML calls), Qwen3 (Hermes's JSON calls), Gemma 4, Spark-X and Flint (GLM-4.5's
-calls), Llama 3.1 / 3.2, MiniCPM5 (its `<function name="...">` calls) and Inkling 2 (a call is a block of its turn:
-[inkling2](models/inkling2.md#thinking-and-tools)) have them; a template without tools (Llama 3.2 1B Q3_K_L's file) or
+calls), Llama 3.1 / 3.2, MiniCPM5 (its `<function name="...">` calls), Inkling 2 (a call is a block of its turn:
+[inkling2](models/inkling2.md#thinking-and-tools)) and gpt-oss (a call is a message to `functions.NAME`:
+[gpt-oss](models/gpt-oss.md#thinking-and-tools)) have them; a template without tools (Llama 3.2 1B Q3_K_L's file) or
 with calls of another form ignores them. `tool_choice` takes `auto`, `none` (the tools stay in the prompt; a call's
 opener of one token, Qwen's, Gemma's, GLM-4.5's, MiniCPM5's, is never sampled, Inkling's turn holds thought and text
 blocks alone, and a call Llama 3 writes stays text), `required`, a named function (the answer begins with the call,
@@ -106,10 +108,10 @@ true` is held exactly: a keyword its call syntax cannot hold (`format`, `uniqueI
 without, such a keyword, a `pattern` with a look-around or a reference to nothing is not enforced. OpenAI's custom
 tools take text in a grammar's form: [Custom tools](#custom-tools). The thoughts' and the calls' markers (`<think>`,
 `</think>`, `<tool_call>`, Gemma 4's `<|channel>`, `<|tool_call>`, `<|"|>`, MiniCPM5's `<function`, `<param` and their
-closing tags, Inkling's blocks) count only where the model writes them as their tokens, as in llama.cpp's parsers: a
-thought or an answer that quotes them keeps them as text, and neither ends the thought nor opens a call. Qwen4's
-messages and tools are text, as its encoder writes data: a control token's text in them reaches the model as text,
-never as the token.
+closing tags, Inkling's blocks, the headers of gpt-oss's messages) count only where the model writes them as their
+tokens, as in llama.cpp's parsers: a thought or an answer that quotes them keeps them as text, and neither ends the
+thought nor opens a call. Qwen4's messages and tools are text, as its encoder writes data: a control token's text in
+them reaches the model as text, never as the token.
 
 ## Structured output
 
@@ -117,7 +119,8 @@ Every route that generates holds its answer to a JSON schema, a grammar, a regul
 when the request asks for one: as the model writes, only the tokens that keep the answer valid can come
 ([llguidance](https://github.com/guidance-ai/llguidance) masks the others), so the answer parses; the schema does not
 go into the prompt. A model that thinks first thinks freely, and the constraint holds the answer after the thought
-(Inkling 2: its thought blocks, then the answer in a text block, as llama-server holds it).
+(Inkling 2: its thought blocks, then the answer in a text block; gpt-oss: its analysis messages, then the answer as the
+final one; as llama-server holds them).
 The content is the answer alone (a JSON one loads with `json.loads`): a JSON schema or object, a grammar, a regex or
 choices put the thought in `reasoning_content` even where `reasoning_format` (or `--reasoning-format`) `none` leaves
 it in the content otherwise (llama-server leaves Gemma 4's there, before the JSON; vLLM and Ollama always split it
@@ -617,25 +620,25 @@ llama-server (`--cache-ram`: 8 GiB by default, or half of the RAM left once the 
 router mode each model's part of that: over `--models-max`): when a request continues one of them (an agent's subagent,
 a title request, another chat in the web UI), its cache is copied back to the NPU (~15 GB/s: 30-45 ms for 32K positions
 of the 35B-A3B) instead of running its prompt again. The Qwen models' Gated DeltaNet states, LFM3's conv histories,
-Inkling 2's conv states, Spark-X's sliding-window rings and Flint's (a context past 16384 positions) cannot go back, so
-for them the server saves the states (checkpoints, `--ctx-checkpoints`; Qwen3.6-35B-A3B: 80 MB, a few milliseconds each;
-LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 8192 positions of `-c` ~110 MB) at the end
-of each prompt and where its first user message begins: a prompt continues from the latest one it shares (the client's
-own rendering of the last answer, another answer to the same prompt), and a new conversation with the same system prompt
-and tools from the second. Inkling 2 saves the one of the first user message inside a prompt's chunk, without splitting
-the prompt there, and besides the one at the prompt's end another at the last multiple of 64 positions before it. Its
-next turn goes on from that one, running the previous turn's last tokens again in one chunk, where that takes less time
-than the decode steps from the previous end to the next multiple of 64. The earlier answers keep their thoughts in the
-prompt, as llama-server does (`--reasoning-preserve`, on by default, where the template can: Qwen3.6 / 3.8, Qwen4,
-Occamy, LFM3, Spark-X, Flint, Inkling 2, MiniCPM5 15B / 2B, and Gemma 4's answers with tool calls), so a turn extends
-the last one when the client sends the thoughts back (`reasoning_content`, as the web UI does). Where they are dropped
-(Qwen3.5's, MiniCPM-V's and MiniCPM5 1B's templates, `--no-reasoning-preserve`), and where a prompt opens a thought that
-the client does not send back (Roo Code, Cline) or that was empty (the next prompt then renders Qwen's `<think>` closed
-at once, in other tokens), the next prompt renders the last answer differently from its start: the server also saves the
-state where each prompt's last message begins (the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a
-turn continues from there. When `--cache-ram` runs short, a saved conversation first loses the checkpoints between its
-first and last ones, the oldest first, then is cut back to where its first user message begins, then dropped. A
-request's `cache_prompt: false` starts from an empty cache.
+Inkling 2's conv states, Spark-X's sliding-window rings and Flint's and gpt-oss's (a context past 16384 positions)
+cannot go back, so for them the server saves the states (checkpoints, `--ctx-checkpoints`; Qwen3.6-35B-A3B: 80 MB, a few
+milliseconds each; LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows past 8192 positions of `-c`
+~110 MB) at the end of each prompt and where its first user message begins: a prompt continues from the latest one it
+shares (the client's own rendering of the last answer, another answer to the same prompt), and a new conversation with
+the same system prompt and tools from the second. Inkling 2 saves the one of the first user message inside a prompt's
+chunk, without splitting the prompt there, and besides the one at the prompt's end another at the last multiple of 64
+positions before it. Its next turn goes on from that one, running the previous turn's last tokens again in one chunk,
+where that takes less time than the decode steps from the previous end to the next multiple of 64. The earlier answers
+keep their thoughts in the prompt, as llama-server does (`--reasoning-preserve`, on by default, where the template can:
+Qwen3.6 / 3.8, Qwen4, Occamy, LFM3, Spark-X, Flint, Inkling 2, MiniCPM5 15B / 2B, and the answers with tool calls of
+Gemma 4 and gpt-oss), so a turn extends the last one when the client sends the thoughts back (`reasoning_content`, as
+the web UI does). Where they are dropped (Qwen3.5's, MiniCPM-V's and MiniCPM5 1B's templates,
+`--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send back (Roo Code, Cline) or
+that was empty (the next prompt then renders Qwen's `<think>` closed at once, in other tokens), the next prompt renders
+the last answer differently from its start: the server also saves the state where each prompt's last message begins (the
+prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from there. When `--cache-ram` runs
+short, a saved conversation first loses the checkpoints between its first and last ones, the oldest first, then is cut
+back to where its first user message begins, then dropped. A request's `cache_prompt: false` starts from an empty cache.
 
 Where the next prompt renders the last answer otherwise than the cached tokens, the server runs that answer ahead
 (`--cache-answer`, on by default): once a chat answer ends and while no request waits, it runs the conversation with the
@@ -660,12 +663,12 @@ an answer of 200-350 tokens sent back without its thought, the next question's p
 
 ### Several requests at a time
 
-With `-np N`, Llama 3.x, Qwen3, Gemma 4, Flint, MiniCPM5, Inkling 2, LFM3, Spark-X, Qwen3.5-9B, Qwen3.6-27B, Qwen3.8-27B
-(their PARO checkpoints too) and MiniCPM-V 4.7 serve up to N requests at a time. The NPU holds N sequences, each with KV
-caches of `-c` positions (N times one sequence's cache memory: llama-server divides `-c` among its slots), and the
-requests that generate share their decode steps. A step streams the weights once for 4 tokens: with one request those
-are its token and drafts of the next ones, with several a token of each, so requests that meet finish sooner than in a
-queue:
+With `-np N`, Llama 3.x, Qwen3, Gemma 4, Flint, MiniCPM5, Inkling 2, gpt-oss, LFM3, Spark-X, Qwen3.5-9B, Qwen3.6-27B,
+Qwen3.8-27B (their PARO checkpoints too) and MiniCPM-V 4.7 serve up to N requests at a time. The NPU holds N sequences,
+each with KV caches of `-c` positions (N times one sequence's cache memory: llama-server divides `-c` among its slots),
+and the requests that generate share their decode steps. A step streams the weights once for 4 tokens: with one request
+those are its token and drafts of the next ones, with several a token of each, so requests that meet finish sooner than
+in a queue:
 
 | tokens per second | one request | 2 at a time | 4 at a time |
 |---|---|---|---|
@@ -919,11 +922,11 @@ Generation:
 |---|---|
 | `-c N`, `--ctx-size` | KV cache positions (default 0: 32768, at most the model's context) |
 | `-n N`, `--n-predict` | tokens to generate when a request does not say (default -1: until an end-of-sequence token or a full KV cache) |
-| `-np N`, `--parallel` | requests at a time (default 1): [Llama 3.x, Qwen3, Gemma 4, Flint, Inkling 2, LFM3, Spark-X, the 9B / 27B Qwen models, MiniCPM-V and MiniCPM5](#several-requests-at-a-time) generate for N at once, each with KV caches of `-c` positions; another model serves one at a time |
+| `-np N`, `--parallel` | requests at a time (default 1): [Llama 3.x, Qwen3, Gemma 4, Flint, Inkling 2, gpt-oss, LFM3, Spark-X, the 9B / 27B Qwen models, MiniCPM-V and MiniCPM5](#several-requests-at-a-time) generate for N at once, each with KV caches of `-c` positions; another model serves one at a time |
 | `--cache-prompt`, `--no-cache-prompt` | continue from the prefix a prompt shares with the cached tokens (default on) |
 | `--cache-answer`, `--no-cache-answer` | while no request waits, run the last chat answer again where the next request will render it otherwise than the cached tokens ([above](#requests); default on) |
 | `-cram N`, `--cache-ram` | MiB of host RAM for the prompt cache: the conversations it saves and the checkpoints (default 8192, at most half of the RAM still available once the model is loaded, in router mode that over `--models-max`; -1: no limit, 0: none saved) |
-| `-ctxcp N`, `--ctx-checkpoints` | checkpoints per conversation at most (Qwen3.5 / 3.6 / 3.8, Occamy, MiniCPM-V, LFM3, Inkling 2, Spark-X, Flint past 16384 positions; default 32) |
+| `-ctxcp N`, `--ctx-checkpoints` | checkpoints per conversation at most (Qwen3.5 / 3.6 / 3.8, Occamy, MiniCPM-V, LFM3, Inkling 2, Spark-X, Flint and gpt-oss past 16384 positions; default 32) |
 | `--lookup`, `--no-lookup` | draft tokens from the prompt in the generation's steps ([artlite-cli](cli.md#text)'s; default on) |
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark`, `-md FILE`, `--spec-draft-model`, `--model-draft` | the model's drafter, as [artlite-cli](cli.md)'s (default `auto`: the one found by its file name) |
 | `--spec-draft-n-max N` | draft tokens per step at most, as [artlite-cli](cli.md)'s; a request's `speculative.n_max` lowers it for its generation |
@@ -950,7 +953,7 @@ NPU:
 | option | |
 |---|---|
 | `--no-prefill` | run prompts as decode steps |
-| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, Inkling 2, MOSS), as [artlite-cli](cli.md)'s |
+| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, MiniCPM5, Inkling 2, gpt-oss, MOSS), as [artlite-cli](cli.md)'s |
 | `--warmup`, `--no-warmup` | run one token after loading, then build the decode steps' programs ahead (default on) |
 
 Embeddings and rerank ([above](#embeddings-and-rerank)):

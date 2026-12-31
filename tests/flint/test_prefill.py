@@ -24,9 +24,9 @@ from models.flint.overlay import FlintOverlay
 from models.flint.prefill import FlintPrefill
 from models.tokenizer import BpeTokenizer
 
-from ..common import essays, sized
+from ..common import essays, run_prompt, run_steps, sized, spoil_kv
 from ..model_files import require
-from ..numerics import rel
+from ..numerics import rel, row_errors
 from . import ref
 
 VOCAB = 1024
@@ -56,36 +56,6 @@ def _x(g: GGUFFile, n: int) -> np.ndarray:
     return g.rows("token_embd.weight", np.asarray(ids)).astype(np.float32)
 
 
-def _steps(ov: FlintOverlay, x: np.ndarray, p: int, sizes: tuple[int, ...]) -> int:
-    for S in sizes:
-        ov.step(x[p:p + S], p, logits=False)
-        p += S
-    return p
-
-
-def _prompt(ov: FlintOverlay, pf: FlintPrefill, x: np.ndarray, p: int) -> np.ndarray:
-    """x[p:] through the prefill's chunks, the tokens they leave as decode steps: the last token's logits (fp32)."""
-    n = x.shape[0]
-    m = 0
-    for T in pf.plan(p, n - p):
-        m = min(T, n - p)
-        pf.run(x[p:p + m], p, T)
-        p += m
-    if p == n:
-        return np.asarray(ov.logits_of(pf.hidden(m - 1)), np.float32)
-    while p < n:
-        S = min(4, n - p)
-        out = np.asarray(ov.step(x[p:p + S], p), np.float32)
-        p += S
-    return out[-1]
-
-
-def _rows(got: np.ndarray, want: np.ndarray) -> np.ndarray:
-    """Per position (axis -2) the relative rms error over its other axes."""
-    g, w = np.moveaxis(got, -2, 0), np.moveaxis(want, -2, 0)
-    return np.array([rel(a, b) for a, b in zip(g, w, strict=True)])
-
-
 @pytest.mark.parametrize(("first", "steps", "n", "kv_k", "sizes"), CASES,
                          ids=[f"{f}-after{f + sum(s)}-n{n}-{k}-T{max(z)}" for f, s, n, k, z in CASES])
 def test_flint_prefill_layers(flint: tuple[GGUFFile, FlintConfig], first: int, steps: tuple[int, ...], n: int,
@@ -105,16 +75,16 @@ def test_flint_prefill_layers(flint: tuple[GGUFFile, FlintConfig], first: int, s
         p += S
     pos = range(x.shape[0])
     want = {L: ov.read_kv(L, pos) for L in LAYERS}
-    ov.reset()
+    spoil_kv(ov)
     pf = sized(FlintPrefill, sizes)(ov).compile().bind()
     if first:
-        _prompt(ov, pf, x[:first], 0)
-    got_l = _prompt(ov, pf, x, _steps(ov, x, first, steps))
+        run_prompt(ov, pf, x[:first], 0)
+    got_l = run_prompt(ov, pf, x, run_steps(ov, x, first, steps))
     worst = {"logits": (rel(got_l, want_l),) * 2}
     for L in LAYERS:
         k, v = ov.read_kv(L, pos)
         for name, a, b in (("K", k, want[L][0]), ("V", v, want[L][1])):
-            e = _rows(a, b)
+            e = row_errors(a, b)
             worst[f"{name}.{L}"] = (float(np.median(e)), float(np.percentile(e, 95)))
     print({k: tuple(round(x, 4) for x in v) for k, v in worst.items()})
     assert worst.pop("logits")[0] < 0.05, worst
@@ -142,6 +112,6 @@ def test_flint_prefill_ref(flint: tuple[GGUFFile, FlintConfig]) -> None:
         rows.append(pf.hidden(0, m))
         p += m
     assert p == n
-    e = _rows(np.concatenate(rows), h)
+    e = row_errors(np.concatenate(rows), h)
     print(f"rows: median {np.median(e):.4f}, p95 {np.percentile(e, 95):.4f}, max {e.max():.4f}")
     assert np.median(e) < 0.03 and np.percentile(e, 95) < 0.06

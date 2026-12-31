@@ -1,4 +1,4 @@
-{# The planar gather's header slots (GemmQd: Q6_K, Q5_K, P5_128, planar Q4_0 / Q4_1), collected; hcp_unit: a header of
+{# The planar gather's header slots (GemmQd: Q6_K, Q5_K, Q5_0, P5_128, planar Q4_0 / Q4_1), collected; hcp_unit: a header of
    several units (``unit``) #}
 {% set unit = hcp_unit is defined %}
 // k-tile slot kt{{ " of header unit unit" if unit else "" }}: the planes {{ hp0 }} .. {{ planes - 1 }} of its weight object, [plane][g {{ n }}][word ii 2], -> hb ({{ "[unit]" if unit else "" }}[kt][plane][ii][g] words)

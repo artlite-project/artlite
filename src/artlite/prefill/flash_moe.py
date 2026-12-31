@@ -29,7 +29,12 @@ decode's order):
 
 The first layer's input norm (``in``) starts the chunk. The control code is assembled on the host from one library ELF
 and runs in pieces of whole layers (``prefill.chunks.ChunkPrefill``), an MoE layer in three (the host routes while the
-shared expert runs, writes the experts' control streams while the gathered norm runs).
+shared expert runs, writes the experts' control streams while the gathered norm runs; without a shared expert the NPU
+waits for the routing).
+
+A hidden size that the decode pads (``ModelOverlay.H``: gpt-oss's 2880 in 3072): the residual's rows and the deltas have
+the padded width, zeros past the hidden size, the norms' panels ones there (``PrefillNormOperator``'s ``width``: the
+GEMMs' biases, ``decode.image.Block.digits``).
 
 Chunks start at a cache group; the padding tokens after the valid ones write cache records that later tokens overwrite.
 The attention cores' code pages are reloaded before the next decode step (the chunk's configurations replace them:
@@ -89,6 +94,8 @@ class FlashMoePrefill(ChunkPrefill):
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     MOE: ClassVar[type]  # the MoE block's class (``moe.prefill.MoEPrefill``: ``moe`` is above ``prefill``, so the model
     # names it)
+    FFN_NORM: ClassVar[str] = "ffn_norm"  # the norm before a layer's FFN
+    O_BIAS: ClassVar[bool] = False  # the attention output's biases: added by the MoE layers' norm (its weights [w | b])
     # the time model's constants (``layer_seconds``) beside ``CFG_S`` and ``WEIGHT_S``: a cache record an ``AttnOperator``
     # pass streams (a model whose layers all run ``GroupAttnOperator``: none); an MoE layer's experts per byte of their
     # weights and of their rows
@@ -104,7 +111,8 @@ class FlashMoePrefill(ChunkPrefill):
         s = self._shape(ov)
         super().__init__(overlay, tuple(t for t in self.CHUNKS
                                         if t % ov.pg == 0 and (t <= self.ATTN_T or t % self.ATTN_T == 0)))
-        cfg, img = self.cfg, self.img
+        cfg, img, self.H = self.cfg, self.img, ov.H
+        self.pad_width = {"width": cfg.hidden_size} if self.H != cfg.hidden_size else {}  # (the norms': module docstring)
         self.layers = ov.layers
         self.kv_layers = list(self.layers)  # (every layer has a separate cache and ring)
         self.shape = s
@@ -122,6 +130,7 @@ class FlashMoePrefill(ChunkPrefill):
         kinds = sorted(self.kv_bytes)
         moe = [L for L in self.layers if cfg.moe_layer(L)]
         self.moe = self.MOE(img, layers=moe, sizes=self.sizes, sub=self.SUB, eps=cfg.rms_norm_eps,
+                            **({"hidden": self.H} if self.pad_width else {}), **({"delta_bias": True} if self.O_BIAS else {}),
                             **self._moe_options()) if moe else None
         self._moe_marks: dict[int, list[tuple[int, tuple[int, int, int]]]] = {}
         self._starts: dict[int, list[int]] = {}
@@ -229,10 +238,10 @@ class FlashMoePrefill(ChunkPrefill):
                     preps[(k, lay.key, pt)] = self._prep(k, lay, pt)
         return SimpleNamespace(
             plans=plans, d_pitch=dp, f_part=f_part, rb_y=2 * COLS * dp, preps=preps,
-            pn0=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=out, cols=cols),
-            pn=PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=d, out_pitch=out, cols=cols),
+            pn0=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=out, cols=cols, **self.pad_width),
+            pn=PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=d, out_pitch=out, cols=cols, **self.pad_width),
             # (an MoE layer's delta: rows of H)
-            pnm=PrefillNormOperator(T=t, E=H, eps=eps, out_pitch=out, cols=cols) if d else None,
+            pnm=PrefillNormOperator(T=t, E=H, eps=eps, out_pitch=out, cols=cols, **self.pad_width) if d else None,
             pnd={P: PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=d, deltas=P, d_stride=f_part // 2, out_pitch=out,
                                         cols=cols)
                  for P in sorted({p.parts for p in plans.values() if p.parts > 1})})
@@ -258,20 +267,23 @@ class FlashMoePrefill(ChunkPrefill):
         for d in self.drafters:
             self.rb |= d.rows()
         self.np_off: dict[str | tuple[int, str], int] = {"in": 0}
+        assert not (self.O_BIAS and dense), "the attention output's biases: an MoE layer's norm adds them"
+        self.np_o = 2 if self.O_BIAS else 1  # (the vectors of an "o" entry: its weights, the biases)
         k = 1
         for L in self.layers:
             for n in ("o", "d"):
                 self.np_off[(L, n)] = k * 2 * H
-                k += 1
+                k += self.np_o if n == "o" else 1
         self.nw = PA.PrepOperator.nw_bytes(s.hd)  # (bytes of a layer's NW argument)
         self.sk: dict[int, tuple[int, int]] = {}  # (a layer's SK argument: where it starts, its end)
         for L in self.layers if s.sink else ():
             at = next(reversed(self.sk.values()), (0, 0))[1]
             self.sk[L] = (at, at + 2 * self._attns(self._kind(L), self.sizes[0])[0].n_sk)
 
-    def _np(self, key: str | tuple[int, str]) -> str:
+    def _np(self, key: str | tuple[int, str], n: int = 1) -> str:
+        """The slice of a norm's weights (``n`` vectors)."""
         o = self.np_off[key]
-        return f"NP[{o}:{o + 2 * self.H}]"
+        return f"NP[{o}:{o + 2 * n * self.H}]"
 
     def _runlist(self, S: int) -> list[tuple]:
         return self._runlist_of(S * self.SUB)
@@ -324,7 +336,7 @@ class FlashMoePrefill(ChunkPrefill):
             nxt = self._np((L, "d"))
             if cfg.moe_layer(L):  # (the norm with lo panels, the MoE block, the residual norm adding its delta)
                 ln = self.moe.ln[t]
-                rl += [(ln, tok("PX", j, ln, i=0), tok("Y", j, ln, i=1, row=ry), self._np((L, "o")),
+                rl += [(ln, tok("PX", j, ln, i=0), tok("Y", j, ln, i=1, row=ry), self._np((L, "o"), self.np_o),
                         tok("PX", j, ln, i=3), tok("PXM", j, ln, i=4)) for j in range(S)]
                 items, at = self.moe.items(L, T, tok=lambda b, j, op, i, row: tok(b, j, op, i=i, row=row),
                                            sl=lambda b, off, op, i: sl(b, off, op, i=i), w=self._w,
@@ -385,13 +397,15 @@ class FlashMoePrefill(ChunkPrefill):
 
         npb = dev.view("NP").view(np.uint16)
 
-        def put(key: str | tuple[int, str], name: str) -> None:
-            o = self.np_off[key] // 2
-            npb[o:o + H] = vec(name).astype(bfloat16).view(np.uint16)
+        def put(key: str | tuple[int, str], name: str, at: int = 0) -> None:
+            o, v = self.np_off[key] // 2 + at * H, vec(name)  # (a padded hidden size: zeros past the file's)
+            npb[o:o + H] = np.pad(v, (0, H - v.size)).astype(bfloat16).view(np.uint16)
 
         put("in", f"blk.{self.layers[0]}.attn_norm.weight")
         for i, L in enumerate(self.layers):
-            put((L, "o"), f"blk.{L}.ffn_norm.weight")
+            put((L, "o"), f"blk.{L}.{self.FFN_NORM}.weight")
+            if self.O_BIAS:
+                put((L, "o"), f"blk.{L}.attn_output.bias", 1)
             put((L, "d"), f"blk.{self.layers[i + 1]}.attn_norm.weight" if i + 1 < len(self.layers)
                 else "output_norm.weight")
         dev.flush("NP")
@@ -414,6 +428,8 @@ class FlashMoePrefill(ChunkPrefill):
             cs = PA.cs_table(inv, self.cs_rows).view(np.uint8).reshape(-1)
             dev.view(k.cs)[:cs.size] = cs
             dev.flush(k.cs)
+        if self.moe:
+            self.moe.static(dev)
         for d in self.drafters:
             d.static(dev, ov)
 
@@ -445,7 +461,7 @@ class FlashMoePrefill(ChunkPrefill):
         last layer's output in PX (``hidden``)."""
         n, dev = x.shape[0], self.ov.dev
         T = self._size(n, p0, T)
-        self._stage_px(x, T, bfloat16)
+        self._stage_px(np.pad(x, ((0, 0), (0, self.H - x.shape[1]))) if self.pad_width else x, T, bfloat16)
         self.ov.mirror(p0)
         for d in self.drafters:
             d.before(dev, p0, T)
@@ -453,7 +469,9 @@ class FlashMoePrefill(ChunkPrefill):
         for L, (_, i_e, i_g) in self._moe_marks.get(T, ()):
             hooks[i_e] = functools.partial(self.moe.host_route, L, n=n, T=T, dev=dev, lib=self.lib)
             hooks[i_g] = functools.partial(self.moe.host_streams, L, n=n, T=T, dev=dev, lib=self.lib)
-        self._launch(T, p0, self.params(T, p0), hooks or None)
+        # (without a shared expert the routing reads the piece before it: the router's)
+        synced = () if not self.moe or self.moe.shared else tuple(i for _, (_, i, _) in self._moe_marks.get(T, ()))
+        self._launch(T, p0, self.params(T, p0), hooks or None, synced=synced)
         dev.stale = True  # (the chunk's configurations replaced the attention cores' code pages)
         for d in self.drafters:
             d.after(dev, p0, n, T)
@@ -485,7 +503,7 @@ class FlashMoePrefill(ChunkPrefill):
         ``MoEPrefill.layer_seconds``; the flash attention; CFG_S per ConfigureOp)"""
         s = self._layer_static(L, S) + self.attention_seconds(L, p0, S)
         if self.cfg.moe_layer(L):
-            s += S * self.WEIGHT_S * sum(self.img.region(L, n).nbytes for n in ("moe_in", "sdown"))
+            s += S * self.WEIGHT_S * sum(self.img.region(L, n).nbytes for n in ("moe_in", "sdown") if self.img.has_region(L, n))
             s += self.moe.layer_seconds(L, max(round(S * self.SUB), 1), weight_s=self.MOE_WEIGHT_S,
                                         row_s=self.MOE_ROW_S)
         if L == self.layers[-1]:  # (the drafters' records after the last layer)
@@ -495,9 +513,9 @@ class FlashMoePrefill(ChunkPrefill):
         return s
 
     def layer_configs(self, L: int) -> int:
-        """(its GEMM objects, the prep and attention, the norms; an MoE layer's block: 7)"""
+        """(its GEMM objects, the prep and attention, the norms; an MoE layer's block: 7, 5 without a shared expert)"""
         gemms = len({id(g.op) for name in self._phases(L) for g in self.plans[(L, name)].gemms})
-        return gemms + 2 + 2 + (7 if self.cfg.moe_layer(L) else 0)
+        return gemms + 2 + 2 + ((7 if self.moe.shared else 5) if self.moe and self.cfg.moe_layer(L) else 0)
 
 
 __all__ = ["PHASES", "FlashMoePrefill", "LayerKind"]

@@ -28,7 +28,7 @@ from artlite.model_config import (
 from artlite.operators import bfp16
 from artlite.paro import ParoTensor
 
-from ..formats.pack_ref import pack_tile, q6h_fields, q8h_fields, slice_fields
+from ..formats.pack_ref import digit_blocks, pack_tile, q6h_fields, q8h_fields, slice_fields
 from ..model_files import require
 from ..numerics import bf16_round
 from ..tensors import random_tensor
@@ -140,6 +140,30 @@ def test_pack_native_bias(fmt: str, S_BYTES: int, NSB: int, nch: int, G: int) ->
     assert not want[:, -1, -64 * G:].any()
     want[:, -1, -64 * G:] = tail.reshape(tail.shape[0], -1).view(np.uint8)
     assert np.array_equal(pack_rows([a, b], rows, fmt, R, S_BYTES, nch, kc=KC, G=G, bias=bias), want)
+
+
+@pytest.mark.parametrize(("fmt", "cols", "nch", "G", "digit0"), [("MXFP4", 2880, 3, 1, 0), ("Q5_0", 2880, 3, 1, 0),
+                                                                  ("Q8_0", 2880, 3, 1, 0), ("MXFP4", 480, 1, 2, 0),
+                                                                  ("MXFP4", 480, 1, 2, 2), ("Q5_0", 416, 1, 2, 1)])
+def test_pack_native_digits(fmt: str, cols: int, nch: int, G: int, digit0: int) -> None:
+    """A value per row as weights in the row's padding columns: the tiles of the rows with GGUF blocks of its digits
+    (``pack_ref.digit_blocks``) after them, which add up to it: to the last bits of an fp32 or half the least fp16 scale from
+    the first digits of a wide padding, one digit of MXFP4's to 1 / 360."""
+    S_BYTES, KC = 9216, 1024
+    R, K, blocks = FORMATS[fmt].rows(S_BYTES, 4), nch * KC // G, (nch * KC // G - cols) // 32
+    t = random_tensor(fmt, 49, cols, 12)
+    v = np.random.default_rng(14).standard_normal(49).astype(np.float32) * np.float32(10.0)**np.arange(-24, 25).astype(np.float32)
+    v = np.clip(v, -3000, 3000)
+    v[7] = 0
+    rows = np.concatenate([np.random.default_rng(15).permutation(49), [-1] * ((-49) % (R * G))])
+    pad = digit_blocks(fmt, v, digit0, blocks)
+    wide = QTensor(name="t", qtype=fmt, rows=49, cols=K, raw=np.concatenate([t.raw, pad], 1))
+    want = pack_rows([wide], rows, fmt, R, S_BYTES, nch, kc=KC, G=G)
+    assert np.array_equal(pack_rows([t], rows, fmt, R, S_BYTES, nch, kc=KC, G=G, digits=v, digit0=digit0), want)
+    if digit0 == 0:
+        w = QTensor(name="p", qtype=fmt, rows=49, cols=32 * blocks, raw=pad).dequantize().astype(np.float64)
+        least = 0 if fmt == "MXFP4" else 2.0**-15  # (half the least scale)
+        assert (np.abs(w.sum(1) - v) <= np.maximum(least, np.abs(v) * (2.0**-26 if blocks > 1 else 1 / 360))).all()
 
 
 def test_pack_q4_1_64_checks() -> None:

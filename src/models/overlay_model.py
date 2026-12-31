@@ -38,11 +38,12 @@ class Readout:
         self.rows = np.zeros((len(at), hidden), np.float32)
 
     def take(self, i: int, n: int, rows: Callable[[int, int], np.ndarray]) -> None:
-        """Tokens i .. i + n - 1 ran: ``rows(j, k)`` (k, hidden) are the outputs of k of them from their j-th on."""
+        """Tokens i .. i + n - 1 ran: ``rows(j, k)`` (k, hidden) are the outputs of k of them from their j-th on (a padded
+        hidden size's rows are wider)."""
         sel = np.flatnonzero((self.at >= i) & (self.at < i + n))
         if sel.size:
             lo, hi = int(self.at[sel].min()) - i, int(self.at[sel].max()) - i + 1
-            self.rows[sel] = rows(lo, hi - lo)[self.at[sel] - i - lo]
+            self.rows[sel] = rows(lo, hi - lo)[self.at[sel] - i - lo, :self.rows.shape[1]]
 
 
 class OverlayModel(SpeculativeMixin, NpuModel):

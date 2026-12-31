@@ -9,25 +9,53 @@
 
 w = d v, d per 32-k group: exact in bf16 (v has 4 significant bits, d one).
 
+Prefill (``gemm/MXFP4``, GemmQd): a pass of whole 16-row tiles (at most 4: 64 rows), its weight object their units. The
+panels hold the weights exactly, as d is a power of two: a code's value is the int8 mantissa and e + 5 the block exponent
+(e over 249 saturates to 254), the panel's 8 blocks being 8 rows' 8 consecutive k values, all of one 32-k group. ``_sb``
+computes those exponents per unit, ``_dq`` the mantissas.
+
 Decode (``mmv/MXFP4``): NVFP4's weight panels (``_nv_w``), IQ4's MMULs (``_iq4_x``: a sum c per 32-k group), then y += sum_i c_i
 d_i (``_mx_sc``), the scales from the exponents per super-block (``_mx_ss``)."""
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from ..operators import templating
-from .common import Slot, TileFormat
+from .common import DqKernels, KernelFn, Slot, TileFormat, unit_kernels
+
+if TYPE_CHECKING:
+    from ..array.model import MemType
+    from ..gemm.geometry import Geometry
 
 _MMV = templating.source("artlite/formats/mxfp4.mmv.cc.jinja")  # (the decode GEMV: ``decode.gemv``)
+_GEMM = templating.source("artlite/formats/mxfp4.gemm.cc.jinja")  # (GemmQd's dequantizing kernels)
 
 
 class Mxfp4Slot(Slot):
     formats = (TileFormat("MXFP4", 26, 136, 16, 8, 136, 0, planes=4, unit_align=64, dq_row_cycles=7.0, mmv="mxfp4"),)
-    sources: ClassVar[dict[str, str]] = {"mmv/MXFP4": _MMV}
+    sources: ClassVar[dict[str, str]] = {"mmv/MXFP4": _MMV, "gemm/MXFP4": _GEMM}
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return self.format(fmt).unit_bytes(rows)
+
+    # GemmQd (prefill): super-block units of whole 16-row tiles
+
+    def planar(self, fmt: str, rows: int, kc: int) -> bool:
+        return True
+
+    def pass_tiles(self, fmt: str, rows: int, tiles: int) -> bool:
+        return tiles <= 4  # (64 rows: an expert's gate / up pass is half a SiLU group)
+
+    def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
+        return {"ws": (1, 128 * op.tiles), "hb": (1, 64)}  # (ws: the unit's block exponents, 8 per tile row, u8)
+
+    def qd_kernels(self, op: Geometry, kernel: KernelFn, **types: MemType) -> DqKernels:
+        assert op.R == 16 and op.unit_pitch % 64 == 0, (op.R, op.unit_pitch)
+        return unit_kernels(op, kernel, **types)
+
+    def qd_template_vars(self, op: Geometry) -> dict[str, object]:
+        return {"UP": op.unit_pitch}
 
     # the decode GEMV
 

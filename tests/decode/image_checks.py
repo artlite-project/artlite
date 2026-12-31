@@ -14,11 +14,12 @@ from artlite.operators.design import COLS
 
 
 def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int, nch: int, *, kc: int = 1024,
-              G: int = 1, bias: np.ndarray | None = None) -> np.ndarray:
+              G: int = 1, bias: np.ndarray | None = None, digits: np.ndarray | None = None, digit0: int = 0) -> np.ndarray:
     """Tiles (n / (R G), nch, S) of ``rows`` (-1: zero rows; n a multiple of R G; F32 tensors: BFP16 planes,
     ``Block``) of the stacked tensors over nch K chunks of kc (``_native.pack_tiles``; columns past the tensors' as
     zero super-blocks): tile (t, k) = ``pack_ref.pack_tile(fmt, fields of rows t R .. of chunk k, S)``; G > 1 (one
-    chunk): tile row v = rows v G .. v G + G - 1 along K. ``bias``: a value per stacked row, into the tiles' ends."""
+    chunk): tile row v = rows v G .. v G + G - 1 along K. ``bias``: a value per stacked row, into the tiles' ends; ``digits``: as
+    weights in the padding columns, from digit ``digit0`` on."""
     t = tensors[0]
     assert packs_from(fmt, t.qtype) and t.cols * G <= nch * kc
     assert rows.size % (R * G) == 0
@@ -28,8 +29,8 @@ def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int
            [_raw_bytes(x) for x in tensors], np.ascontiguousarray(rows, np.int64).reshape(1, -1), -(-t.cols // 256), G)
     if t.cols % 256:  # (rows of part of a super-block: half ones of G 8 row groups, a K slice of the whole row)
         blk += (-1, 0, 0, 0, _raw_bytes(t).shape[1])
-    if bias is not None:
-        blk += (*(() if t.cols % 256 else (-1, 0, 0, 0, 0)), 0, bias)
+    if bias is not None or digits is not None:
+        blk += (*(() if t.cols % 256 else (-1, 0, 0, 0, 0)), 0, bias, digits, digit0)
     pack_tiles(out, [blk], threads=1)
     return out.reshape(n, nch, S)
 

@@ -42,7 +42,6 @@ from artlite.build_dir import DESIGN, KERNEL
 from artlite.gguf_model import GGUFFile
 from artlite.moe.expert_gemm import ExpertGemmOperator
 from artlite.moe.gather import GatherNormOperator
-from artlite.moe.plan import CHUNK
 from artlite.moe.prefill import MoEPrefill
 from artlite.operators.design import COLS
 from artlite.prefill import pace as pacing
@@ -140,7 +139,7 @@ class Trace:
         """``name+offset=crc`` of a routed down's output Y, chunk slots of ``slot`` bytes: the rows that the plan has."""
         assert self.moe is not None
         name, _, start = self._place(address)
-        chunk, row = np.divmod(np.unique(self.moe._routed[2].pos), CHUNK)
+        chunk, row = np.divmod(np.unique(self.moe._routed[2].pos), self.moe.chunk)
 
         def rows(k: int) -> int:
             y = self._bytes(address + k * slot, slot)
@@ -150,7 +149,8 @@ class Trace:
         return f"{name}+{start}={_crc(np.fromiter(self._pool.map(rows, np.unique(chunk).tolist()), np.uint32))}"
 
     def _arguments(self, item: Item, direction: str, *, clear: bool = False) -> str:
-        """The checksums of an item's inputs or outputs; clear: its chunk slots set to zero instead."""
+        """The checksums of an item's inputs or outputs; clear: its chunk slots set to zero instead (of an expert gate /
+        up's, the columns that it writes: ``MoEPrefill.static``)."""
         block, addresses = item
         op = self._operator(block)
         control = hasattr(op, "cb_words")  # (its first argument: the control streams)
@@ -163,7 +163,10 @@ class Trace:
             if clear:
                 for off, n in slots or ():
                     _, b, start = self._place(at[0] + off)
-                    b.map()[start:start + n] = 0
+                    view = b.map()[start:start + n]
+                    if self.moe is not None and isinstance(op, ExpertGemmOperator) and op.kind == "gu":
+                        view = view.reshape(-1, self.moe.F // 8, 72)[:, :self.moe.h_cols // 8]  # (8 tokens' panels)
+                    view[...] = 0
                     b.sync_to_device(n, start)
                 continue
             if direction == "out" and isinstance(op, ExpertGemmOperator) and op.kind == "down" and slots:

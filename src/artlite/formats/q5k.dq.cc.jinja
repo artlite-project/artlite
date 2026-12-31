@@ -1,4 +1,5 @@
-{# Q5_K's GemmQd dequant (P5_128's too, ``formats.awq``): the panels of a k-tile, its scales expanded in the loop #}
+{# Q5_K's GemmQd dequant (P5_128's and Q5_0's too: ``formats.awq``, ``formats.q50``): the panels of a k-tile, its
+   scales expanded in the loop #}
 // k-tile kt of super-block sb -> {{ n }} x 64 bfp16 panels in the MAC pop order [16-row block][k-step 4 ii + s]
 // [8-row half]: w = A q + B = (128 + q) A + C with q = lo + 16 hb (hb: bit s of the qh nibble) and C = B - 128 A,
 // exact in fp32 (where A and B are not many powers of two apart), rounded once.

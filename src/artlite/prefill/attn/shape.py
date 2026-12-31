@@ -39,7 +39,8 @@ class Shape:
     columns' G slices), a sigmoid output gate per head (``gate``: its logits the G slices' block "g", per token group
     the column's heads' gates after their Q units in QS) or per value of a head (``gp``: its bfp16 panels per row block
     and d-block, 0 none), learned sinks (``sink``: per query head an extra logit with no value, the layer's sinks the
-    attention's SK argument)."""
+    attention's SK argument), a factor of the scores beside 1 / sqrt(hd) (``logit_scale``: gpt-oss's squared attention
+    factor, which the prep multiplies into q, the cached K staying the rotated ones; the sinks are not scaled)."""
 
     hd: int
     qh: int
@@ -51,6 +52,7 @@ class Shape:
     gate: bool = False
     sink: bool = False
     gp: int = 0
+    logit_scale: float = 1.0
 
     @cached_property
     def kvh(self) -> int:  # KV heads (of the array's columns)
@@ -102,7 +104,7 @@ class Shape:
 
     @cached_property
     def scale(self) -> float:  # the score constant (log2 units)
-        return 1 / math.sqrt(self.hd) / math.log(2)
+        return self.logit_scale / math.sqrt(self.hd) / math.log(2)
 
     @cached_property
     def blocks(self) -> tuple[int, int]:

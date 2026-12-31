@@ -32,9 +32,9 @@ if TYPE_CHECKING:
 
 def replay_design(op: "PrefillNormOperator") -> Module:
     """E > 2048: x (and delta) groups through the memtile, sent twice (pass A, pass B); ``pre``: the weight objects
-    w1, then w2; ``lo`` (no delta): per chunk its hi panels, then its lo panels (the chunk's v in a core buffer between
-    the two), into a group's [hi | lo] rows."""
-    T, add, E, p, nd, pre = op.T, op.add, op.E, op.p, op.deltas, op.pre
+    w1, then w2; ``bias``: w, then b, both passes adding b; ``lo``: per chunk its hi panels, then its lo panels (the
+    chunk's v in a core buffer between the two), into a group's [hi | lo] rows."""
+    T, add, E, p, nd, pre, bias = op.T, op.add, op.E, op.p, op.deltas, op.pre, op.bias
     P, col = op.out_pitch, op.out_col
     n_g = T // (8 * op.cols)
     n_kc = E // CH
@@ -48,11 +48,13 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     k_w = Kernel(f"{p}_wc", [chunk_ty, w_ty, np.int32])
     sfx = {0: "0p" if pre else "0", 1: "", 2: "2"}[nd]
     dch = [array((8 * CH * nd,), bf)] if nd else []  # (two deltas: one object of both chunks)
-    w1 = [w_ty] if pre else []  # (pre: w1 before the deltas' place)
-    k_a = Kernel(f"{p}_ra{sfx}", [chunk_ty, *dch, *w1, st_ty, np.int32])
+    w1 = [w_ty] if pre or bias else []  # (pre: w1 before the deltas' place; bias: b after them)
+    k_a = Kernel(f"{p}_rab" if bias else f"{p}_ra{sfx}", [chunk_ty, *dch, *w1, st_ty, np.int32])
     v_ty = array((8 * CH,), np.float32)  # (lo: a chunk's v between pass B's two loops)
-    k_b = Kernel(f"{p}_rb0l" if op.lo else f"{p}_rb{sfx}", [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []), *([v_ty] if op.lo else []),
-                  np.int32])
+    b_name = f"{p}_rbbl" if bias and op.lo else f"{p}_rbb" if bias else f"{p}_rbl" if add and op.lo else \
+        f"{p}_rb0l" if op.lo else f"{p}_rb{sfx}"
+    k_b = Kernel(b_name, [chunk_ty, *dch, *w1, w_ty, st_ty, pan_ty, *([chunk_ty] if add else []),
+                          *([v_ty] if op.lo else []), np.int32])
     # memtile: a group [8 tokens][E] -> the core as chunks [kc][8 tokens][CH], twice; two deltas: their groups
     # side by side, as chunk pairs [kc][delta][8 tokens][CH] (a core has two input DMA channels, a shim two
     # output channels)
@@ -73,11 +75,13 @@ def replay_design(op: "PrefillNormOperator") -> Module:
 
     def core(x_f: ObjectFifoHandle, p_f: ObjectFifoHandle, kw: Kernel, ka: Kernel, kb: Kernel, wb: Buffer, st: Buffer,
              t_p: ScratchpadParameter | None, *rest: ObjectFifoHandle | Buffer) -> None:
-        d_f, o_f = rest if add else (None, None)
-        wp = list(rest) if pre else []  # (pre: w1's buffer)
-        vs = list(rest) if op.lo else []  # (lo: v's buffer)
+        d_f, o_f = rest[:2] if add else (None, None)
+        more = list(rest[2:] if add else rest)
+        bb = [more.pop(0)] if bias else []  # (bias: b's buffer)
+        wp = more if pre else []  # (pre: w1's buffer)
+        vs = more if op.lo else []  # (lo: v's buffer)
         for _ in forever_():
-            for wt in [*wp, wb]:  # the weight objects (w in every row), each sent twice
+            for wt in [*wp, wb, *bb]:  # the weight objects (w in every row), each sent twice
                 for rep in range(2):
                     for kc in range_(n_kc):
                         w = x_f.acquire(1)
@@ -89,7 +93,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                     x = x_f.acquire(1)
                     if add:
                         d = d_f.acquire(1)
-                        ka(x, d, st, kc)
+                        ka(x, d, *bb, st, kc)
                         d_f.release(1)
                     else:
                         ka(x, *wp, st, kc)
@@ -100,7 +104,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                     if add:
                         d = d_f.acquire(1)
                         xo = o_f.acquire(1)
-                        kb(x, d, wb, st, pn, xo, kc)
+                        kb(x, d, *bb, wb, st, pn, xo, *vs, kc)
                         o_f.release(1)
                         d_f.release(1)
                     else:
@@ -114,6 +118,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                 Buffer(st_ty, name=f"pn_st{c}"), p_t]
         if add:
             args += [df[c][1].cons(), of[c].prod()]
+            args += [Buffer(w_ty, name=f"pn_b{c}")] if bias else []
+            args += [Buffer(v_ty, name=f"pn_v{c}")] if op.lo else []
         elif pre:
             args.append(Buffer(w_ty, name=f"pn_w1{c}"))
         elif op.lo:
@@ -145,6 +151,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     # (a group's row in pieces: bf16 blocks' within a shim BD's inner dimension, panels' as ever)
     ps = next(k for k in (1, 2, 4, 5, 8) if E // 64 % k == 0 and (U == 36 or E // 64 // k * U <= 2046))
 
+    nw = 2 if pre or bias else 1  # (the weight argument's rows)
+
     def seq(*a: RuntimeData | list[ObjectFifoHandle]) -> None:
         if add:
             x, d, w, xo, xn, xh, ph, dh, oh = a
@@ -156,9 +164,8 @@ def replay_design(op: "PrefillNormOperator") -> Module:
             # w as a group-shaped object (8 copies; pre: w1's, then w2's)
             wr = 1024 if E % 1024 == 0 else 512 if E % 512 == 0 else 768  # (a shim BD's rows of at most 1023 words;
             # 768: Inkling's hidden 2304)
-            for k in range(2 if pre else 1):
-                xh[c].fill(w, TensorAccessPattern(((2 if pre else 1) * E,), k * E, [1, 8, E // wr, wr], [0, 0, wr, 1]),
-                           group=tg)
+            for k in range(nw):
+                xh[c].fill(w, TensorAccessPattern((nw * E,), k * E, [1, 8, E // wr, wr], [0, 0, wr, 1]), group=tg)
             xh[c].fill(x, groups(c), group=tg)
             if add:
                 assert isinstance(dh, list) and isinstance(oh, list)
@@ -184,7 +191,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
 
     vt = array((n,), bf)
     n_ds = (nd - 1) * op.d_stride + n_d
-    types = [vt] + ([array((n_ds,), bf)] if add else []) + [array(((2 if pre else 1) * E,), bf)]
+    types = [vt] + ([array((n_ds,), bf)] if add else []) + [array((nw * E,), bf)]
     types += [vt] if add else []
     types.append(array((nl * T * P // 64 * U,), bf))
     rt = Runtime(seq, [*types, x_h, p_h, *([d_h, o_h] if add else [])])

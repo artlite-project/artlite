@@ -4,6 +4,18 @@
 {% set OT = "bfloat16" if bf16 else "al::panel" %}
 {% macro push(acc) %}{% if bf16 %}aie::store_v(o, {{ acc }}.template to_vector<bfloat16>());
         o += 64;{% else %}o.push({{ acc }}.template to_vector<bfp16ebs8>());{% endif %}{% endmacro %}
+{# (``pad``: chunk kc's panels of the columns past N, which the pass computed from zeros, again as panels of ones) #}
+{% macro pad_ones() %}
+{% if pad %}
+    if (kc >= {{ N // C }}) {  // (columns {{ N }} on: panels of ones)
+        const int first = kc == {{ N // C }} ? {{ N % C // 8 }} : 0;
+        al::BOut<aie_dm_resource::c> op(out + first);
+        const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
+        for (int i = first; i < {{ C // 8 }}; i++)
+            op.push(aie::mul(one, one).template to_vector<bfp16ebs8>());
+    }
+{% endif %}
+{% endmacro %}
 
 namespace {
 // st's sums -> its inv
@@ -24,7 +36,7 @@ __attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st)
     aie::store_v(st->inv.lo, aie::zeros<bfloat16, 64>());
 {% else %}
     aie::vector<bfloat16, 16> hi, lo;
-    al::split2(al::inv_rms<{{ E }}, 8>(al::row8_reduce<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
+    al::split2(al::inv_rms<{{ N }}, 8>(al::row8_reduce<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
     aie::store_v(st->inv.hi, al::rep8(hi.template extract<8>(0)));
     aie::store_v(st->inv.lo, al::rep8(lo.template extract<8>(0)));
 {% endif %}
@@ -124,6 +136,7 @@ void {{ p }}_rb{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
         px += 8;
         pw += 8;
     }
+{{ pad_ones() -}}
 }
 {% endfor %}
 {% if lo %}
@@ -170,6 +183,72 @@ void {{ p }}_rb0l(const bfloat16 *__restrict x, const bfloat16 *__restrict w, al
         ol.push(l);
         qs += 64;
     }
+{{ pad_ones() -}}
+}
+{% endif %}
+{% if bias %}
+
+}  // extern "C"
+
+// xo = x + d + b of a chunk's 8 tokens in fp32, rounded once (b: the chunk's {{ C }} columns, the same for every token)
+[[clang::always_inline]] inline void {{ p }}_sumb(const bfloat16 *__restrict x, const bfloat16 *__restrict d,
+                                               const bfloat16 *__restrict b, bfloat16 *__restrict xo)
+{
+    const bfloat16 *__restrict qx = x, *__restrict qd = d, *__restrict qb = b;
+    bfloat16 *__restrict qo = xo;
+    dims_2d_t wb = dims_2d_from_steps({{ C // 32 }}, 32, 0);  // (b's vectors over and over)
+    for (int i = 0; i < {{ 8 * C // 32 }}; i++) {
+        aie::store_v(qo, {{ p }}_add2(aie::load_v<32>(qx), aie::load_v<32>(qd), aie::load_v<32>(qb)));
+        qx += 32;
+        qd += 32;
+        qb = add_2d_ptr(qb, wb);
+        qo += 32;
+    }
+}
+
+extern "C" {
+
+// replay mode with a bias, pass A, chunk kc of a group: ss[t][32 lanes] += squares of x + d + b
+{{ pass_a("rab", ("x", "d", "b"), (px, pd, ("pb", "", "b + %d * kc" % C)),
+          "%s_add2(%s, %s, aie::load_v<32>(pb))" % (p, vx, vd)) }}
+// replay mode with a bias, pass B, chunk kc: v = x + d + b -> xo (x_out), then as without a delta over xo
+void {{ p }}_rbb(const bfloat16 *__restrict x, const bfloat16 *__restrict d, const bfloat16 *__restrict b,
+                 const bfloat16 *__restrict w, al::norm_state<8> *__restrict st, {{ OT }} *__restrict out,
+                 bfloat16 *__restrict xo, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_sumb(x, d, b + {{ C }} * kc, xo);
+    {{ p }}_rb0(xo, w, st, out, kc);
+}
+{% if add_lo %}
+
+// ... with the lo panels
+void {{ p }}_rbbl(const bfloat16 *__restrict x, const bfloat16 *__restrict d, const bfloat16 *__restrict b,
+                  const bfloat16 *__restrict w, al::norm_state<8> *__restrict st, {{ OT }} *__restrict out,
+                  bfloat16 *__restrict xo, float *__restrict vs, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_sumb(x, d, b + {{ C }} * kc, xo);
+    {{ p }}_rb0l(xo, w, st, out, vs, kc);
+}
+{% endif %}
+{% elif add_lo %}
+
+// replay mode, pass B with a delta and the lo panels, chunk kc: v = x + d -> xo (x_out), then as without a delta over xo
+void {{ p }}_rbl(const bfloat16 *__restrict x, const bfloat16 *__restrict d, const bfloat16 *__restrict w,
+                 al::norm_state<8> *__restrict st, {{ OT }} *__restrict out, bfloat16 *__restrict xo,
+                 float *__restrict vs, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const bfloat16 *__restrict qx = x, *__restrict qd = d;
+    bfloat16 *__restrict qo = xo;
+    for (int i = 0; i < {{ 8 * C // 32 }}; i++) {
+        aie::store_v(qo, aie::add(aie::load_v<32>(qx), aie::load_v<32>(qd)));
+        qx += 32;
+        qd += 32;
+        qo += 32;
+    }
+    {{ p }}_rb0l(xo, w, st, out, vs, kc);
 }
 {% endif %}
 {% if pre %}

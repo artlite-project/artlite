@@ -86,6 +86,7 @@ All pages: [docs/](docs/README.md).
 | [Flint](docs/models/flint.md) | text |
 | [MiniCPM5 15B-A2.5B, 2B, 1B](docs/models/minicpm5.md) | text |
 | [Inkling 2 Mini](docs/models/inkling2.md) | text, images |
+| [gpt-oss-20b](docs/models/gpt-oss.md) | text |
 | [MOSS-Transcribe-Diarize](docs/models/moss.md) | transcripts with timestamps and speakers |
 | [MOSS-Image](docs/models/moss-image.md) | image generation, text in images |
 | [Stable Diffusion 1.5](docs/models/sd15.md) | image generation |

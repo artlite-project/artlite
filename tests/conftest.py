@@ -93,7 +93,8 @@ SMOKE = (
     "test_app_designs.py::test_app_designs[qwen3-0.6B-Q4_1]", "test_app_designs.py::test_app_designs[gemma-E4B-Q4_0]",
     "test_app_designs.py::test_app_designs[qwen-27B-Q4_K_M]", "test_app_designs.py::test_app_designs[qwen-1B-Q4_K_M]",
     "test_app_designs.py::test_app_designs[qwen-35B-A3B-Q4_K_M-mtp]", "test_app_designs.py::test_app_designs[lfm3-QAD-Q4_0]",
-    "test_app_designs.py::test_app_designs[flint-int4]", "test_app_designs.py::test_app_designs[sd15]",
+    "test_app_designs.py::test_app_designs[flint-int4]", "test_app_designs.py::test_app_designs[gpt-oss-Q4_K_M]",
+    "test_app_designs.py::test_app_designs[sd15]",
     # NPU
     "test_probe.py::test_probe",
     "operators/test_kmath.py::test_kmath_sources", "operators/test_kmath.py::test_kmath_shared_dependency",
@@ -126,7 +127,7 @@ SMOKE = (
     "qwen35/test_prefill.py::test_prefill_slice[9B]", "qwen35/test_gdn_prefill.py::test_gdn_scan[9B-64]",
     "moe/test_mailbox.py::test_steps[35B-A3B]", "moe/test_prefill.py::test_moe_block[35B-A3B-5]",
     "spark/test_overlay.py::test_spark_overlay_steps", "flint/test_decode.py::test_flint_overlay_steps",
-    "minicpm5/test_decode.py::test_minicpm5_overlay_steps",
+    "minicpm5/test_decode.py::test_minicpm5_overlay_steps", "gpt_oss/test_decode.py::test_gpt_oss_overlay_layers[swa]",
     "vision/test_ops.py::test_gemm[16-2-640-640-True-bf16]", "vision/test_ops.py::test_conv[16-1-640-640-True]",
     "vision/test_ops.py::test_norm[gnsilu-64-640-2-4]", "vision/test_ops.py::test_attention[16-80-2-2-False-8-False]",
     "vision/test_ops.py::test_gemm_rope", "vision/test_ops.py::test_attention_dense[5-0.83-16-0]",

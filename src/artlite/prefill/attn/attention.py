@@ -228,12 +228,21 @@ class AttnOperator(ArtcOperator):
         """bf16 of the SK argument (``Shape.sink``): one object of two units, the layer's sinks (``sinks``) first."""
         return self.shape.unit
 
+    def b_walk(self) -> TensorAccessPattern:
+        """Stream B's walk in the memtile, per object of two units (bf16 offsets): four slices of nd panels (4 V records;
+        4 Q units: two pairs of row blocks) -> per d half [d-block pair][slice][d-block 2]."""
+        s = self.shape
+        return stream_walk(s.unit, [(2, s.nd // 2 * 36), (s.nd // 4, 72), (4, s.nd * 36), (72, 1)])
+
     def sinks(self, sk: np.ndarray) -> np.ndarray:
-        """The SK argument's bytes (uint8) of a layer's sinks (heads,): fp32 times log2 e, the B stream's first values
-        (its walk keeps an object's first 72 in place)."""
+        """The SK argument's bytes (uint8) of a layer's sinks (heads <= 64,): fp32 times log2 e where stream B's walk
+        leaves them as the object's first fp32 values: it keeps the object's first 72 bf16 in place (heads 0 .. 35) and
+        puts the 72 from its second slice (bf16 36 nd) on behind them (heads 36 .. 63)."""
         out = np.zeros(self.n_sk, bfloat16)
-        assert sk.size * 2 <= 72
-        out[:2 * sk.size] = (np.asarray(sk, np.float64) / np.log(2)).astype(np.float32).view(bfloat16)
+        v = (np.asarray(sk, np.float64).reshape(-1) / np.log(2)).astype(np.float32)
+        assert v.size <= 64
+        low, high, at = v[:36].view(bfloat16), v[36:].view(bfloat16), 36 * self.shape.nd
+        out[:low.size], out[at:at + high.size] = low, high
         return out.view(np.uint8)
 
     def get_arg_spec(self) -> list[ArgSpec]:
@@ -341,9 +350,7 @@ class AttnOperator(ArtcOperator):
         a3 = {c: ObjectFifo(ka_ty, name=f"la_ka{c}", depth=2) for c in scols}
         # (single K: a core takes a chunk's two K units at once, its two L1 objects; the memtile's end one deeper, so
         # the cores' depth is the stated 2, not the acquire's 3)
-        # stream B: objects of two units, four slices of nd panels (4 V records; 4 Q units: two pairs of row blocks)
-        # -> per d half [d-block pair][slice][d-block 2]
-        vwalk = stream_walk(s.unit, [(2, nd // 2 * 36), (nd // 4, 72), (4, nd * 36), (72, 1)])
+        vwalk = self.b_walk()
         b3 = {c: ObjectFifo(array((s.unit,), bf), name=f"la_vb{c}", depth=2) for c in scols}
         a_depth, memtiles = 3 if s.kp == 1 else 2, []
         if self.ring:

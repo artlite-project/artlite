@@ -7,6 +7,9 @@ GGUF blocks: ``Block.kslice``), the output rows past 2880 are padding rows. Ever
 output row: fp32 values in the room that a tile's rows leave in the object, the row tile's last one's (``Block.bias``,
 ``decode.design``'s ``row_bias``); ``attn_output``'s Q4_K tiles have no such room: its biases lie after the norm weights in
 the qkv phase's object of each column (``norm_objects``), whose core holds the residual slice they are added to.
+The prefill's GEMMs add the biases by themselves: their inputs are ones in the padding columns, where a row's weights add
+up to its bias (``Block.digits``: 6 blocks of 32 columns; an expert's down: one in each of its parts, of its second half's
+rows); the decode's inputs are zeros there.
 
 Column-major, per layer L and column c (= KV head c) in a step's order:
 
@@ -29,7 +32,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from artlite.decode.image import column_rows, f32_planes, group_rows
+from artlite.decode.image import TileImage, column_rows, f32_planes, group_rows
 from artlite.decode.protocol import C_LEN
 from artlite.decode.route import column_experts
 from artlite.formats import FORMATS
@@ -42,6 +45,7 @@ KC = 1024  # K chunk of a tile
 VK = 3 * KC  # the decode's channels: the hidden size padded to whole K chunks, 384 a column
 PARTS = 3  # the parts of an expert half's FFN outputs (480 each: a row group's 512 with zeros)
 EXPERT_PARTS = tuple((f"exp_gu{p or ''}", f"exp_down{p or ''}") for p in range(PARTS))  # their regions
+BIASED = ("Q5_0", "Q8_0")  # the types of q, k and v: their tiles end in room for the rows' biases, and the packer writes digits
 NORMS = {"qkv": "attn_norm", "moe_in": "post_attention_norm"}  # a layer's normed phases: their RMSNorm
 
 
@@ -104,6 +108,13 @@ class GptOssImage(AttentionMoeImage):
     def _layer(self, L: int) -> None:
         cfg, b = self.cfg, f"blk.{L}."
         H, E, F = cfg.hidden_size, cfg.n_experts, cfg.expert_ffn
+        for n in ("q", "k", "v", "output"):
+            name = f"{b}attn_{n}.weight"
+            # (q's, k's and v's biases lie in their tiles twice, ``biases`` and ``digits``; tiles of 16 rows at most)
+            if self.R[self.fmt(name)] > 16 or n != "output" and self.fmt(name) not in BIASED:
+                raise NotImplementedError(f"{self.gguf.path}: {name}: no tiles of type {self.qtype(name)} for gpt-oss's "
+                                          f"attention, which has biases ({', '.join(BIASED)}; its output also K-quants "
+                                          "from Q4_K on)")
         self._norm(L, "qkv")
         self._add(L, "qkv", self.qkv_blocks(L), H)
         o = column_rows(VK)
@@ -124,7 +135,8 @@ class GptOssImage(AttentionMoeImage):
             self._add_slab(L, gn, [("gu", gu, self._gu_rows[p])], H)
             self._add_slab(L, dn, [("down", (down,), self._down_rows[R])], K, G=KC // K)
             r = self.slabs[-1]
-            r.blocks[0] = replace(r.blocks[0], kslice=(n * p, n), bias=(down[:-len("weight")] + "bias",) if p == 0 else ())
+            bias = (down[:-len("weight")] + "bias",)
+            r.blocks[0] = replace(r.blocks[0], kslice=(n * p, n), bias=bias if p == 0 else (), digits=bias, digit0=p)
 
     # ------------------------------------------------------------------
     # The biases
@@ -135,10 +147,17 @@ class GptOssImage(AttentionMoeImage):
         names = tuple(t[:-len("weight")] + "bias" for t in tensors)
         return names if tensors[0].split(".")[-2] in ("attn_q", "attn_k", "attn_v", "ffn_gate_exps") else ()
 
+    digits = biases
+
     def bias_vector(self, name: str) -> np.ndarray:
         """(the down's: per row of the view, the second half's zero)"""
         b = super().bias_vector(name)
         return np.stack([b, np.zeros_like(b)], 1).reshape(-1) if name.endswith("ffn_down_exps.bias") else b
+
+    def digit_vector(self, name: str) -> np.ndarray:
+        """(the down's: per row of the view, the first half's zero)"""
+        b = TileImage.bias_vector(self, name)
+        return np.stack([np.zeros_like(b), b], 1).reshape(-1) if name.endswith("ffn_down_exps.bias") else b
 
     def norm_objects(self, layer: int, name: str) -> np.ndarray:
         """(the qkv phase's: per column, o's biases of its 384 rows after the norm's weights, fp32)"""

@@ -4,8 +4,8 @@ How each model runs on the NPU, its files and its measurements: [Llama 3](llama3
 [Gemma 4](gemma4.md), [Qwen3.5 / 3.6 / 3.8 (and Qwen3.6 35B-A3B), MiniCPM-V 4.7](qwen35.md), [Qwen4 35B-A3B](qwen4.md),
 [LFM3 (and LFM3-VL-2B, LFM3-Audio-2B, LFM3-Omni-2B, d1-2B, d1-Omni-2B)](lfm3.md),
 [Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [MiniCPM5 15B-A2.5B, 2B, 1B](minicpm5.md),
-[Inkling 2 Mini](inkling2.md), [MOSS-Transcribe-Diarize](moss.md), [MOSS-Image](moss-image.md),
-[Stable Diffusion 1.5](sd15.md).
+[Inkling 2 Mini](inkling2.md), [gpt-oss-20b](gpt-oss.md), [MOSS-Transcribe-Diarize](moss.md),
+[MOSS-Image](moss-image.md), [Stable Diffusion 1.5](sd15.md).
 
 Model files are found by path, or relative to the models directory (`ARTLITE_MODELS_DIR`, default
 `~/.artlite/models`) as `<account>/<repository>/<file>`: [Installation](../install.md#models-directory). A GGUF file's
@@ -57,9 +57,9 @@ Files are named by Hugging Face account and quant.
 
 A file that Artlite would compute wrong is refused before the load, with a sentence that names the reason: PrismML's
 Bonsai 2 and 2.5 (their weights are stored in a Hadamard basis), NVFP4 files with a `.scale` tensor beside their
-matrices (Inkling 2's run; an NVFP4 file without these tensors runs), and RoPE scaling (`rope.scaling.*`; a drafter's
-is only warned about). A file with tensors that Artlite does not read, such as those of a finetune's added layers, runs
-with a warning that names them: its output may be wrong.
+matrices (Inkling 2's run; an NVFP4 file without these tensors runs), and RoPE scaling (`rope.scaling.*`; gpt-oss's YaRN
+runs, a drafter's is only warned about). A file with tensors that Artlite does not read, such as those of a finetune's
+added layers, runs with a warning that names them: its output may be wrong.
 
 | architecture | model | files |
 |---|---|---|
@@ -99,6 +99,7 @@ with a warning that names them: its output may be wrong.
 | | Spark-X2.6 1.7B | XHToken Q4_K_M, Q8_0, with its DSpark drafter |
 | flint | Flint (40B MoE, ~2.5B active) | RecursiveSI int4 (Q4_1 pairs, packed as Q4_1_64), with incoai's DFlash2 drafter (Q4_K_M) |
 | minicpm5_moe | MiniCPM5-15B-A2.5B (15B MoE, 16 of 160 experts: [which files load](minicpm5.md#model-files)) | openbmb Q4_K_M |
+| gpt-oss | gpt-oss-20b (21B MoE, 4 of 32 experts: [which files load](gpt-oss.md#model-files)) | unsloth Q4_K_M (MXFP4 experts) |
 | inkling2_loop, inkling2 | Inkling 2 Mini (26B MoE, 8 of 128 experts, a looped core) | unsloth UD-Q4_K_XL (NVFP4 / Q8_0 experts), UD-Q4_K_M (its last 4 layers' expert gate / up Q5_K), with its DSpark drafter, its mmproj F16 ([images](inkling2.md#images)) |
 | text to image | MOSS-Image-SFT, MOSS-Image-Base, their LoRAs ([text to image, text in images, layouts](moss-image.md)) | OpenMOSS-Team diffusers BF16 (safetensors); its text encoder also from lmstudio-community's Qwen3.5-9B Q4_K_M |
 | | Stable Diffusion 1.5 | stable-diffusion-v1-5 diffusers F32 (safetensors) |

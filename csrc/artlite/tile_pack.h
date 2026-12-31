@@ -61,6 +61,11 @@ constexpr int kMaxNsb = 16;
 /// bias != nullptr (linear layers with biases, ``decode.image.Block.bias``; plain row tiles or row groups of R <= 16 rows):
 /// the stacked rows' biases; a row tile's go into the end of its last chunk's tile, past the format's bytes: row r of
 /// group j (entry G r + j of ``rows``) at 64 (j + 1) - 4 r bytes before the end (a zero row's: 0).
+///
+/// digits != nullptr (rows that end short of their last chunk, or of their part of a tile row; MXFP4, Q5_0, Q8_0): a value
+/// per stacked row, which weights in the row's padding columns add up to: a GEMM whose inputs are ones there adds it. The
+/// padding's block i (32 columns) holds digit digit0 + i of the value: with r_0 the value, digit j is n_j 2^e_j, the nearest
+/// to r_j of the finest e_j whose n_j the block's codes reach (at least 8 bits), and r_{j + 1} = r_j - n_j 2^e_j.
 struct PackBlock {
   TileFormat fmt;
   int R;
@@ -86,6 +91,8 @@ struct PackBlock {
   size_t k_bytes = 0;    // (> 0) the slice's bytes (at most row_sb super-blocks)
   int qt = 0;            // (tile0, > 0) the tail's super-blocks: row tiles in tail-last groups (see above)
   const float* bias = nullptr;  // (as many as the stacked rows) their biases, into the tiles' ends (see above)
+  const float* digits = nullptr;  // (as many as the stacked rows) values as weights in the padding columns (see above)
+  int digit0 = 0;        // (digits) the padding's first digit
 };
 
 struct PackOptions {

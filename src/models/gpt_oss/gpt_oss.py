@@ -6,7 +6,9 @@ model's trained MXFP4 weights.
 A decode dispatch runs 1 .. 4 consecutive tokens through every layer and the LM head on one stream of the weights
 (``gpt_oss.overlay.GptOssOverlay``): the projections and the experts on the main cores and their helpers, the routing on
 the helpers (the experts' tiles pushed by the columns themselves: ``decode.route``), the attention and its KV caches on
-the attention cores. The host reads the tokens' embedding rows from the mapped file and samples from the logits.
+the attention cores. Prompts run in chunks of up to 8192 tokens through the prefill (``gpt_oss.prefill.GptOssPrefill``:
+the same weight image and caches). The host reads the tokens' embedding rows from the mapped file and samples from the
+logits.
 
 Without a drafter, rounds of drafts come from the context alone (a step's other slots: ``speculative``). A device may
 hold several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes
@@ -23,6 +25,7 @@ from ..overlay_model import OverlayModel
 from .chat import GptOssChat
 from .image import GptOssImage
 from .overlay import GptOssOverlay
+from .prefill import GptOssPrefill
 
 
 class NpuGptOss(OverlayModel):
@@ -48,7 +51,7 @@ class NpuGptOss(OverlayModel):
                                      sequences=sequences)
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.prefill = None
+        self.prefill = GptOssPrefill(self.overlay) if prefill else None
         self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()

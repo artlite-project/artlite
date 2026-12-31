@@ -487,7 +487,7 @@ class Geometry:
         tiles = spec.tiles or 64 // rows
         TR = tiles * rows
         act = spec.act
-        assert act in ("silu", "gelu", "gelu_erf", "situ") and (silu or dual or act == "silu") and \
+        assert act in ("silu", "gelu", "gelu_erf", "gelu_quick", "situ") and (silu or dual or act == "silu") and \
             (act != "situ" or (silu and not dual)), act
         # rows the memtile reads per pass: a planar SiLU pass of a whole group (128 rows and the padding rows of the
         # group's last tile) drops the padding rows when every part of the tile, header included, maps tile row r to

@@ -120,6 +120,10 @@ class Block:
     bias: tuple[str, ...] = ()  # the F32 biases of its tensors' rows, a tensor each (``TileImage.bias_vector``): a row tile's
     # at the end of its last chunk's tile, row r of row group j at 64 (j + 1) - 4 r bytes before it (``decode.design``'s
     # ``row_bias``)
+    digits: tuple[str, ...] = ()  # (rows that end short of their K) the same for a GEMM whose inputs are ones past the rows'
+    # columns: weights there that add up to each row's value of these vectors (``TileImage.digit_vector``), the padding's
+    # 32-column blocks its digits from ``digit0`` on (``artlite::PackBlock``); a decode's inputs are zeros there
+    digit0: int = 0
     cat: bool = False  # (G > 1) a tile row's G rows are one row of its whole K (a column's slice of a K permuted at load:
     # the rows of a ``TileImage.view``, ``decode.hc``), no row groups
 
@@ -459,17 +463,25 @@ class TileImage:
             ks = (0, cols) if cols % 256 and not pairs else (0, 0)  # (rows of no whole super-blocks: gpt-oss's 2880; F32
             # planes' copies are padded: ``moe.image``; a view's block: its model sets it)
             blocks.append(Block(bname, tensors, rows if G > 1 else _pad_rows(rows, R), fmt, R, G, pairs, pt=pt, cat=cat,
-                                kslice=ks, bias=self.biases(tensors)))
+                                kslice=ks, bias=self.biases(tensors), digits=self.digits(tensors)))
         return Region(layer, name, blocks, n_kc, g, self.tile_bytes, self.kc, cols=parts[0][2].shape[0], half=half, qt=qt)
 
     def biases(self, tensors: tuple[str, ...]) -> tuple[str, ...]:
         """The biases that the tiles of a block of ``tensors`` end in (``Block.bias``: the model's)."""
         return ()
 
+    def digits(self, tensors: tuple[str, ...]) -> tuple[str, ...]:
+        """The values that the weights in a block's padding columns add up to (``Block.digits``: the model's)."""
+        return ()
+
     def bias_vector(self, name: str) -> np.ndarray:
         """The biases ``name`` of a tensor's rows (fp32, a value per row as the blocks index them: of a ``view``, per row of
         the view)."""
         return np.asarray(self.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
+
+    def digit_vector(self, name: str) -> np.ndarray:
+        """The values ``name`` that a block's padding columns add up to (``Block.digits``; as ``bias_vector``)."""
+        return self.bias_vector(name)
 
     def pairs(self, region: str, block: str, fmt: str, R: int) -> bool:
         """Whether a block of a ``Region.half`` region holds its row tiles in pairs (``Block.pt``): the model's (the
@@ -601,10 +613,11 @@ class TileImage:
                 rb = _raw_bytes(ts[0]).shape[1]
                 assert (k0 * rb) % ts[0].cols == 0 and (k * rb) % ts[0].cols == 0 and not r.half, (b.name, k0, k)
                 blk += (-1, 0, 0, k0 * rb // ts[0].cols, k * rb // ts[0].cols)
-            if b.bias:
+            if b.bias or b.digits:
                 assert not (b.fmt2 or r.half or r.qt), b.name
-                bias = np.ascontiguousarray(np.concatenate([self.bias_vector(n) for n in b.bias]), np.float32)
-                blk += (*((-1, 0, 0, 0, 0) if not k else ()), 0, bias)
+                bias, digits = (np.ascontiguousarray(np.concatenate([of(n) for n in names]), np.float32) if names else None
+                                for of, names in ((self.bias_vector, b.bias), (self.digit_vector, b.digits)))
+                blk += (*((-1, 0, 0, 0, 0) if not k else ()), 0, bias, digits, b.digit0)
             out.append(blk)
         return out
 

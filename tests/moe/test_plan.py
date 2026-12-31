@@ -100,24 +100,26 @@ def test_route_bias(T: int) -> None:
         assert rids[1, :3].tolist() == [5, 7, 90] and rw[2].sum() < 1e-3 * scale
 
 
-@pytest.mark.parametrize(("K", "E", "T"), [(8, 256, 24), (8, 256, 2048), (16, 160, 1), (16, 160, 24), (16, 160, 4096)])
-def test_plan(K: int, E: int, T: int) -> None:
+@pytest.mark.parametrize("chunk", [CHUNK, 128])
+@pytest.mark.parametrize(("K", "E", "T"), [(8, 256, 24), (8, 256, 2048), (16, 160, 1), (16, 160, 24), (16, 160, 4096),
+                                           (4, 32, 1024)])
+def test_plan(K: int, E: int, T: int, chunk: int) -> None:
     """A routing's chunks: every (token, slot) pair once, at its ``pos`` row of its expert's chunk; an expert's pairs in
-    token order, ceil(r / CHUNK) chunks of equal whole bands (the last one: the rest) where those leave a band of every
-    strip free, else of CHUNK; an even column's first ``shared`` chunks and the next column's of the same experts, one
+    token order, ceil(r / chunk) chunks of equal whole bands (the last one: the rest) where those leave a band of every
+    strip free, else of ``chunk``; an even column's first ``shared`` chunks and the next column's of the same experts, one
     after the other, as many as there are; columns within one chunk of each other; a chunk's rows by strips
     (``strip_rows``), those without a pair its first token. A column's chunks and gathered row groups within their
     fields of ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
     rng = np.random.default_rng(T)
     ids, _ = MP.route(rng.standard_normal((T, E)).astype(np.float32) + np.linspace(0, 3, E, dtype=np.float32), K)
-    cap = -(-(E + -(-T * K // CHUNK)) // COLS)
-    plan = MP.Plan.of(ids, cap=cap, E=E)
+    cap = -(-(E + -(-T * K // chunk)) // COLS)
+    plan = MP.Plan.of(ids, cap=cap, E=E, chunk=chunk)
     counts, pairs = plan.counts, np.bincount(ids.ravel(), minlength=E)
     assert cap < 1 << N_GROUPS and GatherNormOperator.groups(plan).max() < 1 << 12
-    assert np.ptp(counts) <= 1 and counts.sum() == (-(-pairs // CHUNK)).sum()
-    assert plan.shared.sum() == (-(-pairs // CHUNK) // 2 * 2).sum() and (plan.shared <= counts).all()
+    assert np.ptp(counts) <= 1 and counts.sum() == (-(-pairs // chunk)).sum()
+    assert plan.shared.sum() == (-(-pairs // chunk) // 2 * 2).sum() and (plan.shared <= counts).all()
     assert (plan.shared[::2] == plan.shared[1::2]).all() and np.ptp(plan.shared) <= 1
-    g, j = np.divmod(plan.pos, CHUNK)
+    g, j = np.divmod(plan.pos, chunk)
     c, k = np.divmod(g, cap)
     assert np.unique(plan.pos).size == ids.size
     assert (plan.experts[c, k] == ids).all() and (plan.rows[c, k, j] == np.arange(T)[:, None]).all()
@@ -127,7 +129,7 @@ def test_plan(K: int, E: int, T: int) -> None:
     for col, n in enumerate(counts):
         assert (plan.sizes[col, :n] >= 1).all()
         for kk in range(n):
-            r, at = plan.rows[col, kk], rows_of(plan.sizes[col, kk])
+            r, at = plan.rows[col, kk], rows_of(plan.sizes[col, kk], chunk=chunk)
             assert (np.diff(r[at]) > 0).all() and (np.delete(r, at) == r[0]).all()
         if col % 2 == 0:
             m = plan.shared[col]
@@ -136,24 +138,25 @@ def test_plan(K: int, E: int, T: int) -> None:
             assert (plan.rows[col, :m].max(1) < plan.rows[col + 1, :m, 0]).all()
     for e in np.flatnonzero(pairs):
         s, r = np.sort(plan.sizes[plan.experts == e])[::-1], int(pairs[e])
-        s, n = s[s > 0], -(-r // CHUNK)
+        s, n = s[s > 0], -(-r // chunk)
         d = -(-r // n // BAND) * BAND
-        d = d if d <= CHUNK - 3 * BAND else CHUNK
+        d = d if d <= chunk - chunk // STRIP * BAND else chunk
         assert s.tolist() == [d] * (n - 1) + [r - (n - 1) * d]
-    again = MP.Plan.of(ids, cap=cap, E=E, out=MP.Plan.empty(cap=cap, T=T + 7, K=K))
+    again = MP.Plan.of(ids, cap=cap, E=E, out=MP.Plan.empty(cap=cap, T=T + 7, K=K, chunk=chunk))
     assert (again.pos == plan.pos).all() and (again.sizes == plan.sizes).all()
     assert all((a[plan.sizes > 0] == b[plan.sizes > 0]).all() for a, b in ((again.experts, plan.experts),
                                                                           (again.rows, plan.rows)))
 
 
-def test_strip_rows() -> None:
+@pytest.mark.parametrize("strips", [2, 3])
+def test_strip_rows(strips: int) -> None:
     """A chunk's pairs by strips: up to a strip's rows in the first one; more: every strip but the last ones with pairs
     whole bands, as many as the bands dealt evenly need."""
-    n = np.arange(1, CHUNK + 1)
-    rows = MP.strip_rows(n)
+    n = np.arange(1, strips * STRIP + 1)
+    rows = MP.strip_rows(n, strips * STRIP)
     assert (rows.sum(1) == n).all() and (rows[:STRIP, 0] == n[:STRIP]).all() and not rows[:STRIP, 1:].any()
     more, bands = rows[STRIP:], -(-n[STRIP:] // BAND)
-    assert (more[:, 0] == -(-bands // 3) * BAND).all() and (np.diff(more, axis=1) <= 0).all()
+    assert (more[:, 0] == -(-bands // strips) * BAND).all() and (np.diff(more, axis=1) <= 0).all()
     assert ((more % BAND != 0).sum(1) <= 1).all() and more.max() == STRIP
 
 

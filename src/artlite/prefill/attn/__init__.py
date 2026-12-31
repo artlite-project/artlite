@@ -4,7 +4,7 @@ of a KV head on several columns: ``Shape.per``) to the O GEMM's A panels, with t
 cache, so the decode continues from them. A KV head's cache is groups of kp + 1 objects of the image's tile size (kp K
 objects of records of 8 positions, kp = 2: hi + lo panels, 1: single; the V object), linear in the positions; a chunk
 starts at a group (``Shape.pg`` positions: 128 at head_dim 64, 64 at 128). RoPE on the pairs (i, i + hd / 2) (the image's
-Q / K rows in rotate-half order), scores in log2 units: q k log2(e) / sqrt(hd).
+Q / K rows in rotate-half order), scores in log2 units: q k log2(e) / sqrt(hd) (times ``Shape.logit_scale``).
 
 Two attentions read what one prep writes: ``GroupAttnOperator`` (``groups``' docstring; the layers that read every
 position of Llama, Qwen3, MiniCPM5, LFM3 and Flint: 8 cores on a KV head's streams, each 64 queries of a head at a time,

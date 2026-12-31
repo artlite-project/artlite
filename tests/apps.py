@@ -324,9 +324,11 @@ def _inkling(path: str, sequences: int = 1) -> AppBuild:
 
 def _gpt_oss(path: str) -> AppBuild:
     from models.gpt_oss.overlay import GptOssOverlay
+    from models.gpt_oss.prefill import GptOssPrefill
 
     ov = GptOssOverlay(GGUFFile(path), max_positions=32768)
-    return _built([ov.op], None, ov)
+    pf = GptOssPrefill(ov)
+    return _built([ov.op, pf.lib], pf, ov)
 
 
 def _minicpm5(path: str) -> AppBuild:

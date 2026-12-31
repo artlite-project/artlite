@@ -113,14 +113,14 @@ from ..iron.registers import npu_maskwrite32, npu_sync, npu_write32
 from ..iron.taplib import TensorAccessPattern
 from ..iron.types import array
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
-from ..operators import bfp16, templating
+from ..operators import bfp16, kmath, templating
 from ..operators.base import ArgSpec
 from ..operators.design import COLS, packet_flow, stream_walk
 from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from . import ctl
 from .plan import CHUNK, STRIP, Plan
 
-MAC_ROWS, M = 3, STRIP
+MAC_ROWS, M = 3, STRIP  # (the default ``mac_rows``: chunks of ``plan.CHUNK``)
 assert CHUNK == MAC_ROWS * M, "a chunk's tokens"
 # tokens of a mini-block of the down's Y (``ExpertGemmOperator.y_layout``). A smaller one puts a token's row on fewer
 # pages for the combine and cuts the down's writes into shorter runs; 16 and more cost the combine on 4 KB pages
@@ -130,7 +130,7 @@ N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row gro
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
 BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: 0)
 W_BDS = (8, 9, 10, 11, 12, 13)  # the weight tasks' BDs (a down of two header units: 6, Q2_K's)
-A_BDS = (1, 2, 3)  # a chunk's A strips (MM2S0; the second set: ``ExpertGemmOperator.a_bds``)
+A_BDS = (1, 2, 3)  # a chunk's A strips, one a MAC row (MM2S0; the second set: ``ExpertGemmOperator.a_bds``)
 C_BDS = ((4, 5), (6, 7))  # per BD set (chunk parity): row 0's drain (S2MM0), rows 1 and 2's (S2MM1)
 LOCKS = (2, 3)  # the drain sets' shim locks
 A_CH, B_CHS = 0, (1, 5)  # the memtile's S2MM channels of the A object (finish-on-TLAST) and of the weight streams
@@ -182,15 +182,21 @@ class ExpertGemmOperator(GemmQdOperator):
     def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int, K: int, tile_bytes: int, kc: int,
                  kc_group: int, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
                  situ_lb: float = 25.0, a_pitch: int = 0, third: int = 0, ablate: tuple[str, ...] = (),
-                 y_bfp16: bool = False, up: tuple[str, int, int] | tuple[()] = ()):
+                 y_bfp16: bool = False, up: tuple[str, int, int] | tuple[()] = (), mac_rows: int = MAC_ROWS,
+                 a_half: int = 0, clip: float = 0.0):
         """expert_halves: the expert's parts this operator streams (1, 2); qt: a gate / up's ``Region.qt`` tail
         (super-blocks); act: the gate / up's activation ("silu", "situ" of linear beta ``situ_lb``); a_pitch: (down) the
         columns of a token's A (its gate / up's H, of whole passes: ``out`` of that operator; default its K); third: (down)
         the columns of the expert's third part, after the halves' (module docstring); y_bfp16: (down) its rows of Y as
         bfp16ebs8 blocks of 8 values (``y_layout``); up: a gate / up of two formats (``GemmSpec.up``: fmt and R the gate
-        rows')."""
+        rows'); mac_rows: the MAC rows, a strip of the chunk each (2: chunks of 128 pairs, for inputs of which the memtile
+        holds no three strips); a_half: (down) the column of A where the second half's inputs start (default: after the
+        first half's kc / 2 ones; the columns from there on are then read twice); clip: (gu) ``GemmQOperator``'s."""
         assert kind in ("gu", "down") and expert_halves in (1, 2) and (not qt or (kind == "gu" and expert_halves == 1))
-        assert not (a_pitch or third or y_bfp16) or kind == "down"
+        assert not (a_pitch or third or y_bfp16 or a_half) or kind == "down"
+        assert mac_rows in (2, 3) and (mac_rows == 3 or not third), mac_rows
+        self.chunk = chunk = mac_rows * M  # (the pairs of a chunk)
+        self.a_half = a_half
         self.c_blocks = y_bfp16
         self.kind, self.cap, self.eh, self.a_pitch, self.third = kind, cap, expert_halves, a_pitch, third
         self.dq_states = 2 if kind == "down" else 1  # (a down: both halves' headers held)
@@ -207,13 +213,13 @@ class ExpertGemmOperator(GemmQdOperator):
                 assert planar(fmt, R, kc) and rows in (32, 48, 64), (fmt, R)
             elif up:  # (64 gate rows, then their 64 up rows)
                 tp, rows = -(-GU_WINDOW // R), 2 * GU_WINDOW
-            elif gu_groups(fmt, R, kc):  # (a whole SiLU group)
+            elif gu_groups(fmt, R, kc) and row_tiles % gu_tiles(R) == 0:  # (a whole SiLU group)
                 tp, rows = gu_tiles(R), self.GU_ROWS
-            elif planar(fmt, R, kc):  # (half a group: Q8_0's 8 tiles of 8 rows)
+            elif planar(fmt, R, kc):  # (half a group: Q8_0's 8 tiles of 8 rows; MXFP4's 4 of 16)
                 tp, rows = 64 // R, 64
             else:  # (64 rows where two weight objects of 128 do not fit beside the A strips: BFP16's at a K of 2048)
                 rows, slice_bytes = self.GU_ROWS, FORMATS[fmt].slice_bytes(R)
-                if (MAC_ROWS * M * K + (MAC_ROWS - 1) * M * rows // 2) * 9 // 8 + 2 * rows // R * slice_bytes > MEMTILE_BYTES:
+                if (chunk * K + (mac_rows - 1) * M * rows // 2) * 9 // 8 + 2 * rows // R * slice_bytes > MEMTILE_BYTES:
                     rows = 64
                 tp = rows // R
             group = tp + -(-GU_WINDOW // up[1]) if up else tp  # (a pass's row tiles)
@@ -246,7 +252,9 @@ class ExpertGemmOperator(GemmQdOperator):
             self.ph = passes
         if ablate:  # (GemmQOperator's experiment switches)
             kw["ablate"] = ablate
-        super().__init__(mac_rows=MAC_ROWS, m=M, M=CHUNK, tile_bytes=tile_bytes, col_bytes=0, kc=kc, **kw)
+        if clip:
+            kw["clip"] = clip
+        super().__init__(mac_rows=mac_rows, m=M, M=chunk, tile_bytes=tile_bytes, col_bytes=0, kc=kc, **kw)
         if third:  # (in every slot its k-tiles after the halves')
             assert not self.hdr_units and self.slots == G and third == kc // (2 * self.nsb), (fmt, R, third)
             assert self.tiles % self.nsb == 0 and row_tiles % self.tiles == 0, (R, row_tiles)
@@ -254,6 +262,8 @@ class ExpertGemmOperator(GemmQdOperator):
             self.flow = Dataflow.make(self.geo)
         assert self.mc == 1 and self.flow.b_obj > 0
         assert self.act != "situ" or (self.sxp == 1 and not self.csplit), "situ's bands: a C tile's, not a part's"
+        assert not a_half or (self.G == self.slots == 2 and a_half % 8 == 0 and a_half < self.KA // 2 <= self.a_width - a_half), \
+            (a_half, self.G, self.KA)
         if kind == "down":
             assert self.slots == 2 and self.N == max(out, self.passes * self.vp * self.n_c), "C runs of whole words"
         assert not y_bfp16 or self.y_fits_bfp16, f"bfp16 rows of Y: {self.R}-row tiles, {self.n_c} values a row"
@@ -261,7 +271,8 @@ class ExpertGemmOperator(GemmQdOperator):
     @classmethod
     def of(cls, kind: str, region: Region, *, cap: int, out: int, expert_halves: int = 2, act: str = "silu",
            situ_lb: float = 25.0, row_tiles: int = 0, a_pitch: int = 0, third: Region | None = None,
-           ablate: tuple[str, ...] = (), y_bfp16: bool = False) -> ExpertGemmOperator:
+           ablate: tuple[str, ...] = (), y_bfp16: bool = False, mac_rows: int = MAC_ROWS, a_half: int = 0,
+           clip: float = 0.0) -> ExpertGemmOperator:
         """The operator of a layer's slab region ("exp_gu" / "exp_down"; Inkling's "exp_gu<u>" / "exp_dn<u>";
         ``row_tiles``: a gate / up's rows an item, default all; ``third``: the region of the down's third part)."""
         (b,) = region.blocks
@@ -283,6 +294,12 @@ class ExpertGemmOperator(GemmQdOperator):
             kw["up"] = (b.fmt2, b.R2, b.run)
         if y_bfp16:
             kw["y_bfp16"] = True
+        if mac_rows != MAC_ROWS:
+            kw["mac_rows"] = mac_rows
+        if a_half:
+            kw["a_half"] = a_half
+        if clip:
+            kw["clip"] = clip
         return cls(kind=kind, fmt=b.fmt, R=b.R, row_tiles=row_tiles or b.tiles, G=b.G, K=region.K_in if kind == "gu" else region.K,
                    tile_bytes=region.tile_bytes, kc=region.kc, kc_group=region.kc_group, cap=cap, out=out, **kw,
                    **({"ablate": ablate} if ablate else {}))
@@ -309,13 +326,13 @@ class ExpertGemmOperator(GemmQdOperator):
 
     @property
     def a_slot(self) -> int:
-        """bf16 units of a chunk's A (the 3 rows' tokens: panels of ``a_width`` columns)."""
-        return CHUNK * self.a_width * 9 // 16
+        """bf16 units of a chunk's A (its rows' tokens: panels of ``a_width`` columns)."""
+        return self.chunk * self.a_width * 9 // 16
 
     @property
     def c_slot(self) -> int:
         """bf16 units of a chunk's C."""
-        return CHUNK * self.N * 9 // 16 if self.c_bfp16 or self.c_blocks else CHUNK * self.N
+        return self.chunk * self.N * 9 // 16 if self.c_bfp16 or self.c_blocks else self.chunk * self.N
 
     @functools.cached_property
     def y_fits_bfp16(self) -> bool:
@@ -351,8 +368,9 @@ class ExpertGemmOperator(GemmQdOperator):
 
     @property
     def a_pieces(self) -> int:
-        """Pieces of a strip in the memtile's ring (``ring_pools``): equal parts of its k-tiles."""
-        return next(n for n in (4, 2, 1) if self.KA // KT % n == 0)
+        """Pieces of a strip in the memtile's ring (``ring_pools``): equal parts of its k-tiles (``a_half``: a piece per
+        half, whose columns may start anywhere)."""
+        return 2 if self.a_half else next(n for n in (4, 2, 1) if self.KA // KT % n == 0)
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16),
@@ -418,11 +436,12 @@ class ExpertGemmOperator(GemmQdOperator):
         """A chunk's A strips (bf16 units from its slot): MAC row r's 64 tokens, [piece, k-tile, token group, 8 k-steps'
         panels] (the memtile's walk lays them out in the MAC's pop order)."""
         n, kts = self.a_pieces, self.KA // KT
+        step = self.a_half // 8 if self.a_half else kts // n * 8  # (a piece's panels from the one before it)
         return [TensorAccessPattern((1, 1 << 30), r * self.a_strip, [n, kts // n, M // 8, 8 * 36],
-                                    [kts // n * 8 * 36, 8 * 36, self.a_width // 8 * 36, 1]) for r in range(MAC_ROWS)]
+                                    [step * 36, 8 * 36, self.a_width // 8 * 36, 1]) for r in range(self.nrows)]
 
     def drain_taps(self, col0: int = 0) -> tuple[TensorAccessPattern, ...]:
-        """A chunk's C drains (bf16 units from its slot), row 0's and rows 1 and 2's: a BD iterating over the chunk's C
+        """A chunk's C drains (bf16 units from its slot), row 0's and the other rows': a BD iterating over the chunk's C
         objects (per pass and object ``vp``): "gu" H panels [group][N / 8][36] (a pass: its 4 panels of the rows'
         groups; ``col0``: its outputs from that column of H's ``N``), "down" ``y_layout``'s mini-blocks (an object: its
         rows' tokens in runs of ``Y_BLOCK``, a mini-block of every object apart)."""
@@ -430,12 +449,12 @@ class ExpertGemmOperator(GemmQdOperator):
             g, w = self.N // 8 * 36, self.n_out // 8 * 36  # (a token group's panels, a C object's: a pass's or its half's)
             assert col0 % 8 == 0 and col0 + self.passes * self.n_out <= self.N, col0
             return tuple(TensorAccessPattern((1, 1 << 30), g0 * g + col0 // 8 * 36, [self.passes * self.halves, 1, n, w],
-                                             [w, 0, g, 1]) for g0, n in ((0, M // 8), (M // 8, 2 * M // 8)))
+                                             [w, 0, g, 1]) for g0, n in ((0, M // 8), (M // 8, (self.nrows - 1) * M // 8)))
         assert col0 == 0
         row, objects = self.c_row, self.passes * self.vp  # (an object's row: n_c values, the columns past n_out junk)
         block = objects * Y_BLOCK * row  # (a mini-block of Y)
         return tuple(TensorAccessPattern((1, 1 << 30), t0 // Y_BLOCK * block, [objects, 1, n // Y_BLOCK, Y_BLOCK * row],
-                                         [Y_BLOCK * row, 0, block, 1]) for t0, n in ((0, M), (M, 2 * M)))
+                                         [Y_BLOCK * row, 0, block, 1]) for t0, n in ((0, M), (M, (self.nrows - 1) * M)))
 
     @functools.cached_property
     def a_bds(self) -> tuple[tuple[int, ...], tuple[int, ...], bool]:
@@ -444,11 +463,11 @@ class ExpertGemmOperator(GemmQdOperator):
         tasks' BDs (``W_BDS`` they leave, and the sequence's own, free once block 0 ran), and chunks long enough that the
         set's last chunk has its strips in the memtile once its weights have left the shim (the weights on their way: the
         memtile's two objects of 4 k-tiles, the cores' FIFOs)."""
-        used = max(sum(map(len, chains)) for chains in self.w_blocks)
-        free = (*W_BDS[used:], 0)[:len(A_BDS)]
-        ahead = (len(free) == len(A_BDS) and (len(self.w_streams) * self.passes - 1) * (self.KA // KT)
+        used, n = max(sum(map(len, chains)) for chains in self.w_blocks), self.nrows
+        free = (*W_BDS[used:], 0, *A_BDS[n:])[:n]
+        ahead = (len(free) == n and (len(self.w_streams) * self.passes - 1) * (self.KA // KT)
                  >= 2 * 4 + max(self.b_depth) + D_DEPTH + self.d_mac)
-        return A_BDS, free if ahead else W_BDS[:len(A_BDS)], ahead
+        return A_BDS[:n], free if ahead else W_BDS[:n], ahead
 
     def bodies(self, half_bytes: int, *, col0: int = 0, third: int = 0,
                parts: tuple[tuple[int, int], ...] = ()) -> list[ctl.Template]:
@@ -561,15 +580,16 @@ class ExpertGemmOperator(GemmQdOperator):
         """(host) Chunk slots of Y (..., c_slot) -> their tokens' outputs in order (..., CHUNK, passes vp tiles run): the
         elements of ``y``, or with ``y_bfp16`` (the slots' bytes) the blocks' float32 values."""
         passes, vp, tiles, run, row = self.y_layout
+        chunk = self.chunk
         if self.c_blocks:
             b = np.ascontiguousarray(y).view(np.uint8)
             y = bfp16.block_values(b.reshape(*y.shape[:-1], -1, 9)).reshape(*y.shape[:-1], -1)
-        blocks = (CHUNK // Y_BLOCK, passes, vp, Y_BLOCK)
-        v = y[..., :passes * vp * CHUNK * row].reshape(*y.shape[:-1], *blocks, row)[..., :tiles * run]
+        blocks = (chunk // Y_BLOCK, passes, vp, Y_BLOCK)
+        v = y[..., :passes * vp * chunk * row].reshape(*y.shape[:-1], *blocks, row)[..., :tiles * run]
         v = v.reshape(*y.shape[:-1], *blocks, tiles, run)
         nd = v.ndim  # (mini-block, pass, object, token, tile, run -> mini-block, token, pass, tile, object, run)
         order = (*range(nd - 5), nd - 3, nd - 5, nd - 2, nd - 4, nd - 1)
-        return v.transpose(order).reshape(*y.shape[:-1], CHUNK, passes * vp * tiles * run)
+        return v.transpose(order).reshape(*y.shape[:-1], chunk, passes * vp * tiles * run)
 
     # ------------------------------------------------------------------
     # The design
@@ -594,7 +614,9 @@ class ExpertGemmOperator(GemmQdOperator):
         p = self.p
         k_zero = Kernel(f"{p}_zero", [acc_ty])
         nbr = np.int32  # (a strip's valid bands: ``chk``'s)
-        k_silu = Kernel(f"{p}_{self.act}", [*[acc_ty] * self.halves, C_l1_ty, sx_ty, np.int32,
+        table = self.act not in ("silu", "situ")  # (an activation through a table, ``kmath.TABLES``: its two copies)
+        lut_ty = array((kmath.TABLES[self.act].table_words().size if table else 1,), np.uint32)
+        k_silu = Kernel(f"{p}_{self.act}", [*[acc_ty] * self.halves, C_l1_ty, sx_ty, *([lut_ty] * 2 if table else [np.int32]),
                                                          *[np.int32] * (self.halves - 1), nbr]) if self.silu else None
         k_mm = (Kernel(f"{p}_mm2", [A_l1_ty, D_ty, acc_ty, acc_ty, nbr]) if self.pingpong else
                 Kernel(f"{p}_mm", [A_l1_ty, D_ty, acc_ty, nbr]))
@@ -621,6 +643,7 @@ class ExpertGemmOperator(GemmQdOperator):
                                       obj_types=[A_l1_ty] * MR, names=[f"egA1_{c}_{r}" for r in range(MR)],
                                       repeat_counts=[rep] * MR if rep > 1 else None) for c in range(COLS)]
         # C: row 0's objects straight to the shim, rows 1 and 2's joined in the memtile (whole objects: rows of n_c)
+        # (two MAC rows: row 1's straight to its channel too)
         c0 = [ObjectFifo(C_l1_ty, name=f"egC0_{c}", depth=self.c_depth) for c in range(COLS)]
         c12, c_l1 = [], [list(c0), [], []]
         # (the memtile: the A object, two weight objects, the join's C objects; one of those where two do not fit:
@@ -628,6 +651,10 @@ class ExpertGemmOperator(GemmQdOperator):
         mem = 2 * MR * strip + sum(2 * 4 * w.flow.b_obj for w in w_streams)
         c12_depth = 2 if mem + 2 * 2 * (MR - 1) * c_elems <= MEMTILE_BYTES else 1
         for c in range(COLS):
+            if MR == 2:
+                c12.append(f := ObjectFifo(C_l1_ty, name=f"egC1_{c}", depth=self.c_depth))
+                c_l1[1].append(f)
+                continue
             f = ObjectFifo(C12_ty, name=f"egC_{c}", depth=c12_depth)
             c12.append(f)
             parts = f.prod().join([c_elems * i for i in range(MR - 1)], obj_types=[C_l1_ty] * (MR - 1),
@@ -661,7 +688,7 @@ class ExpertGemmOperator(GemmQdOperator):
         c_pack, silu, pingpong = self.c_pack, self.silu, self.pingpong
 
         assert c_pack or silu, "C written by an epilogue after the k-tiles"
-        assert halves == 1 or (silu and not pingpong)
+        assert halves == 1 or (silu and not pingpong and not table)
         n_kt = self.KA // KT
 
         def mac_fn(dfi: ObjectFifoHandle, af: ObjectFifoHandle, cf: ObjectFifoHandle, zero: Kernel, mm: Kernel,
@@ -720,7 +747,7 @@ class ExpertGemmOperator(GemmQdOperator):
                         with if_(arith.ne(fl[0], 0)):
                             c = cf.acquire(1)
                             if silu:
-                                DP.kernel(extra[0])(extra[1], c, extra[2], 0, fl[0])
+                                DP.kernel(extra[0])(extra[1], c, extra[2], *(extra[-2:] if table else (0,)), fl[0])
                             else:
                                 DP.kernel(extra[0])(*extra[1:1 + self.slots], c, fl[0])
                             cf.release(1)
@@ -737,6 +764,9 @@ class ExpertGemmOperator(GemmQdOperator):
                         extra.append(Buffer(acc_ty, name=f"eg_accb_{c}_{r}"))
                     if self.csplit:  # (the tiles' second halves: the kernels reach them 16 KB on)
                         extra += [Buffer(acc_ty, name=f"eg_{h}_{c}_{r}") for h in ("acch", "accbh")]
+                    if table:
+                        extra += [Buffer(lut_ty, name=f"eg_{key}_{c}_{r}", initial_value=kmath.TABLES[self.act].table_words())
+                                  for key in ("lut", "lutb")]
                 elif c_pack:
                     extra = [k_pack] + [Buffer(acc_ty, name=f"eg_acc{'b' if s_ else ''}_{c}_{r}")
                                         for s_ in range(self.slots)]
@@ -761,7 +791,7 @@ class ExpertGemmOperator(GemmQdOperator):
                 if any(a.startswith("ev_") for a in self.ablate):  # (the cores' performance counters)
                     stall = EVENT_MEMORY_STALL if "memstall" in self.ablate else EVENT_LOCK_STALL
                     mc = [int(a[3:]) for a in self.ablate if a.startswith("mc_")]  # (memory-module events)
-                    for r in range(1 + MAC_ROWS):
+                    for r in range(1 + MR):
                         for reg, val in window_counter_writes(stall=stall, memory_events=mc):
                             npu_write32(reg, val, column=c, row=2 + r)
             tg = TaskGroup()

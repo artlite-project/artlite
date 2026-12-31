@@ -486,6 +486,9 @@ CASES_PLANAR = [
     ("IQ4_NL", 16, 9280, 1024, {"M": 64, "K": 3072, "tiles": 8, "blocks": ((0, 2),), "region_rt": 16, "mac_rows": 1}),
     ("IQ3_S", 20, 9280, 1024, {"M": 192, "K": 2048, "tiles": 6, "blocks": ((0, 2),), "region_rt": 12}),
     ("IQ3_S", 20, 9280, 1024, {"M": 192, "K": 2048, "tiles": 7, "blocks": ((0, 2),), "region_rt": 14, "silu": True}),
+    # (gpt-oss: MXFP4 experts' 64 rows of 16-row units and Q5_0's planes of 13 rows, a K of 3 chunks)
+    ("MXFP4", 16, 9280, 1024, {"M": 192, "K": 3072, "tiles": 4, "blocks": ((0, 2),), "region_rt": 8}),
+    ("Q5_0", 13, 9280, 1024, {"M": 192, "K": 3072, "tiles": 4, "blocks": ((0, 2),), "region_rt": 8}),
     # (Inkling's ``Region.qt`` input, 2304 = 2 chunks of 1024 and a super-block, groups of 4 row tiles: passes of a
     # group, of two groups over two image blocks, and one pass of a group and half of a second)
     ("Q8_0", 8, 9280, 1024, {"M": 192, "K": 2304, "tiles": 4, "blocks": ((0, 4),), "region_rt": 36,

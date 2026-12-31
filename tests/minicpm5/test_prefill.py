@@ -21,9 +21,9 @@ from models.minicpm5.overlay import MiniCPM5Overlay
 from models.minicpm5.prefill import MiniCPM5Prefill
 from models.tokenizer import BpeTokenizer
 
-from ..common import check_param_ranges, essays, sized
+from ..common import check_param_ranges, essays, run_prompt, run_steps, sized, spoil_kv
 from ..model_files import require
-from ..numerics import rel
+from ..numerics import rel, row_errors
 from . import ref
 
 VOCAB = 1024
@@ -54,36 +54,6 @@ def _x(g: GGUFFile, n: int) -> np.ndarray:
     return ref.embeddings(g, np.asarray(ids)).astype(np.float32)
 
 
-def _steps(ov: MiniCPM5Overlay, x: np.ndarray, p: int, sizes: tuple[int, ...]) -> int:
-    for S in sizes:
-        ov.step(x[p:p + S], p, logits=False)
-        p += S
-    return p
-
-
-def _prompt(ov: MiniCPM5Overlay, pf: MiniCPM5Prefill, x: np.ndarray, p: int) -> np.ndarray:
-    """x[p:] through the prefill's chunks, the tokens they leave as decode steps: the last token's logits (fp32)."""
-    n = x.shape[0]
-    m = 0
-    for T in pf.plan(p, n - p):
-        m = min(T, n - p)
-        pf.run(x[p:p + m], p, T)
-        p += m
-    if p == n:
-        return np.asarray(ov.logits_of(pf.hidden(m - 1)), np.float32)
-    while p < n:
-        S = min(ov.SLOTS, n - p)
-        out = np.asarray(ov.step(x[p:p + S], p), np.float32)
-        p += S
-    return out[-1]
-
-
-def _rows(got: np.ndarray, want: np.ndarray) -> np.ndarray:
-    """Per position (axis -2) the relative rms error over its other axes."""
-    g, w = np.moveaxis(got, -2, 0), np.moveaxis(want, -2, 0)
-    return np.array([rel(a, b) for a, b in zip(g, w, strict=True)])
-
-
 @pytest.mark.parametrize(("first", "steps", "n", "sizes"), CASES,
                          ids=[f"{f}-after{f + sum(s)}-n{n}-T{max(z)}" for f, s, n, z in CASES])
 def test_minicpm5_prefill_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], first: int, steps: tuple[int, ...], n: int,
@@ -102,17 +72,17 @@ def test_minicpm5_prefill_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], firs
         p += S
     pos = range(x.shape[0])
     want = {L: ov.read_kv(L, pos) for L in LAYERS}
-    ov.reset()
+    spoil_kv(ov)
     pf = sized(MiniCPM5Prefill, sizes)(ov).compile().bind()
     check_param_ranges(pf)
     if first:
-        _prompt(ov, pf, x[:first], 0)
-    got_l = _prompt(ov, pf, x, _steps(ov, x, first, steps))
+        run_prompt(ov, pf, x[:first], 0)
+    got_l = run_prompt(ov, pf, x, run_steps(ov, x, first, steps))
     worst = {"logits": (rel(got_l, want_l),) * 2}
     for L in LAYERS:
         k, v = ov.read_kv(L, pos)
         for name, a, b in (("K", k, want[L][0]), ("V", v, want[L][1])):
-            e = _rows(a, b)
+            e = row_errors(a, b)
             worst[f"{name}.{L}"] = (float(np.median(e)), float(np.percentile(e, 95)))
     print({k: tuple(round(x, 4) for x in v) for k, v in worst.items()})
     assert worst.pop("logits")[0] < 0.12, worst
@@ -158,7 +128,7 @@ def test_minicpm5_prefill_ref(minicpm5: tuple[GGUFFile, MiniCPM5Config], case: s
     for p in range(0, n, 2):
         ov.step(x[p:p + 2], p, logits=False)
         dec += [ov.hidden(-1, slot=s).copy() for s in range(2)]
-    errs = [_rows(np.asarray(a), want) for a in (got, dec, q8)]
+    errs = [row_errors(np.asarray(a), want) for a in (got, dec, q8)]
     pct = {p: [round(float(np.percentile(e, p)), 4) for e in errs] for p in (50, 95, 100)}
     print("rows' errors at percentiles: the prefill's, the decode's, llama.cpp's activations'", pct)
     assert all(pct[p][0] < f * pct[p][2] for p, f in OF_Q8[case].items()), pct

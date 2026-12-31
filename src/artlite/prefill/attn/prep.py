@@ -109,7 +109,7 @@ class PrepOperator(ArtcOperator):
         holding T, which the cores' loops read (the sizes' programs then differ in their runtime sequence)."""
         s = shape
         assert T % s.pg == 0 and T // s.pg <= 64 and {"q", "k", "v"} <= set(layout.off)
-        assert s.qh in (2, 3, 4) and s.used % 1152 == 0 and s.per in (1, 2, 4)
+        assert s.qh in (2, 3, 4, 8) and s.used % 1152 == 0 and s.per in (1, 2, 4)
         assert s.per == 1 or (s.qh in (2, 4) and s.hd % (s.per * 32) == 0), "columns sharing a KV head: 2 or 4 heads each"
         assert not (s.gate or s.gp) or (s.per > 1 and "g" in layout.off), "the gates: the cores such columns leave free"
         assert s.gp in (0, 1) and (plain or s.per < 4), "four columns a KV head: the groups' attention"

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -1535,6 +1536,71 @@ inline void prefetch_rows(const uint8_t* const* rows, int count, size_t at, size
   }
 }
 
+/// A block of 32 weights that add up to n 2^e (``PackBlock::digits``), as a GGUF file holds it: at most ``most`` = |n| at
+/// e in lo .. hi.
+struct DigitBlocks {
+  size_t bytes;
+  int most, lo, hi;
+  void (*put)(uint8_t* b, int n, int e);
+};
+
+/// 32 weights of m, one of n % m and zeros, n at most 32 m: each by put(i, value).
+template <class F>
+inline void deal_units(int n, int m, F put) {
+  const int s = n < 0 ? -1 : 1;
+  n = std::abs(n);
+  for (int i = 0; i < 32; i++, n -= std::min(n, m)) put(i, s * std::min(n, m));
+}
+
+inline uint16_t fp16_power(int e) { return static_cast<uint16_t>((e + 15) << 10); }  // (2^e, e -14 .. 15)
+
+constexpr DigitBlocks kDigitsMxfp4 = {17, 360, -126, 126, [](uint8_t* b, int n, int e) {
+  // (w = v 2^(x - 128), v of 0, 1, 2, 3, 4, 6, 8, 12 by code: at most 30 of 12, the rest of two values)
+  static constexpr uint8_t two[12][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {4, 1}, {5, 0}, {5, 1}, {6, 0}, {6, 1},
+                                         {6, 2}, {6, 3}};
+  uint8_t code[32] = {};
+  const int a = std::abs(n);
+  std::fill_n(code, a / 12, uint8_t(7));
+  code[30] = two[a % 12][0], code[31] = two[a % 12][1];
+  b[0] = static_cast<uint8_t>(e + 128);
+  for (int i = 0; i < 16; i++) {
+    const auto half = [&](int j) { return code[j] | (n < 0 && code[j] ? 8 : 0); };
+    b[1 + i] = static_cast<uint8_t>(half(i) | half(i + 16) << 4);
+  }
+}};
+constexpr DigitBlocks kDigitsQ5_0 = {22, 480, -14, 15, [](uint8_t* b, int n, int e) {
+  put16(b, fp16_power(e));
+  uint32_t high = 0;
+  std::memset(b + 6, 0, 16);
+  deal_units(n, 15, [&](int i, int v) {
+    high |= uint32_t(v + 16) >> 4 << i;
+    b[6 + i % 16] |= static_cast<uint8_t>(((v + 16) & 15) << (i / 16 * 4));
+  });
+  std::memcpy(b + 2, &high, 4);
+}};
+constexpr DigitBlocks kDigitsQ8_0 = {34, 32 * 127, -14, 15, [](uint8_t* b, int n, int e) {
+  put16(b, fp16_power(e));
+  deal_units(n, 127, [&](int i, int v) { b[2 + i] = static_cast<uint8_t>(static_cast<int8_t>(v)); });
+}};
+
+const DigitBlocks* digit_blocks(TileFormat f) {
+  return f == TileFormat::MXFP4 ? &kDigitsMxfp4 : f == TileFormat::Q5_0 ? &kDigitsQ5_0
+                                                : f == TileFormat::Q8_0 ? &kDigitsQ8_0 : nullptr;
+}
+
+/// n bytes of a row's padding (zeros) as the digits of v from digit ``first`` on (``PackBlock::digits``).
+void put_digits(uint8_t* p, size_t n, const DigitBlocks& d, double v, int first) {
+  const int blocks = static_cast<int>(n / d.bytes);
+  for (int j = 0; j < first + blocks && v != 0; j++) {
+    int e = std::max(std::ilogb(v) - (std::bit_width(unsigned(d.most)) - 1), d.lo);
+    while (std::abs(std::nearbyint(std::ldexp(v, -e))) > d.most) e++;
+    if (e > d.hi) throw Error(std::format("pack_tiles: a padding digit of {}", v));
+    const int m = static_cast<int>(std::nearbyint(std::ldexp(v, -e)));
+    if (j >= first && m) d.put(p + (j - first) * d.bytes, m, e);
+    v -= std::ldexp(m, e);
+  }
+}
+
 struct Item {
   int block, col;
   int64_t t0, nt;  // row tiles
@@ -1591,7 +1657,10 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
         (b.qt && (b.qt < 0 || b.tile0 < 0 || b.pair || b.G > 1 || b.k_bytes || b.n_kc < 2 || b.nsb % b.qt ||
                   b.row_sb != (b.n_kc - 1) * b.nsb + b.qt)) ||
         (b.k_bytes && (b.k_bytes > row_bytes || b.k0 + b.k_bytes > b.row_stride || b.pair || f32)) ||
-        (b.bias && (b.R > 16 || b.pair || b.qt || f32 || fi.used_bytes(b.R, b.nsb) + 64 * size_t(b.G) > b.S)))
+        (b.bias && (b.R > 16 || b.pair || b.qt || f32 || fi.used_bytes(b.R, b.nsb) + 64 * size_t(b.G) > b.S)) ||
+        (b.digits && (!digit_blocks(b.fmt) || b.pair || b.qt || b.digit0 < 0 || !b.k_bytes ||
+                      b.k_bytes % digit_blocks(b.fmt)->bytes ||
+                      b.k_bytes <= (b.G > 1 ? 0 : size_t(b.n_kc - 1) * b.nsb * fi.block_bytes))))
       throw Error(std::format("pack_tiles: block {}: inconsistent geometry (R {}, G {}, S {}, nsb {}, row_sb {}, n {}, "
                               "n_kc {} / {}, row tiles {} + {} of {}, {} B at {} of {})", bi, b.R, b.G, b.S, b.nsb,
                               b.row_sb, b.n, b.n_kc, b.kc_group, b.rt0, b.n / tile_rows, b.n_rt,
@@ -1694,6 +1763,11 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             memory::stream_copy(col + (b.tile0 + rt / 2 * (2 * b.n_kc - 1) + kc) * b.S, tile.get(), b.S);
             continue;
           }
+          // (the padding of row entry e, n bytes, as its value's digits)
+          const auto digits = [&](uint8_t* p, size_t n, int e) {
+            const int64_t i = b.digits && kc + 1 == b.n_kc ? b.rows[it.col * b.n + rt * tile_rows + e] : -1;
+            if (i >= 0) put_digits(p, n, *digit_blocks(b.fmt), b.digits[i], b.digit0);
+          };
           // (the chunk's bytes of a row: its super-blocks, a slice's last part of one)
           const size_t have = std::min(kb - std::min(kb, at), chunk);
           if ((have < b.nsb * bb || b.G > 1) && part->size() < size_t(b.R) * b.nsb * bb)
@@ -1705,6 +1779,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
               for (int j = 0; j < b.G; j++) {
                 std::memcpy(p + j * gb, base[b.G * r + j] ? base[b.G * r + j] : kZeroRow, kb);
                 std::memset(p + j * gb + kb, 0, gb - kb);
+                digits(p + j * gb + kb, gb - kb, b.G * r + j);
               }
               src[r] = p;
             } else if (!base[r] || have == 0) {
@@ -1715,6 +1790,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
               uint8_t* p = part->data() + size_t(r) * b.nsb * bb;
               std::memcpy(p, base[r] + at, have);
               std::memset(p + have, 0, b.nsb * bb - have);
+              digits(p + have, b.nsb * bb - have, r);
               src[r] = p;
             }
           }

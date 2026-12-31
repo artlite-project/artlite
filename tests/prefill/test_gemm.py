@@ -31,6 +31,7 @@ from artlite.model_config import (
     decision_gguf,
     flint_gguf,
     gemma_gguf,
+    gpt_oss_gguf,
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
@@ -130,7 +131,11 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 5, "k", 256),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 256), ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 11, "dqa", 1024),
          ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "o", 256),
-         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 1024)]
+         ("inkling", "UD-Q4_K_XL", "", (0, 5, 11), 0, "q", 1024),
+         # gpt-oss (hidden 2880 padded to 3072: the panels ones past it, the rows' biases in the weights' columns there,
+         # ``decode.image.Block.digits``): q, k Q5_0 with v Q8_0 or Q5_0; o (Q4_K, K 4096) without
+         ("gpt-oss", "Q4_K_M", "", (0, 3), 0, "qkv", 256), ("gpt-oss", "Q4_K_M", "", (0, 3), 3, "qkv", 64),
+         ("gpt-oss", "Q4_K_M", "", (0, 3), 0, "o", 256)]
 
 _images: dict[tuple, tuple] = {}
 
@@ -159,7 +164,7 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
             "d3-lite": decision_gguf, "swift": swift_gguf, "kev": lambda: decision_gguf("kev"), "qwen3": lambda: qwen3_gguf(size), "lfm": lambda: lfm3_gguf(quant),
             "spark": lambda: spark_gguf(size, quant), "spark-bartowski": lambda: spark_gguf(size, quant, "bartowski"),
             "flint": lambda: flint_gguf(quant), "qwen3-paro": lambda: checkpoint("qwen3-0.6B-paro"),
-            "inkling": lambda: inkling_gguf(quant), "qwen4": qwen4_gguf,
+            "inkling": lambda: inkling_gguf(quant), "qwen4": qwen4_gguf, "gpt-oss": gpt_oss_gguf,
             "qwen35-paro5": lambda: checkpoint("qwen3.8-27B-paro-int5")}[base]()
     require(path)
     key = (path, layers, model)
@@ -190,6 +195,8 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
             Image = padded(SI, SI.SparkImage)
         elif base == "flint":
             from models.flint.image import FlintImage as Image
+        elif base == "gpt-oss":
+            from models.gpt_oss.image import GptOssImage as Image
         elif base == "inkling":
             from models.inkling2.image import InklingImage
 
@@ -244,6 +251,12 @@ def _rows(img: object, tensors: tuple[str, ...], rows: np.ndarray, K: int = 0) -
     return torch.nn.functional.pad(w, (0, max(K - w.shape[1], 0)))
 
 
+def _biases(img: object, tensors: tuple[str, ...], rows: np.ndarray) -> torch.Tensor | float:
+    """The biases of rows of the stacked tensors that the image holds in the weights' padding columns (none: 0)."""
+    names = img.digits(tensors)
+    return torch.from_numpy(np.concatenate([img.digit_vector(n) for n in names])[rows]) if names else 0.0
+
+
 def _twin(op: object) -> object:
     """The operator unpaced (its constructor's arguments, pace None)."""
     args, kwargs = op._ctor
@@ -289,6 +302,8 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
     lib = Library("t_prefill_gemm", [*ops, *twins.values()]).compile().load()
     M, K = max(gm.op.M for gm in pp.gemms), region.K_in  # (GemmQd pads the tokens to whole passes)
     A = (torch.randn(M, K, generator=torch.Generator().manual_seed(T + K)) * 0.5).bfloat16()
+    if any(img.digits(b.tensors) for b in region.blocks):  # (the panels of a padded hidden size)
+        A[:, cfg.hidden_size:] = 1
     Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), M, K))  # (the GEMM's operand values)
 
     def outputs(level: int | None) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -353,8 +368,7 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
         return
     if phase in PG.OUT:
         (b,) = region.blocks
-        h8 = cfg.hidden_size // COLS
-        cols = np.concatenate([pitch_c + np.arange(h8) for pitch_c in PG.d_pitch(img, T) * np.arange(COLS)])
+        cols = np.concatenate([PG.d_pitch(img, T) * c + np.flatnonzero(b.rows[c] >= 0) for c in range(COLS)])
         rows = np.concatenate([b.rows[c][b.rows[c] >= 0] for c in range(COLS)])
         want = Aq[:T] @ _rows(img, b.tensors, rows, K).T
         assert rel_native(C[:, cols], want) < _tol(K)
@@ -381,7 +395,8 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
                 agree(lambda C, Cb, o=o, n=rows.size: pair_rows(Cb, o, n))
                 continue
             got = C[:, o + np.arange(rows.size)]
-            assert rel_native(got, Aq[:T] @ _rows(img, b.tensors, rows, K).T) < _tol(K), (b.name, c)
+            want = Aq[:T] @ _rows(img, b.tensors, rows, K).T + _biases(img, b.tensors, rows)
+            assert rel_native(got, want) < _tol(K), (b.name, c)
             agree(lambda C, Cb, o=o, n=rows.size: C[:, o:o + n])
 
 
@@ -393,10 +408,11 @@ def _ratio(img: object, region: object) -> torch.Tensor:
 
 
 # (format, tiles per pass): super-block unit formats in passes no test file holds (IQ3_S and IQ4 outside gate / up, IQ2;
-# NVFP4: random blocks, every scale byte; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only), and Q5_K's and
-# P5_128's dequant at 64 and at 96 rows of the MMUL
+# NVFP4: random blocks, every scale byte; MXFP4; Q2_0: word-major planar, Qwen4-35B-A3B-GSQ-RCO's experts only; Q5_0:
+# Q5_K's planar path with its own header kernel), and Q5_K's and P5_128's dequant at 64 and at 96 rows of the MMUL
 UNIT = [("IQ3_S", 6), ("IQ4_NL", 8), ("IQ4_XS", 4), ("IQ2_XXS", 6), ("IQ2_XS", 3), ("IQ2_S", 6), ("IQ1_S", 4),
-        ("IQ1_M", 3), ("NVFP4", 8), ("NVFP4", 3), ("Q2_0", 3), ("Q5_K", 4), ("Q5_K", 7), ("P5_128", 4)]
+        ("IQ1_M", 3), ("NVFP4", 8), ("NVFP4", 3), ("Q2_0", 3), ("Q5_K", 4), ("Q5_K", 7), ("P5_128", 4),
+        ("MXFP4", 4), ("MXFP4", 3), ("Q5_0", 4), ("Q5_0", 7)]
 
 
 @pytest.mark.parametrize(("fmt", "tiles"), UNIT, ids=[f"{f}-t{t}" for f, t in UNIT])

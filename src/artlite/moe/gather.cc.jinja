@@ -232,4 +232,119 @@ void {{ p }}_co(const float *__restrict acc, bfloat16 *__restrict out)
     }
 }
 
+{% if half %}
+
+// ---- the gather norm of rows of {{ W }} into panels of {{ E }} columns, in half token groups of 4 rows
+
+}  // extern "C"
+
+namespace {
+// st's sums -> its inv (lane 32 h + 8 t + e: token t's 1 / rms)
+__attribute__((noinline)) void {{ p }}_inv4(al::norm_state<4> *__restrict st)
+{
+    aie::vector<float, 64> v = aie::zeros<float, 64>();  // lane 8 t + e: token t's 32 sums folded to 8
+    AIE_LOOP_UNROLL_FULL
+    for (int t = 0; t < 4; t++) {
+        const aie::vector<float, 32> ss = aie::load_v<32>(st->ss + 32 * t);
+        const aie::vector<float, 16> h = aie::add(ss.template extract<16>(0), ss.template extract<16>(1));
+        v.insert(t, aie::add(h.template extract<8>(0), h.template extract<8>(1)));
+    }
+    const aie::vector<float, 16> sum = al::row8_reduce<false>(v).template grow<16>();
+    const aie::vector<float, 32> inv = al::rep8_t(al::inv_rms<{{ W }}, 4>(sum, {{ eps }}f), 0);
+    aie::vector<bfloat16, 64> hi, lo;
+    al::split2(aie::concat(inv, inv), hi, lo);
+    aie::store_v(st->inv.hi, hi);
+    aie::store_v(st->inv.lo, lo);
+}
+
+// N columns of the half group's rows g (4 x {{ W }}) times w (1 / rms) as its half panels (4 tokens x 8 columns, 36 B),
+// two per 64-lane vector (lanes 32 h + 8 t + e: column block 2 kb + h); the norm's arithmetic (``prefill.norm``)
+template <int N, typename S>
+[[clang::always_inline]] inline void {{ p }}_hp(const bfloat16 *__restrict pg, const bfloat16 *__restrict pw,
+                                             const al::norm_state<4> *__restrict st, S &o)
+{
+    const aie::vector<bfloat16, 64> vh = aie::load_v<64>(st->inv.hi);
+    const aie::vector<bfloat16, 64> vl = aie::load_v<64>(st->inv.lo);
+    AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE  // (II 8)
+    for (int kb = 0; kb < N / 16; kb++) {
+        // (4 rows x 16 columns, lanes 16 t + e; the 8-lane pieces then apart: column block h's at 32 h + 8 t + e. Eight
+        // loads of 8 columns a row each: II 18 and spills)
+        const aie::vector<bfloat16, 64> wr = aie::load_v<16>(pw).template grow_replicate<64>();
+        const aie::vector<bfloat16, 64> g = aie::mul(al::load_rows<4, 16>(pg, {{ W }}), wr).template to_vector<bfloat16>();
+        const auto [a, b] = aie::interleave_unzip(g.template extract<32>(0), g.template extract<32>(1), 8);
+        const aie::vector<bfloat16, 64> xw = aie::concat(a, b);
+        o.push(aie::mac(aie::mul(xw, vh), xw, vl).template to_vector<bfp16ebs8>());
+        pg += 16;
+        pw += 16;
+    }
+}
+
+// N columns' half panels of ones
+template <int N, typename S>
+[[clang::always_inline]] inline void {{ p }}_ones(S &o)
+{
+    const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
+    for (int kb = 0; kb < N / 16; kb++)
+        o.push(aie::mul(one, one).template to_vector<bfp16ebs8>());
+}
+}  // namespace
+
+extern "C" {
+
+// the half group's rows g (4 x {{ W }}): ss[t][32 lanes] = their squares, then st's 1 / rms
+void {{ p }}_sq(const bfloat16 *__restrict g, al::norm_state<4> *__restrict st)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    AIE_LOOP_NO_UNROLL
+    for (int t = 0; t < 4; t++) {
+        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(g + {{ W }} * t);
+{% set na = 3 if W % 96 == 0 else 2 %}
+{% for i in range(na) %}
+        aie::accum<accfloat, 32> a{{ i }} = aie::zeros<accfloat, 32>();
+{% endfor %}
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < {{ W // (32 * na) }}; j++) {  // ({{ na }} sums side by side: one sum waits for its MAC)
+{% for i in range(na) %}
+            a{{ i }} = aie::mac_square(a{{ i }}, aie::load_v<32>(px + {{ 32 * i }}));
+{% endfor %}
+            px += {{ 32 * na }};
+        }
+        aie::store_v(st->ss + 32 * t, aie::add({{ "aie::add(a0, a1), a2" if na == 3 else "a0, a1" }}).template to_vector<float>());
+    }
+    {{ p }}_inv4(st);
+}
+
+// chunk kc of the columns (256, all below {{ W }}): its half panels
+void {{ p }}_hb(const bfloat16 *__restrict g, const bfloat16 *__restrict w, al::norm_state<4> *__restrict st,
+                 al::panel *__restrict out, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BOut<aie_dm_resource::c> o(out);
+    {{ p }}_hp<256>(g + 256 * kc, w + 256 * kc, st, o);
+}
+{% if W % 256 %}
+
+// the chunk that {{ W }} ends in: {{ W % 256 }} columns, then ones
+void {{ p }}_ht(const bfloat16 *__restrict g, const bfloat16 *__restrict w, al::norm_state<4> *__restrict st,
+                 al::panel *__restrict out)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BOut<aie_dm_resource::c> o(out);
+    {{ p }}_hp<{{ W % 256 }}>(g + {{ W // 256 * 256 }}, w + {{ W // 256 * 256 }}, st, o);
+    {{ p }}_ones<{{ 256 - W % 256 }}>(o);
+}
+{% endif %}
+{% if E // 256 - (W + 255) // 256 %}
+
+// a chunk past {{ W }}: ones
+void {{ p }}_ho(al::panel *__restrict out)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BOut<aie_dm_resource::c> o(out);
+    {{ p }}_ones<256>(o);
+}
+{% endif %}
+{% endif %}
+
 }  // extern "C"

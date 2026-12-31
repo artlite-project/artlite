@@ -172,6 +172,40 @@ def sized(base: type, sizes: tuple[int, ...]) -> type:
     return type(base.__name__, (base,), {"CHUNKS": sizes, "__qualname__": base.__qualname__})
 
 
+def run_steps(ov: Any, x: np.ndarray, p: int, sizes: Iterable[int]) -> int:
+    """The rows x[p:] on an overlay (a ``ModelOverlay``) in decode steps of ``sizes`` tokens: the position after them."""
+    for S in sizes:
+        ov.step(x[p:p + S], p, logits=False)
+        p += S
+    return p
+
+
+def run_prompt(ov: Any, pf: Any, x: np.ndarray, p: int) -> np.ndarray:
+    """x[p:] through the chunks of a prefill (a ``ChunkPrefill`` of the overlay's), the tokens they leave as decode steps:
+    the last token's logits (fp32)."""
+    n = x.shape[0]
+    m = 0
+    for T in pf.plan(p, n - p):
+        m = min(T, n - p)
+        pf.run(x[p:p + m], p, T)
+        p += m
+    if p == n:
+        return np.asarray(ov.logits_of(pf.hidden(m - 1)), np.float32)
+    while p < n:
+        S = min(ov.SLOTS, n - p)
+        out = np.asarray(ov.step(x[p:p + S], p), np.float32)
+        p += S
+    return out[-1]
+
+
+def spoil_kv(ov: Any) -> None:
+    """The overlay's empty sequence, its caches full of wrong values (0.12 in every block), so that a record which the next
+    run does not write shows."""
+    ov.reset()
+    ov.dev.view("KV")[:] = 123
+    ov.dev.flush("KV")
+
+
 def chunk_sizes(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str, sizes: tuple[int, ...]) -> None:
     """``sized`` for the prefill class ``module.name`` as the model constructs it."""
     monkeypatch.setattr(module, name, sized(getattr(module, name), sizes))

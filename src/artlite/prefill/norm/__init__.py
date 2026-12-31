@@ -46,6 +46,11 @@ through its memtile, which holds the group and sends it twice; pass A only sums 
 pass B adds x + delta again, writes x_out chunk by chunk and emits the panels. The norm weight
 is then the first group object of the x stream (w read 8 times: a group-shaped object).
 
+For a model whose hidden size is padded to E columns (the replay design): ``width``, the columns that the norm counts
+(x and delta are zeros past them: 1 / rms over ``width``, xn exactly 1.0 there, the constant column of GEMMs whose
+weights hold their biases; lo panels zeros), and ``bias``, the weight argument [w | b]: x += d + b in fp32, rounded
+once, b the core's second weight buffer (a GEMM's output bias that no weight column can hold).
+
 More than two deltas ("hold": the replay's memtile would hold a group's deltas twice over): each core a contiguous
 token range in groups of 4, a group's x + d1 + .. + dn (4 x E bf16, at most 40 KB) held in core L1 between pass A (x
 chunks straight from the shim, the deltas' chunks re-laid by the memtile) and pass B, which emits half panels (the

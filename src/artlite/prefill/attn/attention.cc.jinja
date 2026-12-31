@@ -781,6 +781,7 @@ void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, float 
 {% if SINK %}
 // The chunk's SINK object (the layer's sinks times log2 e, fp32 at the object's start: stream B's walk keeps its first 72
 // values in place): the column's heads' (hc ..) into sk
+{# (more than 36 heads: the object's first values go on with those of its second slice, ``AttnOperator.sinks``) #}
 __attribute__((minsize)) void {{ p }}_ssel(const float *__restrict u, {{ p }}_ws *__restrict ws, int32_t hc)
 {
 {% if QH <= 4 %}

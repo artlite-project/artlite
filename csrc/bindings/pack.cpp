@@ -47,9 +47,9 @@ void bind_pack(nb::module_& m) {
         bs.reserve(blocks.size());
         for (nb::handle h : blocks) {
           auto t = nb::cast<nb::tuple>(h);
-          if (t.size() != 14 && t.size() != 17 && (t.size() < 19 || t.size() > 21))
+          if (t.size() != 14 && t.size() != 17 && (t.size() < 19 || t.size() > 21) && t.size() != 23)
             throw artlite::Error("pack_tiles: a block is a tuple of 14 (or 17: with tile0, pair, col_tiles; 19: and k0, "
-                                 "k_bytes; 20: and qt; 21: and bias)");
+                                 "k_bytes; 20: and qt; 21: and bias; 23: and digits, digit0)");
           artlite::PackBlock b{};
           b.fmt = artlite::tile_format(nb::cast<std::string>(t[0]));
           b.R = nb::cast<int>(t[1]);
@@ -89,13 +89,19 @@ void bind_pack(nb::module_& m) {
           b.rows = rows.data();
           b.cols = static_cast<int>(rows.shape(0));
           b.n = static_cast<int64_t>(rows.shape(1));
-          if (t.size() == 21) {
-            auto bias = nb::cast<Array<const float>>(t[20], false);
+          const auto per_row = [&](nb::handle x) -> const float* {  // (None, or a value per stacked row)
+            if (x.is_none()) return nullptr;
+            auto values = nb::cast<Array<const float>>(x, false);
             int64_t total = 0;
-            for (const auto& x : b.tensors) total += x.second;
-            if (static_cast<int64_t>(bias.shape(0)) != total)
-              throw artlite::Error(std::format("pack_tiles: {} biases of {} stacked rows", bias.shape(0), total));
-            b.bias = bias.data();
+            for (const auto& s : b.tensors) total += s.second;
+            if (static_cast<int64_t>(values.shape(0)) != total)
+              throw artlite::Error(std::format("pack_tiles: {} biases of {} stacked rows", values.shape(0), total));
+            return values.data();
+          };
+          if (t.size() >= 21) b.bias = per_row(t[20]);
+          if (t.size() == 23) {
+            b.digits = per_row(t[21]);
+            b.digit0 = nb::cast<int>(t[22]);
           }
           bs.push_back(std::move(b));
         }
@@ -121,7 +127,8 @@ void bind_pack(nb::module_& m) {
       "(tile0 -1: none), or that and (k0, k_bytes): a K slice, the tensors' rows whole, the block's row their k_bytes "
       "from byte k0 on, zero bytes past them (k_bytes 0: none), or that and qt: a tail of qt super-blocks, the row tiles "
       "in tail-last groups of nsb / qt (0: none), or that and bias: fp32 per stacked row, into the ends of the row tiles' "
-      "last tiles (artlite::PackBlock). threads: 0 = one per physical core; files: (path, the caller's mapping of the "
+      "last tiles (None: none), or that and (digits, digit0): fp32 per stacked row, as weights in the padding columns "
+      "(artlite::PackBlock). threads: 0 = one per physical core; files: (path, the caller's mapping of the "
       "whole file) of the files the tensors lie in: a tensor inside one of these mappings is read through views of the "
       "packer's own, read into the page cache ahead of the workers and unmapped tensor by tensor (the caller's mapping "
       "stays untouched), any other as the memory it is; "

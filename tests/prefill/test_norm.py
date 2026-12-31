@@ -145,6 +145,71 @@ def test_prefill_norm_padded(T: int, add: bool, cols: int) -> None:
     assert torch.equal(pad, torch.full_like(pad, 7.0))
 
 
+# (T, add, bias, lo, cols, width, d_pitch) at E 3072 (gpt-oss's hidden 2880 padded to 3072): its first norm, the one
+# before an MoE block (the output projection's bias, lo panels for the router) and the one after it; lo after a delta
+# and a bias without lo alone; a width whose padding takes a whole chunk of 256 columns
+PADDED = [(256, False, False, False, 8, 2880, 0), (128, False, False, False, 4, 2880, 0),
+          (256, True, True, True, 8, 2880, 0), (128, True, True, True, 4, 2880, 396),
+          (256, True, False, False, 8, 2880, 0), (128, True, False, False, 4, 2880, 0),
+          (256, True, False, True, 8, 3072, 0), (256, True, True, False, 8, 2880, 0),
+          (128, True, True, True, 8, 2560, 0)]
+
+
+@pytest.mark.parametrize(("T", "add", "bias", "lo", "cols", "width", "d_pitch"), PADDED,
+                         ids=[f"T{t}-{'add' if a else 'noadd'}{'-bias' if b else ''}{'-lo' if o else ''}-w{w}"
+                              f"{f'-dp{p}' if p else ''}{f'-c{c}' if c < 8 else ''}"
+                              for t, a, b, o, c, w, p in PADDED])
+def test_prefill_norm_width(T: int, add: bool, bias: bool, lo: bool, cols: int, width: int, d_pitch: int) -> None:
+    """``width`` (x and delta zeros past it): 1 / rms over ``width`` of E columns, xn exactly 1.0 past it (lo panels
+    zeros); ``bias``: x += d + b, the fp32 sum in that order rounded once, bit for bit; lo after a delta: per token
+    group [hi | lo] panels. The real columns as their siblings': bfp16 panels within 1e-2 of fp64, hi + lo within
+    4e-5."""
+    E, eps = 3072, 1e-5
+    g = torch.Generator().manual_seed(T + width + add + 2 * bias)
+    x = (torch.randn(T, E, generator=g) * 2).bfloat16()
+    d = torch.randn(T, E, generator=g).bfloat16()
+    w = (torch.rand(E, generator=g) + 0.5).bfloat16()
+    b = (torch.randn(E, generator=g) * 0.7).bfloat16()
+    for a in (x, d, w, b):
+        a[..., width:] = 0
+    op = PrefillNormOperator(T=T, E=E, add=add, eps=eps, cols=cols, d_pitch=d_pitch, lo=lo, width=width,
+                             bias=bias).compile()
+    assert op.replay
+    dev = op.device
+    xb = artlite.from_numpy(to_numpy(x.clone().flatten()), dev)
+    wb = artlite.from_numpy(to_numpy(torch.cat([w, b]) if bias else w), dev)
+    nl = 2 if lo else 1
+    xnb = artlite.from_numpy(to_numpy(torch.full((nl * T * E * 9 // 16,), 7.0).bfloat16()), dev)
+    if add:
+        dp = d_pitch or E // 8
+        dpad = torch.full((T, 8, dp), 1e30).bfloat16()  # (padding: garbage)
+        dpad[:, :, :E // 8] = d.view(T, 8, E // 8)
+        op.dispatch(xb, artlite.from_numpy(to_numpy(dpad.flatten()), dev), wb, xb, xnb)
+    else:
+        op.dispatch(xb, wb, xnb)
+    xnb.sync_from_device()
+    xs = x.float()
+    if add:
+        xs = xs + d.float()
+        if bias:
+            xs = xs + b.float()
+        xs = xs.bfloat16()
+        xb.sync_from_device()
+        assert torch.equal(to_torch(xb.numpy()).view(T, E), xs)
+    xs = xs.double()
+    ref = (xs * torch.rsqrt((xs ** 2).sum(-1, keepdim=True) / width + eps) * w.double())[:, :width]
+    both = to_torch(_from_panels(xnb.numpy(), T, nl * E)).double()  # (lo: per token [hi | lo])
+    hi = both[:, :E]
+    assert torch.equal(hi[:, width:], torch.ones(T, E - width, dtype=torch.float64))
+    err = ((hi[:, :width] - ref).norm() / ref.norm()).item()
+    assert err < 1e-2, f"xn rel-rms {err}"
+    if lo:
+        low = both[:, E:]
+        assert torch.equal(low[:, width:], torch.zeros(T, E - width, dtype=torch.float64))
+        err = ((hi[:, :width] + low[:, :width] - ref).norm() / ref.norm()).item()
+        assert err < 4e-5, f"hi + lo rel-rms {err}"
+
+
 # (T, E, d_pitch, cols, rows, deltas): Llama's and qwen35's projections in K parts
 DELTAS = [(64, 5120, 660, 4, 96, 2), (256, 4096, 528, 8, 256, 2), (512, 2048, 264, 8, 512, 2),
           (256, 5120, 660, 8, 288, 4), (64, 5120, 0, 2, 64, 5), (256, 2560, 320, 8, 288, 3), (1024, 4096, 544, 8, 1024, 7)]
@@ -311,8 +376,9 @@ def test_residual_norm_bf16(mode: str) -> None:
                                 {"add": False, "raw": True, "out_pitch": 10240, "out_col": 4096}, {"lo": True},
                                 {"add": False, "pre": True, "out_pitch": 4096, "out_col": 2048},
                                 {"deltas": 2, "d_stride": 256 * 2048}, {"add": False, "E": 8192},
-                                {"deltas": 5, "d_stride": 256 * 2048}],
-                         ids=["plain4", "plain", "out", "raw", "lo", "pre", "replay2", "replay", "hold"])
+                                {"deltas": 5, "d_stride": 256 * 2048},
+                                {"E": 3072, "lo": True, "width": 2880, "bias": True}],
+                         ids=["plain4", "plain", "out", "raw", "lo", "pre", "replay2", "replay", "hold", "width-bias-lo"])
 def test_shared_devices(kw: dict) -> None:
     """With ``t_param``, PrefillNorm's sub-chunk sizes share one device per design (plain, replay, hold: the designs
     differ in their runtime sequences alone)."""

@@ -414,7 +414,7 @@ class GemmQdOperator(GemmQOperator):
         mac = render_mac(k=KT, nbr_arg=self.bands) + (render_mac(name=f"{MAC}s", k=KT, pats=True) if self.csplit else "")
         return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.nm}>", macs=f"{MAC}s<{self.m}, {self.nm}>",
                                   csplit=self.csplit, m=self.m, n=self.nm, halves=self.halves, silu=self.silu,
-                                  act=self.act, situ_lb=self.situ_lb, window=self.window,
+                                  act=self.act, clip=self.clip, situ_lb=self.situ_lb, window=self.window,
                                   dq_src="".join(w.source() for w in self.w_streams), c_bfp16=self.c_bfp16, ablate=self.ablate,
                                   mac_src=mac, c_pack=self.c_pack, carry=self.carry, win=self.win, c_parts=self.c_parts,
                                   n_out=self.n_out, n_c=self.n_c, R=self.R, pingpong=self.pingpong,

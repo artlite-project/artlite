@@ -47,7 +47,7 @@ from ..np_ops import sigmoid
 from ..numerics import rel_max, to_panels
 from ..random_model import random_gguf
 from . import ref
-from .plans import computed, random_plan
+from .plans import computed, random_plan, rows_of
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
@@ -61,8 +61,8 @@ MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times 
 # experts (``FILLED`` of them; the other expert tensors zeros), "<gate>+<up>" for a format: gate and up in two, down in
 # the gate's (the published Qwen4 builds' most frequent pairs, the largest weight objects, of which a core holds one, and
 # tiles of rows past a window)
-RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S", "IQ2_XS",
-          "IQ2_XXS", "IQ1_M", "IQ1_S")
+RANDOM = ("BF16", "Q4_0", "Q3_K", "Q2_K", "Q2_0", "NVFP4", "MXFP4", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ3_XXS", "IQ2_S",
+          "IQ2_XS", "IQ2_XXS", "IQ1_M", "IQ1_S")
 SPLIT = ("Q4_K+Q5_K", "IQ3_S+IQ4_XS", "IQ4_XS+Q4_K", "IQ3_XXS+IQ2_S", "Q5_K+Q8_0", "Q8_0+Q6_K", "Q2_K+Q3_K", "IQ1_S+IQ4_XS")
 FILLED = 4
 INKLING = "inkling"  # (its router alone: no shared expert, sigmoid gating with a bias per expert)
@@ -535,17 +535,34 @@ COMBINES = [(0, False, (18, 1, 4, 32, 128)), (288, False, (18, 1, 4, 32, 128)), 
 def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
     """The combine alone (random outputs, bf16 or bfp16ebs8 blocks of 8; chunk slots at random tokens) against fp64:
     without a shared expert (``ds_pitch`` 0, Inkling's: DS the weights alone) and with one."""
+    _combine(ds_pitch, y_bfp16, layout, H=2304, K=8, out_pitch=0)
+
+
+# (y_bfp16, Y's layout): gpt-oss's down (23 passes of 4 tiles of 16 rows in 2 slots), and runs the memtile reorders
+PADDED_COMBINES = [(False, (23, 1, 4, 32, 128)), (True, (23, 1, 4, 32, 128)), (True, (12, 2, 4, 32, 128))]
+
+
+@pytest.mark.parametrize(("y_bfp16", "layout"), PADDED_COMBINES, ids=lambda x: str(x).replace(" ", ""))
+def test_combine_pitch(y_bfp16: bool, layout: tuple[int, ...]) -> None:
+    """gpt-oss's combine (``out_pitch``): 12 terms a token, rows of 2880 bf16 written at a pitch of 3072, the columns
+    past 2880 left as they were."""
+    _combine(0, y_bfp16, layout, H=2880, K=12, out_pitch=3072)
+
+
+def _combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...], *, H: int, K: int, out_pitch: int) -> None:
     from artlite.moe.expert_gemm import Y_BLOCK
     from artlite.moe.gather import ds_row, wt_row
     from artlite.moe.plan import CHUNK
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
-    H, K, T, cap = 2304, 8, 256, 4
+    T, cap, pitch = 256, 4, out_pitch or H
     p, v, tiles, run, row = layout
     kw = {"E": H, "ds_pitch": ds_pitch, "y_layout": layout, "K": K, "y_bfp16": y_bfp16}
+    if out_pitch:
+        kw["out_pitch"] = out_pitch
     op, other = CombineOperator(T=T, **kw), CombineOperator(T=64, **kw)  # (a library's two)
-    lib = Library(f"t_combine{ds_pitch}_{p}_{tiles}_{int(y_bfp16)}", [op, other]).compile().load()
+    lib = Library(f"t_combine{ds_pitch}_{p}_{tiles}_{int(y_bfp16)}_{out_pitch}", [op, other]).compile().load()
     dev = lib.device
     rng = np.random.default_rng(ds_pitch)
     n = T - 3  # (the padding tokens' rows: the first token's first)
@@ -571,25 +588,74 @@ def test_combine(ds_pitch: int, y_bfp16: bool, layout: tuple[int, ...]) -> None:
     if ds_pitch:
         weights[:, shared_w(K)] = ws
     bufs = [artlite.from_numpy(a, dev) for a in
-            (np.zeros(COLS * op.cb_words * 2, bfloat16), ds, np.zeros(T * H, bfloat16), y)]
+            (np.zeros(COLS * op.cb_words * 2, bfloat16), ds, np.full(T * pitch, 7, bfloat16), y)]
     at = [device_address(b, 0, lib._ctx) for b in bufs]
     out = bufs[0]._raw.map().view(np.uint32).reshape(COLS, -1)
     op.streams(pos, y=at[3], out=out, at=at[0])
     bufs[0]._raw.sync_to_device()
     lib.run([(0, at[:3])], bufs=[b._raw for b in bufs])
     bufs[2].sync_from_device()
-    got = bufs[2].numpy().astype(np.float64).reshape(T, H)
+    got = bufs[2].numpy().astype(np.float64).reshape(T, pitch)
+    assert (got[:, H:] == 7).all()
+    got = got[:, :H]
     every = np.concatenate([pos, np.full((T - n, K), pos[0, 0])])
     want = np.zeros((T, H))
     if ds_pitch:
         want += ds.reshape(T, dr)[:, :COLS * ds_pitch].astype(np.float64) * ws[:, None]
     # (slot, mini-block, pass, C object, token, tile, run -> slot, mini-block, token, pass, tile, object, run)
     a = yv.astype(np.float64).reshape(COLS * cap, CHUNK // Y_BLOCK, p, v, Y_BLOCK, row)[..., :tiles * run]
-    a = a.reshape(*a.shape[:-1], tiles, run).transpose(0, 1, 4, 2, 5, 3, 6).reshape(COLS * cap * CHUNK, H)
+    a = a.reshape(*a.shape[:-1], tiles, run).transpose(0, 1, 4, 2, 5, 3, 6).reshape(COLS * cap * CHUNK, -1)[:, :H]
     want += (a[every] * w[:, :, None]).sum(1)
     err = rel_max(got[:n], want[:n])
     print(f"ds_pitch {ds_pitch}, y_bfp16 {y_bfp16}, layout {layout}: err max {err:.2e}")
     assert err < 8e-3
+
+
+def test_gather_norm_width() -> None:
+    """gpt-oss's gathered norm (``width``: rows of 2880 at a pitch of 3072, panels of 3072 columns) in chunks of 128
+    pairs against fp64: ones past column 2880, the rows of each chunk's groups in their places, the rest of XP left
+    as it was."""
+    from artlite.moe.expert_gemm import N_GROUPS, N_PARAM
+    from artlite.moe.gather import GatherNormOperator
+    from artlite.operators.fused import Library
+    from artlite.txn import device_address
+
+    H, W, chunk, cap, T, eps = 3072, 2880, 128, 3, 300, 1e-5
+    op = GatherNormOperator(E=H, eps=eps, cap=cap, width=W, chunk=chunk)
+    lib = Library("t_gather_norm_width", [op, PrefillNormOperator(T=chunk, E=1024, eps=eps)]).compile().load()  # (two)
+    dev = lib.device
+    rng = np.random.default_rng(0)
+    plan = random_plan(rng, cap=cap, E=32, chunk=chunk)
+    plan.rows[:] = rng.integers(0, T, plan.rows.shape)
+    x = (rng.standard_normal((T, H)) * np.exp(rng.standard_normal((T, 1)))).astype(np.float32).astype(bfloat16)
+    wn = rng.uniform(0.5, 1.5, H).astype(np.float32).astype(bfloat16)  # (its columns past W are not read)
+    bufs = [artlite.from_numpy(a, dev) for a in
+            (np.zeros(COLS * op.cb_words * 2, bfloat16), wn,
+             np.full(2 * COLS * cap * op.slot, 0xA5, np.uint8).view(bfloat16), x.reshape(-1))]
+    at = [device_address(b, 0, lib._ctx) for b in bufs]
+    out = bufs[0]._raw.map().view(np.uint32).reshape(COLS, -1)
+    op.streams(plan, x=at[3], pitch=2 * H, xp=at[2], out=out, at=at[0])
+    bufs[0]._raw.sync_to_device()
+    lib.set_params({f"{N_PARAM}{c}": int(n) for c, n in enumerate(plan.counts | op.groups(plan) << N_GROUPS)})
+    lib.run([(0, at[:3])], bufs=[b._raw for b in bufs])
+    bufs[2].sync_from_device()
+    blocks = np.ascontiguousarray(bufs[2].numpy()).view(np.uint8).reshape(-1, 9)
+    got = bfp16.block_values(blocks).reshape(COLS * cap, chunk // 8, H // 8, 8, 8).transpose(0, 1, 3, 2, 4)
+    got = got.reshape(COLS * cap, chunk, H).astype(np.float64)
+
+    xd = x.astype(np.float64)[:, :W]
+    xn = xd / np.sqrt((xd ** 2).mean(-1, keepdims=True) + eps) * wn.astype(np.float64)[:W]
+    want, there = np.zeros((COLS * cap, chunk, H)), np.zeros((COLS * cap, chunk), bool)
+    for c in range(COLS):
+        for k in range(plan.counts[c]):
+            at_rows = rows_of(int(plan.sizes[c, k]), 8, chunk)
+            want[c * cap + k, at_rows, :W], want[c * cap + k, at_rows, W:] = xn[plan.rows[c, k, at_rows]], 1
+            there[c * cap + k, at_rows] = True
+    assert (blocks.reshape(COLS * cap, chunk // 8, -1)[~there[:, ::8]] == 0xA5).all()
+    assert (got[there][:, W:] == 1).all()  # (exact)
+    err = rel_max(got[there][:, :W], want[there][:, :W])
+    print(f"gather norm, width {W}: err max {err:.2e}")
+    assert err < 1e-2
 
 
 @pytest.mark.parametrize("K", [8, 16])

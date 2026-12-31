@@ -11,7 +11,7 @@ from artlite.gemm.weight_stream import dq_source
 from .test_dma import _op_planar
 
 # planar formats' rows of a tile of 1024 columns
-ROWS = {"Q2_K": 26, "Q3_K": 21, "Q4_0": 16, "Q4_1": 14, "Q5_K": 13, "Q6_K": 11, "NVFP4": 16, "IQ4_NL": 16, "IQ4_XS": 16,
+ROWS = {"Q2_K": 26, "Q3_K": 21, "Q4_0": 16, "Q4_1": 14, "Q5_0": 13, "Q5_K": 13, "Q6_K": 11, "NVFP4": 16, "MXFP4": 16, "IQ4_NL": 16, "IQ4_XS": 16,
         "IQ3_XXS": 23, "IQ3_S": 20, "IQ2_XXS": 24, "IQ2_XS": 24, "IQ2_S": 24, "IQ1_S": 32, "IQ1_M": 32}
 
 

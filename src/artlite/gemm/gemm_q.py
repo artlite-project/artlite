@@ -166,6 +166,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         w_res: bool = False,
         up: tuple[str, int, int] | tuple[()] = (),
         periodic: bool = False,
+        clip: float = 0.0,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -209,7 +210,8 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         ``decode.image.Region.qt`` region's blocks (``geometry.Geometry.qt``: row tiles in groups sharing their last
         chunk's tile, a pass a group's, or two groups' where a planar pass has twice a group's tiles:
         ``Geometry.qt_groups``; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
-        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split``: column c's A is the K
+        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``clip`` (gpt-oss's experts, a table's ``act``): C =
+        act(min(gate, clip)) (clamp(up, +-clip) + 1). ``a_split``: column c's A is the K
         columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
         ``c_u8`` (GemmQd, packed row groups, a C object a pass's G slots): C = round(255 sigmoid(c)) as bytes (Qwen4's
@@ -238,7 +240,8 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, ptail=ptail, ptail_part=ptail_part,
             c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res, up=up)
-        self.situ_lb, self.periodic = situ_lb, periodic
+        assert not clip or (silu and act not in ("silu", "situ") and self.DQ_CORE), (clip, act)
+        self.situ_lb, self.periodic, self.clip = situ_lb, periodic, clip
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
         super().__init__()
@@ -484,7 +487,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         if self.c_pairs:
             mac += render_mac(name=MACF, k=KT, f32=True)
         return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.n}>", m=self.m, n=self.n, halves=1,
-                                  silu=self.silu, act=self.act, situ_lb=self.situ_lb, dq_src=dq_source(self.geo, self.p, dq_core=False),
+                                  silu=self.silu, act=self.act, clip=self.clip, situ_lb=self.situ_lb, dq_src=dq_source(self.geo, self.p, dq_core=False),
                                   c_bfp16=self.c_bfp16, ablate=self.ablate, mac_src=mac,
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False,
                                   sxp=1, csplit=0, pair=self.pair,

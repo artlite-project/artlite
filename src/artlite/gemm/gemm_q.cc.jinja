@@ -295,14 +295,21 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
     al::panel *__restrict hout = (*hout_)[0];
 {% endif %}
     {{ act }}<{{ mp * n // 2 }}>(gate{{ at }}, scratch, {{ args }});
-    {   // (y up as bfp16 panels, II 4 per 64 values; the up rows' runs of {{ 64 * gu_run }} values {{ 128 * gu_run }} apart)
+    {   // (y {{ "(up + 1), both within the clip," if clip else "up" }} as bfp16 panels, II {{ 10 if clip else 4 }} per 64 values; the up rows' runs of {{ 64 * gu_run }} values {{ 128 * gu_run }} apart)
         const bfloat16 __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>(up{{ at }});
         const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>(scratch);
         al::BOut<aie_dm_resource::b> o(hout);
         int cu = 0;
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ mp * n // 128 }}; i++) {
+{% if clip %}
+            // (min(y, clip) is y of the gate's: y grows with it, and y(clip) rounds to clip; times up + 1)
+            const aie::vector<bfloat16, 64> y = aie::min(aie::load_v<64>(py), (bfloat16){{ clip }}f);
+            const aie::vector<bfloat16, 64> u = aie::max(aie::min(aie::load_v<64>(pu), (bfloat16){{ clip }}f), (bfloat16)-{{ clip }}f);
+            const aie::vector<bfloat16, 64> hv = aie::mac(aie::accum<accfloat, 64>(y), y, u).template to_vector<bfloat16>();
+{% else %}
             aie::vector<bfloat16, 64> hv = aie::mul(aie::load_v<64>(py), aie::load_v<64>(pu)).template to_vector<bfloat16>();
+{% endif %}
             o.push(aie::accum<accfloat, 64>(hv).template to_vector<bfp16ebs8>());
             pu = add_2d_ptr(pu, {{ 64 * (gu_run + 1) }}, {{ gu_run - 1 }}, cu, 64);
             py += 64;

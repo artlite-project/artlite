@@ -490,6 +490,38 @@ def pack_tile(fmt: str, f: dict[str, np.ndarray], tile_bytes: int) -> np.ndarray
     return out
 
 
+def digit_blocks(fmt: str, v: np.ndarray, first: int, blocks: int) -> np.ndarray:
+    """(rows, blocks x a block's bytes) uint8: GGUF blocks of 32 weights that add up to the digits ``first`` .. of the values v
+    (``artlite::PackBlock::digits``)."""
+    nbytes, most = {"MXFP4": (17, 360), "Q5_0": (22, 480), "Q8_0": (34, 32 * 127)}[fmt]
+    out, r = np.zeros((v.size, blocks, nbytes), np.uint8), v.astype(np.float64)
+    for j in range(first + blocks):
+        e = np.floor(np.log2(np.abs(np.where(r == 0, 1, r)))).astype(int) - most.bit_length() + 1
+        e = np.maximum(e + (np.abs(np.rint(r / 2.0**e)) > most), -14 if fmt != "MXFP4" else -126)
+        n = np.rint(r / 2.0**e).astype(int)
+        r = r - n * 2.0**e
+        for i in np.flatnonzero(n) if j >= first else ():
+            sign, left, b = np.sign(n[i]), abs(n[i]), out[i, j - first]
+            if fmt == "MXFP4":
+                code = np.zeros(32, np.uint8)
+                code[:left // 12] = 7
+                values = [0, 1, 2, 3, 4, 6, 8]
+                a = max(x for x in values if x <= left % 12)
+                code[30:] = values.index(a), values.index(left % 12 - a)
+                code |= np.where((code > 0) & (sign < 0), 8, 0).astype(np.uint8)
+                b[0], b[1:] = e[i] + 128, code[:16] | code[16:] << 4
+                continue
+            m = most // 32
+            q = sign * np.clip(left - m * np.arange(32), 0, m)
+            b[:2] = np.array([2.0**e[i]], np.float16).view(np.uint8)
+            if fmt == "Q8_0":
+                b[2:] = q.astype(np.int8).view(np.uint8)
+            else:
+                b[2:6] = np.packbits(q >= 0, bitorder="little")
+                b[6:] = (q[:16] + 16) % 16 | (q[16:] + 16) % 16 << 4
+    return out.reshape(v.size, -1)
+
+
 def slice_fields(f: dict[str, np.ndarray], rows: np.ndarray, *, k0: int, cols: int, kc: int) -> dict[str, np.ndarray]:
     """Rows and the kc-column chunk at k0 of QTensor.fields() arrays (columns past ``cols``: zero fields, a K padded
     to whole chunks as the packer pads it)."""
