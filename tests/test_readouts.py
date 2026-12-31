@@ -19,6 +19,7 @@ from artlite.model_config import decision_gguf, lfm3_gguf, llama_gguf, minicpmv_
 from models import open_model
 from models.model import Model
 from models.npu_model import NpuModel
+from models.qwen35.prefill import QwenPrefill
 from models.readouts import Readouts, pool, rows_of
 
 from .common import cached_ref, essay, essays, model_key
@@ -101,14 +102,22 @@ def packed(request: pytest.FixtureRequest) -> tuple[str, Model, NpuModel]:
     return path, model, model.load(capacity=8192)
 
 
+def _same_parts(prefill: QwenPrefill, packed: int, alone: list[int]) -> bool:
+    """Whether a packed chunk's output projections run in the K parts of the chunks an input takes alone (the parts'
+    sums round apart: ``prefill.gemm.resident_k_part`` picks them per count of tokens a GEMM)."""
+    def parts(T: int) -> dict[tuple, int]:
+        return {key[:-1]: n for key, n in prefill._k_parts.items() if key[-1] == prefill._t(T)}
+    return all(parts(T) == parts(packed) for T in alone)
+
+
 def test_readouts_packed(packed: tuple[str, Model, NpuModel]) -> None:
     """``NpuModel.readouts`` through packed chunks (a readout model's: the Llama path's, qwen35's from position 0 and,
     for a causal model, its tree chunks after a prefix) against each input alone (``NpuModel.readouts``' default: one
-    after another): rows at any indices (negative: from an input's end) bit for bit in a tree chunk (alone's
-    arithmetic: each segment's padding as alone's), else close (cosine 0.997 at least, 0.999 the median: the Llama
-    path's chunk sizes differ in their GEMMs' K parts and norm splits, a non-causal chunk in its groups, and segments
-    there share V blocks; the NPU's own distance from llama.cpp); and the model left at the prefix: a prompt after it
-    runs as after the prefix alone."""
+    after another): rows at any indices (negative: from an input's end) bit for bit in a tree chunk whose output
+    projections run in alone's K parts (``_same_parts``; alone's arithmetic: each segment's padding as alone's), else
+    close (cosine 0.997 at least, 0.999 the median: other K parts, the Llama path's norm splits, a non-causal chunk's
+    groups, and segments there share V blocks; the NPU's own distance from llama.cpp); and the model left at the prefix:
+    a prompt after it runs as after the prefix alone."""
     path, model, npu = packed
     ids = model.encode(essay("addiction.txt") * 3)
     lengths = [20, 77, 130, 45, 300, 3]
@@ -130,15 +139,17 @@ def test_readouts_packed(packed: tuple[str, Model, NpuModel]) -> None:
 
     alone, after_alone = run(lambda x, r: NpuModel.readouts(npu, x, r))
     got, after = run(npu.readouts)
-    same, cos = 0, []
+    same, cos = [], []
     for g, w in zip(got, alone, strict=True):
         assert g.shape == (4, model.cfg.hidden_size)
         cos += list((g * w).sum(-1) / np.linalg.norm(g, axis=-1) / np.linalg.norm(w, axis=-1))
-        same += int((g == w).all())
-    print(f"{os.path.basename(path)}: plan {[(T, len(b)) for T, b in plan.bins]} alone {plan.alone}; {same} of "
+        same.append(bool((g == w).all()))
+    print(f"{os.path.basename(path)}: plan {[(T, len(b)) for T, b in plan.bins]} alone {plan.alone}; {sum(same)} of "
           f"{len(lengths)} inputs bit-identical to alone, cosine min {min(cos):.5f} median {np.median(cos):.5f}")
     if npu.recurrent and p:
-        assert same == len(lengths)
+        exact = [i for T, b in plan.bins for i in b
+                 if _same_parts(npu.prefill, T, npu.prefill.plan(p, lengths[i], steps=False))]
+        assert exact and all(same[i] for i in exact), (same, exact)
     assert min(cos) > 0.997 and np.median(cos) > 0.999
     assert np.array_equal(after, after_alone)
 
