@@ -409,9 +409,8 @@ class NpuQwen(OverlayModel):
             return super().prompt(tokens, logits=logits, progress=progress, readout=readout, sets=sets)
         finally:
             self._prompting = False
-            done = self.position - p  # (a prompt that ``progress`` stopped: the text after its last cached token)
-            self.rope_next = (self.rope_next + seq.next if done == n else
-                              int(self.overlay.rope[self.position - 1].max()) + 1 if done else self.rope_next)
+            done = self.position - p  # (a prompt that ``progress`` stopped: where the rest of it, ``seq[done:]``, begins)
+            self.rope_next += seq.next if done == n else int(seq.pos[done, 0])
 
     @alone
     def steps(  # ty: ignore[incompatible-method-override]  # (the step's keywords by name: no others)
