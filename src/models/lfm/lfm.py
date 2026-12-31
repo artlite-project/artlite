@@ -60,8 +60,8 @@ from .prefill import LfmPrefill
 
 # the model card's sampling (the file's general.sampling.* over it)
 SAMPLING = {"temp": 0.1, "top_k": 50, "penalty_repeat": 1.1}
-# a d1 decision model's images at most (its runner's ``d1_vision_max_pixels``, 1638400: the budget it was trained and is
-# served at; its mmproj's maximum is LFM3-VL's)
+# a d1 decision model's images at most where its mmproj bounds no input image (``image_input_max_pixels``): its runner's
+# ``d1_vision_max_pixels``, 1638400, the budget it was trained and is served at
 D1_IMAGE_TOKENS = 1600
 KEEP_VIDEOS = 2  # (videos whose sequences are kept)
 REPLY_FRAMES = 2048  # (a spoken reply's speech frames at most: ``speech.interleave``)
@@ -126,7 +126,8 @@ class Lfm(Model):
     a thought unless ``enable_thinking`` is false (an empty one, ``<think></think>``); a raw text gets no BOS
     (the file's ``add_bos_token``, as llama.cpp). ``mmproj``: the media encoders' file: a vision encoder (images in
     prompts: LFM3-VL's, ``models.lfm3vl.npu.NpuVision``; ``image_min_tokens`` / ``image_max_tokens``: an image's merged
-    tokens, default the mmproj's bounds, a d1 decision model's at most ``D1_IMAGE_TOKENS``; videos: ``{"type": "video",
+    tokens, default the mmproj's bounds, a d1 decision model's at most ``D1_IMAGE_TOKENS`` where the mmproj has no
+    ``image_input_max_pixels``; videos: ``{"type": "video",
     "video": a file or its bytes}``, ``video_sequence``) and / or a speech encoder (audio clips in prompts: LFM3-Audio's,
     ``models.lfm3a.npu.NpuAudio``; a message's parts ``{"type": "audio", "audio": a file, its bytes or 16 kHz samples}``,
     OpenAI's ``input_audio`` and ``audio_url`` ones); both (LFM3-Omni's mmproj, which also holds the speech generator)
@@ -168,9 +169,9 @@ class Lfm(Model):
             elif not has_vision:
                 raise ValueError(f"{mmproj}: neither a vision nor a speech encoder")
             if has_vision:
-                check_tower(mmproj, ClipConfig.from_gguf(mg), vl_npu.PROJECTORS, what="projector",
-                            hidden=self.cfg.hidden_size)
-                if image_max_tokens is None and not self.cfg.causal:
+                clip = ClipConfig.from_gguf(mg)
+                check_tower(mmproj, clip, vl_npu.PROJECTORS, what="projector", hidden=self.cfg.hidden_size)
+                if image_max_tokens is None and not self.cfg.causal and not clip.input_max_pixels:
                     image_max_tokens = D1_IMAGE_TOKENS
                 self.vision = vl_npu.NpuVision(mmproj, min_tokens=image_min_tokens, max_tokens=image_max_tokens,
                                                load=self.audio is None)

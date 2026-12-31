@@ -1902,7 +1902,9 @@ class ClipConfig:
     ``wa_layer_indexes``, -1 without one) of MiniCPM-V; Qwen3-VL's ``deepstack``: its layers whose outputs feed
     separate projectors (``is_deepstack_layers``); ``kv_heads`` (grouped-query attention: LFM3-VL's), an image's
     pixels between ``min_pixels`` and ``max_pixels`` and the resampling filter ``resize`` (0, "": the projector's
-    defaults). The projector type is ``clip.projector_type`` or (LFM3-VL's files) ``clip.vision.projector_type``."""
+    defaults); ``input_max_pixels``: a larger input image is first downscaled to as many (``image_input_max_pixels``:
+    d1's; 0: none). The projector type is ``clip.projector_type`` or (LFM3-VL's files)
+    ``clip.vision.projector_type``."""
 
     projector: str
     image_size: int
@@ -1923,6 +1925,7 @@ class ClipConfig:
     min_pixels: int
     max_pixels: int
     resize: str
+    input_max_pixels: int = 0
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> ClipConfig:
@@ -1952,6 +1955,7 @@ class ClipConfig:
             min_pixels=int(m("image_min_pixels", 0)),
             max_pixels=int(m("image_max_pixels", 0)),
             resize=str(m("image_resize_algo", "")),
+            input_max_pixels=int(m("image_input_max_pixels", 0)),
         )
 
     @property

@@ -1,8 +1,8 @@
 """LFM3-VL's images on the NPU for the lfm3 language models (``NpuVision``): an image at its encoder size
-(``host.image_pixels``: between ``min_tokens`` and ``max_tokens`` merged tokens), its embeddings
-(``models.lfm3vl.encoder.Encoder``: on the vision overlay in a separate hardware context; with LFM3-Omni's mmproj on
-the one its speech networks share, ``artlite.vision.shell.shared_device``) and its tokens
-(``host.Grid.sequence``).
+(``host.image_pixels``: between ``min_tokens`` and ``max_tokens`` merged tokens, after the mmproj's
+``image_input_max_pixels``), its embeddings (``models.lfm3vl.encoder.Encoder``: on the vision overlay in a separate
+hardware context; with LFM3-Omni's mmproj on the one its speech networks share,
+``artlite.vision.shell.shared_device``) and its tokens (``images.Grid.sequence``).
 
 A video's frames go through in pairs (``pairs``: a program per size, as an image's).
 
@@ -43,7 +43,7 @@ PROJECTORS = ("lfm3vl",)  # the mmproj projector types (``clip.projector_type``)
 class NpuVision(NpuImageEncoder[V.Encoder]):
     """The vision encoder and projector of an mmproj file (projector ``lfm3vl``) on the NPU; an image's merged tokens
     between ``min_tokens`` and ``max_tokens`` (llama.cpp's ``--image-min-tokens`` / ``--image-max-tokens``; default the
-    mmproj's bounds, its ``image_min_pixels`` / ``image_max_pixels`` over 1024, the maximum at most llama.cpp's 4096:
+    mmproj's bounds, its ``image_min_pixels`` / ``image_max_pixels`` over 1024, the maximum at most 4096:
     LFM3-VL-2B 64 .. 4096, LFM3-Omni-2B 64 .. 2048)."""
 
     KIND = "lfm3vl"
@@ -74,7 +74,8 @@ class NpuVision(NpuImageEncoder[V.Encoder]):
         return V.Encoder(npu, w, max_bands=max_bands, state=state, store=store)
 
     def pixels(self, im: Image.Image) -> tuple[np.ndarray, Grid]:
-        px = image_pixels(im, min_tokens=self.min_tokens, max_tokens=self.max_tokens)
+        px = image_pixels(im, min_tokens=self.min_tokens, max_tokens=self.max_tokens,
+                          input_max_pixels=self.clip.input_max_pixels)
         grid = Grid(px.shape[0] // TOKEN_PX, px.shape[1] // TOKEN_PX)
         if grid.gw > GW_MAX:
             raise ValueError(f"an image of {grid.gw} tokens per row (at most {GW_MAX})")

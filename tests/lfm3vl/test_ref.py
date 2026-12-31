@@ -12,7 +12,8 @@ import torch
 from PIL import Image
 
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import ClipConfig
+from artlite.model_config import ClipConfig, decision_mmproj
+from models.images import Grid
 from models.lfm3vl import host as Q
 from models.sequence import load_image
 
@@ -54,7 +55,24 @@ def test_config() -> None:
     assert (c.projector, c.hidden, c.heads, c.kv_heads, c.ffn, c.layers, c.patch_size, c.merge) == \
         ("lfm3vl", 1024, 16, 8, 2560, 14, 16, 2)
     assert (c.min_pixels, c.max_pixels, c.resize) == (65536, 16777216, "bicubic")
-    assert c.min_pixels // 1024 == Q.MIN_TOKENS
+    assert c.min_pixels // 1024 == Q.MIN_TOKENS and c.input_max_pixels == 0
+
+
+def test_d1_config() -> None:
+    mmproj = decision_mmproj("d1-2b")
+    require(mmproj)
+    assert ClipConfig.from_gguf(GGUFFile(mmproj)).input_max_pixels == 1638400
+
+
+def test_input_cap() -> None:
+    """An image of more pixels than the mmproj's ``image_input_max_pixels`` (d1's) is first downscaled to at most as
+    many by Pillow's bicubic filter, its sides int(side x scale) as llama.cpp's; one of as many or fewer stays."""
+    im = Image.fromarray(np.random.default_rng(0).integers(0, 256, (3024, 4032, 3), np.uint8))
+    capped = im.resize((1478, 1108), Image.Resampling.BICUBIC)  # (x sqrt(1638400 / (4032 x 3024)))
+    px = Q.image_pixels(im, input_max_pixels=1638400)
+    assert px.shape == (1120, 1472, 3) and np.array_equal(px, Q.image_pixels(capped))
+    assert np.array_equal(Q.image_pixels(capped, input_max_pixels=1638400), Q.image_pixels(capped))
+    assert Q.image_pixels(im).shape == (1760, 2336, 3)  # (without it: the 4096 token bound)
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -70,7 +88,7 @@ def test_pixels(case: str, tmp_path: str) -> None:
     d = np.rint(np.abs(px - ll) * 127.5) if px.shape == ll.shape else None
     assert d is not None and d.max() <= (5 if case == "astronaut" else 2), (px.shape, ll.shape, d and d.max())
     assert case == "astronaut" or (d > 0).mean() < 0.01
-    grid = Q.Grid(px.shape[1] // 32, px.shape[2] // 32)
+    grid = Grid(px.shape[1] // 32, px.shape[2] // 32)
     text, image = g.chunks[:2]
     assert text["text"][-1] == VISION_START and image["image"] == grid.tokens and image["n_pos"] == grid.tokens
     o = len(text["text"])
