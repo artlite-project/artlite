@@ -5,6 +5,7 @@ clip's rows, the ASR prompt's tokens, the encoder's embeddings (llama.cpp's own 
 activations, ~2.4% at the projector), and a clip encoded in chunks (whole rows) equal to the clip at once."""
 
 import math
+import struct
 
 import numpy as np
 import pytest
@@ -40,7 +41,6 @@ def test_config() -> None:
 def test_wav_formats(tmp_path: object) -> None:
     """Every WAV format this parses gives the clip's samples (within its precision); stereo: the channels' mean; other
     rates and containers through miniaudio."""
-    import struct
     x = load_audio(clip())
     pcm16 = np.round(x * 32768).astype(np.int64)
 
@@ -67,6 +67,26 @@ def test_wav_formats(tmp_path: object) -> None:
     assert np.array_equal(audio._miniaudio(cases["pcm16"][0]), x)  # (miniaudio's samples of a 16 kHz WAV: the same)
     y = load_audio(wav(1, 1, 16, pcm16[::2].astype("<i2").tobytes(), rate=8000))  # (resampled to 16 kHz)
     assert abs(len(y) - len(x)) <= 2
+
+
+def test_sinc() -> None:
+    """``load_audio(sinc=True)``: a clip at another rate through d1's runner's resampler (llama.cpp's
+    test_audio_resample_sinc: 440 Hz and 3 kHz, 50 ms), one at 16 kHz as it is."""
+    want = {24000: {0: 0.03031061, 1: 0.3568525, 7: 0.745156, 100: -0.8002395, 401: 0.3633046, 798: -0.3846135,
+                    799: -0.3568525},
+            44100: {0: 0.04311183, 1: 0.3561076, 7: 0.7451321, 100: -0.8002676, 401: 0.363288, 798: -0.3847996,
+                    799: -0.3561094}}
+
+    def wav(x: np.ndarray, rate: int) -> bytes:  # (32-bit float samples)
+        raw = x.astype("<f4").tobytes()
+        return (struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(raw), b"WAVE", b"fmt ", 16, 3, 1, rate, 4 * rate, 4, 32,
+                            b"data", len(raw)) + raw)
+    for rate, points in want.items():
+        t = 2 * np.pi * np.arange(rate // 20) / rate
+        y = load_audio(wav(0.5 * np.sin(440 * t) + 0.3 * np.sin(3000 * t), rate), sinc=True)
+        assert len(y) == 800 and all(abs(float(y[i]) - v) < 1e-5 for i, v in points.items()), rate
+    x = np.random.default_rng(0).uniform(-1, 1, 999).astype(np.float32)
+    assert np.array_equal(load_audio(wav(x, SR), sinc=True), x)
 
 
 def test_mel_hf() -> None:

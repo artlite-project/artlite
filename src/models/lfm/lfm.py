@@ -40,7 +40,7 @@ from artlite.overlay import WeightBuffer
 from artlite.vision.shell import shared_device
 
 from .. import video
-from ..audio import AUDIO_PARTS, part_audio
+from ..audio import AUDIO_PARTS, load_audio, part_audio
 from ..lanes import alone
 from ..lfm3a import host as a_host
 from ..lfm3a import npu as a_npu
@@ -286,7 +286,8 @@ class Lfm(Model):
         if kind == "video" and self.vision is None or kind == "audio" and self.audio is None:
             raise ValueError(f"{self.name}: {kind} needs an mmproj with its encoder")
         start, end = self.vision.markup if self.vision is not None else ("", "")
-        seq = self.video_sequence(data, soundtrack=False) if kind == "video" else self.audio.sequence(data)
+        seq = (self.video_sequence(data, soundtrack=False) if kind == "video" else
+               self.audio.sequence(load_audio(data, sinc=True)))  # (the resampler of d1's runner)
         self.vision_ran()
         return self.tokenizer.encode(start) + seq + self.tokenizer.encode(end)
 

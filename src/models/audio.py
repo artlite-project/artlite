@@ -4,7 +4,9 @@ of samples, a chat message's audio parts, and the log-mel spectrograms' filter b
 Samples (``load_audio``): 16 kHz mono float32. A WAV file (PCM of 8, 16, 24 or 32 bits, IEEE float of 32 or 64,
 WAVE_FORMAT_EXTENSIBLE) at 16 kHz is parsed here, its channels averaged; other containers (MP3, FLAC, Ogg Vorbis) and
 rates go through the ``miniaudio`` package, the library llama.cpp's mtmd decodes and resamples with (the same
-configuration: float32, one channel, 16 kHz), so they give llama.cpp's samples.
+configuration: float32, one channel, 16 kHz), so they give llama.cpp's samples. ``sinc``: another rate is resampled
+with torchaudio's windowed sinc instead (``_sinc_resample``), as d1's runner and llama-server read a decision request's
+clips.
 
 Mel (``mel_filters``, ``mel_spectrum``, ``hann``): transformers' ``mel_filter_bank`` (norm and scale "slaney", 0 .. 8000
 Hz) for FFTs of 400 samples under a periodic Hann window: Whisper's front end, which both models' feature extractors
@@ -12,6 +14,7 @@ are.
 """
 
 import functools
+import math
 import struct
 
 import miniaudio
@@ -66,16 +69,52 @@ def _wav(data: bytes) -> tuple[np.ndarray, int] | None:
     return x.reshape(n, ch), rate
 
 
-def _miniaudio(data: bytes) -> np.ndarray:
+def _miniaudio(data: bytes, rate: int = SR) -> np.ndarray:
     try:
-        d = miniaudio.decode(data, output_format=miniaudio.SampleFormat.FLOAT32, nchannels=1, sample_rate=SR)
+        d = miniaudio.decode(data, output_format=miniaudio.SampleFormat.FLOAT32, nchannels=1, sample_rate=rate)
     except miniaudio.DecodeError as e:
         raise ValueError(f"cannot decode the audio: {e}") from None
     return np.frombuffer(d.samples, np.float32).copy()
 
 
-def load_audio(src: str | bytes) -> np.ndarray:
-    """An audio file (a path or its bytes) as 16 kHz mono float32 samples (module docstring)."""
+def _rate(data: bytes) -> int:
+    """An audio file's sample rate (MP3, which has no signature, last)."""
+    for info in (miniaudio.wav_get_info, miniaudio.flac_get_info, miniaudio.vorbis_get_info, miniaudio.mp3_get_info):
+        try:
+            return info(data).sample_rate
+        except miniaudio.DecodeError:
+            pass
+    raise ValueError("cannot decode the audio")
+
+
+@functools.lru_cache(maxsize=4)  # (a rate is its file's: a kernel takes up to 32 MB)
+def _sinc_kernel(old: int, new: int) -> tuple[np.ndarray, int]:
+    """torchaudio's default ``functional.resample`` kernel from ``old`` to ``new`` samples (coprime): (new phases,
+    taps) float64 of its float32 values, and the zeros before the first sample."""
+    cut = min(old, new) * 0.99
+    width = math.ceil(6 * old / cut)
+    t = (-np.arange(new)[:, None] / new + (np.arange(2 * width + old) - width) / old) * cut
+    t = np.clip(t, -6.0, 6.0)
+    k = np.sinc(t) * np.cos(t * np.pi / 12) ** 2 * cut / old
+    return k.astype(np.float32).astype(np.float64), width
+
+
+def _sinc_resample(x: np.ndarray, rate: int) -> np.ndarray:
+    """Mono float32 samples at ``rate`` -> at ``SR``: a Hann-windowed sinc over 6 zero crossings, cut at 0.99 of the
+    lower Nyquist (llama.cpp's ``resample_sinc``)."""
+    g = math.gcd(rate, SR)
+    old, new = rate // g, SR // g
+    k, width = _sinc_kernel(old, new)
+    pad = np.zeros(len(x) // old * old + k.shape[1])
+    n = min(len(x), len(pad) - width)
+    pad[width:width + n] = x[:n]
+    out = np.lib.stride_tricks.sliding_window_view(pad, k.shape[1])[::old] @ k.T
+    return out.reshape(-1)[:math.ceil(new * len(x) / old)].astype(np.float32)
+
+
+def load_audio(src: str | bytes, *, sinc: bool = False) -> np.ndarray:
+    """An audio file (a path or its bytes) as 16 kHz mono float32 samples (module docstring; ``sinc``: another rate by the
+    windowed sinc)."""
     if isinstance(src, bytes):
         data = src
     else:
@@ -85,6 +124,13 @@ def load_audio(src: str | bytes) -> np.ndarray:
     if w is not None and w[1] == SR:
         x, _ = w
         return x[:, 0].copy() if x.shape[1] == 1 else x.mean(1, dtype=np.float32)
+    if sinc:
+        rate = _rate(data)
+        g = math.gcd(rate, SR)
+        old, new = rate // g, SR // g
+        # (llama.cpp's limit of the kernel's size: a rate past it is resampled as without ``sinc``)
+        if rate != SR and new * (2 * math.ceil(6 * old / (min(old, new) * 0.99)) + old) <= 1 << 22:
+            return _sinc_resample(_miniaudio(data, rate), rate)
     return _miniaudio(data)
 
 
