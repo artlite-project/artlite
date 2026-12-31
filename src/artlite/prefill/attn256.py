@@ -1001,7 +1001,7 @@ class PrefillAttnOperator(ArtcOperator):
                         if far:  # (the full windows: no diagonal group)
                             for _ in range_(ext[1].read()):
                                 masks(a_h, b_h, ext[0], ws, row)
-                                for g in range_(QSA_WINDOW, unroll=False):
+                                for g in range_(QSA_WINDOW):
                                     group(a_h, b_h, qk, soft, pv, ws, pw, pf, 1 << 20, last, g)
                         masks(a_h, b_h, ext[0], ws, row)
                     for g in range_(n):

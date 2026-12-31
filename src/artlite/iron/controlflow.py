@@ -9,17 +9,15 @@ from ..array import model as M
 from .recorder import Val, core, operand
 
 
-def range_(start: Val | int, stop: Val | int | None = None, step: int = 1, *, unroll: bool = True,
-           hardware: bool = False) -> Iterator[Val]:
+def range_(start: Val | int, stop: Val | int | None = None, step: int = 1) -> Iterator[Val]:
     """A loop over ``range(start, stop, step)`` (a generator: the body of the Python loop over it is the loop's body);
-    yields its variable. ``unroll=False``: it stays rolled; ``hardware``: a zero-overhead loop although it calls nothing
-    (``model.For``)."""
+    yields its variable."""
     if stop is None:
         start, stop = 0, start
     rec = core()
     bounds = [operand(x) for x in (start, stop, step)]
     var = rec.value()
-    stmt = M.For(var.ref, *bounds, [], unroll, hardware)
+    stmt = M.For(var.ref, *bounds, [])
     rec.emit(stmt)
     with rec.into(stmt.body):
         yield var

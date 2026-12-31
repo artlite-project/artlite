@@ -251,8 +251,6 @@ class For:
     stop: int | str
     step: int | str
     body: list[Statement]
-    unroll: bool = True  # False: the compiler keeps it rolled
-    hardware: bool = False  # a zero-overhead loop where the compiler can (else a branch: smaller, a few cycles more)
 
 
 @node

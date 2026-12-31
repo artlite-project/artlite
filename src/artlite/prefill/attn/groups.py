@@ -450,7 +450,7 @@ class GroupAttnOperator(ArtcOperator):
                     own(s.objects * BLOCK // OBJ, sink, ws, head)
                 n_block = self.blocks if t_p is None else ceildiv_i32(t_p.read(), 8 * nb * t.groups)
                 for b in range_(n_block):
-                    for _turn in range_(t.turns, unroll=False) if t.turns > 1 else (0,):
+                    for _turn in range_(t.turns) if t.turns > 1 else (0,):
                         own(n_q, pick, q, me)
                         out = o_h.acquire(1)
                         # (the parameters read after the dispatch's first object: the host wrote them before the fills)

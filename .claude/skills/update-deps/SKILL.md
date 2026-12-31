@@ -88,3 +88,6 @@ write the commit into `docs/development.md`, and run the survey above.
   and the loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an
   IR pass; they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads
   differently.
+- The cores' control code (`array.cores`) includes no header, so it calls Peano's lock builtins by name
+  (`__builtin_aie2p_acquire`, `_release`) and is compiled with `-mno-vitis-headers`. A renamed builtin fails every build;
+  a driver that ignores the flag only makes each one a second slower (`clang++ -###` shows the forced include).

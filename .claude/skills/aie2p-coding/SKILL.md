@@ -237,6 +237,10 @@ Silent wrong results:
   acquire-equal encoding): the core waits until the lock is empty, which a counting lock whose DMA keeps filling never
   is (a hang). Where a count can be 0, use the conditional forms `acquire_greater_equal(lock, n, cond)` /
   `release(lock, n, cond)` (the DiT's `_ktn`).
+- **The lock functions that take a pointer** (`__builtin_aie2p_acquire_ptr(p, lock, n)`) are ordered with accesses to
+  p's object and with calls only. A load of any other word behind such an acquire may be issued in the acquire's own
+  bundle, before the core waits, and reads what was there before: a stale count, then a hang. Use them only where the
+  lock protects nothing but that object: not where another core also writes through an address that a command gave it.
 - **A lock acquire before a call can land in the call's delay slots** (`jl p0` with `acq` in slot 4): the core then
   fetches the callee before the acquire completes. This is fatal when the wait is for that very code (pages written by
   control packets): the core runs stale code, and its fetch then blocks the writes. Put

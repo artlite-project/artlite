@@ -207,7 +207,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                             x = x_f.acquire(1)
                             gdl(x, ws)
                             x_f.release(1)
-                            for _ in range_(32, unroll=False):
+                            for _ in range_(32):
                                 x = x_f.acquire(1)
                                 d = d_f.acquire(1)
                                 gpanel(x, ws, d)
@@ -306,7 +306,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                     x_f.acquire(1)
                     x_f.release(1)
                 for _ in range_(ws[i_g + GD.G_ON]):  # (after the header: ``gbegin``)
-                    for _ in range_(2, unroll=False):  # the k heads
+                    for _ in range_(2):  # the k heads
                         take(gw)  # q
                         take(gconv)
                         emit(ghq)
@@ -315,7 +315,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                         take(gk)
                         emit(ghv)
                         emit(ghv2)
-                        for _ in range_(nv, unroll=False):  # its v heads
+                        for _ in range_(nv):  # its v heads
                             take(gw)
                             take(gconv)
                             take(gvr)
@@ -370,16 +370,16 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                     gmsg(m, ws)
                     m_f.release(1)
                 for _ in range_(ws[i_g + GD.G_ON]):
-                    for _ in range_(2, unroll=False):  # the k heads
+                    for _ in range_(2):  # the k heads
                         take(gq)
                         take(gqw)
                         emit(ghq)
                         take(gk)
                         emit(ghk)
-                        for _ in range_(nv, unroll=False):  # its v heads
+                        for _ in range_(nv):  # its v heads
                             take(gv)
                             take(gvh)
-                            for _ in range_(16, unroll=False):
+                            for _ in range_(16):
                                 x = x_f.acquire(1)
                                 gxy(x, ws)
                                 for _ in range_(ws[i_g + GD.G_NPD]):  # (1: the step ends its block, the panel's update out)

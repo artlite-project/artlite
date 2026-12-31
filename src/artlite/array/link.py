@@ -2,10 +2,11 @@
 
 Peano's clang++ compiles ``cores.source``'s file (one section per function) at -O2 without loop unrolling: -O2 alone
 unrolls loops over kernel calls (a prefill library's largest core function grows from 288 B to 2352 B), and control code
-gains nothing from it. lld links a core's function with crt0, crt1 and ``kernel.o`` under a linker script, whose text the
-page linker edits (``operators.paging``: ``MEMORY``, ``*(.text*)`` in ``program``, ``INPUT(kernel.o)``). A script names
-what differs between cores: the function (``main``), the addresses of its buffers and the memory regions, so cores with
-equal scripts share one link.
+gains nothing from it (``cores`` writes out what does). ``-mno-vitis-headers``: without it the driver includes
+``aie2pintrin.h`` first, over a second per file. lld links a core's function with crt0, crt1 and ``kernel.o`` under a
+linker script, whose text the page linker edits (``operators.paging``: ``MEMORY``, ``*(.text*)`` in ``program``,
+``INPUT(kernel.o)``). A script names what differs between cores: the function (``main``), the addresses of its buffers
+and the memory regions, so cores with equal scripts share one link.
 
 A core reaches the four data memories around it at 0x40000 (south), 0x50000 (west), 0x60000 (north) and 0x70000 (its
 own), so a buffer's address in a script depends on the core that uses it (``buffer_address``).
@@ -38,7 +39,7 @@ class Runner(Protocol):
 def compile_cores(path: str, *, clang: str, run: Runner) -> None:
     """Compile the cores' C++ file of the build's directory ``path``. ``clang``: Peano's (clang++ or clang)."""
     run([clang, "-c", "-O2", "-fno-unroll-loops", "-std=c++20", "-ffunction-sections", "-fstack-size-section",
-         f"--target={TARGET}", CORE_SOURCE, "-o", CORE_OBJECT], cwd=path)
+         "-mno-vitis-headers", f"--target={TARGET}", CORE_SOURCE, "-o", CORE_OBJECT], cwd=path)
 
 
 def buffer_address(core: M.Tile, buffer: M.Buffer) -> int:
@@ -114,15 +115,18 @@ SECTIONS
 """
 
 
-def script(region: DataRegion, *, symbols: Mapping[str, tuple[int, int]], kernels: bool, main: str) -> str:
+def script(region: DataRegion, *, symbols: Mapping[str, tuple[int, int]], turns: Mapping[str, tuple[str, str]],
+           kernels: bool, main: str) -> str:
     """The linker script of a core: its memory ``region``, its buffers' ``symbols`` (address: ``buffer_address``, bytes),
-    ``kernel.o`` when the design has ``kernels``, and ``main``, its function. A buffer in the core's own memory is written
-    as a run with its size, which ``coredump`` reads; the linker finds ``kernel.o`` in its working directory."""
+    what takes an end of two of them to its other one (``cores.Program.turns``), ``kernel.o`` when the design has
+    ``kernels``, and ``main``, its function. A buffer in the core's own memory is written as a run with its size, which
+    ``coredump`` reads; the linker finds ``kernel.o`` in its working directory."""
     start, size = region.stack
     runs = [f". = 0x{OWN + start:X};", "_sp_start_value_DM_stack = .;", f". += 0x{size:X}; /* stack */"]
     for name, (address, nbytes) in symbols.items():
         runs += [f". = 0x{address:X};", f"{name} = .;", f". += 0x{nbytes:X};"] if address >= OWN else \
             [f"{name} = 0x{address:X};"]
+    runs += [f"{name} = 0x{symbols[a][0] ^ symbols[b][0]:X};" for name, (a, b) in turns.items()]
     tail = ["  .bss : { *(.bss*) } > data", "}", *([f"INPUT({KERNEL_OBJECT})"] if kernels else []),
             f"PROVIDE(main = {main});", ""]
     return region.memory() + _HEAD + "\n".join(["", *runs, *tail])
@@ -133,7 +137,7 @@ def core_script(program: Program, device: str, tile: M.Tile, *, region: DataRegi
     """``script`` of the core ``tile`` of ``device``, whose ``buffers`` (by name) have addresses."""
     at = (device, tile)
     symbols = {s: (buffer_address(tile, buffers[b]), buffers[b].type.nbytes) for s, b in program.symbols[at].items()}
-    return script(region, symbols=symbols, kernels=kernels, main=program.function[at])
+    return script(region, symbols=symbols, turns=program.turns[at], kernels=kernels, main=program.function[at])
 
 
 def link_all(scripts: Mapping[str, str], *, path: str, clang: str, run: Runner,

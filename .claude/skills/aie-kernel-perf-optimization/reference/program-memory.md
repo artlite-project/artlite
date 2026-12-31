@@ -4,12 +4,12 @@ SKILL.md section 5 has the budget, the symptoms and how to see where an app's pr
 
 Levers that worked (1.1 KB saved on the decode overlay's main core):
 - **Worker loops**: `range_` (its counter is an i32 a body computes with); a core's endless loop, a Worker's default
-  or `forever_()` with `Worker(while_true=False)`, has no counter. `array.cores` decides unrolling and hardware loops
-  loop by loop: an innermost loop of a constant count is unrolled only by the period of its FIFO ends' buffers, so that
-  their pointers are constants (+800 B for the 32 panels of the Qwen decode GDN core); `range_(n, unroll=False)` keeps
-  such a loop rolled. A loop without calls (a FIFO's skip loop) is a branch loop unless `range_(hardware=True)`: a
-  zero-overhead loop would be padded with NOP bundles (112-240 B more per function). `Program(compact=True)` compiles
-  its cores for size. `cores.cc` of the build's files is what was compiled.
+  or `forever_()` with `Worker(while_true=False)`, has no counter. `array.cores` (its docstring: the choices and what
+  they cost) writes an innermost loop of a constant count once per turn of its FIFO ends' buffers, nearly always twice,
+  so that no pointer moves inside it: twice the calls of its body in bytes, and no other loop is unrolled. No loop of
+  the control code is a zero-overhead loop (with calls it cannot be one; a FIFO's skip loop would grow by its NOP
+  bundles), and the pipelining pragmas of `operators.h` do nothing for it: no pipeliner takes a loop with a call or a
+  lock. `Program(compact=True)` compiles its cores for size. `cores.cc` of the build's files is what was compiled.
 - **Code per core**: render a shared function per core with only that core's cases; use one kernel entry per operation
   and fold small end-of-phase work into the last call of an existing kernel (every kernel call also adds Worker
   control code). A Python helper called twice in a core's function inlines its loops twice, each call all of them: pass

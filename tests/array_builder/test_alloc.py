@@ -161,7 +161,7 @@ def test_static_data_is_what_lld_keeps(tmp_path: Path) -> None:
         'extern "C" { void used(int *, int); extern int b0[]; void core_0_2() { used(b0, 1); } }\n')
     link.compile_cores(path, clang=clang, run=toolchain.run)
     region = alloc.DataRegion((0, 1024), (0x1000, 0x1000), tuple((b * BANK + 0x400, 0x1000) for b in range(4)), True)
-    script = link.script(region, symbols={"b0": (0x70400, 64)}, kernels=True, main="core_0_2")
+    script = link.script(region, symbols={"b0": (0x70400, 64)}, turns={}, kernels=True, main="core_0_2")
     (elf,) = link.link_all({"p": script}, path=path, clang=clang, run=toolchain.run).values()
     sections = {s.name: s for s in parse_elf(elf).sections}
     data, bss, bank = sections[".data"], sections[".bss"], sections[".aie.bank2"]

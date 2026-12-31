@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="206" viewBox="0 0 880 206" role="img" aria-labelledby="d">
-<desc id="d">The code of six kinds of paged core against their 16 KB of program memory: Vision overlay, 8976 bytes resident and 11 pages, 65 KB in all; Qwen4 35B-A3B helper core, 9408 bytes resident and 18 pages, 61 KB in all; DiT overlay, 1136 bytes resident and 8 pages, 61 KB in all; Swift 1.5 main core, 9696 bytes resident and 9 pages, 31 KB in all; Qwen4 35B-A3B main core, 11776 bytes resident and 7 pages, 28 KB in all; LFM3 attention core, 4640 bytes resident and 3 pages, 22 KB in all</desc>
+<desc id="d">The code of six kinds of paged core against their 16 KB of program memory: Vision overlay, 8976 bytes resident and 11 pages, 65 KB in all; Qwen4 35B-A3B helper core, 9408 bytes resident and 18 pages, 61 KB in all; DiT overlay, 1136 bytes resident and 8 pages, 61 KB in all; Swift 1.5 main core, 9488 bytes resident and 9 pages, 31 KB in all; Qwen4 35B-A3B main core, 11616 bytes resident and 7 pages, 28 KB in all; LFM3 attention core, 4576 bytes resident and 3 pages, 22 KB in all</desc>
 <style>text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.title{font-size:16px;font-weight:600;fill:#1f2328}.b{font-size:11.5px}.h,.t{font-size:12px;font-weight:600;fill:#1f2328}.v{fill:#1f2328}.vb{font-weight:700;fill:#1f2328}.s,.b{font-weight:400}.b,.s{fill:#59636e}.m,.m2{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:11px;font-weight:400;fill:#1f2328}.m2{fill:#59636e}.halo{paint-order:stroke;stroke-width:6px;stroke-linejoin:round}.on-surface{stroke:#ffffff}.on-tile{stroke:#e8ecf0}.axis{stroke:#afb8c1;fill:none}.guide{stroke:#afb8c1;stroke-dasharray:3 3;fill:none}.panel{fill:#f6f8fa}.tile{fill:#e8ecf0}.card{fill:#ffffff;stroke:#c8d1da}.still{fill:#e4e6e8}.strong{fill:#a4a9af}.core{fill:#b9bdc2}.mem{fill:#d7dadc}.free{fill:none;stroke:#c8d1da;stroke-dasharray:4 3}.stream{fill:none;stroke-width:9}.res{fill:#f0aa8f}.respanel{fill:#fceee9}.limit{stroke:#1f2328;stroke-width:1.5;fill:none}.zoom{fill:#e8ecf0}.idle{fill:url(#hatch)}.slot{fill:#ffffff;stroke:#e0561f;stroke-dasharray:4 3}.a,.w{fill:none;stroke-width:1.8;stroke-linejoin:round}.a.ctl,.w.ctl{stroke-width:1.3}.dash{stroke-dasharray:4 3}.t0{fill:#9cc3f2}.t1{fill:#f7c0a6}.gap{stroke:#ffffff;stroke-width:1.5}.outline{fill:#e6eaef;stroke:#59636e}.cut{fill:none;stroke:#59636e;stroke-width:.75}.f0{fill:#2a78d6}.f1{fill:#eb6834}.f2{fill:#1baf7a}.f3{fill:#8f4801}.a.data,.w.data,.stream.data{stroke:#2a78d6}.a.data{marker-end:url(#data)}.card.data{fill:#eaf2fb;stroke:#94bcea}.port.data{fill:#d9e7f8;stroke:#2a78d6}.buf.data{fill:#d0e1f6}.solid.data{fill:#2a78d6}.on-data{fill:#ffffff}.a.wts,.w.wts,.stream.wts{stroke:#1a9e6e}.a.wts{marker-end:url(#wts)}.card.wts{fill:#e8f5f0;stroke:#8cceb6}.port.wts{fill:#d6eee5;stroke:#1a9e6e}.buf.wts{fill:#cdeadf}.solid.wts{fill:#1a9e6e}.on-wts{fill:#0d1117}.a.code,.w.code,.stream.code{stroke:#e0561f}.a.code{marker-end:url(#code)}.card.code{fill:#fceee9;stroke:#f0aa8f}.port.code{fill:#f9e1d7;stroke:#e0561f}.buf.code{fill:#f8dace}.solid.code{fill:#e0561f}.on-code{fill:#0d1117}.a.ctl,.w.ctl,.stream.ctl{stroke:#59636e}.a.ctl{marker-end:url(#ctl)}.card.ctl{fill:#eeeff0;stroke:#acb1b6}.port.ctl{fill:#e1e3e5;stroke:#59636e}.buf.ctl{fill:#dadddf}.solid.ctl{fill:#59636e}.on-ctl{fill:#ffffff}</style>
 <defs><marker id="data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#2a78d6"/></marker><marker id="wts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#1a9e6e"/></marker><marker id="code" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#e0561f"/></marker><marker id="ctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0.5,1L9.5,5L0.5,9z" fill="#59636e"/></marker><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6f8fa"/><path d="M0,0V6" stroke="#c8d1da" stroke-width="2"/></pattern></defs>
 <rect width="880" height="206" fill="#ffffff"/>
@@ -21,24 +21,24 @@
 <text x="0" y="70" class="t" xml:space="preserve"><tspan class="t">Qwen4 35B-A3B</tspan><tspan class="s">  helper core</tspan></text>
 <rect x="196" y="55" width="87.9885" height="22" rx="3" class="res"><title>resident: 9408 bytes</title></rect>
 <rect x="285.739" y="55" width="4.85632" height="22" rx="2.5" class="buf code"><title>BFP16: 672 bytes</title></rect>
-<rect x="292.095" y="55" width="20.2931" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2304 bytes</title></rect>
-<rect x="313.888" y="55" width="26.6494" height="22" rx="2.5" class="buf code"><title>Q4_K: 2976 bytes</title></rect>
-<rect x="342.037" y="55" width="26.0441" height="22" rx="2.5" class="buf code"><title>Q5_K: 2912 bytes</title></rect>
-<rect x="369.581" y="55" width="32.8544" height="22" rx="2.5" class="buf code"><title>Q6_K: 3632 bytes</title></rect>
-<rect x="403.936" y="55" width="26.4981" height="22" rx="2.5" class="buf code"><title>Q6_KH: 2960 bytes</title></rect>
-<rect x="431.934" y="55" width="18.931" height="22" rx="2.5" class="buf code"><title>Q8_0: 2160 bytes</title></rect>
-<rect x="452.365" y="55" width="47.9885" height="22" rx="2.5" class="buf code"><title>ROUTE: 5232 bytes</title></rect>
-<rect x="501.853" y="55" width="53.4368" height="22" rx="2.5" class="buf code"><title>HCC: 5808 bytes</title></rect>
-<rect x="556.79" y="55" width="34.9732" height="22" rx="2.5" class="buf code"><title>ENG: 3856 bytes</title></rect>
-<rect x="593.263" y="55" width="15.4502" height="22" rx="2.5" class="buf code"><title>IDX: 1792 bytes</title></rect>
-<rect x="610.214" y="55" width="24.228" height="22" rx="2.5" class="buf code"><title>SCORE: 2720 bytes</title></rect>
-<rect x="635.942" y="55" width="29.9789" height="22" rx="2.5" class="buf code"><title>SEL: 3328 bytes</title></rect>
-<rect x="667.42" y="55" width="31.4923" height="22" rx="2.5" class="buf code"><title>GTH: 3488 bytes</title></rect>
-<rect x="700.413" y="55" width="13.4828" height="22" rx="2.5" class="buf code"><title>GUN: 1584 bytes</title></rect>
-<rect x="715.396" y="55" width="23.4713" height="22" rx="2.5" class="buf code"><title>HCD: 2640 bytes</title></rect>
-<rect x="740.367" y="55" width="20.5958" height="22" rx="2.5" class="buf code"><title>HCU: 2336 bytes</title></rect>
-<rect x="762.463" y="55" width="23.7739" height="22" rx="2.5" class="buf code"><title>GDN: 2672 bytes</title></rect>
-<text x="794.987" y="70" class="v" xml:space="preserve">61 KB</text>
+<rect x="292.095" y="55" width="21.0498" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2384 bytes</title></rect>
+<rect x="314.645" y="55" width="26.6494" height="22" rx="2.5" class="buf code"><title>Q4_K: 2976 bytes</title></rect>
+<rect x="342.794" y="55" width="26.0441" height="22" rx="2.5" class="buf code"><title>Q5_K: 2912 bytes</title></rect>
+<rect x="370.338" y="55" width="32.8544" height="22" rx="2.5" class="buf code"><title>Q6_K: 3632 bytes</title></rect>
+<rect x="404.693" y="55" width="26.4981" height="22" rx="2.5" class="buf code"><title>Q6_KH: 2960 bytes</title></rect>
+<rect x="432.691" y="55" width="18.931" height="22" rx="2.5" class="buf code"><title>Q8_0: 2160 bytes</title></rect>
+<rect x="453.122" y="55" width="47.9885" height="22" rx="2.5" class="buf code"><title>ROUTE: 5232 bytes</title></rect>
+<rect x="502.61" y="55" width="53.4368" height="22" rx="2.5" class="buf code"><title>HCC: 5808 bytes</title></rect>
+<rect x="557.547" y="55" width="34.9732" height="22" rx="2.5" class="buf code"><title>ENG: 3856 bytes</title></rect>
+<rect x="594.02" y="55" width="15.4502" height="22" rx="2.5" class="buf code"><title>IDX: 1792 bytes</title></rect>
+<rect x="610.97" y="55" width="24.228" height="22" rx="2.5" class="buf code"><title>SCORE: 2720 bytes</title></rect>
+<rect x="636.698" y="55" width="29.9789" height="22" rx="2.5" class="buf code"><title>SEL: 3328 bytes</title></rect>
+<rect x="668.177" y="55" width="31.4923" height="22" rx="2.5" class="buf code"><title>GTH: 3488 bytes</title></rect>
+<rect x="701.17" y="55" width="13.4828" height="22" rx="2.5" class="buf code"><title>GUN: 1584 bytes</title></rect>
+<rect x="716.152" y="55" width="23.4713" height="22" rx="2.5" class="buf code"><title>HCD: 2640 bytes</title></rect>
+<rect x="741.124" y="55" width="20.8985" height="22" rx="2.5" class="buf code"><title>HCU: 2368 bytes</title></rect>
+<rect x="763.522" y="55" width="23.7739" height="22" rx="2.5" class="buf code"><title>GDN: 2672 bytes</title></rect>
+<text x="796.046" y="70" class="v" xml:space="preserve">61 KB</text>
 <text x="0" y="101" class="t" xml:space="preserve"><tspan class="t">DiT overlay</tspan><tspan class="s">  </tspan></text>
 <rect x="196" y="86" width="9.74521" height="22" rx="3" class="res"><title>resident: 1136 bytes</title></rect>
 <rect x="207.495" y="86" width="46.7778" height="22" rx="2.5" class="buf code"><title>gemm: 5104 bytes</title></rect>
@@ -51,32 +51,32 @@
 <rect x="684.825" y="86" width="100.807" height="22" rx="2.5" class="buf code"><title>vatt: 10816 bytes</title></rect>
 <text x="794.381" y="101" class="v" xml:space="preserve">61 KB</text>
 <text x="0" y="132" class="t" xml:space="preserve"><tspan class="t">Swift 1.5</tspan><tspan class="s">  main core</tspan></text>
-<rect x="196" y="117" width="90.7126" height="22" rx="3" class="res"><title>resident: 9696 bytes</title></rect>
-<rect x="288.463" y="117" width="1.52682" height="22" rx="2.5" class="buf code"><title>BFP16: 320 bytes</title></rect>
-<rect x="291.489" y="117" width="31.6437" height="22" rx="2.5" class="buf code"><title>IQ3_S: 3504 bytes</title></rect>
-<rect x="324.633" y="117" width="28.3142" height="22" rx="2.5" class="buf code"><title>IQ3_XXS: 3152 bytes</title></rect>
-<rect x="354.447" y="117" width="19.9904" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2272 bytes</title></rect>
-<rect x="375.938" y="117" width="18.023" height="22" rx="2.5" class="buf code"><title>Q4_0: 2064 bytes</title></rect>
-<rect x="395.461" y="117" width="22.7146" height="22" rx="2.5" class="buf code"><title>Q4_1: 2560 bytes</title></rect>
-<rect x="419.675" y="117" width="16.8123" height="22" rx="2.5" class="buf code"><title>Q4_K: 1936 bytes</title></rect>
-<rect x="437.988" y="117" width="26.9521" height="22" rx="2.5" class="buf code"><title>Q5_K: 3008 bytes</title></rect>
-<rect x="466.44" y="117" width="27.1034" height="22" rx="2.5" class="buf code"><title>Q6_K: 3024 bytes</title></rect>
-<text x="502.293" y="132" class="v" xml:space="preserve">31 KB</text>
+<rect x="196" y="117" width="88.7452" height="22" rx="3" class="res"><title>resident: 9488 bytes</title></rect>
+<rect x="286.495" y="117" width="1.52682" height="22" rx="2.5" class="buf code"><title>BFP16: 320 bytes</title></rect>
+<rect x="289.522" y="117" width="31.6437" height="22" rx="2.5" class="buf code"><title>IQ3_S: 3504 bytes</title></rect>
+<rect x="322.666" y="117" width="28.3142" height="22" rx="2.5" class="buf code"><title>IQ3_XXS: 3152 bytes</title></rect>
+<rect x="352.48" y="117" width="20.8985" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2368 bytes</title></rect>
+<rect x="374.878" y="117" width="18.023" height="22" rx="2.5" class="buf code"><title>Q4_0: 2064 bytes</title></rect>
+<rect x="394.401" y="117" width="22.7146" height="22" rx="2.5" class="buf code"><title>Q4_1: 2560 bytes</title></rect>
+<rect x="418.616" y="117" width="16.8123" height="22" rx="2.5" class="buf code"><title>Q4_K: 1936 bytes</title></rect>
+<rect x="436.928" y="117" width="26.9521" height="22" rx="2.5" class="buf code"><title>Q5_K: 3008 bytes</title></rect>
+<rect x="465.38" y="117" width="27.1034" height="22" rx="2.5" class="buf code"><title>Q6_K: 3024 bytes</title></rect>
+<text x="501.234" y="132" class="v" xml:space="preserve">31 KB</text>
 <text x="0" y="163" class="t" xml:space="preserve"><tspan class="t">Qwen4 35B-A3B</tspan><tspan class="s">  main core</tspan></text>
-<rect x="196" y="148" width="110.387" height="22" rx="3" class="res"><title>resident: 11776 bytes</title></rect>
-<rect x="308.137" y="148" width="10.4559" height="22" rx="2.5" class="buf code"><title>BFP16: 1264 bytes</title></rect>
-<rect x="320.093" y="148" width="20.1418" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2288 bytes</title></rect>
-<rect x="341.735" y="148" width="26.8008" height="22" rx="2.5" class="buf code"><title>Q4_K: 2992 bytes</title></rect>
-<rect x="370.035" y="148" width="25.8927" height="22" rx="2.5" class="buf code"><title>Q5_K: 2896 bytes</title></rect>
-<rect x="397.428" y="148" width="26.3467" height="22" rx="2.5" class="buf code"><title>Q6_K: 2944 bytes</title></rect>
-<rect x="425.275" y="148" width="26.1954" height="22" rx="2.5" class="buf code"><title>Q6_KH: 2928 bytes</title></rect>
-<rect x="452.97" y="148" width="12.7261" height="22" rx="2.5" class="buf code"><title>Q8_0: 1504 bytes</title></rect>
-<text x="474.446" y="163" class="v" xml:space="preserve">28 KB</text>
+<rect x="196" y="148" width="108.874" height="22" rx="3" class="res"><title>resident: 11616 bytes</title></rect>
+<rect x="306.624" y="148" width="10.4559" height="22" rx="2.5" class="buf code"><title>BFP16: 1264 bytes</title></rect>
+<rect x="318.58" y="148" width="20.8985" height="22" rx="2.5" class="buf code"><title>IQ4_XS: 2368 bytes</title></rect>
+<rect x="340.978" y="148" width="26.8008" height="22" rx="2.5" class="buf code"><title>Q4_K: 2992 bytes</title></rect>
+<rect x="369.279" y="148" width="25.8927" height="22" rx="2.5" class="buf code"><title>Q5_K: 2896 bytes</title></rect>
+<rect x="396.671" y="148" width="26.3467" height="22" rx="2.5" class="buf code"><title>Q6_K: 2944 bytes</title></rect>
+<rect x="424.518" y="148" width="26.1954" height="22" rx="2.5" class="buf code"><title>Q6_KH: 2928 bytes</title></rect>
+<rect x="452.214" y="148" width="12.7261" height="22" rx="2.5" class="buf code"><title>Q8_0: 1504 bytes</title></rect>
+<text x="473.69" y="163" class="v" xml:space="preserve">28 KB</text>
 <text x="0" y="194" class="t" xml:space="preserve"><tspan class="t">LFM3</tspan><tspan class="s">  attention core</tspan></text>
-<rect x="196" y="179" width="42.8889" height="22" rx="3" class="res"><title>resident: 4640 bytes</title></rect>
-<rect x="240.639" y="179" width="41.3295" height="22" rx="2.5" class="buf code"><title>prep: 4528 bytes</title></rect>
-<rect x="283.468" y="179" width="108.374" height="22" rx="2.5" class="buf code"><title>main: 11616 bytes</title></rect>
-<rect x="393.342" y="179" width="14.5421" height="22" rx="2.5" class="buf code"><title>conv: 1696 bytes</title></rect>
-<text x="416.634" y="194" class="v" xml:space="preserve">22 KB</text>
+<rect x="196" y="179" width="42.2835" height="22" rx="3" class="res"><title>resident: 4576 bytes</title></rect>
+<rect x="240.034" y="179" width="41.3295" height="22" rx="2.5" class="buf code"><title>prep: 4528 bytes</title></rect>
+<rect x="282.863" y="179" width="108.374" height="22" rx="2.5" class="buf code"><title>main: 11616 bytes</title></rect>
+<rect x="392.737" y="179" width="14.5421" height="22" rx="2.5" class="buf code"><title>conv: 1696 bytes</title></rect>
+<text x="416.029" y="194" class="v" xml:space="preserve">22 KB</text>
 <path d="M350.973,17V205" class="limit"/>
 </svg>

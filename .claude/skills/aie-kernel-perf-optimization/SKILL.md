@@ -177,7 +177,7 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
 ## 5. Program memory
 
 Each core has 16 KB for the startup code (144 B), the Worker's control code (`core_<col>_<row>`, which `array.cores`
-generates from the design: 2.8-5 KB on a decode overlay's main core), and every kernel function its entry kernels
+generates from the design: 1.4-4 KB on a decode overlay's main core), and every kernel function its entry kernels
 reach. An overflow shows up as "section '.text' will not fit in region 'program'" at link time, and a page that does
 not fit as `paging.link`'s error with the page's functions by size.
 `python -m tests.program_memory APP [--row R] [--design NAME]` (no NPU; seconds on a built app) shows where an app's

@@ -458,12 +458,12 @@ class QsaSelectOperator(ArtcOperator):
             base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
             for s in range_(n_v):
                 n_w, pos = nw.read(), base + s * 4
-                for w in range_(n_w, unroll=False):
+                for w in range_(n_w):
                     x = f_k.acquire(1)
                     kc(x, row, w, r_v)
                     f_k.release(1)
                 kp(row, st, pos, n_w)
-                for w in range_(n_w, unroll=False):
+                for w in range_(n_w):
                     o = f_o.acquire(1)
                     ke(row, o, st, pos, w)
                     f_o.release(1)
@@ -474,11 +474,11 @@ class QsaSelectOperator(ArtcOperator):
             base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
             for s in range_(n_v):
                 n_w, pos = nw.read(), base + s * 4
-                for _ in range_(n_w * (self.PASSES - 1), unroll=False):  # (the counting passes' windows)
+                for _ in range_(n_w * (self.PASSES - 1)):  # (the counting passes' windows)
                     x = f_k.acquire(1)
                     ka(x, win, st, pos, n_w, r_v)
                     f_k.release(1)
-                for _ in range_(n_w, unroll=False):  # (the last pass: each window's bits)
+                for _ in range_(n_w):  # (the last pass: each window's bits)
                     x, o = f_k.acquire(1), f_o.acquire(1)
                     kb(x, win, o, st, pos, n_w, r_v)
                     f_o.release(1)

@@ -294,7 +294,7 @@ class InkGroupAttnOperator(ArtcOperator):
                  _far: ScratchpadParameter | None, x: int, me: int, *_ring: Buffer) -> None:
             for _ in forever_():
                 for b in range_(self.blocks if t_p is None else ceildiv_i32(t_p.read(), BLOCK_T)):
-                    for _turn in range_(self.turns, unroll=False):
+                    for _turn in range_(self.turns):
                         for i in range_(HEAD_OBJS):
                             u = (a_h.acquire(1), b_h.acquire(1))[x]
                             pick(u, ws, q, i, me)

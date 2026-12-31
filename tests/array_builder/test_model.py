@@ -20,8 +20,7 @@ def module() -> M.Module:
         M.UseLock("go", "acquire_eq", 1),
         M.ReadParam("%p", "n"),
         M.Forever([
-            M.For("%i", 0, "%p", 1, [M.Acquire("in", ["%a", "%b"]), M.Call("f", ["%a", 3]), M.Release("in", 2)],
-                  unroll=False, hardware=True),
+            M.For("%i", 0, "%p", 1, [M.Acquire("in", ["%a", "%b"]), M.Call("f", ["%a", 3]), M.Release("in", 2)]),
             M.If("%c", [M.Let("%c", "add", ["%i", 1])], [M.Let("%d", "load", ["@b", 0])]),
         ]),
     ]
