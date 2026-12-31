@@ -179,6 +179,22 @@ def _write_gguf(path: Path, rows: int, cols: int) -> np.ndarray:
     return raw
 
 
+def test_padded_dims(tmp_path: Path) -> None:
+    """A file may write all four of a tensor's dimensions (llama.cpp's writer: a quantized model's file): the trailing
+    ones are dropped, as ggml counts them."""
+    path = str(tmp_path / "padded.gguf")
+    w = gguf.GGUFWriter(path, "test")
+    w.add_tensor("a.weight", np.zeros((1, 1, 8, 512), np.float32))
+    w.add_tensor("v.weight", np.zeros((1, 1, 1, 512), np.float32))
+    w.add_tensor("k.weight", np.zeros((16, 1, 3, 3), np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    g = GGUFFile(path)
+    assert [g.tensor_info[f"{n}.weight"][0] for n in "avk"] == [(512, 8), (512,), (3, 3, 1, 16)]
+
+
 def test_split_model(tmp_path: Path) -> None:
     """A model split by gguf-py's writer (gguf-split's names and ``split.*`` keys: three files, the first holding the
     metadata and one tensor) opens from its first file: every tensor read from its own file, rows and page hints

@@ -519,6 +519,8 @@ def _read_header(path: str) -> _Header:
         dims = struct.unpack_from(f"<{nd}Q", buf, pos + 4)
         ttype, off = struct.unpack_from("<IQ", buf, pos + 4 + 8 * nd)
         pos += 16 + 8 * nd
+        while len(dims) > 1 and dims[-1] == 1:  # (ggml_n_dims: llama.cpp's writer pads every tensor to 4 dimensions)
+            dims = dims[:-1]
         infos.append((name, dims, ttype, off))
     align = int(meta.get("general.alignment", 32))
     base = -(-pos // align) * align
