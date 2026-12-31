@@ -68,10 +68,31 @@ def keeps_reasoning(template: str) -> bool:
         return False
 
 
+def parallel_calls(template: str) -> bool:
+    """Whether a chat template writes an assistant's message of several tool calls (llama.cpp's
+    ``supports_parallel_tool_calls``: Llama 3's refuses one): the default of a request's ``parallel_tool_calls``, since
+    the client sends the calls back. True where it does not write a message of one call as given here either."""
+    def written(names: list[str]) -> bool:
+        call = [{"id": f"call{i:05}", "type": "function", "function": {"name": n, "arguments": {"arg": "value"}}}
+                for i, n in enumerate(names)]
+        tools = [{"type": "function", "function": {"name": n, "description": "D", "parameters": {
+            "type": "object", "properties": {"arg": {"type": "string", "description": "D"}}, "required": ["arg"]}}}
+                 for n in ("tool", *names)]
+        turns = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "", "tool_calls": call},
+                 *({"role": "tool", "content": "R", "tool_call_id": c["id"], "name": c["function"]["name"]}
+                   for c in call)]
+        try:
+            text, none = (chat_template(template, t, tools=tools) for t in (turns, turns[:1]))
+        except Exception:  # noqa: BLE001 (any failure of the template's: not such a message)
+            return False
+        return all(text.count(n) > none.count(n) for n in names)
+    return written(["tool_a", "tool_b"]) or not written(["tool_a"])
+
+
 class ApiContext:
     """The state of one model's server that its routes share: ``engine``, ``options``, ``info``, the template's
-    properties (``syntax``: its tool calls, None: it takes no tools; ``typed``, ``typed_results``: content as text
-    parts, a tool result's; ``first``: a system message only first; ``loads``: deferred tools, ``loads_tools``;
+    properties (``syntax``: its tool calls, None: it takes no tools; ``parallel_calls``: several of them in a message,
+    ``parallel_calls``; ``typed``, ``typed_results``: content as text parts, a tool result's; ``first``: a system message only first; ``loads``: deferred tools, ``loads_tools``;
     ``efforts``: the ``reasoning_effort`` levels it renders distinctly (``none`` among them where it renders a dedicated
     one: Inkling's effort 0); ``keeps_reasoning``: it can keep the earlier answers' thoughts, ``keeps_reasoning``;
     ``thought_end``: what it writes after a thought, ``templating.thought_end``), ``store`` (the Responses API's, for
@@ -81,6 +102,7 @@ class ApiContext:
         self.engine, self.options, self.info = engine, options, info
         self.warned: set[tuple[str, str]] = set()
         self.syntax = syntax_of(info.chat_template)
+        self.parallel_calls = self.syntax is not None and parallel_calls(info.chat_template)
         self.typed = takes_parts(info.chat_template)
         self.typed_results = self.typed and takes_parts(info.chat_template, result=True)
         self.first = system_first(info.chat_template)

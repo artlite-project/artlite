@@ -664,11 +664,12 @@ ECHOED = ("instructions", "max_output_tokens", "parallel_tool_calls", "previous_
 class Responses:
     """A response of the Responses API: ``response`` the whole one; streamed, ``start``, ``parts``, ``end`` and
     ``failed`` the events. ``body``: the request (its fields the response echoes; ``include``
-    ``reasoning.encrypted_content``: reasoning items carry an empty one)."""
+    ``reasoning.encrypted_content``: reasoning items carry an empty one); ``parallel``: its ``parallel_tool_calls``
+    where it gives none."""
 
-    def __init__(self, model: str, body: dict[str, Any]):
+    def __init__(self, model: str, body: dict[str, Any], *, parallel: bool = True):
         self.id, self.model, self.created = hex_id("resp_", 24), model, int(time.time())
-        self.echo = {"tool_choice": "auto", "tools": [], "parallel_tool_calls": True, "store": True,
+        self.echo = {"tool_choice": "auto", "tools": [], "parallel_tool_calls": parallel, "store": True,
                      "truncation": "disabled", "metadata": {}, "text": {"format": {"type": "text"}}} | \
             {k: body[k] for k in ECHOED if k in body}
         self.encrypted = "reasoning.encrypted_content" in (body.get("include") or [])

@@ -37,6 +37,7 @@ from models.sampling import Sampling
 from models.sequence import MEDIA
 from models.server import fetch, ui
 from models.server import main as server_main
+from models.server.context import parallel_calls
 from models.server.engine import Engine
 from models.server.errors import ApiError
 from models.server.jobs import Job
@@ -702,6 +703,25 @@ def test_tool_calls_parallel(tooled: tuple) -> None:
     r = chat(client, "Q", tools=[WEATHER, TIME], parallel_tool_calls=False).json()
     assert [c["function"]["name"] for c in r["choices"][0]["message"]["tool_calls"]] == ["get_weather"]
     assert r["choices"][0]["message"]["content"] is None and r["usage"]["completion_tokens"] < len(reply)
+
+
+def test_tool_calls_single() -> None:
+    """A template that refuses a message of several calls (Llama 3's): one call an answer unless the request says
+    otherwise, so that the client can send it back."""
+    refuses = "{% for m in messages %}{% if m.tool_calls is defined and m.tool_calls|length != 1 %}" \
+        "{{ raise_exception('single tool-calls only') }}{% endif %}{% endfor %}"
+    calls = "{% for m in messages %}{% for c in m.tool_calls or [] %}{{ c.function.name }}{% endfor %}{% endfor %}"
+    first = "{{ (messages|selectattr('tool_calls', 'defined')|map(attribute='tool_calls.0.function.name')|join) }}"
+    assert parallel_calls(calls) and not parallel_calls(refuses + calls) and not parallel_calls(first)
+    assert parallel_calls("{{ raise_exception('no') }}") and parallel_calls("")  # (nothing known: any number)
+    _model, npu, engine = make(reasoning=QWEN)
+    with TestClient(app_of(engine, template=TOOLS_TEMPLATE + refuses + calls)) as client:
+        assert wait_ready(engine, 5)
+        assert client.get("/props").json()["chat_template_caps"]["supports_parallel_tool_calls"] is False
+        for given, n in [({}, 1), ({"parallel_tool_calls": None}, 1), ({"parallel_tool_calls": True}, 2)]:
+            npu.replies = [call_pieces("get_weather", city="Oslo") + ["\n"] + call_pieces("get_time")]
+            msg = chat(client, "Q", tools=[WEATHER, TIME], **given).json()["choices"][0]["message"]
+            assert len(msg["tool_calls"]) == n, given
 
 
 def test_tool_choice(tooled: tuple) -> None:

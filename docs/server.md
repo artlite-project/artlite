@@ -90,8 +90,9 @@ with calls of another form ignores them. `tool_choice` takes `auto`, `none` (the
 opener of one token, Qwen's, Gemma's, GLM-4.5's, MiniCPM5's, is never sampled, Inkling's turn holds thought and text
 blocks alone, and a call Llama 3 writes stays text), `required`, a named function (the answer begins with the call,
 after the model's thought; a named function's call is the only one) and `allowed_tools` (the calls are of its tools,
-the prompt keeps them all), and `parallel_tool_calls: false` ends the answer after its first call. With `none` and
-`allowed_tools` the last message also ends with a sentence that tells the model which tools it cannot call: a model
+the prompt keeps them all), and `parallel_tool_calls: false` ends the answer after its first call: the default where the
+chat template takes no message of several calls (Llama 3.1 / 3.2), as llama-server's. With `none` and `allowed_tools`
+the last message also ends with a sentence that tells the model which tools it cannot call: a model
 that is not told often invents their results (`--prompt-hints off`, or a request's `"prompt_hints": false`: no
 sentence). An answer that `max_tokens` cuts inside a call ends with `finish_reason: length` and without that call. A
 tool with `"defer_loading": true` stays out of the prompt until a tool's result has a part `{"type": "tool_reference",

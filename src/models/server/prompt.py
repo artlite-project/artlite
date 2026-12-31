@@ -463,11 +463,11 @@ class PromptBuilder:
         if choice == "none":
             return fns, None
         force = syntax.opener(name) if choice == "required" or name else None
-        parallel = req.parallel_tool_calls is not False and name is None  # (a named function: that call alone)
+        parallel = self.ctx.parallel_calls if req.parallel_tool_calls is None else req.parallel_tool_calls
         callable_ = fns if allowed is None else [f for f in fns if f["function"]["name"] in allowed]
         strict = frozenset(t["function"]["name"] for t in req.tools or [] if isinstance(t, dict) and
                            isinstance(t.get("function"), dict) and t["function"].get("strict") is True)
-        return fns, Calls(syntax, callable_, parallel=parallel, force=force,
+        return fns, Calls(syntax, callable_, parallel=parallel and name is None, force=force,  # (a named one alone)
                           choice="auto" if force is None else "required", name=name, strict=strict, custom=custom)
 
     def hint(self, req: ChatRequest, fns: list[dict[str, Any]], calls: Calls | None) -> str:

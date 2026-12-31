@@ -145,7 +145,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
         """OpenAI's Responses (``agents.Responses``); a response is stored unless ``store`` is false."""
         body = whole(body)  # (the response repeats its fields)
         req, inputs = responses_request(body)
-        out = agents.Responses(options.alias, body)
+        out = agents.Responses(options.alias, body, parallel=ctx.parallel_calls)
         keep = body.get("store") is not False
         try:
             j, events = await ctx.start(req, api="responses", request=request)

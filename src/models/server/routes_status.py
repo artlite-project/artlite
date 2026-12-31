@@ -37,7 +37,7 @@ def add_routes(public: APIRouter, listed: APIRouter, api: APIRouter, ctx: ApiCon
                 "chat_template": info.chat_template, "bos_token": info.bos_token, "eos_token": info.eos_token,
                 "chat_template_caps": {"supports_tools": ctx.syntax is not None,
                                        "supports_tool_calls": ctx.syntax is not None,
-                                       "supports_parallel_tool_calls": ctx.syntax is not None,
+                                       "supports_parallel_tool_calls": ctx.parallel_calls,
                                        "supports_preserve_reasoning": ctx.keeps_reasoning,
                                        "supports_typed_content": ctx.typed,
                                        "supports_reasoning_effort": "reasoning_effort" in info.chat_template,
