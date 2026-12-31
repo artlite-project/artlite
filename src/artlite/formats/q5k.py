@@ -38,6 +38,7 @@ _DQ = templating.source("artlite/formats/q5k.dq.cc.jinja")
 
 # the decode GEMV (``decode.gemv``)
 _MMV = templating.source("artlite/formats/q5k.mmv.cc.jinja")
+_CODES = templating.source("artlite/formats/q5k.codes.cc.jinja")  # (its codes and their MMULs: Q5_0's too)
 
 
 def dq_table() -> np.ndarray:
@@ -61,7 +62,7 @@ def dq_table() -> np.ndarray:
 class Q5KSlot(Slot):
     formats = (TileFormat("Q5_K", 6, 176, 16, 1, 160, 16, planes=5, plane_major=True, ws_planes=2,
                           dq_row_cycles=7.7, mmv="q5k"),)
-    sources: ClassVar[dict[str, str]] = {"gemm/Q5_K": _GEMM, "gemm/q5k_dq": _DQ, "mmv/Q5_K": _MMV}
+    sources: ClassVar[dict[str, str]] = {"gemm/Q5_K": _GEMM, "gemm/q5k_dq": _DQ, "mmv/q5kc": _CODES, "mmv/Q5_K": _MMV}
 
     def hdr_direct(self, fmt: str, nsb: int) -> bool:
         return True  # (the scale planes)
@@ -86,7 +87,7 @@ class Q5KSlot(Slot):
         return nsb == 4  # (two super-blocks per core)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return (f"mmv/{fmt}",)
+        return ("mmv/q5kc", f"mmv/{fmt}")
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R5 = self.format(fmt).rows(tile_bytes, nsb)

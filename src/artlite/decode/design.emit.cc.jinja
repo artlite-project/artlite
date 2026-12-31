@@ -95,8 +95,14 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% if CPARTS == 2 %}
             aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
 {% else %}
-            const int sl = (s * 57) >> 9;  // (s / 9, s < 36)
-            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * sl + {{ H8 }} * j + 32 * (s - 9 * sl)));
+{% set N8 = H8 // 32 %}
+            const int sl = (s * {{ {9: 57, 12: 43}[N8] }}) >> 9;  // (s / {{ N8 }}, s < {{ 4 * N8 }})
+{% if HW == H %}
+            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * sl + {{ H8 }} * j + 32 * (s - {{ N8 }} * sl)));
+{% else %}
+            const int q = {{ H8 }} * j + 32 * (s - {{ N8 }} * sl);  // (past the model's {{ HW }}: zeros)
+            aie::store_v(c->f, q < {{ HW }} ? aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ HW }} * sl + q) : aie::zeros<float, 32>());
+{% endif %}
 {% endif %}
             return;
         }

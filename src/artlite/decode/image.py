@@ -117,6 +117,9 @@ class Block:
     pt: bool = False  # (a ``Region.half`` region's) its row tiles in pairs that share their last chunk's tile (``Region``)
     kslice: tuple[int, int] = (0, 0)  # (k0, k > 0) its tensors' columns k0 .. k0 + k only (whole GGUF blocks; an MoE
     # down's part of its K: ``models.inkling2.image``), zeros past them
+    bias: tuple[str, ...] = ()  # the F32 biases of its tensors' rows, a tensor each (``TileImage.bias_vector``): a row tile's
+    # at the end of its last chunk's tile, row r of row group j at 64 (j + 1) - 4 r bytes before it (``decode.design``'s
+    # ``row_bias``)
     cat: bool = False  # (G > 1) a tile row's G rows are one row of its whole K (a column's slice of a K permuted at load:
     # the rows of a ``TileImage.view``, ``decode.hc``), no row groups
 
@@ -356,12 +359,13 @@ class TileImage:
             t.chan = self._chans[name]
         return t
 
-    def view(self, name: str, row_sb: int) -> None:
-        """The blocks read the file's tensor ``name`` as rows of row_sb super-blocks (a row of the file: several rows of
-        the view, one after the other; an MoE down's halves)."""
+    def view(self, name: str, row_sb: int, *, cols: int = 0) -> None:
+        """The blocks read the file's tensor ``name`` as rows of row_sb super-blocks, or of ``cols`` columns (a row of the file:
+        several rows of the view, one after the other; an MoE down's halves)."""
         t = self.gguf.tensor(name)
-        n = t.cols // (256 * row_sb)
-        assert t.cols == n * 256 * row_sb, (name, t.cols, row_sb)
+        cols = cols or 256 * row_sb
+        n = t.cols // cols
+        assert t.cols == n * cols, (name, t.cols, cols)
         if isinstance(t, ParoTensor):  # (its rows of blocks as rows of the view: ``paro_rows``)
             self._paro_views[name] = n
             return
@@ -450,8 +454,22 @@ class TileImage:
             pairs = all(self.qtype(t) == "F32" for t in tensors) and bool((rows[rows >= 0] % 2).any())
             # (a tail tile's halves: the super-block split's)
             pt = half and not pairs and not slot(fmt).mmv_split(fmt, self.nsb) and self.pairs(name, bname, fmt, R)
-            blocks.append(Block(bname, tensors, rows if G > 1 else _pad_rows(rows, R), fmt, R, G, pairs, pt=pt, cat=cat))
+            info = self.gguf.tensor_info.get(tensors[0])
+            cols = info[0][0] if info is not None and tensors[0] not in self._views else 0
+            ks = (0, cols) if cols % 256 and not pairs else (0, 0)  # (rows of no whole super-blocks: gpt-oss's 2880; F32
+            # planes' copies are padded: ``moe.image``; a view's block: its model sets it)
+            blocks.append(Block(bname, tensors, rows if G > 1 else _pad_rows(rows, R), fmt, R, G, pairs, pt=pt, cat=cat,
+                                kslice=ks, bias=self.biases(tensors)))
         return Region(layer, name, blocks, n_kc, g, self.tile_bytes, self.kc, cols=parts[0][2].shape[0], half=half, qt=qt)
+
+    def biases(self, tensors: tuple[str, ...]) -> tuple[str, ...]:
+        """The biases that the tiles of a block of ``tensors`` end in (``Block.bias``: the model's)."""
+        return ()
+
+    def bias_vector(self, name: str) -> np.ndarray:
+        """The biases ``name`` of a tensor's rows (fp32, a value per row as the blocks index them: of a ``view``, per row of
+        the view)."""
+        return np.asarray(self.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
 
     def pairs(self, region: str, block: str, fmt: str, R: int) -> bool:
         """Whether a block of a ``Region.half`` region holds its row tiles in pairs (``Block.pt``): the model's (the
@@ -583,6 +601,10 @@ class TileImage:
                 rb = _raw_bytes(ts[0]).shape[1]
                 assert (k0 * rb) % ts[0].cols == 0 and (k * rb) % ts[0].cols == 0 and not r.half, (b.name, k0, k)
                 blk += (-1, 0, 0, k0 * rb // ts[0].cols, k * rb // ts[0].cols)
+            if b.bias:
+                assert not (b.fmt2 or r.half or r.qt), b.name
+                bias = np.ascontiguousarray(np.concatenate([self.bias_vector(n) for n in b.bias]), np.float32)
+                blk += (*((-1, 0, 0, 0, 0) if not k else ()), 0, bias)
             out.append(blk)
         return out
 

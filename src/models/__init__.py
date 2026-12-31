@@ -54,6 +54,7 @@ ARCHITECTURES = {
     "inkling2_loop": ("models.inkling2.inkling", "Inkling"),
     "inkling2": ("models.inkling2.inkling", "Inkling"),
     "moss": ("models.moss.moss", "Moss"),
+    "gpt-oss": ("models.gpt_oss.gpt_oss", "GptOss"),
     "minicpm5_moe": ("models.minicpm5.minicpm5", "MiniCPM5"),
     "minicpm5": ("models.minicpm5.dense", "MiniCPM5Dense"),  # (its files': ``llama``)
 }

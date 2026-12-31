@@ -61,6 +61,12 @@ def gelu_erf64(x: np.ndarray) -> np.ndarray:
     return 0.5 * x * (1.0 + np.vectorize(math.erf)(x / np.sqrt(2.0)))
 
 
+def gelu_quick64(x: np.ndarray) -> np.ndarray:
+    """x sigmoid(1.702 x): GELU's sigmoid approximation, gpt-oss's gates."""
+    x = np.asarray(x, np.float64)
+    return x / (1.0 + np.exp(np.minimum(-1.702 * x, 700.0)))
+
+
 def ulp_bf16(t: np.ndarray) -> np.ndarray:
     """The bf16 ULP at t (normal range)."""
     return np.exp2(np.floor(np.log2(np.maximum(np.abs(t), 2.0 ** -126))) - 7)
@@ -196,6 +202,7 @@ SILU = ActTable("silu", silu64, 0.25, 32.0, 24.0)
 # 1.4e-7), below: within 6e-13; the tanh form through vtanh: 1.7 ULP at ~7 cycles per element
 GELU = ActTable("gelu", gelu64, 0.125, 16.0, 8.0)
 GELU_ERF = ActTable("gelu_erf", gelu_erf64, 0.125, 16.0, 8.0)
+GELU_QUICK = ActTable("gelu_quick", gelu_quick64, 0.125, 16.0, 8.0)
 SIGMOID = ActTable("sigmoid", sigmoid64, 0.25, 48.0, 16.0, full=True)
 SIGMOID255 = ActTable("sigmoid255", sigmoid255_64, 0.25, 48.0, 16.0, full=True)
-TABLES = {t.name: t for t in (SILU, GELU, GELU_ERF, SIGMOID, SIGMOID255)}
+TABLES = {t.name: t for t in (SILU, GELU, GELU_ERF, GELU_QUICK, SIGMOID, SIGMOID255)}

@@ -1,9 +1,9 @@
 // The tile packers of ``artlite.formats`` (its modules' tiles: q4k.py, q5k.py, q6k.py, q6h.py, q4.py, q8.py, q8h.py,
-// q2k.py, q20.py, q3k.py, iq1.py, iq2.py, iq3.py, iq3s.py, iq4.py, nvfp4.py, awq.py, bf16.py) on GGUF blocks (and F32
-// rows: BFP16 planes), with AVX-512 VBMI and GFNI. A super-block's 256 codes go out as words of 8 consecutive k
-// ([sb][s][i][j] = k 256 sb + 32 i + 8 s + j, two codes per byte, the lower k in the low nibble), so byte 32 s + 4 i +
-// jj of a super-block's low-nibble planes holds codes 32 i + 8 s + 2 jj (+ 1); a word-major tile (Q4_K) takes them word
-// by word, [i][s][row].
+// q2k.py, q20.py, q3k.py, iq1.py, iq2.py, iq3.py, iq3s.py, iq4.py, nvfp4.py, mxfp4.py, q50.py, awq.py, bf16.py) on
+// GGUF blocks (and F32 rows: BFP16 planes), with AVX-512 VBMI and GFNI. A super-block's 256 codes go out as words of
+// 8 consecutive k ([sb][s][i][j] = k 256 sb + 32 i + 8 s + j, two codes per byte, the lower k in the low nibble), so
+// byte 32 s + 4 i + jj of a super-block's low-nibble planes holds codes 32 i + 8 s + 2 jj (+ 1); a word-major tile
+// (Q4_K) takes them word by word, [i][s][row].
 //
 // What runs over a tile's rows is packed 8 rows at a time (``Rows8``): 16 bytes of each row in two vectors, their bits
 // put in the tile's order within each row's lane, then one ``vpermi2b`` transposes them (``elements`` computes its
@@ -585,6 +585,38 @@ void tile_q4_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
       q4_codes(t + n_d + (size_t(sb) * R + r) * 128, b + 2, 18);
     }
   bf16_in_place(t, n_d / 2);
+}
+
+/// Q5_0 (q50.py: Q5_K's codes under another header): [sb pair][row] 32-byte records [d of the 8 groups of
+/// super-block 2 p | of 2 p + 1] bf16, then [sb][plane 5][row] 32 bytes as ``planes_5bit``'s. A GGUF block (32 k,
+/// 22 B): fp16 d, the codes' high bits (a u32, bit j: code j's), 16 bytes of their low nibbles in Q4_0's order.
+void tile_q5_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  uint8_t* const codes = t + 16 * size_t(nsb) * R;
+  // (per group a qword of a bit matrix: byte 7 - s = the high bits of its step s, the rest zero)
+  static constexpr Idx steps = [] {
+    Idx idx{};
+    for (int i = 0; i < 8; i++)
+      for (int s = 0; s < 4; s++) idx[8 * i + 7 - s] = static_cast<uint8_t>(4 * i + s);
+    return idx;
+  }();
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++) {
+      const uint8_t* b = src[r] + 176 * sb;
+      prefetch_next(b, 176);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 32 * (size_t(sb / 2) * R + r) + 16 * (sb % 2)), strided16(b, 22));
+      auto plane = [&](int p) { return reinterpret_cast<__m256i*>(codes + ((size_t(sb) * 5 + p) * R + r) * 32); };
+      alignas(64) uint8_t low[128];  // (byte 32 s + 4 i + jj: codes 8 s + 2 jj (+ 1) of group i)
+      q4_codes(low, b + 6, 22);
+      for (int s = 0; s < 4; s++)
+        _mm256_storeu_si256(plane(s), _mm256_load_si256(reinterpret_cast<const __m256i*>(low + 32 * s)));
+      auto high = [&](int i) { return static_cast<int>(get32(b + 22 * i + 2)); };
+      const __m256i qh = _mm256_setr_epi32(high(0), high(1), high(2), high(3), high(4), high(5), high(6), high(7));
+      // (byte 8 i + l of the transposes: bit s = the high bit of code l of step s: the nibble of lane 8 i + l)
+      const __m512i lanes = transpose_bits(
+          _mm512_maskz_permutexvar_epi8(0xF0F0F0F0F0F0F0F0ull, load_idx(steps), _mm512_castsi256_si512(qh)));
+      _mm256_storeu_si256(plane(4), _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(lanes, _mm512_set1_epi16(0x1001))));
+    }
+  bf16_in_place(t, 8 * size_t(nsb) * R);
 }
 
 /// Q8_0 (q8.py): per super-block and row group of 8 a sub-unit [codes | d [row 8][i] bf16] (2176 bytes), the codes as
@@ -1266,6 +1298,38 @@ void tile_nvfp4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   }
 }
 
+/// MXFP4 (mxfp4.py: NVFP4's tile, its code words): per super-block a unit: the codes' ranks (``nvfp4_ranks``) [32-k
+/// group i][step s 4][row R] words, then the exponent bytes [i 8][row] as the blocks hold them. A GGUF block (32 k,
+/// 17 B): the E8M0 exponent, then 16 code bytes in Q4_0's order.
+void tile_mxfp4(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  static constexpr Idx exponents = [] {  // (byte i < 8: block i's first byte of a super-block's 136)
+    Idx idx{};
+    for (int o = 0; o < 64; o++) idx[o] = static_cast<uint8_t>(17 * (o % 8));
+    return idx;
+  }();
+  for (int sb = 0; sb < nsb; sb++) {
+    const size_t at = 136 * size_t(sb);
+    uint8_t* u = t + at * R;
+    uint8_t* hd = u + 128 * size_t(R);
+    for (int r0 = 0; r0 < R; r0 += 8) {
+      const Rows8 g(src, r0, R);
+      const Words c{reinterpret_cast<uint32_t*>(u) + r0, R, g.m};
+      prefetch_next(g, at, 136);
+      for (int i = 0; i < 8; i++) {  // (its 16 code bytes: steps 0, 1 (low nibbles) | 2, 3 (high))
+        const WordPairs w = nibble_words(each(lanes(g, at + 17 * i + 1), nvfp4_ranks));
+        c.put(4 * i, 4 * i + 1, w.lo);
+        c.put(4 * i + 2, 4 * i + 3, w.hi);
+      }
+      const Lanes e = lanes_of([&](int r) {
+        const uint8_t* b = g.p[r] + at;
+        return _mm512_castsi512_si128(
+            _mm512_permutex2var_epi8(_mm512_loadu_si512(b), load_idx(exponents), _mm512_loadu_si512(b + 64)));
+      });
+      put_qwords(hd + r0, R, transpose(e, Elements<1>::lo));
+    }
+  }
+}
+
 // ----------------------------------------------------------------------
 // BFP16
 // ----------------------------------------------------------------------
@@ -1439,6 +1503,10 @@ constexpr FormatInfo kFormats[] = {
      [](int R, int nsb) { return R % 8 ? ~size_t(0) : 144 * size_t(nsb) * R; }, plain<tile_nvfp4>},
     {TileFormat::Q8_0H, "Q8_0H", 272, false, false, [](int R, int nsb) { return 144 * size_t(nsb) * R; }, plain<tile_q8_0h>},
     {TileFormat::Q2_0, "Q2_0", 72, false, false, [](int R, int nsb) { return 72 * size_t(nsb) * R; }, plain<tile_q20>},
+    {TileFormat::MXFP4, "MXFP4", 136, false, false,
+     [](int R, int nsb) { return R % 8 ? ~size_t(0) : 136 * size_t(nsb) * R; }, plain<tile_mxfp4>},
+    {TileFormat::Q5_0, "Q5_0", 176, true, false, [](int R, int nsb) { return 176 * size_t(nsb) * R; },
+     plain<tile_q5_0>},
     {TileFormat::BFP16_BF16, "BFP16/BF16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },
      plain<tile_bfp16<false>>},
     {TileFormat::BFP16_F16, "BFP16/F16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },
@@ -1522,7 +1590,8 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
         (b.pair && (b.tile0 < 0 || b.n_kc < 2 || b.nsb % 2 || b.row_sb != (2 * b.n_kc - 1) * b.nsb / 2 || f32)) ||
         (b.qt && (b.qt < 0 || b.tile0 < 0 || b.pair || b.G > 1 || b.k_bytes || b.n_kc < 2 || b.nsb % b.qt ||
                   b.row_sb != (b.n_kc - 1) * b.nsb + b.qt)) ||
-        (b.k_bytes && (b.k_bytes > row_bytes || b.k0 + b.k_bytes > b.row_stride || b.pair || f32)))
+        (b.k_bytes && (b.k_bytes > row_bytes || b.k0 + b.k_bytes > b.row_stride || b.pair || f32)) ||
+        (b.bias && (b.R > 16 || b.pair || b.qt || f32 || fi.used_bytes(b.R, b.nsb) + 64 * size_t(b.G) > b.S)))
       throw Error(std::format("pack_tiles: block {}: inconsistent geometry (R {}, G {}, S {}, nsb {}, row_sb {}, n {}, "
                               "n_kc {} / {}, row tiles {} + {} of {}, {} B at {} of {})", bi, b.R, b.G, b.S, b.nsb,
                               b.row_sb, b.n, b.n_kc, b.kc_group, b.rt0, b.n / tile_rows, b.n_rt,
@@ -1654,7 +1723,14 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
           const int64_t idx = b.pair ? b.tile0 + rt / 2 * (2 * b.n_kc - 1) + (odd ? b.n_kc : 0) + kc
                               : b.qt ? b.tile0 + rt / qg * (qg * (b.n_kc - 1) + 1) + rt % qg * (b.n_kc - 1) + kc
                               : b.tile0 >= 0 ? b.tile0 + rt * b.n_kc + kc : (kc / g * b.n_rt + b.rt0 + rt) * g + kc % g;
+          const bool bias = b.bias && kc + 1 == b.n_kc;
+          if (bias) {  // (the row tile's biases into its last tile's end)
+            const int64_t* rows = b.rows + it.col * b.n + rt * tile_rows;
+            float* end = reinterpret_cast<float*>(tile.get() + b.S);
+            for (int e = 0; e < tile_rows; e++) end[e / b.G - 16 * (e % b.G + 1)] = rows[e] >= 0 ? b.bias[rows[e]] : 0.0f;
+          }
           memory::stream_copy(col + idx * b.S, tile.get(), b.S);
+          if (bias) std::memset(tile.get() + b.S - 64 * size_t(b.G), 0, 64 * size_t(b.G));
         }
         if (b.qt && (rt % qg == qg - 1 || rt + 1 == tiles)) {
           // the group's tail tile: per tile row its row tiles' last qt super-blocks

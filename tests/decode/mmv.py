@@ -436,6 +436,23 @@ def _nvfp4(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     return (c * f["d"].astype(np.float64).reshape(R, K // 16).T[None]).sum(1)
 
 
+def _mxfp4(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
+    # (w = d v[q], d = 2^(e - 128) per 32-k group: c = bf16(sum v X_a), y += sum c d (the products exact); e = 1: 0)
+    v = MXFP4_VALUES[f["q"]].astype(np.float64)
+    R, K = v.shape
+    c = x.csum(np.einsum("ask,rsk->asr", x.X.reshape(8, K // 32, 32), v.reshape(R, K // 32, 32)))  # (slots, K / 32, R)
+    d = np.where(f["e"] < 2, 0.0, f["d"].astype(np.float64))
+    return (c * d.reshape(R, K // 32).T[None]).sum(1)
+
+
+def _q50(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
+    # (w = d (q - 16), d bf16 per 32-k group: c = bf16(sum q X_a - 16 XS_i), y += sum c d; sums in fp32)
+    q = f["q"].astype(np.float64)
+    R, K = q.shape
+    C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 32, 32), q.reshape(R, K // 32, 32)) - 16 * x.xs32[..., None]
+    return (x.csum(C) * _bf64(f["d"]).reshape(R, K // 32).T[None]).sum(1)
+
+
 def _bfp16(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     w = f["w"]  # (a BF16 tensor's bit patterns or an F16 tensor's values)
     w = w.astype(np.float32) if w.dtype == np.float16 else \
@@ -446,12 +463,12 @@ def _bfp16(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
 
 _REFS = {"Q4_0": _q4, "Q4_1": _q4, "Q4_1_64": _q4, "Q8_0": _q8, "Q4_K": _q4k, "Q5_K": _q5k, "Q6_K": _q6k, "Q2_K": _q2k, "Q2_0": _q20, "Q3_K": _q3k,
          "IQ1_S": _iq1, "IQ1_M": _iq1, "IQ2_XXS": _iq2, "IQ2_XS": _iq2, "IQ2_S": _iq2, "IQ3_XXS": _iq3, "IQ3_S": _iq3s, "IQ4_NL": _iq4, "IQ4_XS": _iq4,
-         "NVFP4": _nvfp4, "BFP16": _bfp16, "Q6_KH": _q6h, "Q8_0H": _q8h, "P4_128": _p4, "P5_128": _p4}
+         "NVFP4": _nvfp4, "MXFP4": _mxfp4, "Q5_0": _q50, "BFP16": _bfp16, "Q6_KH": _q6h, "Q8_0H": _q8h, "P4_128": _p4, "P5_128": _p4}
 
 
 # (the formats with kernels of 8 slots)
 GEMV8_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS",
-                 "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4", "BFP16", "Q6_KH", "Q8_0H", "P4_128",
+                 "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4", "MXFP4", "Q5_0", "BFP16", "Q6_KH", "Q8_0H", "P4_128",
                  "P5_128")
 
 

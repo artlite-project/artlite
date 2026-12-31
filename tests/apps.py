@@ -11,7 +11,7 @@ slots); Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and 
 head, the prefill's packed chunks): Qwen3-Embedding-4B and Qwen3-Reranker-0.6B, MOSS-Image's text encoder
 (Qwen3.5-9B's checkpoint), the decision models d3-lite (non-causal), Kev-4B and d1-2B (LFM3, non-causal);
 Spark-X2.6-4B with its DSpark drafter; Flint with its DFlash2 drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M,
-and of 8 sequences without its drafter; MiniCPM5's decode overlay), the vision overlay (the Stable Diffusion UNet's and
+and of 8 sequences without its drafter; MiniCPM5's; gpt-oss's), the vision overlay (the Stable Diffusion UNet's and
 the media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
 ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons
 (``skeletons.path``), or from the files."""
@@ -34,6 +34,7 @@ from artlite.model_config import (
     flint_dflash_of,
     flint_gguf,
     gemma_gguf,
+    gpt_oss_gguf,
     inkling_dspark_of,
     inkling_gguf,
     lfm3_gguf,
@@ -321,6 +322,13 @@ def _inkling(path: str, sequences: int = 1) -> AppBuild:
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)
 
 
+def _gpt_oss(path: str) -> AppBuild:
+    from models.gpt_oss.overlay import GptOssOverlay
+
+    ov = GptOssOverlay(GGUFFile(path), max_positions=32768)
+    return _built([ov.op], None, ov)
+
+
 def _minicpm5(path: str) -> AppBuild:
     from models.minicpm5.overlay import MiniCPM5Overlay
     from models.minicpm5.prefill import MiniCPM5Prefill
@@ -404,6 +412,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
     "inkling2-UD-Q4_K_XL-np8": (inkling_gguf(), lambda path: _inkling(path, sequences=8)),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
+    "gpt-oss-Q4_K_M": (gpt_oss_gguf(), _gpt_oss),
     "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
     "minicpm5-1B-Q4_K_M": _llama(minicpm5_gguf(size="1B"), "single"),
     "minicpm5-2B-Q4_K_M": _llama(minicpm5_gguf(size="2B"), "single"),

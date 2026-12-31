@@ -64,6 +64,7 @@ from artlite.model_config import (
     decision_mmproj,
     flint_gguf,
     gemma_gguf,
+    gpt_oss_gguf,
     inkling_gguf,
     inkling_mmproj_of,
     lfm3_gguf,
@@ -471,6 +472,40 @@ def _minicpm5(path: str, *, kv_k: str = "single", sequences: int = 1) -> Callabl
 
         ov = MiniCPM5Overlay(GGUFFile(path), max_positions=1024, kv_k=kv_k, sequences=sequences)
         (_run_plain if sequences == 1 else _run_sequences)(ov, attach(ov.op), lambda x, p, lg: ov.step(x, p, logits=lg))
+
+    return run
+
+
+def _gpt_oss(path: str, *, kv_k: str = "hilo", sequences: int = 1, wrap: int = 0,
+             ) -> Callable[[Callable[[object], _Log]], None]:
+    """gpt-oss: steps of 1 .. 4 slots; ``wrap``: the sliding-window rings' groups, across their first two wraps, then a
+    snapshot's restore."""
+    def run(attach: Callable[[object], _Log]) -> None:
+        from models.gpt_oss.overlay import GptOssOverlay
+
+        ov = GptOssOverlay(GGUFFile(path), max_positions=2048 if wrap else 1024, kv_k=kv_k, sequences=sequences, wrap=wrap)
+        log = attach(ov.op)
+
+        def step(x: np.ndarray, p: int, logits: bool) -> None:
+            ov.step(x, p, logits=logits)
+
+        if sequences > 1:
+            _run_sequences(ov, log, step)
+            return
+        if not wrap:
+            _run_plain(ov, log, step, lm=False)
+            return
+        rng = np.random.default_rng(4)
+        ov.load()
+        snap = None
+        for i, p in enumerate(range(0, 2 * 128 * wrap + 64, 4)):
+            log.label = f"S=4 p={p}"
+            step(_x(rng, 4, ov.H), p, i % 8 == 0)
+            if snap is None and p >= 128 * wrap + 8:
+                snap = (p + 4, ov.snapshot(p + 4))
+        ov.restore(snap[1])
+        log.label = f"restored S=1 p={snap[0]}"
+        step(_x(rng, 1, ov.H), snap[0], False)
 
     return run
 
@@ -903,6 +938,10 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "minicpm5-1B-Q4_K_M": (minicpm5_gguf(size="1B"), lambda p: _llama(p, "single")),
     "minicpm5-1B-Q4_K_M-hilo": (minicpm5_gguf(size="1B"), lambda p: _llama(p, "hilo")),
     "minicpm5-2B-Q4_K_M": (minicpm5_gguf(size="2B"), lambda p: _llama(p, "single")),
+    "gpt-oss-Q4_K_M": (gpt_oss_gguf(), _gpt_oss),
+    "gpt-oss-Q4_K_M-single": (gpt_oss_gguf(), lambda p: _gpt_oss(p, kv_k="single")),
+    "gpt-oss-Q4_K_M-ring": (gpt_oss_gguf(), lambda p: _gpt_oss(p, wrap=4)),
+    "gpt-oss-Q4_K_M-sequences": (gpt_oss_gguf(), lambda p: _gpt_oss(p, sequences=3)),
 }
 
 

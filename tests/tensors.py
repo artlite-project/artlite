@@ -11,7 +11,8 @@ BLOCK = {"Q4_0": (32, 18, (0,)), "Q4_1": (32, 20, (0, 2)), "Q5_0": (32, 22, (0,)
          "Q5_K": (256, 176, (0, 2)), "Q6_K": (256, 210, (208,)), "Q2_K": (256, 84, (80, 82)), "Q3_K": (256, 110, (108,)),
          "IQ1_S": (256, 50, (0,)), "IQ1_M": (256, 56, ()), "IQ2_XXS": (256, 66, (0,)), "IQ2_XS": (256, 74, (0,)),
          "IQ2_S": (256, 82, (0,)), "IQ3_XXS": (256, 98, (0,)), "IQ3_S": (256, 110, (0,)), "IQ4_NL": (32, 18, (0,)), "IQ4_XS": (256, 136, (0,)),
-         "NVFP4": (64, 36, ()), "Q2_0": (64, 18, (0,))}  # (NVFP4: random scale bytes, every UE4M3 value, 0x7F and the sign bit too)
+         "NVFP4": (64, 36, ()), "Q2_0": (64, 18, (0,)), "MXFP4": (32, 17, ())}
+# (NVFP4: random scale bytes, every UE4M3 value, 0x7F and the sign bit too; MXFP4: exponent bytes of finite products)
 
 
 def random_tensor(qtype: str, rows: int, cols: int, seed: int) -> QTensor:
@@ -38,6 +39,9 @@ def random_tensor(qtype: str, rows: int, cols: int, seed: int) -> QTensor:
     for o in f16:
         d = (rng.standard_normal((rows, n)) * 0.01).astype(np.float16)
         raw[..., o:o + 2] = d.view(np.uint8).reshape(rows, n, 2)
+    if qtype == "MXFP4":  # (a block in 16 all zero, its exponent byte 0 too, as ggml writes it)
+        raw[..., 0] = rng.integers(90, 141, (rows, n), dtype=np.uint8)
+        raw[rng.random((rows, n)) < 1 / 16] = 0
     if qtype == "IQ1_M":  # (d's fp16 in the top nibbles of the 4 scale words, word m's at bits 4 m)
         d = (rng.standard_normal((rows, n)) * 0.01).astype(np.float16).view(np.uint16)
         sw = raw[..., 48:56].copy().view("<u2") & 0x0FFF

@@ -1,12 +1,13 @@
-"""GGUF files on the host (``artlite.gguf_model``, ``artlite.model_config``): the IQ formats' and NVFP4's fields and
-weights against gguf-py, the native row dequantization against ``QTensor.dequantize``, the drafter files' names."""
+"""GGUF files on the host (``artlite.gguf_model``, ``artlite.model_config``): the IQ formats', MXFP4's and NVFP4's
+fields and weights against gguf-py, the native row dequantization against ``QTensor.dequantize``, the drafter files'
+names."""
 
 from pathlib import Path
 
 import gguf
 import numpy as np
 import pytest
-from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, IQ4_NL, IQ4_XS, NVFP4, Q5_0, Q5_1
+from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, IQ4_NL, IQ4_XS, MXFP4, NVFP4, Q5_0, Q5_1
 
 from artlite import _native
 from artlite.formats import FORMATS
@@ -135,8 +136,28 @@ def test_nvfp4_dequantize() -> None:
     assert np.array_equal(w, (f["d"][..., None] * MXFP4_VALUES[f["q"]].reshape(t.rows, -1, 16)).reshape(w.shape))
 
 
+def test_mxfp4_dequantize() -> None:
+    """MXFP4 weights bit-identical to gguf-py's on random blocks (exponent bytes 0 .. 250, its subnormal scales
+    included; every code), their fields consistent: the codes' values times 2^(e - 128)."""
+    t = random_tensor("MXFP4", 64, 2048, 0)
+    raw = np.ascontiguousarray(t.raw).reshape(t.rows, -1, 17)
+    raw[..., 0] = np.random.default_rng(1).integers(0, 251, raw.shape[:2])
+    raw[0, :3, 0] = 0, 1, 2
+    t.raw = raw.reshape(t.rows, -1)
+    w = t.dequantize()
+    ref = MXFP4.dequantize_rows(t.raw).reshape(t.rows, t.cols).astype(np.float32)
+    assert np.array_equal(w.view(np.uint32), ref.view(np.uint32))
+    f = t.fields()
+    assert np.array_equal(f["e"], raw[..., 0]) and f["q"].max() == 15
+    assert np.array_equal(f["d"], np.ldexp(np.float32(1), f["e"].astype(np.int32) - 128))
+    assert np.array_equal(w, (f["d"][..., None] * MXFP4_VALUES[f["q"]].reshape(t.rows, -1, 32)).reshape(w.shape))
+    out = np.empty((t.rows, t.cols), np.float32)
+    _native.dequant_rows("MXFP4", t.raw, out)
+    assert np.array_equal(out.view(np.uint32), w.view(np.uint32))
+
+
 @pytest.mark.parametrize("qtype", ["BF16", "F16", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q2_0", "Q3_K", "Q4_K",
-                                   "Q5_K", "Q6_K", "IQ4_NL", "IQ4_XS", "NVFP4"])
+                                   "Q5_K", "Q6_K", "IQ4_NL", "IQ4_XS", "MXFP4", "NVFP4"])
 def test_dequant_rows(qtype: str) -> None:
     """The native rows (``_native.dequant_rows``: an embedding lookup) bit-identical to ``QTensor.dequantize``."""
     assert _native.dequant_supported(qtype)

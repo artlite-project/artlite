@@ -1,7 +1,7 @@
 // A route object's payload (``route``)
 struct {{ p }}_rp {
 {% if bias %}
-    float bias[{{ E }}];  // per expert: its key's bias (at least 0)
+    float bias[{{ E }}];  // per expert: its key's bias{{ " (at least 0)" if sigmoid else "" }}
     float lg[{{ E * SLOTS }}];  // the slots' router logits: of the step's S slots, slot s's experts 32 q .. 32 q + 31 at 32 (S q + s)
 {% else %}
     float lg[4][{{ E }}];  // the slots' router logits{{ " (8 slots: of its half, M_RHALF)" if SLOTS == 8 else "" }}
@@ -29,6 +29,6 @@ struct {{ p }}_rs {
     uint32_t used[{{ E // 32 }}];  // the experts of the slots so far (the second route object's: the first one's too)
 {% endif %}
 {% if units or bias %}
-    alignas(64) float sg[{{ E }}];  // a slot's sigmoids of its E logits
+    alignas(64) float sg[{{ E }}];  // a slot's {{ "sigmoids of its E logits" if sigmoid else "E logits + bias" }}
 {% endif %}
 };

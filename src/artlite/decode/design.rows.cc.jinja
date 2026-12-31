@@ -1,7 +1,23 @@
 {# The decode overlay's row epilogue on the main core: a complete row tile's norm scale and per-layer inputs (``rows``),
 a slot's outputs into the residual, the hold buffer or the staging (``slot``, ``slots``), the experts' downs of a wide
 frame (``acc32``), the tail groups' gate / up windows (``qguw``), the tail pairs' places. Part of ``design.cc.jinja``. #}
-// A complete row tile of every slot (yt [g {{ YT // 32 }}][slot 4][r 8], rows 8 g + r): F_NORM{{ ", F_PSQ" if rot else "" }}: times the slots' 1 / rms{{ " (moe: the nf floats of the tile's row blocks)" if moe else "" }}{{ "; F_PLI: gelu(bf16(y)) pli" if pli else "" }}
+{% if row_bias %}
+// (F_BIAS) The biases of a row tile's rows, at the end of its last chunk's tile (``decode.image.Block.bias``: row block j's
+// 16 fp32 at 64 (j + 1) bytes before its end pe), onto every slot's rows (the n floats of yt's row blocks)
+__attribute__((noinline)) void {{ p }}_rbias(float *__restrict yt, const float *__restrict pe, int n)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i += {{ YB }}, yt += {{ YB }}) {
+        pe -= 16;
+        const aie::vector<float, 16> b = aie::load_v<16>(pe);
+        aie::store_v(yt, aie::add(aie::load_v<32>(yt), b.template extract<8>(0).template grow_replicate<32>()));
+        aie::store_v(yt + 32, aie::add(aie::load_v<32>(yt + 32), b.template extract<8>(1).template grow_replicate<32>()));
+    }
+}
+
+{% endif %}
+// A complete row tile of every slot (yt [g {{ YT // 32 }}][slot 4][r 8], rows 8 g + r): F_NORM{{ ", F_PSQ" if rot else "" }}: times the slots' 1 / rms{{ " (moe: the nf floats of the tile's row blocks)" if moe else "" }}{{ "; F_PLI: gelu(bf16(y)) pli" if pli else "" }}{{ "; F_BIAS: their rows' biases after the 1 / rms, or before\n// the slots' scales" if row_bias else "" }}
 __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags{{ ", int nf" if rg else "" }}{{ ", int q" if pli and rot else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -23,6 +39,11 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         }
     }
 {% elif moe %}
+{% if row_bias %}
+    const int wb = flags & {{ F_BIAS }}, ws1 = flags & {{ F_WS }};
+    if (wb && ws1)
+        {{ p }}_rbias(yt, al::addr<const float>(ws->st->badr), nf);
+{% endif %}
     if (flags & {{ F_NORM + F_WS }}) {  // (F_WS: the slots' scales)
         const aie::vector<float, 32> iv = aie::load_v<32>((flags & {{ F_NORM }}) ? ws->inv : ws->wsc);
 {% else %}
@@ -48,6 +69,10 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
         for (int g = 0; g < {{ "nf" if rg else YT }}; g += 32)
             aie::store_v(yt + g, al::mulff(aie::load_v<32>(yt + g), iv));
     }
+{% if row_bias %}
+    if (wb && !ws1)
+        {{ p }}_rbias(yt, al::addr<const float>(ws->st->badr), nf);
+{% endif %}
 {% endif %}
 {% if pli %}
     if (flags & {{ F_PLI }}) {  // (pli [g][slot][r] bf16{{ "; the tile's from its first row q on" if rot else "" }})

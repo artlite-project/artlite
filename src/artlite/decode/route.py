@@ -2,7 +2,8 @@
 it on the route object), model-independent: E experts, the top K of each token slot, their weights renormalized over the
 K (llama.cpp's ``build_moe_ffn``: the tests' ``moe/ref.py``) by the model's gating: softmax (qwen35moe), or sigmoid
 (flint: llama.cpp's ``expert_gating_func`` 2, the weights' sum clamped at 2^-14; minicpm5_moe: the K chosen by sigmoid(l) +
-a bias per expert, the weights times a scale: ``render``'s ``bias``).
+a bias per expert, the weights times a scale: ``render``'s ``bias``; gpt-oss: the softmax of l + a bias per expert, the
+router's).
 
 Per slot the core takes the K largest logits (fp32, compared as ordered integer keys of their bits: ties go to the
 lower id; sigmoid is monotonic, so the K are the same) and their weights w = e^(l - l_max) / sum over the K, or
@@ -130,10 +131,14 @@ def item_words(slots: int) -> int:
     return 1 + slots
 
 
-def plan_layout(units: int, nc: int) -> tuple[int, int, int]:
-    """(PLAN_SUBS, PLAN_META, PLAN_WORDS) of an expert object's plan: halves (units 0), or units (``render``): its
-    metadata, a gate / up and a down template per kind, the units' kinds (16 words), then up to 32 sub-phases; two
-    chains: its metadata, its items (96 words), the templates, up to 48 sub-phases."""
+def plan_layout(units: int, nc: int, parts: int = 1) -> tuple[int, int, int]:
+    """(PLAN_SUBS, PLAN_META, PLAN_WORDS) of an expert object's plan: halves (units 0; of ``parts`` parts: up to 32
+    sub-phases), or units (``render``): its metadata, a gate / up and a down template per kind, the units' kinds (16
+    words), then up to 32 sub-phases; two chains: its metadata, its items (96 words), the templates, up to 48
+    sub-phases."""
+    if parts > 1:  # (4 halves a column at most: 2 parts parts sub-phases each)
+        assert not units and nc == 1 and 8 * parts <= 32, (units, nc, parts)
+        return PLAN_SUBS, PLAN_SUBS + 32, PLAN_SUBS + 32 + 64
     if nc == 2:
         assert not units
         return 288, 336, 400
@@ -281,12 +286,13 @@ _SRC = templating.load("artlite/decode/route.cc.jinja")
 _TYPES = templating.load("artlite/decode/route.types.cc.jinja")
 
 
-def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: bool = False, xpay: int) -> str:
+def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: bool = False, xpay: int,
+          gating: str = "softmax") -> str:
     """The types ``render``'s kernel works on: a route object's payload ``{p}_rp`` and the routing's scratch ``{p}_rs``.
     The overlay's kernel source declares them before its X object (whose payload holds a ``{p}_rp``: ``x->route``)
     and the main core's workspace (whose hold region holds a ``{p}_rs``: ``ws->hold.route``)."""
     return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(chains(slots, top)), units=units,
-                         DEAL=DEAL_BYTES, bias=bias, KL=_lanes(top), XPAY=xpay)
+                         DEAL=DEAL_BYTES, bias=bias, KL=_lanes(top), XPAY=xpay, sigmoid=gating == "sigmoid")
 
 
 def render(p: str, consts: dict[str, int], *, experts: int, top: int, cols: int, a_packet: int | None = None,
@@ -304,8 +310,9 @@ def render(p: str, consts: dict[str, int], *, experts: int, top: int, cols: int,
     (``kmath.sigmoid(32)`` and its exp2: an hc design's helper), instead of the routing page's own; a_chain: the
     columns of a chain whose cores take its first column's A stream (a one-pass attention's: ``decode.attn256``; 1: none,
     M_NTH not written), whose expert object's A objects the expert object's M_NTH counts; bias: the K chosen by sigmoid(l) +
-    the bias per expert of the route object's payload (``centred_bias``), their weights, of l alone, times ``scale``; the
-    payload's logits as a column's quads of router rows leave them (``quads``, ``{p}_rp``). A step whose slots' union needs
+    the bias per expert of the route object's payload (``centred_bias``), their weights, of l alone, times ``scale``, or
+    (softmax) the bias part of the logits, for the order and the weights; the payload's logits as a column's quads of router
+    rows leave them (``quads``, ``{p}_rp``). A step whose slots' union needs
     more than ``max_items`` items a column is the caller's to refuse (``step_items``)."""
     assert gating in ("softmax", "sigmoid"), gating
     assert a_chain in (1, 2, 4, 8) and (a_chain == 1 or not units), (a_chain, units)
@@ -313,7 +320,8 @@ def render(p: str, consts: dict[str, int], *, experts: int, top: int, cols: int,
     assert experts % 32 == 0 and experts <= 256 and top <= (16 if bias else 8) and cols == COLS
     assert units or bias == quads(experts), (experts, bias)
     assert bias or scale == 1.0, scale
-    assert not bias or (gating == "sigmoid" and not units and consts["SLOTS"] == 4), (gating, units, consts["SLOTS"])
+    assert not bias or (not units and consts["SLOTS"] == 4), (units, consts["SLOTS"])
+    assert gating == "sigmoid" or scale == 1.0, (gating, scale)
     S = consts["SLOTS"]
     nc = chains(S, top)
     item_at = consts["META"] if nc == 2 else consts["M_ITEM"]  # (two chains: the items past the metadata)

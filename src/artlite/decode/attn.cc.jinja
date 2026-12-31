@@ -1152,6 +1152,9 @@ __attribute__((minsize)) void {{ p }}_abegin{{ X if INK }}(const {{ p }}_xo *__r
     al::copy<{{ INK_QC }}, 64>(ws->qa.rows, x->h);  // ([q | gates | r | sinks]: ``aq``'s)
 {% else %}
     al::copy<{{ QCOPY }}, 64>(ws->qa.rows, x->h);  // ([head nh][hd])
+{% if SINKS %}
+    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>(x->f + {{ QCOPY // 2 }}));  // (| the heads' sinks log2 e)
+{% endif %}
 {% endif %}
     st->i = 0;
     st->ks = 0;

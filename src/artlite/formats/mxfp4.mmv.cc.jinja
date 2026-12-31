@@ -1,0 +1,54 @@
+// ---- MXFP4 (formats/mxfp4.py: {{ R4 }} rows, 2 row groups): per super-block a unit [codes [i][s][g][r][4 B] | exponents e
+// [i 8][row] u8]. Core H: super-blocks 2 H, 2 H + 1; per super-block u: its scales (_mx_ss), the weight panels (_nv_w:
+// mmv/nvw), each x panel against them (_iq4_x: mmv/iq4x: the 32-k groups' sums c in place of panels (i, 0, g)), y +=
+// sum_i c_i d_i (_mx_sc).
+// Its dispatcher's scratch: the weight panels w [i 8][s 4][g 2][64 B], in place of them the sums c, the scales sct [i][row 16]
+{{ region_struct(p ~ "_mxfp4_s", {"w": 0, "c": 0, "sct": 4096, "size": 4352}, c="bfloat16", sct="bfloat16") }}
+
+// sct [i 8][row 16] = d = 2^(e - 128) (e: [i][row 16] u8): the bf16 of the bits (e - 1) << 7, 0 for e = 0 (a zero block) and
+// for e = 1 (2^-127: subnormal)
+__attribute__((noinline)) void {{ p }}_mx_ss(const uint8_t *__restrict e, bfloat16 *__restrict sct)
+{
+    const aie::vector<uint8, 64> one = aie::broadcast<uint8, 64>(1);
+    AIE_LOOP_UNROLL_FULL
+    for (int u = 0; u < 2; u++) {
+        const aie::vector<uint8, 64> b = aie::sub(aie::max(aie::load_v<64>(e + 64 * u), one), one);
+        AIE_LOOP_UNROLL_FULL
+        for (int h = 0; h < 2; h++)
+            aie::store_v(sct + 64 * u + 32 * h,
+                         aie::upshift(aie::unpack(b.template extract<32>(h)), 7).template cast_to<bfloat16>());
+    }
+}
+
+// y[g] += sum over the 8 groups i of c (i, g) sct[i][g][r] for the 2 row groups (c (i, g): {{ L }} bf16 at c + 256 i +
+// {{ L }} g; y [g][slot][r]; fp32 sums, the products exact)
+__attribute__((noinline)) void {{ p }}_mx_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
+                                             float *__restrict y)
+{
+    aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
+    AIE_LOOP_UNROLL_FULL
+    for (int i = 0; i < 8; i++) {
+        Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 256 * i), aie::load_v<8>(ps + 16 * i).template grow_replicate<{{ L }}>());
+        Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(pc + 256 * i + {{ L }}), aie::load_v<8>(ps + 16 * i + 8).template grow_replicate<{{ L }}>());
+    }
+    aie::store_v(y, Y0.template to_vector<float>());
+    aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+}
+
+// super-blocks 2 H, 2 H + 1 of an MXFP4 tile: y[g][{{ L }}] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; rg:
+// super-block 2 H + 1's rows into y + ys (row groups of 4: separate output rows)" if rg else "" }}
+template <int H>
+__attribute__((noinline)) void {{ p }}_mxfp4(uint8_t *__restrict a, const al::panel *__restrict xp, const {{ p }}_xs *__restrict xs,
+                                             float *__restrict y, {{ p }}_mxfp4_s *__restrict scr{{ ", int ys" if rg else "" }})
+{
+    AIE_LOOP_NO_UNROLL
+    for (int u = 0; u < 2; u++) {
+        uint8_t *un = a + {{ 136 * R4 }} * (2 * H + u);
+        {{ p }}_mx_ss(un + {{ 128 * R4 }}, scr->sct);
+        {{ p }}_nv_w(un, scr->w);
+        {{ p }}_iq4_x(al::step<32>(xp, u), scr->w, scr->c);
+        {{ p }}_mx_sc(scr->c, scr->sct, y{{ " + u * ys" if rg else "" }});
+    }
+}

@@ -1,8 +1,8 @@
 """The numpy tile packers, the reference of the C++ packer (``_native.pack_tiles``): per tile format the parts of a tile
 from the GGUF fields (``QTensor.fields``) of R rows x nsb super-blocks (``PACK``), one tile (``pack_tile``), the fields
 of some rows and a K chunk (``slice_fields``). The layouts: ``artlite.formats`` and its slots' docstrings. Each is a
-lossless re-layout of the fields; only fp16 -> bf16 scales change (NVFP4's codes and UE4M3 scales: recoded), BFP16
-rounds bf16 weights once."""
+lossless re-layout of the fields; only fp16 -> bf16 scales change (NVFP4's codes and UE4M3 scales, MXFP4's codes:
+recoded), BFP16 rounds bf16 weights once."""
 
 import functools
 from collections.abc import Callable
@@ -20,6 +20,7 @@ from artlite.formats import (
     iq3,
     iq3s,
     iq4,
+    mxfp4,
     nvfp4,
     q2k,
     q3k,
@@ -31,6 +32,7 @@ from artlite.formats import (
     q8,
     q8h,
     q20,
+    q50,
 )
 from artlite.operators import bfp16
 
@@ -414,6 +416,19 @@ def _nvfp4(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndar
     return [units.reshape(-1)]
 
 
+def _mxfp4(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
+    assert R % 8 == 0, R
+    e = f["e"].reshape(R, nsb, 8).transpose(1, 2, 0)  # [sb][i][row]
+    units = np.concatenate([iq4_codes(nvfp4_ranks()[f["q"]], R, nsb), np.ascontiguousarray(e).reshape(nsb, -1)], axis=1)
+    assert units.shape[1] == FORMATS[fmt].unit_bytes(R), (fmt, R, units.shape)
+    return [units.reshape(-1)]
+
+
+def _q50(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
+    d = bf16_u16(f["d"]).astype(np.uint16).reshape(R, nsb // 2, 16)  # [row][pair][8 of sb 2 p | 8 of sb 2 p + 1]
+    return [np.ascontiguousarray(d.transpose(1, 0, 2)).view(np.uint8), q5k_codes(f["q"], R, nsb)]
+
+
 def _q6h(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
     """(f: the Q6_K tensor's fields)"""
     f = q6h_fields(f)
@@ -455,7 +470,7 @@ def _awq5(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarr
 _BY_SLOT = ((q4.SLOT, _q4), (bf16.SLOT, _bf16), (q4k.SLOT, _q4k), (q5k.SLOT, _q5k), (q6k.SLOT, _q6k), (q2k.SLOT, _q2k),
             (q20.SLOT, _q20), (q3k.SLOT, _q3k), (q8.SLOT, _q8), (iq1.SLOT, _iq1), (iq2.SLOT, _iq2), (iq3.SLOT, _iq3),
             (iq3s.SLOT, _iq3s), (iq4.SLOT, _iq4), (nvfp4.SLOT, _nvfp4), (q6h.SLOT, _q6h), (q8h.SLOT, _q8h),
-            (awq.SLOT, _awq), (awq.SLOT5, _awq5))
+            (awq.SLOT, _awq), (awq.SLOT5, _awq5), (mxfp4.SLOT, _mxfp4), (q50.SLOT, _q50))
 
 # per tile format: the fields of R rows x nsb super-blocks -> the parts of a tile, in order
 PACK: dict[str, Callable[[dict[str, np.ndarray], int, int], list[np.ndarray]]] = {

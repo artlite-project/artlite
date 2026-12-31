@@ -39,12 +39,13 @@ _SCALE_MUL_CXX = "0x1p116f"  # (a scale code's bf16 bits b << 4 times this: its 
 
 
 _MMV = templating.source("artlite/formats/nvfp4.mmv.cc.jinja")  # (the decode GEMV: ``decode.gemv``)
+W = templating.source("artlite/formats/nvfp4.w.cc.jinja")  # (its weight panels: MXFP4's too)
 _GEMM = templating.source("artlite/formats/nvfp4.gemm.cc.jinja")
 
 
 class Nvfp4Slot(Slot):
     formats = (TileFormat("NVFP4", 23, 144, 16, 8, 144, 0, planes=4, unit_align=64, dq_row_cycles=7.0, mmv="nvfp4"),)
-    sources: ClassVar[dict[str, str]] = {"mmv/NVFP4": _MMV, "gemm/NVFP4": _GEMM}
+    sources: ClassVar[dict[str, str]] = {"mmv/nvw": W, "mmv/NVFP4": _MMV, "gemm/NVFP4": _GEMM}
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return self.format(fmt).unit_bytes(rows)
@@ -73,7 +74,7 @@ class Nvfp4Slot(Slot):
         return nsb == 4  # (two super-blocks per core)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return (f"mmv/{fmt}",)
+        return ("mmv/nvw", f"mmv/{fmt}")
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)

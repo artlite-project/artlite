@@ -15,7 +15,16 @@ from artlite.decode import gemv
 from artlite.formats import DERIVED, FORMATS, q4, tile_format
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, QTensor
 from artlite.hf_model import open_weights
-from artlite.model_config import checkpoint, flint_gguf, gemma_gguf, inkling_gguf, llama_gguf, occamy_gguf, swift_gguf
+from artlite.model_config import (
+    checkpoint,
+    flint_gguf,
+    gemma_gguf,
+    gpt_oss_gguf,
+    inkling_gguf,
+    llama_gguf,
+    occamy_gguf,
+    swift_gguf,
+)
 from artlite.operators import bfp16
 from artlite.paro import ParoTensor
 
@@ -34,7 +43,8 @@ PACK = [("Q4_0", 9216, 2), ("Q8_0", 9216, 2), ("Q4_K", 9280, 4), ("Q5_K", 9280, 
         ("IQ4_NL", 9280, 4), ("IQ4_XS", 9280, 4), ("IQ4_XS", 4352, 4), ("IQ2_XXS", 9280, 4),
         ("IQ2_XS", 9280, 4), ("IQ2_S", 9280, 4), ("IQ2_S", 9216, 4), ("IQ1_S", 9280, 4), ("IQ1_M", 9280, 4),
         ("IQ1_S", 9216, 4), ("Q6_KH", 9280, 4), ("Q4_1_64", 9216, 4), ("NVFP4", 9216, 4), ("NVFP4", 9280, 4),
-        ("Q8_0H", 9216, 4), ("Q2_0", 9280, 4)]
+        ("Q8_0H", 9216, 4), ("Q2_0", 9280, 4), ("MXFP4", 9216, 4), ("MXFP4", 8704, 4), ("MXFP4", 4352, 4),
+        ("MXFP4", 9216, 2), ("Q5_0", 9216, 4), ("Q5_0", 8704, 4), ("Q5_0", 704, 4), ("Q5_0", 9216, 2)]
 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "NSB"), PACK, ids=[f"{f}-{s}-nsb{n}" for f, s, n in PACK])
@@ -64,7 +74,8 @@ def test_pack_native(qtype: str, S_BYTES: int, NSB: int) -> None:
 
 # (GGUF type, tile bytes, rows per tile row G): an MoE's downs (K 256 and 512 in tiles of 1024 columns)
 GROUPS = [("Q4_K", 9280, 4), ("Q6_K", 9280, 4), ("Q4_K", 9280, 2), ("Q6_K", 9280, 2), ("Q3_K", 9280, 4),
-          ("IQ3_XXS", 9280, 4), ("Q5_K", 9280, 2), ("Q4_1_64", 9216, 4), ("Q2_0", 9280, 2)]
+          ("IQ3_XXS", 9280, 4), ("Q5_K", 9280, 2), ("Q4_1_64", 9216, 4), ("Q2_0", 9280, 2), ("MXFP4", 9216, 2),
+          ("MXFP4", 9216, 4), ("MXFP4", 9216, 8), ("Q5_0", 9216, 4), ("Q5_0", 9216, 8)]
 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "G"), GROUPS, ids=[f"{f}-G{g}" for f, _, g in GROUPS])
@@ -91,6 +102,44 @@ def test_pack_native_groups(qtype: str, S_BYTES: int, G: int) -> None:
             per.append({key: np.concatenate([p[key] for p in parts], 1) for key in parts[0]})
         f = {key: np.concatenate([p[key] for p in per]) for key in per[0]}
         assert np.array_equal(tiles[t, 0], pack_tile(fmt, f, S_BYTES)), t
+
+
+@pytest.mark.parametrize(("fmt", "S_BYTES"), [("MXFP4", 9216), ("MXFP4", 8704), ("Q5_0", 9216), ("Q5_0", 8704)])
+def test_pack_native_k_slice(fmt: str, S_BYTES: int) -> None:
+    """A K of part of a super-block (2880 columns, 90 GGUF blocks) through the packer's K slice, 3 chunks of 1024: as the
+    numpy packer packs the rows' fields, zero fields past the row's end (weights of exactly zero there)."""
+    R, K = FORMATS[fmt].rows(S_BYTES, 4), 2880
+    t = random_tensor(fmt, 40, K, 10)
+    rows = np.concatenate([np.random.default_rng(11).permutation(40), [-1] * ((-40) % R)])
+    tiles = pack_rows([t], rows, fmt, R, S_BYTES, 3)
+    zero = QTensor(name="z", qtype=fmt, rows=1, cols=K, raw=np.zeros_like(t.raw[:1]))
+    f, fz = t.fields(), zero.fields()
+    assert not zero.dequantize().any()
+    for g in range(rows.size // R):
+        for k in range(3):
+            per = [slice_fields(fz if r < 0 else f, np.array([max(r, 0)]), k0=1024 * k, cols=K, kc=1024)
+                   for r in rows[g * R:(g + 1) * R]]
+            fc = {key: np.concatenate([p[key] for p in per]) for key in per[0]}
+            assert np.array_equal(tiles[g, k], pack_tile(fmt, fc, S_BYTES)), (g, k)
+
+
+@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "nch", "G"), [("Q5_0", 9216, 4, 3, 1), ("MXFP4", 9216, 4, 3, 1),
+                                                                  ("MXFP4", 9216, 4, 1, 2), ("Q8_0", 9216, 4, 2, 1)])
+def test_pack_native_bias(fmt: str, S_BYTES: int, NSB: int, nch: int, G: int) -> None:
+    """The rows' biases in the last 64 G bytes of a row tile's last tile (row r of group g at -16 (g + 1) + r words from
+    its end; 0 in padding rows and past R), the other bytes as without them."""
+    KC = 256 * NSB
+    R = FORMATS[fmt].rows(S_BYTES, NSB)
+    a, b = random_tensor(fmt, 40, KC // G * nch, 12), random_tensor(fmt, 9, KC // G * nch, 13)
+    bias = np.random.default_rng(14).standard_normal(49).astype(np.float32)
+    rows = np.concatenate([np.random.default_rng(15).permutation(49), [-1] * ((-49) % (R * G))])
+    want = pack_rows([a, b], rows, fmt, R, S_BYTES, nch, kc=KC, G=G)
+    tail = np.zeros((rows.size // (R * G), G, 16), np.float32)
+    for i, r in enumerate(rows):
+        tail[i // (R * G), G - 1 - i % G, i % (R * G) // G] = bias[r] if r >= 0 else 0
+    assert not want[:, -1, -64 * G:].any()
+    want[:, -1, -64 * G:] = tail.reshape(tail.shape[0], -1).view(np.uint8)
+    assert np.array_equal(pack_rows([a, b], rows, fmt, R, S_BYTES, nch, kc=KC, G=G, bias=bias), want)
 
 
 def test_pack_q4_1_64_checks() -> None:
@@ -162,6 +211,8 @@ def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:
         return bfp16.values(w).astype(np.float64)
     if fmt == "Q4_0":
         return per(f["d"], 32) * (q - 8)
+    if fmt == "Q5_0":
+        return per(f["d"], 32) * (q - 16)
     if fmt in ("Q4_1", "Q4_1_64"):
         return per(f["d"], 32) * q + per(f["m"], 32)
     if fmt == "Q8_0":
@@ -182,6 +233,8 @@ def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:
         v = IQ4_VALUES[f["q"]].astype(np.float64)
         return per(f["d"], 32) * v if fmt == "IQ4_NL" else \
             per(f["d"], 256) * np.repeat(f["ls"].astype(np.float64) - 32, 32, 1) * v
+    if fmt == "MXFP4":
+        return np.repeat(f["d"].astype(np.float64), 32, 1) * MXFP4_VALUES[f["q"]]
     if fmt == "NVFP4":  # (d: exact in bf16)
         return np.repeat(f["d"].astype(np.float64), 16, 1) * MXFP4_VALUES[f["q"]]
     if fmt in ("P4_128", "P5_128"):
@@ -232,6 +285,10 @@ GEMV = [
     ("P5_128", 9280, 4, ("paro5",), "blk.0.ffn_down.weight"),  # (Qwen3.8-27B-PARO-int5: 13 rows)
     ("NVFP4", 9216, 4, ("inkling",), "blk.0.ffn_gate_up_exps.weight"),  # (16 rows: expert 0's gate rows)
     ("NVFP4", 9280, 4, ("random",), "NVFP4"),  # (every scale byte: subnormals, 0x7F, the sign bit)
+    ("MXFP4", 9216, 4, ("gpt-oss",), "blk.0.ffn_gate_exps.weight"),  # (16 rows)
+    ("MXFP4", 9280, 4, ("random",), "MXFP4"),
+    ("Q5_0", 9216, 4, ("gpt-oss",), "blk.0.attn_q.weight"),  # (13 rows)
+    ("Q5_0", 9280, 4, ("random",), "Q5_0"),
     ("Q8_0H", 9216, 4, ("inkling",), "output.weight"),  # (16 rows: the high plane of a Q8_0 head)
     ("Q8_0H", 9280, 4, ("random",), "Q8_0"),
     ("Q2_0", 9280, 4, ("random",), "Q2_0"),  # (32 rows; Qwen4-35B-A3B-GSQ-RCO's K builds hold it in routed experts only)
@@ -243,6 +300,8 @@ def _path(key: tuple[str, ...]) -> str:
         return checkpoint("qwen3-0.6B-paro" if key[0] == "paro" else "qwen3.8-27B-paro-int5")
     if key[0] == "flint":
         return flint_gguf()
+    if key[0] == "gpt-oss":
+        return gpt_oss_gguf()
     if key[0] == "inkling":
         return inkling_gguf(*key[1:])
     if key[0] in ("occamy", "swift"):
@@ -356,7 +415,7 @@ GROUPS = [
 GROUPS = [(*c, 4) for c in GROUPS] + [
     (f, 9280, 4, ("random",), f, slots) for slots in (4, 8)
     for f in ("Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS",
-              "IQ3_S", "IQ4_NL", "IQ4_XS")
+              "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4", "Q5_0")
     if slots == 4 or f in mmv.GEMV8_FORMATS] + [("BFP16", 9216, 4, ("random", "wide"), "BF16", slots) for slots in (4, 8)]
 
 

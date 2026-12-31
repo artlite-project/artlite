@@ -165,6 +165,12 @@ F_EMITA = PHASE.flag("F_EMITA", 26)
 RPOST = XMETA.kind("rpost", extends=(PHASE,))
 F_RPOST, F_RUPD, F_RPS, F_RSLOT = (RPOST.flag(n, b) for n, b in (("F_RPOST", 8), ("F_RUPD", 9), ("F_RPS", 10),
                                                                  ("F_RSLOT", 11)))
+# (``row_bias`` designs: linear layers with biases, gpt-oss's; a kind of its own, whose bits other designs' kinds take) the
+# phase's tiles end in their rows' biases (``decode.image.Block.bias``), added to the rows before F_WS's scales or after
+# F_NORM's; F_RBIAS: the phase's norm-weight object holds a residual phase's: the column's fp32 rows after its weights,
+# added to every slot's residual slice (the "o" phase's, whose tiles have no room for them, in the qkv phase before it)
+BIAS = XMETA.kind("bias", extends=(PHASE,))
+F_BIAS, F_RBIAS = BIAS.flag("F_BIAS", 8), BIAS.flag("F_RBIAS", 9)
 # a block's format word: the format at the low 8 bits (``formats``' fid), then
 B_F32 = PHASE.flag("B_F32", 8, of="format")  # its rows go out as fp32 (two bf16 slots each)
 B_GU = PHASE.flag("B_GU", 9, of="format")  # (moe) its tiles are gate / up tiles (F_GU for this block)
@@ -400,6 +406,11 @@ S_WIN, S_WP = WIN_STATE.words("S_WIN S_WP", at=S_WORDS)
 # helper's last command (the main core's next tile's)
 S_NT1, S_NTM1, S_NC, S_AP = WIN_STATE.words("S_NT1 S_NTM1 S_NC S_AP")
 
+# (``row_bias``, moe designs: the longer state) the address of the tile whose command was built last: its rows' biases
+# (``rbias``: the A object is held until its rows are collected)
+BIAS_STATE = STATE.kind("bias", exclusive_with=(ROT_STATE, INK_STATE, HC_STATE, WIN_STATE))
+S_BADR = BIAS_STATE.word("S_BADR", at=S_WORDS)
+
 # ----------------------------------------------------------------------
 # The helper's command
 # ----------------------------------------------------------------------
@@ -483,12 +494,13 @@ def x_object(name: str, extra: tuple[str, ...]) -> str:
         f"static_assert(sizeof({name}) == {XB});", ""])
 
 
-def consts(rpost: bool = False, ink: bool = False, hc: bool = False) -> dict[str, int]:
+def consts(rpost: bool = False, ink: bool = False, hc: bool = False, bias: bool = False) -> dict[str, int]:
     """The words, flags and values the decode design's kernels take (``DecodeOverlayOperator.get_kernel_src``; ``rpost``:
-    a rotated post design's, RPOST's flags too; ``ink``: INK's, ``hc``: HC's)."""
-    return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if ink else []), *([HC] if hc else [])) | \
+    a rotated post design's, RPOST's flags too; ``ink``: INK's, ``hc``: HC's, ``bias``: BIAS's)."""
+    return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if ink else []), *([HC] if hc else []),
+                        *([BIAS] if bias else [])) | \
         STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, MOE8_STATE, ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE,
-                     PT_STATE, WIN_STATE) | CMD.consts() | \
+                     PT_STATE, WIN_STATE, BIAS_STATE) | CMD.consts() | \
         {"B_FMT2": B_FMT2, "B_QM": B_QM}
 
 

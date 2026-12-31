@@ -4,7 +4,8 @@ slots.
 A slot (``common.Slot``, one module per format family: ``q4`` Q4_0 / Q4_1 / Q4_1_64, ``q4k``, ``q5k``, ``q6k``, ``bf16``
 BFP16 (of a BF16 tensor), ``q2k``, ``q20`` (Q2_0: Q2_K's codes), ``q3k``, ``q8`` (Q8_0), ``q6h``, ``q8h`` (Q6_K's and
 Q8_0's high planes: a screened LM head's), ``iq1`` (IQ1_S, IQ1_M), ``iq2`` (IQ2_XXS, IQ2_XS, IQ2_S), ``iq3`` (IQ3_XXS), ``iq3s`` (IQ3_S), ``iq4`` (IQ4_NL,
-IQ4_XS), ``nvfp4`` (NVFP4: IQ4_NL's tile geometry, the codes as ranks, 16-k UE4M3 scales), ``awq`` (P4_128, P5_128: a
+IQ4_XS), ``nvfp4`` (NVFP4: IQ4_NL's tile geometry, the codes as ranks, 16-k UE4M3 scales), ``mxfp4`` (MXFP4: the same with 32-k
+powers of two), ``q50`` (Q5_0: Q5_K's codes, 32-k scales), ``awq`` (P4_128, P5_128: a
 ParoQuant checkpoint's linears); ``k23``: their shared parts, a slot without formats) holds for its formats the ``TileFormat``
 records (tile geometry; the C++ packer ``_native.pack_tiles`` lays the GGUF fields out in the tiles losslessly: only
 fp16 -> bf16 scales change (NVFP4's codes and UE4M3 scales: recoded, ``nvfp4``), BFP16 rounds bf16 weights once), the
@@ -30,7 +31,30 @@ import math
 
 from jinja2 import ChoiceLoader, FunctionLoader, Template
 
-from . import awq, bf16, common, iq1, iq2, iq3, iq3s, iq4, k23, nvfp4, q2k, q3k, q4, q4k, q5k, q6h, q6k, q8, q8h, q20
+from . import (
+    awq,
+    bf16,
+    common,
+    iq1,
+    iq2,
+    iq3,
+    iq3s,
+    iq4,
+    k23,
+    mxfp4,
+    nvfp4,
+    q2k,
+    q3k,
+    q4,
+    q4k,
+    q5k,
+    q6h,
+    q6k,
+    q8,
+    q8h,
+    q20,
+    q50,
+)
 from .common import KT, SB, TAB, TAB_BYTES, DqKernels, Slot, TileFormat
 
 __all__ = ["DERIVED", "FORMATS", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKernels", "Slot", "TileFormat",
@@ -39,7 +63,7 @@ __all__ = ["DERIVED", "FORMATS", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKer
 # the slots
 SLOTS: tuple[Slot, ...] = (q4.SLOT, bf16.SLOT, q4k.SLOT, q5k.SLOT, q6k.SLOT, k23.SLOT, q2k.SLOT, q3k.SLOT, q8.SLOT,
                            iq1.SLOT, iq2.SLOT, iq3.SLOT, iq3s.SLOT, iq4.SLOT, q6h.SLOT, awq.SLOT, awq.SLOT5, nvfp4.SLOT, q8h.SLOT,
-                           q20.SLOT)
+                           q20.SLOT, mxfp4.SLOT, q50.SLOT)
 
 FORMATS: dict[str, TileFormat] = {f.name: f for f in sorted((f for s in SLOTS for f in s.formats), key=lambda f: f.fid)}
 _SLOT_OF = {f.name: s for s in SLOTS for f in s.formats}

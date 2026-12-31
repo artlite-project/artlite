@@ -21,7 +21,7 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
         const float w = __builtin_bit_cast(float, wb);
         const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
         const aie::vector<float, 16> wv = aie::broadcast<float, 16>(w);
-        float *__restrict pa = acc + {{ H }} * s + q;
+        float *__restrict pa = acc + {{ HW }} * s + q;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G; j++, pa += R) {
             const float *__restrict y = yt + {{ YB }} * j + 8 * s;
@@ -66,16 +66,28 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
     acc += {{ p }}_xnext(st, G, nv);
     const int S = st->ns, h = (G + 1) >> 1;
     const bool st0 = st->flags & {{ F_ACC0 }};
+{% if row_bias %}
+    const bool wb = st->flags & {{ F_BIAS }};
+    const float *__restrict pe = al::addr<const float>(st->badr);  // (the rows' biases, before the weights: ``rbias``)
+{% endif %}
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < G; j++, acc += 16) {
         const float *__restrict yb = j < h ? yt + {{ YB }} * j : r + {{ YB }} * (j - h);
+{% if row_bias %}
+        pe -= 16;
+        const aie::vector<float, 16> rb = wb ? aie::load_v<16>(pe) : aie::zeros<float, 16>();
+{% endif %}
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S && 16 * j < nv; s++) {
             const aie::vector<float, 16> w = aie::broadcast<float, 16>(ws->wsc[8 * s]);  // (the slot's 8 lanes of wsc: one value)
             const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
+{% if row_bias %}
+            const aie::vector<float, 16> v = al::mulff(aie::vector<float, 16>(aie::add(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), rb)), w);
+{% else %}
             const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
+{% endif %}
             const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
-            float *__restrict pa = acc + {{ H }} * s;
+            float *__restrict pa = acc + {{ HW }} * s;
             aie::store_v(pa, st0 ? vg : aie::add(aie::load_v<16>(pa), vg));
         }
         AIE_LOOP_UNROLL_FULL
@@ -137,7 +149,7 @@ __attribute__((minsize)) void {{ p }}_sub({{ p }}_mw *__restrict ws, int32_t *__
     cmd[{{ C_KIND }}] = {{ K_SUB }};
 }
 
-// The next strip of a down's input: the hold buffer's {{ "[h] (8 slots: of the side chunk's 4 super-blocks)" if SLOTS == 8 else "[h | h]" }} (the helper's command)
+// The next strip of a down's input: the hold buffer's {{ "[h] (8 slots: of the side chunk's 4 super-blocks)" if SLOTS == 8 else "[h | h]" if PARTS == 1 else "h" }} (the helper's command)
 __attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     {{ p }}_st *__restrict st = ws->st;
@@ -226,7 +238,7 @@ __attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__
 }
 
 // The helper, an expert object m: its metadata and the gate / up, down templates (its payload) into the plan, its
-// sub-phases (per item and half: gate / up, down; the first down stores acc, the last emits it{{ "; then F_EMITA's
+// sub-phases (per item and half{{ ", its %d parts" % PARTS if PARTS > 1 }}: gate / up, down; the first down stores acc, the last emits it{{ "; then F_EMITA's
 // rounds of slots 4 .. 7 of a step of more than 4" if SLOTS == 8 else "" }})
 __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restrict m, {{ p }}_mw *__restrict ws)
 {
@@ -240,9 +252,18 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
         const int w = m[{{ ITEM_AT }} + {{ ITEM_WORDS }} * i];
         AIE_LOOP_NO_UNROLL
         for (int u = (w >> 8) & {{ 2 ** ub - 1 }}; u <= ((w >> {{ 8 + ub }}) & {{ 2 ** ub - 1 }}); u++) {  // (word: down | first << 1 | last << 2 | u << 3 | item << {{ sh }})
+{% if PARTS > 1 %}
+            AIE_LOOP_NO_UNROLL
+            for (int q = 0; q < {{ PARTS }}; q++) {  // (the half's parts, of the same templates)
+                pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3;
+                pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3 | first | 1;
+                first = 0;
+            }
+{% else %}
             pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3;
             pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3 | first | 1;
             first = 0;
+{% endif %}
         }
     }
     pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
@@ -253,6 +274,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
 {% endif %}
 {% if qtails %}
     {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
+{% elif PARTS > 1 %}
+    {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the k past a part's channels: zeros)
 {% endif %}
     st->nsub = ns;  // (its passes: each sets up its sub-phase first)
     st->nsubc = 1;
@@ -410,8 +433,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
                              : {{ F_MAIN + F_WS + F_GU + F_HOUT }};
 {% else %}
     {{ p }}_cv(sm, pl + {{ TPL_AT }} + {{ META }} * down, {{ META // 16 }});
-    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM }} | ((w & 2) ? {{ F_ACC0 }} : 0) | ((w & 4) ? {{ F_EMITA }} : 0)
-                             : {{ F_MAIN + (0 if hc else F_NORM) + F_GU + F_HOUT }};  // (hc: moe_in's input not normed)
+    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM + (F_BIAS if row_bias else 0) }} | ((w & 2) ? {{ F_ACC0 }} : 0) | ((w & 4) ? {{ F_EMITA }} : 0)
+                             : {{ F_MAIN + (0 if hc else F_NORM) + F_GU + F_HOUT + (F_BIAS if row_bias else 0) }};  // (hc: moe_in's input not normed)
 {% endif %}
     sm[{{ M_NS }}] = pl[{{ M_NS }}];
     sm[{{ M_NX }}] = 0;

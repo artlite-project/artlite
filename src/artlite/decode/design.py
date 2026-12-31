@@ -215,6 +215,8 @@ from .protocol import (
     AID,
     BC_COL,
     BC_ID,
+    BIAS,
+    BIAS_STATE,
     C_LEN,
     CMD_WORDS,
     EGRP,
@@ -387,9 +389,10 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
                  situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
                  tall: tuple[str, ...] = (), downs: tuple[tuple[str, bool], ...] = (),
-                 hcu: tuple[str, ...] = (), bias: bool = False, scale: float = 1.0):
-        """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
-        sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
+                 hcu: tuple[str, ...] = (), bias: bool = False, scale: float = 1.0, width: int = 0, parts: int = 1,
+                 clip: float = 0.0, row_bias: bool = False):
+        """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "gelu_quick": x sigmoid(1.702 x); "situ":
+        Inkling's experts' b tanh(g / b) sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
         (``packed_slots``), not 4; tok: token objects (F_TOK: the main cores skip an attention's cache objects by the
         count of its token, M_NASKIP < 0; ``post`` designs have them); gate_up: the rows per tile of the gate / up blocks,
@@ -429,7 +432,12 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         there is room for it (``paging.link``'s ``optional``); 8 slots: the pages of these formats (none given: every
         format's) add a down tile into acc (``dpages``); hcu: (hc, 8 slots) the formats of the hcu phases' tiles
         (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none given: every
-        format)."""
+        format); width: the model's hidden size where ``hidden`` pads it to whole residual slices (gpt-oss: 2880 in 3072:
+        zeros past it in x, in the residual and in the combine's objects, not in acc, whose rows are ``width`` long); parts:
+        (moe) the parts of an expert half's channels, each a gate / up and a down sub-phase of at most OBJ_K channels (gpt-oss:
+        3 of 480); clip: (moe, a gated unit of gpt-oss's) the gate rows at most ``clip`` before ``act``, the up rows clamped
+        to +-``clip``, then + 1; row_bias: (moe) phases whose tiles end in their rows' biases, and a residual phase's biases in
+        an earlier phase's norm-weight object (``protocol.BIAS``)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert not (moe and slots == 8) or hc, "MoE designs of 8 slots: hyper-connections (Qwen4's)"
         self.split = any(up for _, up in gate_up)  # (gate / up blocks of two formats)
@@ -451,6 +459,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                             *([ROT_STATE] if rot else []), *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
                             *([STATES_STATE] if states else []), *([INK_STATE] if self.ink else []),
                             *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
+        self.row_bias = row_bias
+        self.state_kinds += (BIAS_STATE,) if row_bias else ()
         STATE.together(*self.state_kinds)
         self.rot = rot
         assert not states or (((packed and slots == 4) or (hc and moe and slots in (4, 8))) and not (post or rot or tails)), \
@@ -461,7 +471,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.norm_objs = norm_objs
         # (the design's words and flags: each name and bit once; a rotated post design's R phases: RPOST)
         XMETA.consts(PHASE, TOKEN, MOE, *self.META_KINDS, *([RPOST] if rot and post else []),
-                     *([INK, EGRP] if self.ink else []), *([HC] if hc else []))
+                     *([INK, EGRP] if self.ink else []), *([HC] if hc else []), *([BIAS] if row_bias else []))
         self.shared_receivers = False
         self.slots, self.bcast = slots, bcast
         assert not (bcast and moe) and (slots >= 8 or not bcast), "bcast: designs of 8 slots (placed: ``pin_l1_buffers``)"
@@ -489,13 +499,20 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.max_g = max_k // self.chunk.k + int(self.moe)  # K chunks of a phase's group (moe: and the side chunk)
         # (a column's residual slice in whole C objects: bf16, or fp32 in a states design, ``protocol.F_STATES``)
         assert hidden % (COLS * C_LEN // (2 if states else 1)) == 0 and (hidden <= max_k or slots == 16)
-        assert not moe or not (post or pli) and act in ("silu", "situ") and nsb == 4
+        assert not moe or not (post or pli) and act in ("silu", "situ", "gelu_quick") and nsb == 4
+        self.width = width or hidden
+        assert self.width == hidden or (moe and slots == 4 and hidden - hidden // COLS < self.width < hidden
+                                        and self.width % 32 == 0), (width, hidden)
+        assert parts == 1 or (moe and slots == 4 and not (units or hc or rot)), parts
+        assert not (clip or row_bias) or (moe and slots == 4 and not (qtails or rot or states)), (clip, row_bias)
+        self.parts, self.clip = parts, clip
         self.gating, self.shared_gate, self.bias, self.scale = gating, shared_gate, bias, scale
         assert not units or (moe and qtails), "units: an MoE design's of qtails (Inkling's)"
         self.units, self.situ = units, situ
         assert all(gemv.tile_rows_of(f, tile_bytes, nsb) == r for f, r in rows.items()), rows
         assert all(gemv.supported(f, nsb) for f in rows), (rows, nsb)
-        assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or (qtails and moe))
+        assert act in ("silu", "gelu", "gelu_erf", "gelu_quick", "situ") and (not pli or act == "gelu") and \
+            (act != "situ" or (qtails and moe))
         assert not post or packed, "post: packed designs"
         self.hidden, self.rows, self.tile_bytes, self.eps = hidden, dict(sorted(rows.items())), tile_bytes, eps
         self.act, self.post, self.pli, self.packed, self.tok, self.gate_up = act, post, pli, packed, tok or post, gate_up
@@ -575,8 +592,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         # "rot": the rotations' rounds)
         self.h8 = hidden // COLS
         # (moe) the combine's objects per slot: halves of the residual slice (8 columns' fp32 partials within XPAY), or
-        # thirds (Inkling's slice of 288)
+        # thirds (Inkling's slice of 288, gpt-oss's of 384)
         self.cparts = 2 if self.h8 % 256 == 0 else 3
+        assert not row_bias or not (self.wide or self.tall), "row_bias: tiles of 16 rows at most (yt's blocks)"
         assert not moe or self.h8 % (32 * self.cparts) == 0, self.h8
         # (fp32 per slot: the window adds reach 32 past a row's 16-aligned base, 16 past the row's end; ``tight``:
         # just that, ``l1_8``)
@@ -619,7 +637,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     @property
     def plan_bytes(self) -> int:
         """(moe) The expert object's plan (``moe_k.plan_layout``)."""
-        return 4 * moe_k.plan_layout(self.units, self.chains)[2]
+        return 4 * moe_k.plan_layout(self.units, self.chains, self.parts)[2]
 
     @property
     def x_l1_depth(self) -> int:
@@ -781,7 +799,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     def get_kernel_src(self) -> str:
         p = self.pfx
-        consts = protocol.consts(rpost=self.rot and self.post, ink=self.ink, hc=bool(self.hc))
+        consts = protocol.consts(rpost=self.rot and self.post, ink=self.ink, hc=bool(self.hc), bias=self.row_bias)
         fmts = list(self.rows)
         assert not self.xh or self.obj_k * 2 * self.slots // 4 == self.chunk.k
         L, ch = self.lanes, self.chunk
@@ -804,6 +822,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
+                                 HW=self.width, PARTS=self.parts, clip=self.clip, row_bias=self.row_bias, TILE=self.tile_bytes,
                                  ACC_AT=self.ACC_AT, ACC8_AT=self.ACC8_AT,
                                  PLAN_AT=0x70000 + self.l1_8()["h_plan"] if self.plan_h else 0, SIG8=self.sig8_addresses(),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
@@ -853,7 +872,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         if not self.moe:
             return "", ()
         types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units, bias=self.bias,
-                            xpay=XPAY)
+                            xpay=XPAY, gating=self.gating)
         return types + "\n", (f"{p}_rp route",)
 
     def _moe_vars(self, p: str, consts: dict[str, int]) -> dict[str, object]:
@@ -863,13 +882,13 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             return {}
         S, nc = self.slots, self.chains
         iw = moe_k.item_words(S)
-        assert nc == 1 or iw * moe_k.max_items(nc) <= 96 and META + 96 + 2 * META <= moe_k.plan_layout(self.units, nc)[0]
+        subs, meta, _ = moe_k.plan_layout(self.units, nc, self.parts)
+        assert nc == 1 or iw * moe_k.max_items(nc) <= 96 and META + 96 + 2 * META <= subs
         route = moe_k.render(p, consts | {"META": META, "SLOTS": S, "ITEM_WORDS": iw},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
                              units=self.units, shared_exp=bool(self.hc), a_chain=self.a_chain,
                              bias=self.bias, scale=self.scale)
-        subs, meta, _ = moe_k.plan_layout(self.units, nc)
         # (the items' first word in an expert object and its plan, the templates' after its metadata, two chains: after
         # the items)
         item_at, tpl_at = items_at(nc), META if nc == 1 else META + 96

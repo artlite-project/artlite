@@ -47,8 +47,8 @@ def _steps(b: AppBuild, drafter: bool) -> tuple[object, Callable[..., None]]:
 
 @pytest.mark.parametrize("app", [
     "llama-1B-Q4_K_M", "gemma-E4B-Q4_0", "lfm3-Q4_K_M", "spark-4B-Q4_K_M", "flint-int4-dflash", "minicpm5-Q4_K_M",
-    "inkling2-UD-Q4_K_M", "qwen-4B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO", "qwen-3.8-27B-Q4_K_M-dflash",
-    "qwen-3.8-27B-Q4_K_M-dspine", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash"])
+    "gpt-oss-Q4_K_M", "inkling2-UD-Q4_K_M", "qwen-4B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO",
+    "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-dspine", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash"])
 def test_keys(app: str) -> None:
     """``keys`` from a position on are the transactions its steps ask for, the next step's buffers aside: those of every
     position and slot count, of a branch where a step takes one; of the MTP block's steps too."""

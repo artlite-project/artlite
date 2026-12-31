@@ -15,14 +15,13 @@ namespace artlite {
 /// F32 tensors).
 enum class TileFormat {
   Q4_K, Q5_K, Q6_K, Q4_0, Q8_0, Q4_1, Q2_K, Q3_K, IQ3_XXS, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S, IQ4_NL,
-  IQ4_XS, Q6_KH, Q4_1_64, P4_128, P5_128, NVFP4, Q8_0H, Q2_0, BFP16_BF16, BFP16_F16, BFP16_F32
+  IQ4_XS, Q6_KH, Q4_1_64, P4_128, P5_128, NVFP4, Q8_0H, Q2_0, MXFP4, Q5_0, BFP16_BF16, BFP16_F16, BFP16_F32
 };
 
 /// "Q4_K", "Q5_K", "Q6_K", "Q4_0", "Q8_0", "Q4_1", "Q2_K", "Q3_K", "IQ3_XXS", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS",
 /// "IQ2_S", "IQ3_S", "IQ4_NL", "IQ4_XS", "Q6_KH" (Q6_K's high plane, from Q6_K blocks), "Q4_1_64" (from Q4_1 blocks in
 /// equal pairs), "P4_128", "P5_128" (from awq_rows' blocks), "NVFP4", "Q8_0H" (Q8_0's high plane, from Q8_0 blocks),
-/// "Q2_0", "BFP16/BF16", "BFP16/F16", "BFP16/F32" -> the format (throws on
-/// others).
+/// "Q2_0", "MXFP4", "Q5_0", "BFP16/BF16", "BFP16/F16", "BFP16/F32" -> the format (throws on others).
 TileFormat tile_format(std::string_view name);
 
 /// Bytes of a GGUF row per 256 columns of a format (its blocks; BF16 / F16: 512, F32: 1024).
@@ -58,6 +57,10 @@ constexpr int kMaxNsb = 16;
 ///
 /// k_bytes > 0 (a K slice: an MoE down's part of its K, ``models.inkling2.image``): a tensor row is row_stride bytes, the
 /// block's row its k_bytes from byte k0 on (whole GGUF blocks), the rest of its row_sb super-blocks zero bytes.
+///
+/// bias != nullptr (linear layers with biases, ``decode.image.Block.bias``; plain row tiles or row groups of R <= 16 rows):
+/// the stacked rows' biases; a row tile's go into the end of its last chunk's tile, past the format's bytes: row r of
+/// group j (entry G r + j of ``rows``) at 64 (j + 1) - 4 r bytes before the end (a zero row's: 0).
 struct PackBlock {
   TileFormat fmt;
   int R;
@@ -82,6 +85,7 @@ struct PackBlock {
   size_t k0 = 0;         // (k_bytes) the slice's first byte in a tensor row
   size_t k_bytes = 0;    // (> 0) the slice's bytes (at most row_sb super-blocks)
   int qt = 0;            // (tile0, > 0) the tail's super-blocks: row tiles in tail-last groups (see above)
+  const float* bias = nullptr;  // (as many as the stacked rows) their biases, into the tiles' ends (see above)
 };
 
 struct PackOptions {

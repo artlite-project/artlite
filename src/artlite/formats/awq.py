@@ -16,7 +16,7 @@ The format fills Q4_K's 9216-byte object with 16 rows (an image holds objects of
 P5_128 (176 B per row and super-block: Q5_K's tile, row-major) holds 5-bit codes in groups of 128: Q5_K's scale
 records hold the AWQ words instead, [sb pair p][row][8 words]: s (super-blocks 2 p, 2 p + 1), B = bf16(-s z) (2 p, 2 p +
 1), V hi (2 p, 2 p + 1), V lo (2 p, 2 p + 1), V = s (16 - z) (each word the bf16 pair of the super-block's two groups),
-then Q5_K's code planes ([sb][plane 5][row][32 B]). The decode GEMV runs Q5_K's code passes (``mmv/Q5_K``: the codes
+then Q5_K's code planes ([sb][plane 5][row][32 B]). The decode GEMV runs Q5_K's code passes (``mmv/q5kc``: the codes
 centered at 16) with s per sub-block as the table and adds XS V; the prefill's GemmQd expands the words into Q5_K's A = s,
 B planes (w = A q + B) and dequantizes as Q5_K.
 """
@@ -44,7 +44,7 @@ _GEMM = templating.source("artlite/formats/awq.gemm.cc.jinja")
 _MMV = templating.source("artlite/formats/awq.mmv.cc.jinja")
 
 # P5_128: GemmQd's header expansion (Q5_K's dequant: ``gemm/q5k_dq``); the decode GEMV's table and offsets (the codes:
-# ``mmv/Q5_K``'s passes)
+# ``mmv/q5kc``; the scratch: ``mmv/Q5_K``'s)
 _GEMM5 = templating.source("artlite/formats/awq5.gemm.cc.jinja")
 _MMV5 = templating.source("artlite/formats/awq5.mmv.cc.jinja")
 
@@ -70,7 +70,7 @@ class Awq5Slot(Q5KSlot):
     sources: ClassVar[dict[str, str]] = {"gemm/P5_128": _GEMM5, "mmv/P5_128": _MMV5}
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/Q5_K", f"mmv/{fmt}")
+        return ("mmv/q5kc", "mmv/Q5_K", f"mmv/{fmt}")
 
 
 SLOT = AwqSlot()

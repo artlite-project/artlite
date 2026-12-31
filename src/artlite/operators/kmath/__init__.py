@@ -26,7 +26,7 @@ rotation's rounds in their tan form: ``rotate``). Each function's C++ is a templ
 ``<module>.<part>.cc.jinja`` next to its module.
 """
 
-from .acttable import GELU, GELU_ERF, SIGMOID, SIGMOID255, SILU, TABLES, ActTable, bf16_values, silu64
+from .acttable import GELU, GELU_ERF, GELU_QUICK, SIGMOID, SIGMOID255, SILU, TABLES, ActTable, bf16_values, silu64
 from .composite import (
     ATANH_C,
     EXPM1_C,
@@ -53,7 +53,7 @@ from .rows import rms_norm, rope
 from .softmax import p_pass1, p_pass2
 
 __all__ = [
-    "ACC_C", "ACC_Q", "ATANH_C", "CHORD2_C", "CHORD2_SCALE", "CUBIC", "EXP2_P5", "EXPM1_C", "GELU", "GELU_ERF", "KM",
+    "ACC_C", "ACC_Q", "ATANH_C", "CHORD2_C", "CHORD2_SCALE", "CUBIC", "EXP2_P5", "EXPM1_C", "GELU", "GELU_ERF", "GELU_QUICK", "KM",
     "LANES", "SIGMOID", "SIGMOID255", "SILU", "SITU_TABLE", "SITU_TANH", "SITU_TANH12", "TABLES", "ActTable", "Fn",
     "act", "act_vec", "bf16_values", "exp", "exp2", "expm1", "expneg", "p_pass1", "p_pass2", "recip", "rms_norm",
     "rope", "rotate", "sigmoid", "silu", "silu64", "silu_tanh", "situ", "situ_coefficients", "situ_table", "softplus",

@@ -154,6 +154,19 @@ __attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p 
         {{ p }}_plfin(pl, a + {{ 2 * NX_PER_NORM * POST_K }}, ih, il);
     }
 {% endif %}
+{% if row_bias %}
+    if (st->flags & {{ F_RBIAS }}) {  // (a later residual phase's biases, the column's {{ H8 }} rows, after w1's {{ H }} values)
+        aie::set_rounding(aie::rounding_mode::conv_even);
+        const float *__restrict b = reinterpret_cast<const float *>(a + {{ H }});
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < {{ SLOTS }}; s++) {
+            float *__restrict r = ws->res + {{ RES_PITCH }} * s;
+            AIE_LOOP_NO_UNROLL
+            for (int i = 0; i < {{ H8 }}; i += 16)
+                aie::store_v(r + i, aie::add(aie::load_v<16>(r + i), aie::load_v<16>(b + i)));
+        }
+    }
+{% endif %}
 }
 
 {% if packed %}
@@ -323,6 +336,9 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__r
     {{ p }}_st *__restrict st = ws->st;
     const int kc = st->kc;
     cmd[0] = al::word(a) + ({{ SHM }});
+{% if row_bias %}
+    st->badr = al::word(a) + {{ TILE }};  // (its end: ``rbias``)
+{% endif %}
 {% if ink %}
     if (st->flags & {{ F_BLEND }}) {  // (a blend's A object i, ``hblend``; after the last, the blended slice out)
         const int i = st->rt;

@@ -93,7 +93,7 @@ def table_pass(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int
 
 # act's bounds (bf16 ULPs of the exact value) and where they hold (below: tests/operators/test_kmath.py)
 _ACT_BOUND = {"silu": (0.59, (-24.0, np.inf)), "sigmoid": (0.54, (-16.0, 16.0)), "sigmoid255": (0.55, (-16.0, 16.0)),
-              "gelu": (0.59, (-4.0, np.inf)), "gelu_erf": (0.59, (-4.0, np.inf))}
+              "gelu": (0.59, (-4.0, np.inf)), "gelu_erf": (0.59, (-4.0, np.inf)), "gelu_quick": (0.53, (-8.0, np.inf))}
 
 
 _ACT_REL = {"silu": 7e-4}  # (the same, relative, of ``f32`` results: tests/operators/test_kmath.py)
@@ -101,8 +101,8 @@ _ACT_REL = {"silu": 7e-4}  # (the same, relative, of ``f32`` results: tests/oper
 
 def act(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int] = (1, 32), n: int | None = None,
         scale: int = 1, clamp: float | None = None, inline: bool = False, f32: bool = False, copies: int = 2) -> Fn:
-    """``table``'s activation (an ActTable: SILU, GELU, GELU_ERF, SIGMOID, SIGMOID255) of N bf16 into y (x, y distinct): a noinline
-    template ``<N>(x, y[, tab_ab, tab_cd])``, two loops (t = min(|x|, t_max) into y, then the table pass in place): ~0.5
+    """``table``'s activation (an ActTable: SILU, GELU, GELU_ERF, GELU_QUICK, SIGMOID, SIGMOID255) of N bf16 into y (x, y distinct): a
+    noinline template ``<N>(x, y[, tab_ab, tab_cd])``, two loops (t = min(|x|, t_max) into y, then the table pass in place): ~0.5
     cycles per element (SiLU: ~2000 per 4096 on the NPU). ``f32``: ``<N>(x, t, y)``, y fp32 (the quadratic not rounded to
     bf16: the table's fit, ~0.09 bf16 ULP of the exact value, where a fp32 consumer takes ``silu``'s 16 cycles per element
     otherwise), t a bf16 scratch of N values. ``table_arg``, ``walk`` (x's), ``n`` (a plain function of n

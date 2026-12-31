@@ -44,6 +44,7 @@ GEMM = templating.source("artlite/formats/iq4.gemm.cc.jinja")
 # the decode GEMV (``decode.gemv``; a super-block's weight panels: ``mmv/iq4w``; the scaling by d: ``mmv/k23``)
 _MMV = templating.source("artlite/formats/iq4.mmv.cc.jinja")
 _W = templating.source("artlite/formats/iq4.w.cc.jinja")
+_X = templating.source("artlite/formats/iq4.x.cc.jinja")  # (its MMULs: MXFP4's too)
 
 _NL = templating.source("artlite/formats/iq4.nl.cc.jinja")
 
@@ -58,7 +59,7 @@ class Iq4Slot(Slot):
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return self.format(fmt).unit_bytes(rows)
 
-    sources: ClassVar[dict[str, str]] = {"mmv/iq4w": _W, "mmv/iq4": _MMV, "mmv/IQ4_NL": _NL, "mmv/IQ4_XS": _XS,
+    sources: ClassVar[dict[str, str]] = {"mmv/iq4w": _W, "mmv/iq4x": _X, "mmv/iq4": _MMV, "mmv/IQ4_NL": _NL, "mmv/IQ4_XS": _XS,
                                          "gemm/IQ4_NL": GEMM, "gemm/IQ4_XS": GEMM}
 
     # GemmQd (prefill): super-block units of whole 16-row tiles
@@ -85,7 +86,7 @@ class Iq4Slot(Slot):
         return nsb == 4  # (two super-blocks per core)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/k23", "mmv/iq4w", "mmv/iq4", f"mmv/{fmt}")
+        return ("mmv/k23", "mmv/iq4w", "mmv/iq4x", "mmv/iq4", f"mmv/{fmt}")
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb)

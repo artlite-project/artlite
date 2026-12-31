@@ -1,6 +1,6 @@
 // ---- P5_128 (formats.awq; R = {{ R5 }} rows): Q5_K's tile, its scale records [pair 2][row R][8 words] holding the
 // AWQ words s (2 p), s (2 p + 1), B (2 p), B (2 p + 1), V hi (2 p), (2 p + 1), V lo (2 p), (2 p + 1) (V = s (16 - z)),
-// each the bf16 pair of the super-block's groups 0, 1 (128 k each); codes as Q5_K's (mmv/Q5_K's passes, centered at 16).
+// each the bf16 pair of the super-block's groups 0, 1 (128 k each); codes as Q5_K's (mmv/q5kc's passes, centered at 16).
 // w = s (q - 16) + V. Scratch as Q5_K's: the codes (4 KB) | tab [g][hl][i][r] | c [i][g][32]
 
 // a word panel's 8 rows (lanes 0 .. 7: the bf16 pair [group 0 | group 1]) -> [r][i 8]: group j's value in its

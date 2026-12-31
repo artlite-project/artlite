@@ -118,7 +118,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         if not self.moe:
             return 0
         aw = self.attn.workspace()
-        assert aw["y"] + (SLOTS * self.hidden + 32) * 4 <= aw["size"], aw
+        assert aw["y"] + (SLOTS * self.width + 32) * 4 <= aw["size"], aw
         return aw["y"]
 
     def _acc_type(self) -> MemType:

@@ -29,7 +29,7 @@ def _templates() -> dict[str, dict[str, int]]:
     """Template file -> the constants its renderers pass from the layouts."""
     root = os.path.dirname(os.path.dirname(templating.__file__))
     # (the decode design's template and the parts it includes)
-    design = protocol.consts(rpost=True) | protocol.consts(ink=True) | protocol.consts(hc=True)
+    design = protocol.consts(rpost=True) | protocol.consts(ink=True) | protocol.consts(hc=True) | protocol.consts(bias=True)
     out = {f"artlite/decode/{os.path.basename(path)}": design
            for path in glob.glob(os.path.join(root, "decode", "design*.cc.jinja"))}
     out |= {

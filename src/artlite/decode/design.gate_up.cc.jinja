@@ -2,8 +2,8 @@
 of ``design.cc.jinja``. #}
 // A gate / up row tile's R rows of each slot (yt [g][slot][r 8], after ``rows``), at row S_GN of its group: P gate rows,
 // then P up rows, per 8 outputs (``decode.image.gate_up_rows``: P = 32 where R divides 64, else 64). 8 gate rows'
-// {{ act }}(bf16(y)) go into their outputs' places, 8 up rows are multiplied by what lies there, in place. The outputs are
-// {{ "the hold buffer's [k block][slot][8]" + (" (both copies)" if LS == 4 else "") + ": from S_STG on (F_HOUT), or from its start, then staged" if moe else "staged ones from S_STG on" }}. The rows past the group's end are padding.
+// {{ act }}({{ "min(bf16(y), %s)" % clip if clip else "bf16(y)" }}) go into their outputs' places, 8 up rows{{ " y (clamped to +-%s, then + 1)" % clip if clip }} are multiplied by what lies there, in place. The outputs are
+// {{ "the hold buffer's [k block][slot][8]" + (" (both copies)" if LS == 4 and PARTS == 1 else "") + ": from S_STG on (F_HOUT), or from its start, then staged" if moe else "staged ones from S_STG on" }}. The rows past the group's end are padding.
 {% if gu_shift %}
 // Rows short of 8 outputs at the tile's end wait in gs ([slot][8] fp32, at their lanes) for the next tile's.
 {% endif %}
@@ -73,18 +73,20 @@ __attribute__((noinline)) int {{ p }}_gate_up({{ p }}_mw *__restrict ws, int R{{
             bfloat16 *__restrict pd = po + {{ "%d * (up ? b - pb : b) + 8 * s" % (8 * LS) if moe else "8 * (up ? b - pb : b) + %d * s" % (2 * C_LEN) }};
             aie::vector<bfloat16, 32> h;
             if (up) {
-{% if moe %}
+{% if clip %}
+                h = al::mulc(aie::add(al::fclamp(v, {{ clip }}f), aie::broadcast<float, 32>(1.0f)), aie::load_v<32>(pd)).template to_vector<bfloat16>();
+{% elif moe %}
                 h = al::mulc(v, aie::load_v<32>(pd)).template to_vector<bfloat16>();
 {% else %}
                 h = al::mulc(v, aie::concat(aie::load_v<8>(pd), aie::load_v<8>(pd + {{ 2 * C_LEN }}), aie::load_v<8>(pd + {{ 4 * C_LEN }}),
                                             aie::load_v<8>(pd + {{ 6 * C_LEN }}))).template to_vector<bfloat16>();
 {% endif %}
             } else {
-                h = {{ kav }}(aie::accum<accfloat, 32>(v).template to_vector<bfloat16>(){{ ", tab_ab, tab_cd" if LS == 8 }});
+                h = {{ kav }}({{ "aie::min(" if clip }}aie::accum<accfloat, 32>(v).template to_vector<bfloat16>(){{ ", (bfloat16)%sf)" % clip if clip }}{{ ", tab_ab, tab_cd" if LS == 8 }});
             }
 {% if moe %}
             aie::store_v(pd, h);
-{% if LS == 4 %}
+{% if LS == 4 and PARTS == 1 %}
             aie::store_v(pd + {{ 32 * (OBJ_K // 16) }}, h);  // (F_HOUT's second copy)
 {% endif %}
 {% else %}

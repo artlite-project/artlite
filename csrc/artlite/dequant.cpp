@@ -178,6 +178,13 @@ void nvfp4(const uint8_t* b, float* o) {
   }
 }
 
+// MXFP4 (17 B per 32): the block's E8M0 exponent e, then the codes in Q4_0's order; w = MXFP4[q] 2^(e - 128) (half the
+// scale's value: the table holds twice the codes')
+void mxfp4(const uint8_t* b, float* o) {
+  const float d = std::ldexp(1.0f, int(b[0]) - 128);
+  for (int j = 0; j < 32; j++) o[j] = float(MXFP4[j < 16 ? b[1 + j] & 15 : b[1 + j - 16] >> 4]) * d;
+}
+
 // The plain types, a value per "block": F32, F16, BF16 (its bits, the high half of the fp32 value)
 void f32(const uint8_t* b, float* o) { std::memcpy(o, b, 4); }
 void f16_1(const uint8_t* b, float* o) { *o = f16(b); }
@@ -197,7 +204,7 @@ constexpr Type TYPES[] = {{"F32", 1, 4, f32},       {"F16", 1, 2, f16_1},       
                           {"Q5_0", 32, 22, q5_01<false>}, {"Q5_1", 32, 24, q5_01<true>}, {"Q2_0", 64, 18, q2_0},
                           {"Q3_K", 256, 110, q3_k}, {"Q4_K", 256, 144, q45_k<false>}, {"Q5_K", 256, 176, q45_k<true>},
                           {"Q6_K", 256, 210, q6_k},   {"IQ4_NL", 32, 18, iq4_nl},    {"IQ4_XS", 256, 136, iq4_xs},
-                          {"NVFP4", 64, 36, nvfp4}};
+                          {"MXFP4", 32, 17, mxfp4},   {"NVFP4", 64, 36, nvfp4}};
 
 const Type* type_of(std::string_view qtype) {
   for (const Type& t : TYPES)

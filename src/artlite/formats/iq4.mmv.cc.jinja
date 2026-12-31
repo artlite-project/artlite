@@ -1,38 +1,8 @@
-{% from "artlite/formats/common.macros.cc.jinja" import store_chain with context %}
 // ---- IQ4_NL / IQ4_XS (formats/iq4.py: {{ R4 }} rows, 2 row groups): per super-block a unit, [codes [i][s][g][r][4 B] |
 // IQ4_NL: d [i][row] bf16 | IQ4_XS: ls low nibbles [i][row], high crumbs [i' 4][row], d [row] bf16]. Core H: super-blocks
 // 2 H, 2 H + 1; per super-block u: the weight panels (_iq4_w: mmv/iq4w), each x panel against them (_iq4_x: the groups'
 // sums c in place of panels (i, 0, g)), y += sum_i c_i S_i (IQ4_XS: S = ls - 32 then hilo times d, _iq4xs_ss / _iq4_sc).
 // Scratch (``{{ p }}_iq4_s``: mmv/iq4w): w / c [i 8][s 4][g 2][64 B] | sct [i][row 16] bf16
-
-// The 2 row groups' 32-k groups of a super-block against xp (its 32 x panels, each popped once): c (i, g) = bf16(C[hi
-// rows] + C[lo rows]) of the group's 4 panels, in place of its panel (i, 0, g) (w: [i][s][g][64 B], c: 64 B per (i, g)
-// at 512 i + 64 g; 8 slots: c = bf16(C), 128 B at 512 i + 128 g)
-__attribute__((noinline)) void {{ p }}_iq4_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
-                                             bfloat16 *__restrict c)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs(xp);
-    const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
-    bfloat16 *__restrict pc = c;
-    v64bfp16ebs8 W;
-    W.exponent = al::e8(0x85);
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int i = 0; i < 8; i++) {
-        v64accfloat C0, C1;
-        AIE_LOOP_UNROLL_FULL
-        for (int s = 0; s < 4; s++) {
-            const v64bfp16ebs8 X = xs.pop();
-            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 128 * s);
-            C0 = s ? mac_8x8_8x8T(X, 1, W, 1, C0) : mul_8x8_8x8T(X, 1, W, 1);
-            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 128 * s + 64);
-            C1 = s ? mac_8x8_8x8T(X, 1, W, 1, C1) : mul_8x8_8x8T(X, 1, W, 1);
-        }
-        {{ store_chain(2, 64, 32) | indent(8) }}
-        pw += 512;
-        pc += 256;
-    }
-}
 
 // y[g] += sum over the 8 groups i of c (i, g) sct[i][g][r] for the 2 row groups (c (i, g): {{ L }} bf16 at c + 256 i +
 // {{ L }} g; y [g][slot][r]), then (dg: IQ4_XS) y[g] += hilo(that sum) dg[g] (fp32 sums)

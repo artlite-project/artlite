@@ -14,7 +14,7 @@ fp32), then per layer L (column c, KV head h = c / ``CHAIN``, j = c % ``CHAIN``)
   qkv;
 - an MoE layer: moe_in (normed: ``ffn_norm``; the shared expert's gate / up, the router's logits) | the route object |
   sdown (the shared expert's down, ungated, into the residual) | the expert object | the combine -> the next layer's qkv
-  (``moe.steps``, ``decode.design``'s "MoE": the operator phase "moe");
+  (``moe.steps``, ``decode.design``'s "MoE": the operator phase "moe"); a model without a shared expert: no sdown;
 
 and the LM head (normed: ``output_norm``) -> LOGITS [slot][vocab] bf16.
 
@@ -31,7 +31,7 @@ from ..decode import phases as mp
 from ..decode import route as MR
 from ..decode.attn_overlay import AttentionOverlay
 from ..decode.model import InputRegion
-from ..decode.protocol import F_EMITR, F_GU, F_NORM, F_RESID, M_XC0, SLOTS, XB, XPAY
+from ..decode.protocol import F_EMITR, F_GU, F_NORM, F_RESID, M_XC0, SLOTS, XB
 from ..decode.step import StepPlan
 from ..operators import cdo
 from ..operators.design import COLS
@@ -61,7 +61,8 @@ class AttentionMoeOverlay(AttentionOverlay):
 
     def phases(self, lm: bool = True) -> list[tuple[int, str]]:
         """The step's phases in order (``lm`` False: without the LM head)."""
-        out = [(L, n) for L in self.layers for n in PHASES["moe" if self.cfg.moe_layer(L) else "dense"]]
+        out = [(L, n) for L in self.layers for n in PHASES["moe" if self.cfg.moe_layer(L) else "dense"]
+               if n != "sdown" or self.cfg.shared_ffn]
         return out + ([(-1, "lm")] if lm else [])
 
     def _flags(self, L: int, name: str) -> int:
@@ -95,11 +96,8 @@ class AttentionMoeOverlay(AttentionOverlay):
 
     @property
     def part_col(self) -> int:
-        """PART's bytes per column: the combine's metadata object, then per slot and half of the column's slice the 8
-        columns' partials of it ([slot][half][column][hidden / 16] fp32 on the slot's grid: one object's payload each,
-        ``decode.design``'s "MoE")."""
-        assert self.H * 2 == XPAY, "a half of a slot's slice of the 8 columns in one X object's payload"
-        return XB + 2 * SLOTS * XPAY
+        """PART's bytes per column (``MoeTransfers.part_col``)."""
+        return self.moe_steps.part_col
 
     # ------------------------------------------------------------------
     # Load
@@ -115,7 +113,7 @@ class AttentionMoeOverlay(AttentionOverlay):
     # ------------------------------------------------------------------
 
     def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
-        return mp.groups(self.image.region(L, name), FLAGS[name], S, block_flags=MOE_BLOCKS if name == "moe_in" else None,
+        return mp.groups(self.image.region(L, name), self._flags(L, name), S, block_flags=MOE_BLOCKS if name == "moe_in" else None,
                          slots=self.SLOTS)
 
     def _meta(self, L: int, name: str, rg: InputRegion, m: np.ndarray) -> np.ndarray:
@@ -147,13 +145,14 @@ class AttentionMoeOverlay(AttentionOverlay):
     def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
         """The C drains of a GEMV phase (after its last group)."""
         L, name = phase
-        S, h8, ffn = st.S, self.H // COLS, self.cfg.intermediate_size // COLS
+        S, h8 = st.S, self.H // COLS
         for c in range(COLS):
             if name == "qkv":
                 self._qkv_out(seq, c, L, S)
             elif name == "o":
                 self.values_to(seq, c, (L, "moe_in" if self.cfg.moe_layer(L) else "gate_up"), e0=h8 * c, n=h8, S=S)
             elif name == "gate_up":
+                ffn = self.cfg.intermediate_size // COLS
                 self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
             elif name == "down":
                 self.values_to(seq, c, self._next(L), e0=h8 * c, n=h8, S=S)

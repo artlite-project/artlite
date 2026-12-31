@@ -24,6 +24,11 @@ panels).
 
 A routing with a bias (``decode.route.render``'s ``bias``): the route object's payload starts with the experts' biases
 (``bias_write``, once at load), and a column's logits are quads of experts, which its drain puts in id order.
+
+No shared expert (gpt-oss's: ``shared_ffn`` 0): moe_in holds the router alone, nothing between the route object and the
+expert object. An expert half in several parts (``decode.design``'s ``parts``): its slab regions "exp_gu", "exp_down",
+"exp_gu1", "exp_down1", .., alike but for their weights, take the first ones' templates. A column's slice of no whole
+number of 128 pairs (384: ``cparts``) comes in thirds, a combine's object each.
 """
 
 from typing import Any, Protocol
@@ -135,6 +140,27 @@ class MoeTransfers:
         self.lg = 4 * (META + (ov.cfg.n_experts if self.quads else 0))
 
     @property
+    def cparts(self) -> int:
+        """The combine's objects per slot of a column's slice: its halves, or thirds (``decode.design``'s CPARTS)."""
+        return 2 if self.ov.H // COLS % 256 == 0 else 3
+
+    @property
+    def part_col(self) -> int:
+        """PART's bytes per column: the combine's metadata object, then per slot and part (``cparts``) of the column's slice the
+        8 columns' partials of it ([slot][part][column][hidden / 8 / parts] fp32 on the slot's grid: one object's payload
+        each, ``decode.design``'s "MoE")."""
+        n = self.cparts
+        assert self.ov.H * 4 == n * XPAY, "a part of a slot's slice of the 8 columns in one X object's payload"
+        return XB + n * self.ov.SLOTS * XPAY
+
+    def slabs(self, L: int) -> list[tuple[str, str]]:
+        """The slab regions (gate / up, down) of an expert half's parts in layer L (module docstring)."""
+        names = [("exp_gu", "exp_down")]
+        while self.ov.image.has_region(L, f"exp_gu{len(names)}"):
+            names.append((f"exp_gu{len(names)}", f"exp_down{len(names)}"))
+        return names
+
+    @property
     def route_bytes(self) -> int:
         """The bytes of a layer's route objects in XCH: one, a design of 8 slots' two (``M_RHALF``), or where the experts
         come in quads the room of what the columns drain (32 logits of each slot a column, zeros past the experts': the
@@ -156,7 +182,8 @@ class MoeTransfers:
             m[M_FLAGS], m[M_NS] = F_MAIN | F_ROUTE, S
             a = ov.dev.address("W", gu.offset)
             m[M_RBASE:M_RBASE + 2] = np.array([a & 0xFFFFFFFF, a >> 32], np.uint32).view(np.int32)
-            m[M_RSTR], m[M_RTGU], m[M_RTDN] = gu.col_stride, gu.n_rt * gu.n_kc + hr, dn.n_rt * dn.n_kc
+            np_ = len(self.slabs(L))  # (a half's tiles: of all its parts)
+            m[M_RSTR], m[M_RTGU], m[M_RTDN] = gu.col_stride, np_ * gu.n_rt * gu.n_kc + hr, np_ * dn.n_rt * dn.n_kc
             m[M_RSTEP] = 0 if ov.image.pool else 2 * gu.col_stride
             assert gu.col_stride % 4 == 0 and 2 * ov.cfg.n_experts * gu.col_stride < 1 << 32
             for h in range(2 if ov.SLOTS == 8 else 1):  # (8 slots: a route object per 4 slots, M_RHALF; the second's
@@ -173,13 +200,14 @@ class MoeTransfers:
                 out += [(rot.comb[L] + c * XB, rot.comb_meta(L, S).view(np.uint8)) for c in range(COLS)]
         if rot is None:
             m = np.zeros(META, np.int32)
-            m[M_FLAGS], m[M_NS], m[M_NX] = F_MAIN | F_COMB, S, 2 * S
+            m[M_FLAGS], m[M_NS], m[M_NX] = F_MAIN | F_COMB, S, self.cparts * S
             out += [(ov.part + c * ov.part_col, m.view(np.uint8)) for c in range(COLS)]
         return out
 
-    def bias_write(self, L: int, bias: np.ndarray) -> tuple[int, np.ndarray]:
-        """MoE layer L's route object's biases (``decode.route.centred_bias``): (their ACT offset, bytes)."""
-        b = MR.centred_bias(bias)
+    def bias_write(self, L: int, bias: np.ndarray, *, centred: bool = True) -> tuple[int, np.ndarray]:
+        """MoE layer L's route object's biases (``centred``: ``decode.route.centred_bias``, a selection's; else as they are:
+        the logits', which their softmax takes too): (their ACT offset, bytes)."""
+        b = MR.centred_bias(bias) if centred else np.asarray(bias, np.float32).reshape(-1)
         assert b.size == self.ov.cfg.n_experts, b.shape
         return self.ov.xch[L] + 4 * META, b.view(np.uint8)
 
@@ -208,8 +236,8 @@ class MoeTransfers:
         (``MoeRot``; st the step's plan): moe_in's input its copy, the combine's rotation objects after the experts' A
         objects, its metadata the layer's, its outputs the next layer's copies."""
         ov = self.ov
-        dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column)
-        assert ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
+        dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column; 0: none)
+        assert not hs or ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
         cpb, s8, nr = self.cpb, ov.SLOTS == 8, self.route_objects(S)
         tasks = MR.step_chains(ov.cfg.n_experts, ov.cfg.n_experts_used, S)
         lg, quads = self.lg, self.quads  # (a column's logits in a route object: 32 of each slot, or quads)
@@ -221,7 +249,8 @@ class MoeTransfers:
             ov.input_fills(seq, ov.inp[(L, "moe_in")][0], S)
         for c in range(COLS):  # (per slot: the shared expert's h, then the router's 32 logits (fp32); a route object per 4
             # slots)
-            ov.values_to(seq, c, (L, "sdown"), e0=hs * c, n=hs, S=S)
+            if hs:
+                ov.values_to(seq, c, (L, "sdown"), e0=hs * c, n=hs, S=S)
             for h in range(nr):
                 n = min(S - 4 * h, 4) if s8 else S
                 seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + lg + (16 if quads else 128) * c), n * 128,
@@ -240,10 +269,12 @@ class MoeTransfers:
                 seq.device_task(c)
         if mail is not None:
             mail.arm(seq, L)
-        ov.phase_weights(seq, (L, "sdown"), 0)
-        rg = ov.inp[(L, "sdown")][0]
-        if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
-            nh = 2 * ov.sp(S, (L, "sdown")) * ov.cfg.shared_ffn  # (h's bytes)
+        if hs:
+            ov.phase_weights(seq, (L, "sdown"), 0)
+        if not hs:
+            pass
+        elif 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
+            rg, nh = ov.inp[(L, "sdown")][0], 2 * ov.sp(S, (L, "sdown")) * ov.cfg.shared_ffn  # (h's bytes)
             for c in range(COLS):
                 if nh % XPAY == 0:  # (the metadata object and h's objects, then h's objects again)
                     seq.fill("X", c, dev.address("ACT", rg.off), XB + nh // XPAY * XB, DIMS_OBJ)
@@ -254,7 +285,7 @@ class MoeTransfers:
                 seq.fill("X", c, dev.address("ACT", rg.off), 2 * XB - XPAY)
                 seq.fill("X", c, dev.address("ACT", rg.off + XB), nh, repeat=XPAY // nh)
         else:
-            ov.input_fills(seq, rg, S, (L, "sdown"))
+            ov.input_fills(seq, ov.inp[(L, "sdown")][0], S, (L, "sdown"))
         if mail is None:
             seq.sync()
         for c in range(COLS):  # (the expert object, then the second control task where the step has two, after the
@@ -283,11 +314,15 @@ class MoeTransfers:
             # until a later phase consumed it, before the drains and the combine's fills that phase waits for)
             if any(seq.array_tasks(c) < tasks for c in range(COLS)):
                 raise txn.HardwareLimitError(f"layer {L}: the weight run after the experts outgrows the A queue")
-        pc = ov.part_col
+        pc, np_ = ov.part_col, self.cparts
         # (acc's objects, per 128 rows k, slot, 4 of 32 rows -> PART[k / 2][slot][k % 2][c] ..; 8 slots: slots 0 .. 3,
         # then 4, 5 and 6, 7, those of the step)
-        runs = [(0, min(S, 4))] + [(s0, min(S - s0, 2)) for s0 in range(4, S, 2)] if s8 else [(0, S)]
+        runs = [(0, min(S, 4))] + [(s0, min(S - s0, 2)) for s0 in range(4, S, 2)] if s8 else [(0, S)] if np_ == 2 else []
         for c in range(COLS):
+            if np_ == 3:  # (acc's objects per destination column, slot, third, 4 of 32 rows)
+                n = 4 * h8 // 3
+                seq.drain("C", c, dev.address("ACT", ov.part + XB + n * c), S * 3 * n,
+                          (n // 4, 3, XPAY // 4, 3 * XPAY // 4), COLS, (pc // 4, COLS))
             for s0, n in runs:
                 seq.drain("C", c, dev.address("ACT", ov.part + XB + 2 * XPAY * s0 + 2 * h8 * c), 4 * n * h8,
                           (h8 // 2, n, XPAY // 2, XPAY // 4), COLS, (pc // 4, COLS))
@@ -296,9 +331,9 @@ class MoeTransfers:
             seq.device_done(c)
             if rot is not None:  # (the layer's metadata object, then the partials: objects XPAY apart, ``DIMS_OBJ``)
                 seq.fill("X", c, dev.address("ACT", rot.comb[L] + c * XB), XB, DIMS_OBJ)
-                seq.fill("X", c, dev.address("ACT", ov.part + c * pc + XPAY), 2 * S * XB, DIMS_OBJ)
+                seq.fill("X", c, dev.address("ACT", ov.part + c * pc + XPAY), np_ * S * XB, DIMS_OBJ)
             else:
-                seq.fill("X", c, dev.address("ACT", ov.part + c * pc), (1 + 2 * S) * XB, DIMS_OBJ)
+                seq.fill("X", c, dev.address("ACT", ov.part + c * pc), (1 + np_ * S) * XB, DIMS_OBJ)
         for c in range(COLS):
             if rot is not None:
                 rot.comb_out(seq, c, L, S)

@@ -119,7 +119,9 @@ class MoeImage(_Image):
         for name in tensors:
             t = self.gguf.tensor(name)
             raw = (np.asarray(t.dequantize(), np.float32).reshape(t.rows, t.cols) * ratio).astype(np.float32)
-            self._own[name] = QTensor(name=name, qtype="F32", rows=t.rows, cols=t.cols, raw=raw)
+            if pad := -t.cols % 256:  # (rows of no whole super-blocks: zeros past them)
+                raw = np.pad(raw, ((0, 0), (0, pad)))
+            self._own[name] = QTensor(name=name, qtype="F32", rows=t.rows, cols=t.cols + pad, raw=raw)
         return list(tensors)
 
 
@@ -161,7 +163,7 @@ class AttentionMoeImage(MoeImage, NormedImage):
         names = []
         for L in self.layers:
             if self.cfg.moe_layer(L):
-                names += self.scaled_planes(f"blk.{L}.ffn_norm.weight", self.router_planes(L))
+                names += self.scaled_planes(self.norms(L, "moe_in")[0], self.router_planes(L))
         try:
             super().pack(out, threads=threads)
         finally:

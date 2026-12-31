@@ -314,7 +314,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S && !gu; s++) {
         int a = 0;
-        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
+        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ HW }} * s;
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < nh; h++) {
             const int j = acc ? h : h >> 1, o = acc ? 0 : 16 * (h & 1), rj = nv - R * j > R ? R : nv - R * j;
@@ -375,7 +375,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S && !gu; s++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows)
         int a = 0;
-        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
+        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ HW }} * s;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < nb; j++) {
             const int k = nv - RB * j > RB ? RB : nv - RB * j;
