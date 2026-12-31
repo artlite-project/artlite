@@ -1,19 +1,28 @@
-// ---- Q4_0, Q4_1, Q8_0: per 32-k group i one exact sum c = bf16(C[hi rows] + C[lo rows]), y += c d (d exact in bf16).
+// ---- Q4_x, Q5_x, Q8_0: per 32-k group i one exact sum c = bf16(C[hi rows] + C[lo rows]), y += c d (d exact in bf16).
 
-// The scales d [row][sb][i] (rows of 8 NSB bf16) of G row groups and NS super-blocks from d -> tab [sb][g][i][r] (64
-// bf16 per (sb, g))
-template <int G, int NS = {{ NSB }}>
+// 8 rows of two super-blocks' bf16 values of their 32-k groups (row r at v + r P: [super-block u 2][i 8]) -> V0, V1 = super-block u's
+// [r][i]
+template <int P>
+[[clang::always_inline]] inline void {{ p }}_rows2(const bfloat16 *__restrict v, aie::vector<bfloat16, 64> &V0,
+                                                   aie::vector<bfloat16, 64> &V1)
+{
+    using V = aie::vector<bfloat16, 32>;
+    const auto two = [&](int r) { return concat(*(const v8int32 *)(v + P * r), *(const v8int32 *)(v + P * (r + 1))); };
+    const v16int32 a = two(0), b = two(2), c = two(4), d = two(6);
+    V0 = aie::concat(V((v32bfloat16)shuffle(a, b, T128_4x2_lo)), V((v32bfloat16)shuffle(c, d, T128_4x2_lo)));
+    V1 = aie::concat(V((v32bfloat16)shuffle(a, b, T128_4x2_hi)), V((v32bfloat16)shuffle(c, d, T128_4x2_hi)));
+}
+
+// The scales of 16 rows of two super-blocks (d: rows of P bf16, ``_rows2``) -> tab [u 2][g 2][i][r]
+template <int P>
 __attribute__((noinline)) void {{ p }}_dtab(const bfloat16 *__restrict d, bfloat16 *__restrict tab)
 {
-    bfloat16 *__restrict pt = tab;
-    const bfloat16 *q = d;
-    dims_2d_t wq = dims_2d_from_steps(G, {{ 64 * NSB }}, 8);  // (walked, post-RA: II 9 - 10; q from t: II 11)
-    AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING  // (pre-RA: 2 spills at NSB 2)
-    for (int t = 0; t < NS * G; t++) {  // (row group t % G, super-block t / G)
-        const aie::vector<bfloat16, 64> v = al::load_rows<8, 8>(q, {{ 8 * NSB }});
-        aie::store_v(pt, aie::transpose(v, 8, 8));  // [r][i] -> [i][r]
-        pt += 64;
-        q = add_2d_ptr(q, wq);
+    AIE_LOOP_UNROLL_FULL
+    for (int g = 0; g < 2; g++) {
+        aie::vector<bfloat16, 64> D0, D1;
+        {{ p }}_rows2<P>(d + 8 * P * g, D0, D1);
+        aie::store_v(tab + 64 * g, aie::transpose(D0, 8, 8));  // [r][i] -> [i][r]
+        aie::store_v(tab + 128 + 64 * g, aie::transpose(D1, 8, 8));
     }
 }
 

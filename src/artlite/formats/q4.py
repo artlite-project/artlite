@@ -1,11 +1,15 @@
 """Q4_0, Q4_1 and Q4_1_64 tiles (bytes per row and super-block):
   Q4_0 (144): d [row][sb][i] bf16 | nibbles [row][s][i] words
-  Q4_1 (160): d | m [row][sb][i] bf16 | nibbles
-  Q4_1_64 (144): [row][sb][d of the 4 group pairs | m of the 4] bf16 | nibbles (Q4_0's)
+  Q4_1 (160): d | m' [row][sb][i] bf16 | nibbles
+  Q4_1_64 (144): [row][sb][d of the 4 group pairs | m' of the 4] bf16 | nibbles (Q4_0's)
+
+Q4_1's w = d q + m is stored with its codes centered, as Q4_0's: w = d (q - 8) + m', m' = bf16(m + 8 d) (the sum in fp32 of
+the file's fp16 d and m). m' is the middle of a group's values, about the size of d, so bf16 rounds off far less of it than
+of m, and the kernels are Q4_0's plus the products of the activations' sums with m' (decode: ``mmv/off``).
 
 Q4_1_64 is a Q4_1 tensor whose blocks come in pairs of equal (d, m) exact in bf16: an affine INT4 of groups of 64 (MLX's
-quantization, Flint's official file) stored as GGUF's Q4_1 of 32; one (d, m) per pair loses nothing and the tile is
-Q4_0's size. The packer checks every pair (``_native.pack_tiles`` throws on the first that differs); ``pairs64``
+quantization, Flint's official file) stored as GGUF's Q4_1 of 32; one (d, m) per pair is enough and the tile is Q4_0's
+size. The packer checks every pair (``_native.pack_tiles`` throws on the first that differs); ``pairs64``
 checks a tensor's first blocks to choose the format.
 
 Prefill: tiles of 16 rows x 1024 columns take the tile-major permutation (GemmQ, GemmQd; ``_hdr`` expands the scale
@@ -81,7 +85,7 @@ class Q4Slot(Slot):
     def qd_scratch(self, op: Geometry) -> dict[str, tuple[int, int]]:
         if not op.planar:
             return super().qd_scratch(op)
-        # ws: the super-block's scales [group 8][d | m][g] bf16; hb: the header units' slots
+        # ws: the super-block's scales [group 8][d | m'][g] bf16; hb: the header units' slots
         return {"ws": (1, 32 * op.n), "hb": (1, op.hdr_units * 4 * 4 * op.b_l1_words)}
 
     def qd_kernels(self, op: Geometry, kernel: KernelFn, *, B_l1_ty: MemType, ws_ty: MemType, hb_ty: MemType,
@@ -111,7 +115,7 @@ class Q4Slot(Slot):
         return 64 if nsb == 2 else 0
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/dtab", "mmv/q4mm", *(("mmv/q4s",) if nsb == 4 else ()), f"mmv/{fmt}")
+        return ("mmv/dtab", "mmv/q4mm", *(("mmv/q4s",) if nsb == 4 else ()), *(("mmv/off",) if fmt != "Q4_0" else ()), f"mmv/{fmt}")
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, object]:
         R = self.format(fmt).rows(tile_bytes, nsb, self.mmv_split(fmt, nsb))

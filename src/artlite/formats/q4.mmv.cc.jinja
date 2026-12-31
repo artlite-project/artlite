@@ -30,7 +30,7 @@ __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::pane
     bfloat16 *tab = scr->tab;
     bfloat16 *c = scr->c;
     {{ p }}_q40_tr(codes, codes);
-    {{ p }}_dtab<2>((const bfloat16 *)a + {{ 128 * NSB }} * H, tab);
+    {{ p }}_dtab<16>((const bfloat16 *)a + {{ 128 * NSB }} * H, tab);
     {{ p }}_q40_mm<{{ NSB }}, {{ 128 * R40 - 1024 }}>(xp, xs, codes, c);
     AIE_LOOP_NO_UNROLL
     for (int sb = 0; sb < {{ NSB }}; sb++)
@@ -48,7 +48,7 @@ __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::pane
     bfloat16 *tab = scr->tab;
     bfloat16 *c = scr->c;
     {{ p }}_q4s_tr(a + {{ 64 * R40 }} + {{ 256 * R40 }} * H, scr->w, {{ 128 * R40 }});
-    {{ p }}_dtab<2, 2>((const bfloat16 *)a + 16 * H, tab);
+    {{ p }}_dtab<32>((const bfloat16 *)a + 16 * H, tab);
     {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr->w, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)  // (rg: super-block 2 H + 1's rows are separate output rows at y + ys)

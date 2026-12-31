@@ -101,15 +101,20 @@ def q8h_fields(f: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 # ----------------------------------------------------------------------
 
 
+def centered(d: np.ndarray, m: np.ndarray, z: int) -> np.ndarray:
+    """The offset of w = d q + m with its codes around z: w = d (q - z) + (m + z d), in fp32."""
+    return m.astype(np.float32) + z * d.astype(np.float32)
+
+
 def _q4(fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
     if fmt == "Q4_1_64":
         d, m = f["d"].reshape(R, nsb, 4, 2), f["m"].reshape(R, nsb, 4, 2)
         assert np.array_equal(d[..., 0], d[..., 1]) and np.array_equal(m[..., 0], m[..., 1]), "Q4_1 not in pairs"
-        hdr = np.concatenate([d[..., 0], m[..., 0]], axis=2).reshape(R, 8 * nsb)
+        hdr = np.concatenate([d[..., 0], centered(d, m, 8)[..., 0]], axis=2).reshape(R, 8 * nsb)
         return [bf16_bytes(hdr), sb_major(nibbles(f["q"][:, word_order(nsb)]), R, nsb)]
     parts = [bf16_bytes(f["d"])]
     if fmt == "Q4_1":
-        parts.append(bf16_bytes(f["m"]))
+        parts.append(bf16_bytes(centered(f["d"], f["m"], 8)))
     parts.append(sb_major(nibbles(f["q"][:, word_order(nsb)]), R, nsb))
     return parts
 
@@ -493,7 +498,8 @@ def pack_tile(fmt: str, f: dict[str, np.ndarray], tile_bytes: int) -> np.ndarray
 def digit_blocks(fmt: str, v: np.ndarray, first: int, blocks: int) -> np.ndarray:
     """(rows, blocks x a block's bytes) uint8: GGUF blocks of 32 weights that add up to the digits ``first`` .. of the values v
     (``artlite::PackBlock::digits``)."""
-    nbytes, most = {"MXFP4": (17, 360), "Q5_0": (22, 480), "Q8_0": (34, 32 * 127)}[fmt]
+    nbytes, most = {"MXFP4": (17, 360), "Q4_0": (18, 224), "Q4_1": (20, 224), "Q5_0": (22, 480), "Q5_1": (24, 480),
+                    "Q8_0": (34, 32 * 127)}[fmt]
     out, r = np.zeros((v.size, blocks, nbytes), np.uint8), v.astype(np.float64)
     for j in range(first + blocks):
         e = np.floor(np.log2(np.abs(np.where(r == 0, 1, r)))).astype(int) - most.bit_length() + 1
@@ -516,9 +522,12 @@ def digit_blocks(fmt: str, v: np.ndarray, first: int, blocks: int) -> np.ndarray
             b[:2] = np.array([2.0**e[i]], np.float16).view(np.uint8)
             if fmt == "Q8_0":
                 b[2:] = q.astype(np.int8).view(np.uint8)
-            else:
-                b[2:6] = np.packbits(q >= 0, bitorder="little")
-                b[6:] = (q[:16] + 16) % 16 | (q[16:] + 16) % 16 << 4
+            else:  # (w = d (q - z), or d q + m with m = -z d; 5 bits: the high ones apart)
+                z, at = m + 1, 4 if fmt in ("Q4_1", "Q5_1") else 2
+                b[2:at] = np.array([-z * 2.0**e[i]], np.float16).view(np.uint8)[:at - 2]
+                if z == 16:
+                    b[at:at + 4] = np.packbits(q >= 0, bitorder="little")
+                b[-16:] = (q[:16] + z) % 16 | (q[16:] + z) % 16 << 4
     return out.reshape(v.size, -1)
 
 

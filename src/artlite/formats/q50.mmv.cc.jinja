@@ -4,21 +4,11 @@
 // (row groups: super-block 2 H + 1's rows at y + ys)" if rg else "" }}
 {{ region_struct(p ~ "_q50_s", {"w": 0, "tab": 4096, "c": 4608, "size": 4608 + 32 * L}, tab="bfloat16", c="bfloat16") }}
 
-// tab [sb 2][g 2][i][r] = the scales of a pair's rows 0 .. 15 (d: [row][sb][i])
-__attribute__((noinline)) void {{ p }}_q50_d(const bfloat16 *__restrict d, bfloat16 *__restrict tab)
-{
-    AIE_LOOP_UNROLL_FULL
-    for (int t = 0; t < 4; t++) {  // (super-block t / 2, row group t % 2)
-        const aie::vector<bfloat16, 64> v = al::load_rows<8, 8>(d + 8 * (t / 2) + 128 * (t % 2), 16);
-        aie::store_v(tab + 64 * t, aie::transpose(v, 8, 8));  // [r][i] -> [i][r]
-    }
-}
-
 template <int H>
 __attribute__((noinline)) void {{ p }}_q50(uint8_t *__restrict a, const al::panel *__restrict xp, const {{ p }}_xs *__restrict xs,
                                            float *__restrict y, {{ p }}_q50_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
-    {{ p }}_q50_d((const bfloat16 *)(a + {{ 32 * R5 }} * H), scr->tab);
+    {{ p }}_dtab<16>((const bfloat16 *)(a + {{ 32 * R5 }} * H), scr->tab);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * (2 * H + u), scr->w);

@@ -28,7 +28,7 @@ from artlite.model_config import (
 from artlite.operators import bfp16
 from artlite.paro import ParoTensor
 
-from ..formats.pack_ref import digit_blocks, pack_tile, q6h_fields, q8h_fields, slice_fields
+from ..formats.pack_ref import centered, digit_blocks, pack_tile, q6h_fields, q8h_fields, slice_fields
 from ..model_files import require
 from ..numerics import bf16_round
 from ..tensors import random_tensor
@@ -75,7 +75,7 @@ def test_pack_native(qtype: str, S_BYTES: int, NSB: int) -> None:
 # (GGUF type, tile bytes, rows per tile row G): an MoE's downs (K 256 and 512 in tiles of 1024 columns)
 GROUPS = [("Q4_K", 9280, 4), ("Q6_K", 9280, 4), ("Q4_K", 9280, 2), ("Q6_K", 9280, 2), ("Q3_K", 9280, 4),
           ("IQ3_XXS", 9280, 4), ("Q5_K", 9280, 2), ("Q4_1_64", 9216, 4), ("Q2_0", 9280, 2), ("MXFP4", 9216, 2),
-          ("MXFP4", 9216, 4), ("MXFP4", 9216, 8), ("Q5_0", 9216, 4), ("Q5_0", 9216, 8)]
+          ("MXFP4", 9216, 4), ("MXFP4", 9216, 8), ("Q5_0", 9216, 4), ("Q5_0", 9216, 8), ("Q4_0", 9280, 2), ("Q4_1", 9280, 4)]
 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "G"), GROUPS, ids=[f"{f}-G{g}" for f, _, g in GROUPS])
@@ -104,7 +104,8 @@ def test_pack_native_groups(qtype: str, S_BYTES: int, G: int) -> None:
         assert np.array_equal(tiles[t, 0], pack_tile(fmt, f, S_BYTES)), t
 
 
-@pytest.mark.parametrize(("fmt", "S_BYTES"), [("MXFP4", 9216), ("MXFP4", 8704), ("Q5_0", 9216), ("Q5_0", 8704)])
+@pytest.mark.parametrize(("fmt", "S_BYTES"), [("MXFP4", 9216), ("MXFP4", 8704), ("Q5_0", 9216), ("Q5_0", 8704),
+                                              ("Q4_0", 9216), ("Q4_1", 9216)])
 def test_pack_native_k_slice(fmt: str, S_BYTES: int) -> None:
     """A K of part of a super-block (2880 columns, 90 GGUF blocks) through the packer's K slice, 3 chunks of 1024: as the
     numpy packer packs the rows' fields, zero fields past the row's end (weights of exactly zero there)."""
@@ -144,7 +145,9 @@ def test_pack_native_bias(fmt: str, S_BYTES: int, NSB: int, nch: int, G: int) ->
 
 @pytest.mark.parametrize(("fmt", "cols", "nch", "G", "digit0"), [("MXFP4", 2880, 3, 1, 0), ("Q5_0", 2880, 3, 1, 0),
                                                                   ("Q8_0", 2880, 3, 1, 0), ("MXFP4", 480, 1, 2, 0),
-                                                                  ("MXFP4", 480, 1, 2, 2), ("Q5_0", 416, 1, 2, 1)])
+                                                                  ("MXFP4", 480, 1, 2, 2), ("Q5_0", 416, 1, 2, 1),
+                                                                  ("Q4_0", 2880, 3, 1, 0), ("Q4_1", 2880, 3, 1, 0),
+                                                                  ("Q4_0", 416, 1, 2, 1), ("Q4_1", 416, 1, 2, 1)])
 def test_pack_native_digits(fmt: str, cols: int, nch: int, G: int, digit0: int) -> None:
     """A value per row as weights in the row's padding columns: the tiles of the rows with GGUF blocks of its digits
     (``pack_ref.digit_blocks``) after them, which add up to it: to the last bits of an fp32 or half the least fp16 scale from
@@ -238,7 +241,7 @@ def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:
     if fmt == "Q5_0":
         return per(f["d"], 32) * (q - 16)
     if fmt in ("Q4_1", "Q4_1_64"):
-        return per(f["d"], 32) * q + per(f["m"], 32)
+        return per(f["d"], 32) * (q - 8) + per(centered(f["d"], f["m"], 8), 32)
     if fmt == "Q8_0":
         return per(f["d"], 32) * q
     if fmt == "Q2_0":
@@ -305,6 +308,7 @@ GEMV = [
     ("IQ1_S", 9280, 4, ("random",), "IQ1_S"),  # (32 rows)
     ("IQ1_M", 9280, 4, ("random",), "IQ1_M"),
     ("Q4_1_64", 9216, 4, ("flint",), "blk.0.attn_q.weight"),
+    ("Q4_1_64", 9280, 4, ("random",), "Q4_1_64"),
     ("P4_128", 9216, 4, ("paro",), "blk.0.ffn_down.weight"),  # (Qwen3-0.6B-PARO: AWQ codes, integer zeros)
     ("P5_128", 9280, 4, ("paro5",), "blk.0.ffn_down.weight"),  # (Qwen3.8-27B-PARO-int5: 13 rows)
     ("NVFP4", 9216, 4, ("inkling",), "blk.0.ffn_gate_up_exps.weight"),  # (16 rows: expert 0's gate rows)
@@ -439,7 +443,7 @@ GROUPS = [
 GROUPS = [(*c, 4) for c in GROUPS] + [
     (f, 9280, 4, ("random",), f, slots) for slots in (4, 8)
     for f in ("Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS",
-              "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4", "Q5_0")
+              "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4", "Q5_0", "Q4_0", "Q4_1", "Q4_1_64")
     if slots == 4 or f in mmv.GEMV8_FORMATS] + [("BFP16", 9216, 4, ("random", "wide"), "BF16", slots) for slots in (4, 8)]
 
 
@@ -458,7 +462,7 @@ def test_gemv_groups(fmt: str, S_BYTES: int, G: int, key: tuple[str, ...], name:
         path = _path(key)
         require(path)
         t = open_weights(path).tensor(name)
-    qtype = "Q8_0" if fmt == "Q8_0H" else ("BF16" if fmt == "BFP16" else fmt)
+    qtype = {"BFP16": "BF16"}.get(fmt, DERIVED.get(fmt, fmt))
     assert t.qtype == qtype, t.qtype
     n_tiles, K = 2, 1024 // G
     compact = fmt == "Q5_K" and key[0] != "random"

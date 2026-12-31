@@ -1,8 +1,9 @@
 """The Flint weight image (models/flint/image.py), on the host (no NPU): the config, the layout of the official int4
 file (every row of every matrix in exactly one column's block, a KV head's q heads and K / V halves on its two columns,
 the dense layers' FFN and the MoE layers' router planes, ungated shared expert and expert slabs, the padded vocabulary,
-column-major with the slabs after), and the packed image: Q4_1_64 tiles decoded back to the file's weights exactly
-(the tile's inverse), sampled tiles of every block at their places, the router's planes; too few experts refused."""
+column-major with the slabs after), and the packed image: Q4_1_64 tiles decoded back to the file's weights to their
+offsets' last bit (the tile's inverse), sampled tiles of every block at their places, the router's planes; too few
+experts refused."""
 
 import numpy as np
 import pytest
@@ -87,8 +88,9 @@ def test_few_experts() -> None:
         FlintImage(g, layers=[2])
 
 
-def _q4_1_64_weights(tile: np.ndarray, R: int, nsb: int) -> np.ndarray:
-    """A Q4_1_64 tile's weights (R, 256 nsb) float32: the inverse of its packing (``formats.q4``)."""
+def _q4_1_64_weights(tile: np.ndarray, R: int, nsb: int) -> tuple[np.ndarray, np.ndarray]:
+    """A Q4_1_64 tile's weights (R, 256 nsb) float32, d (q - 8) + m': the inverse of its packing (``formats.q4``), and
+    half the last bit of their m' (bf16(m + 8 d))."""
     hdr = tile[:16 * nsb * R].view(np.uint16).reshape(R, nsb, 2, 4)
     dm = torch.from_numpy(hdr.astype(np.int32).astype(np.int16).copy()).view(torch.bfloat16).float().numpy()
     d, m = np.repeat(dm[:, :, 0], 64, 2).reshape(R, -1), np.repeat(dm[:, :, 1], 64, 2).reshape(R, -1)
@@ -96,7 +98,7 @@ def _q4_1_64_weights(tile: np.ndarray, R: int, nsb: int) -> np.ndarray:
     q = np.stack([codes & 15, codes >> 4], -1).reshape(R, -1)  # (the word order's nibbles)
     w = np.empty((R, 256 * nsb), np.float32)
     w[:, word_order(nsb)] = q
-    return d * w + m
+    return d * (w - 8) + m, np.exp2(np.frexp(m)[1] - 9).astype(np.float32)
 
 
 def test_pack(flint: tuple[GGUFFile, FlintConfig]) -> None:
@@ -132,7 +134,8 @@ def test_pack(flint: tuple[GGUFFile, FlintConfig]) -> None:
                         ok = rows >= 0
                         k0, k1 = kc * KC, min((kc + 1) * KC, img.tensor(b.tensors[0]).cols)
                         want = g.rows(b.tensors[0], rows[ok])[:, k0:k1]
-                        assert np.array_equal(_q4_1_64_weights(tile, b.R, 4)[ok, :k1 - k0], want), (r.name, kc)
+                        w, half = (v[ok, :k1 - k0] for v in _q4_1_64_weights(tile, b.R, 4))
+                        assert (np.abs(w - want) <= half).all(), (r.name, kc)
     # the router's planes: hi exactly bfp16 of the F32 rows times w / bf16(w), hi + lo within 4e-5 of them
     mi = img.region(5, "moe_in")
     w = g.tensor("blk.5.ffn_gate_inp.weight").dequantize().reshape(cfg.n_experts, -1) * ratio(5)

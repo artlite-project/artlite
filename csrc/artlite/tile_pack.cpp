@@ -143,6 +143,13 @@ inline void bf16_in_place(uint8_t* p, size_t n, float scale = 1.0f) {
   }
 }
 
+/// 32-k groups' centered offsets m + z d of their fp16 d and m as bf16: w = d q + m = d (q - z) + (m + z d) (the sum in fp32, rounded
+/// once: a group's offset with its codes taken around z is small, and with it what bf16 rounds off).
+inline __m128i centered(__m128i d, __m128i m, float z) {
+  const __m256 x = _mm256_fmadd_ps(_mm256_cvtph_ps(d), _mm256_set1_ps(z), _mm256_cvtph_ps(m));
+  return _mm256_castsi256_si128(to_bf16(_mm512_castps256_ps512(x)));
+}
+
 /// 8 16-bit values ``stride`` bytes apart.
 inline __m128i strided16(const uint8_t* p, size_t stride) {
   auto v = [&](int i) { return static_cast<short>(get16(p + i * stride)); };
@@ -588,11 +595,15 @@ void tile_q4_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   bf16_in_place(t, n_d / 2);
 }
 
-/// Q5_0 (q50.py: Q5_K's codes under another header): [sb pair][row] 32-byte records [d of the 8 groups of
-/// super-block 2 p | of 2 p + 1] bf16, then [sb][plane 5][row] 32 bytes as ``planes_5bit``'s. A GGUF block (32 k,
-/// 22 B): fp16 d, the codes' high bits (a u32, bit j: code j's), 16 bytes of their low nibbles in Q4_0's order.
+/// Q5_0, Q5_1 (q50.py: Q5_K's codes under another header): [sb pair][row] 32-byte records [d of the 8 groups of
+/// super-block 2 p | of 2 p + 1] bf16, Q5_1: the same of m' = m + 16 d, then [sb][plane 5][row] 32 bytes as
+/// ``planes_5bit``'s. A GGUF block (32 k, 22 or 24 B): fp16 d (Q5_1: and m), the codes' high bits (a u32, bit j: code j's),
+/// 16 bytes of their low nibbles in Q4_0's order.
+template <bool M>
 void tile_q5_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
-  uint8_t* const codes = t + 16 * size_t(nsb) * R;
+  constexpr size_t B = M ? 24 : 22, at = B - 20;  // (a block's bytes, those of its scales)
+  const size_t n_d = 16 * size_t(nsb) * R;
+  uint8_t* const codes = t + (M ? 2 : 1) * n_d;
   // (per group a qword of a bit matrix: byte 7 - s = the high bits of its step s, the rest zero)
   static constexpr Idx steps = [] {
     Idx idx{};
@@ -602,22 +613,25 @@ void tile_q5_0(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   }();
   for (int r = 0; r < R; r++)
     for (int sb = 0; sb < nsb; sb++) {
-      const uint8_t* b = src[r] + 176 * sb;
-      prefetch_next(b, 176);
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 32 * (size_t(sb / 2) * R + r) + 16 * (sb % 2)), strided16(b, 22));
+      const uint8_t* b = src[r] + 8 * B * sb;
+      prefetch_next(b, 8 * B);
+      uint8_t* const h = t + 32 * (size_t(sb / 2) * R + r) + 16 * (sb % 2);
+      const __m128i d = strided16(b, B);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(h), d);
+      if constexpr (M) _mm_storeu_si128(reinterpret_cast<__m128i*>(h + n_d), centered(d, strided16(b + 2, B), 16));
       auto plane = [&](int p) { return reinterpret_cast<__m256i*>(codes + ((size_t(sb) * 5 + p) * R + r) * 32); };
       alignas(64) uint8_t low[128];  // (byte 32 s + 4 i + jj: codes 8 s + 2 jj (+ 1) of group i)
-      q4_codes(low, b + 6, 22);
+      q4_codes(low, b + at + 4, B);
       for (int s = 0; s < 4; s++)
         _mm256_storeu_si256(plane(s), _mm256_load_si256(reinterpret_cast<const __m256i*>(low + 32 * s)));
-      auto high = [&](int i) { return static_cast<int>(get32(b + 22 * i + 2)); };
+      auto high = [&](int i) { return static_cast<int>(get32(b + B * i + at)); };
       const __m256i qh = _mm256_setr_epi32(high(0), high(1), high(2), high(3), high(4), high(5), high(6), high(7));
       // (byte 8 i + l of the transposes: bit s = the high bit of code l of step s: the nibble of lane 8 i + l)
       const __m512i lanes = transpose_bits(
           _mm512_maskz_permutexvar_epi8(0xF0F0F0F0F0F0F0F0ull, load_idx(steps), _mm512_castsi256_si512(qh)));
       _mm256_storeu_si256(plane(4), _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(lanes, _mm512_set1_epi16(0x1001))));
     }
-  bf16_in_place(t, 8 * size_t(nsb) * R);
+  bf16_in_place(t, n_d / 2);
 }
 
 /// Q8_0 (q8.py): per super-block and row group of 8 a sub-unit [codes | d [row 8][i] bf16] (2176 bytes), the codes as
@@ -686,7 +700,7 @@ void tile_q8_0h(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   bf16_in_place(t, n_d / 2, 16.0f);
 }
 
-/// Q4_1 (q4.py): per row [sb][group 8] bf16 d, then m (16 nsb bytes each), then the codes as Q4_0's.
+/// Q4_1 (q4.py): per row [sb][group 8] bf16 d, then m' = m + 8 d (16 nsb bytes each), then the codes as Q4_0's.
 void tile_q4_1(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   const size_t n_d = 16 * size_t(nsb) * R;
   for (int r = 0; r < R; r++)
@@ -694,16 +708,17 @@ void tile_q4_1(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
       const uint8_t* b = src[r] + 160 * sb;
       prefetch_next(b, 160);
       const size_t at = 16 * (size_t(nsb) * r + sb);
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + at), strided16(b, 20));
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + n_d + at), strided16(b + 2, 20));
+      const __m128i d = strided16(b, 20);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + at), d);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(t + n_d + at), centered(d, strided16(b + 2, 20), 8));
       q4_codes(t + 2 * n_d + (size_t(sb) * R + r) * 128, b + 4, 20);
     }
-  bf16_in_place(t, n_d);
+  bf16_in_place(t, n_d / 2);
 }
 
 /// Q4_1_64 (q4.py) from Q4_1 blocks in equal pairs (MLX's affine INT4 of groups of 64 stored as GGUF's Q4_1): per row
-/// [sb][d of the 4 pairs | m of the 4 pairs] bf16 (16 nsb bytes), then the codes as Q4_0's. Throws on a pair of
-/// unequal (d, m) or a d / m that bf16 does not hold exactly (the tile would change the weights).
+/// [sb][d of the 4 pairs | m' = m + 8 d of the 4 pairs] bf16 (16 nsb bytes), then the codes as Q4_0's. Throws on a pair of
+/// unequal (d, m) or a d / m that bf16 does not hold exactly (not a tensor of groups of 64 with bf16 scales).
 void tile_q4_1_64(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   uint8_t* codes = t + 16 * size_t(nsb) * R;
   for (int r = 0; r < R; r++)
@@ -721,9 +736,11 @@ void tile_q4_1_64(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
         throw Error(std::format("Q4_1_64: row {} super-block {} blocks {}, {}: (d, m) not an equal pair exact in "
                                 "bf16 (not group-64 Q4_1)", r, sb, 2 * p, 2 * p + 1));
       }
-      const __m128i dm = _mm256_cvtepi32_epi16(_mm256_srli_epi32(u, 16));  // (d m d m ..)
+      const __m128i dm = _mm_shuffle_epi8(x, _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));  // (fp16)
+      const __m128i d = _mm_shuffle_epi8(_mm256_cvtepi32_epi16(_mm256_srli_epi32(u, 16)), _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, -1,
+                                         -1, -1, -1, -1, -1, -1, -1));
       _mm_storeu_si128(reinterpret_cast<__m128i*>(t + 16 * (size_t(nsb) * r + sb)),
-                       _mm_shuffle_epi8(dm, _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15)));
+                       _mm_unpacklo_epi64(d, centered(dm, _mm_unpackhi_epi64(dm, dm), 8)));
     }
 }
 
@@ -1507,7 +1524,9 @@ constexpr FormatInfo kFormats[] = {
     {TileFormat::MXFP4, "MXFP4", 136, false, false,
      [](int R, int nsb) { return R % 8 ? ~size_t(0) : 136 * size_t(nsb) * R; }, plain<tile_mxfp4>},
     {TileFormat::Q5_0, "Q5_0", 176, true, false, [](int R, int nsb) { return 176 * size_t(nsb) * R; },
-     plain<tile_q5_0>},
+     plain<tile_q5_0<false>>},
+    {TileFormat::Q5_1, "Q5_1", 192, true, false, [](int R, int nsb) { return 192 * size_t(nsb) * R; },
+     plain<tile_q5_0<true>>},
     {TileFormat::BFP16_BF16, "BFP16/BF16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },
      plain<tile_bfp16<false>>},
     {TileFormat::BFP16_F16, "BFP16/F16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },
@@ -1568,24 +1587,41 @@ constexpr DigitBlocks kDigitsMxfp4 = {17, 360, -126, 126, [](uint8_t* b, int n, 
     b[1 + i] = static_cast<uint8_t>(half(i) | half(i + 16) << 4);
   }
 }};
-constexpr DigitBlocks kDigitsQ5_0 = {22, 480, -14, 15, [](uint8_t* b, int n, int e) {
+/// GGUF's blocks of w = d (q - Z) (M: d q + m, with m = -Z d), 4-bit codes (Z 8) or 5-bit ones (Z 16): d (and m) fp16, the 5-bit
+/// codes' high bits (a u32), the low nibbles (byte i: codes i, i + 16).
+template <int Z, bool M>
+void put_ggml(uint8_t* b, int n, int e) {
   put16(b, fp16_power(e));
+  if constexpr (M) put16(b + 2, 0x8000 | fp16_power(e + std::countr_zero(unsigned(Z))));
+  uint8_t* const codes = b + (M ? 4 : 2);
+  uint8_t* const low = codes + (Z == 16 ? 4 : 0);
   uint32_t high = 0;
-  std::memset(b + 6, 0, 16);
-  deal_units(n, 15, [&](int i, int v) {
-    high |= uint32_t(v + 16) >> 4 << i;
-    b[6 + i % 16] |= static_cast<uint8_t>(((v + 16) & 15) << (i / 16 * 4));
+  std::memset(low, 0, 16);
+  deal_units(n, Z - 1, [&](int i, int v) {
+    high |= uint32_t(v + Z) >> 4 << i;
+    low[i % 16] |= static_cast<uint8_t>(((v + Z) & 15) << (i / 16 * 4));
   });
-  std::memcpy(b + 2, &high, 4);
-}};
+  if constexpr (Z == 16) std::memcpy(codes, &high, 4);
+}
+constexpr DigitBlocks kDigitsQ4_0 = {18, 32 * 7, -14, 15, put_ggml<8, false>};
+constexpr DigitBlocks kDigitsQ4_1 = {20, 32 * 7, -14, 12, put_ggml<8, true>};
+constexpr DigitBlocks kDigitsQ5_0 = {22, 32 * 15, -14, 15, put_ggml<16, false>};
+constexpr DigitBlocks kDigitsQ5_1 = {24, 32 * 15, -14, 11, put_ggml<16, true>};
 constexpr DigitBlocks kDigitsQ8_0 = {34, 32 * 127, -14, 15, [](uint8_t* b, int n, int e) {
   put16(b, fp16_power(e));
   deal_units(n, 127, [&](int i, int v) { b[2 + i] = static_cast<uint8_t>(static_cast<int8_t>(v)); });
 }};
 
 const DigitBlocks* digit_blocks(TileFormat f) {
-  return f == TileFormat::MXFP4 ? &kDigitsMxfp4 : f == TileFormat::Q5_0 ? &kDigitsQ5_0
-                                                : f == TileFormat::Q8_0 ? &kDigitsQ8_0 : nullptr;
+  switch (f) {
+    case TileFormat::MXFP4: return &kDigitsMxfp4;
+    case TileFormat::Q4_0: return &kDigitsQ4_0;
+    case TileFormat::Q4_1: return &kDigitsQ4_1;
+    case TileFormat::Q5_0: return &kDigitsQ5_0;
+    case TileFormat::Q5_1: return &kDigitsQ5_1;
+    case TileFormat::Q8_0: return &kDigitsQ8_0;
+    default: return nullptr;
+  }
 }
 
 /// n bytes of a row's padding (zeros) as the digits of v from digit ``first`` on (``PackBlock::digits``).

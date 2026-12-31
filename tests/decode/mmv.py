@@ -41,7 +41,7 @@ from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import blocks
 from artlite.operators.design import COLS
 
-from ..formats.pack_ref import q6h_fields, q8h_fields, slice_fields
+from ..formats.pack_ref import centered, q6h_fields, q8h_fields, slice_fields
 from ..numerics import bf16_round
 
 # ----------------------------------------------------------------------
@@ -127,6 +127,11 @@ def xs_rows(x: np.ndarray, sub: int = 32, slots: int = SLOTS) -> np.ndarray:
     return (_vals(e, m) + _vals(e2, m2)).reshape(8, -1)
 
 
+def xs_lo(x: np.ndarray, sub: int = 32) -> np.ndarray:
+    """The part of 8 slots' ``xs_rows`` that is in their lo panels: (8, K / sub)."""
+    return _vals(*_sum_hilo(_sums(x, sub, 8))[1]).reshape(8, -1)
+
+
 def x_panels(x: np.ndarray, slots: int = SLOTS) -> np.ndarray:
     """The x panels (K / 8, 72) uint8 of S <= ``slots`` slots' x (S, K)."""
     if slots == 4:
@@ -165,12 +170,14 @@ def xs_panels(x: np.ndarray, nsb: int = 4, slots: int = SLOTS) -> np.ndarray:
 @dataclass(frozen=True)
 class MmvX:
     """x of S <= ``slots`` token slots over one K chunk as the decode GEMV's MMUL sees it: ``X`` (8, K) the x panels'
-    rows (``x_rows``) and ``xs32``, ``xs16`` (8, K / 32), (8, K / 16) the sum panels' rows (``xs_rows``), float64."""
+    rows (``x_rows``) and ``xs32``, ``xs16`` (8, K / 32), (8, K / 16) the sum panels' rows (``xs_rows``; 8 slots:
+    ``xs32_lo`` the lo panels' part of ``xs32``), float64."""
 
     X: np.ndarray
     xs32: np.ndarray
     xs16: np.ndarray
     slots: int = SLOTS
+    xs32_lo: np.ndarray | None = None
 
     def csum(self, C: np.ndarray) -> np.ndarray:
         """(8 rows a, ...) MMUL sums -> a sub-block's c (slots, ...): the slots' sums of their hi and lo rows, rounded to
@@ -204,16 +211,19 @@ def _q4(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     q = f["q"].astype(np.float64)
     R, K = q.shape
     C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 32, 32), q.reshape(R, K // 32, 32)) - 8 * x.xs32[..., None]
-    d = _bf64(f["d"]).reshape(R, K // 32)
-    y = (x.csum(C) * d.T[None]).sum(1)
-    if fmt == "Q4_0":
-        return y
-    # Q4_1's offsets: XS against M = m + 8 d as bfp16 hi + lo blocks of 8 groups, the sums in fp32
-    M = (_bf64(f["m"]).reshape(R, K // 32) + 8 * d).astype(np.float32)
+    y = (x.csum(C) * _bf64(f["d"]).reshape(R, K // 32).T[None]).sum(1)
+    return y if fmt == "Q4_0" else y + _offsets(f, x, 8)
+
+
+def _offsets(f: dict[str, np.ndarray], x: MmvX, z: int) -> np.ndarray:
+    """The affine formats' offsets (``mmv/off``): XS against the tile's m' = bf16(m + z d) as bfp16 hi + lo blocks of a
+    super-block's 8 groups, the sums in fp32 (8 slots: without the lo panels' products with m's lo)."""
+    R = f["d"].shape[0]
+    M = _bf64(centered(f["d"], f["m"], z)).astype(np.float32).reshape(R, -1)
     Mh = bfp16.values(M)
-    Mhl = Mh.astype(np.float64) + bfp16.values((M - Mh).astype(np.float32))
-    o = x.xs32 @ Mhl.T  # (8, R)
-    return y + x.fold(o)
+    Ml = bfp16.values((M - Mh).astype(np.float32)).astype(np.float64)
+    o = x.xs32 @ (Mh + Ml).T
+    return x.fold(o if x.xs32_lo is None else o - x.xs32_lo @ Ml.T)
 
 
 def _q8h(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
@@ -476,7 +486,8 @@ def ref_tile(fmt: str, f: dict[str, np.ndarray], x: np.ndarray, slots: int = SLO
     """The kernels' arithmetic on one tile and K chunk (the fields ``f`` of its R rows): (slots, R) float64 against
     x (S, 256 nsb), for designs of ``slots`` slots."""
     assert slots == 4 or fmt in GEMV8_FORMATS, (fmt, slots)
-    return _REFS[fmt](fmt, f, MmvX(x_rows(x, slots), xs_rows(x, 32, slots), xs_rows(x, 16, slots), slots))
+    return _REFS[fmt](fmt, f, MmvX(x_rows(x, slots), xs_rows(x, 32, slots), xs_rows(x, 16, slots), slots,
+                                  xs_lo(x) if slots == 8 else None))
 
 
 def tile_rows(y: np.ndarray, R: int, slots: int = SLOTS) -> np.ndarray:

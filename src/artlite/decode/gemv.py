@@ -72,7 +72,8 @@ def scr_bytes(slots: int) -> int:
     return SCR_BYTES if slots == 4 else 9216
 SCR_BYTES = 8192  # a core's scratch: transposed codes, tables, partial sums
 RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S",
-              "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "Q8_0", "Q4_1_64", "P4_128", "NVFP4", "MXFP4", "Q5_0", "BFP16")  # (``render(rg=)``) the
+              "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "Q8_0", "Q4_1", "Q4_1_64", "P4_128", "NVFP4", "MXFP4", "Q5_0",
+              "BFP16")  # (``render(rg=)``) the
 # formats of row-group tiles (B_G4: an MoE's expert downs, ``moe.image``; HC mixers, ``decode.hc``)
 RG_ALL = ("Q8_0H",)  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
 B_TWO = 1 << 30  # (``render(lanes=)``) the dispatcher's format word: lane 1 too (a step of more than 8 slots; else lane 0 alone)

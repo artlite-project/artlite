@@ -302,8 +302,9 @@ SOURCES = {
 # 16 table entries by 4x16 gathers (IQ3_S)
 "mmv/g16": templating.source("artlite/formats/common.mmv_g16.cc.jinja"),
 # the decode GEMV's scale tables and per-super-block scaling of the formats with a bf16 scale per 32-k group (Q4_0, Q4_1,
-# Q8_0)
+# Q5_0, Q8_0), and the centered offsets of those with one of them too (Q4_1, Q4_1_64; it takes mmv/dtab's row loads)
 "mmv/dtab": templating.source("artlite/formats/common.mmv_dtab.cc.jinja"),
+"mmv/off": templating.source("artlite/formats/common.mmv_off.cc.jinja"),
 # the header slots of the planar gather's formats (Q6_K, Q5_K, P5_128, planar Q4_0 / Q4_1), collected
 "gemm/hcp": templating.source("artlite/formats/common.gemm_hcp.cc.jinja"),
 # the 6-bit scale expansion of Q4_K and Q5_K
