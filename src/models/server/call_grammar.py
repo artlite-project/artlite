@@ -19,7 +19,7 @@ the token ``<|python_tag|>`` or without it. A call's name is one of the function
 
 | syntax | arguments |
 |---|---|
-| ``QwenXml`` | ``<parameter=K>\\nV\\n</parameter>\\n`` per parameter in the schema's order, the required ones present |
+| ``QwenXml`` | ``<parameter=K>\\nV\\n</parameter>\\n`` per parameter in any order (``_params``), the required ones present |
 | ``Glm45`` | ``<arg_key>K</arg_key><arg_value>V</arg_value>`` the same (a newline between them allowed) |
 | ``Gemma4`` | ``{k:V,...}``, keys sorted (the template's ``dictsort``), strings between ``<|"|>``, nested objects too |
 | ``Llama3`` | the JSON ``{"name": NAME, "parameters": {...}}`` |
@@ -266,6 +266,7 @@ class Tool:
 
 
 _warned: set[tuple[str, str, str]] = set()
+MAX_PERMUTE = 6  # the required parameters a call takes in any order (2^n rules; llama.cpp's COMMON_CHAT_MAX_PERMUTE)
 
 
 def _escape(text: str) -> str:
@@ -349,10 +350,11 @@ def _qwen_call(t: Tool) -> str:
     props, extra = t.properties()
     items = [(g.rule(f"{lit(QwenParser.PARAM_HEAD + k + QwenParser.NAME_END + chr(10))} {_qwen_value(t, k, s)}", "p"),
               req) for k, s, req in props]
+    others = ""
     if extra:
         any_value = g.rule(f"/{ANY}{_QWEN_END}/", "v", attrs="[lazy]")
-        items.append((g.rule(f'({lit(QwenParser.PARAM_HEAD)} /[^>\\n]+/ ">\\n" {any_value} "\\n")*', "x"), False))
-    return f'{lit(t.name + QwenParser.NAME_END + chr(10))} {_seq(g, items, "")} ' \
+        others = g.rule(f'({lit(QwenParser.PARAM_HEAD)} /[^>\\n]+/ ">\\n" {any_value} "\\n")*', "x")
+    return f'{lit(t.name + QwenParser.NAME_END + chr(10))} {_params(g, items)} {others} ' \
            f'{lit(QwenParser.FUNCTION_END + chr(10))} {g.token(QwenParser.CLOSE)}'
 
 
@@ -376,10 +378,9 @@ def _glm_call(t: Tool) -> str:
 
     items = [(g.rule(f"{nl} {g.token(P.KEY)} {lit(k)} {g.token(P.KEY_END)} {nl} {g.token(P.VALUE)} {value(s)}", "p"),
               req) for k, s, req in props]
-    if extra:
-        items.append((g.rule(f"({nl} {g.token(P.KEY)} /[^<\\n]+/ {g.token(P.KEY_END)} {nl} {g.token(P.VALUE)} "
-                             f"{value({})})*", "x"), False))
-    return f"{lit(t.name)} {_seq(g, items, '')} {nl} {g.token(P.CLOSE)}"
+    others = g.rule(f"({nl} {g.token(P.KEY)} /[^<\\n]+/ {g.token(P.KEY_END)} {nl} {g.token(P.VALUE)} {value({})})*",
+                    "x") if extra else ""
+    return f"{lit(t.name)} {_params(g, items)} {others} {nl} {g.token(P.CLOSE)}"
 
 
 def _minicpm5_value(t: Tool, schema: dict[str, Any]) -> str:
@@ -425,10 +426,11 @@ def _minicpm5_call(t: Tool) -> str:
         return f"{g.token(P.PARAM)} {lit(P.NAME_HEAD)} {name} {lit(P.NAME_END)} {value}"
 
     items = [(g.rule(param(lit(k), _minicpm5_value(t, s)), "p"), req) for k, s, req in props]
+    others = ""
     if extra:
         name = rf'/[^"\n]{{1,{P.LONGEST}}}/'
-        items.append((g.rule(f"({param(name, _minicpm5_value(t, {}))})*", "x"), False))
-    return f"{lit(t.name + P.NAME_END)} {_seq(g, items, '')} {g.token(P.FUNCTION_END)}"
+        others = g.rule(f"({param(name, _minicpm5_value(t, {}))})*", "x")
+    return f"{lit(t.name + P.NAME_END)} {_params(g, items)} {others} {g.token(P.FUNCTION_END)}"
 
 
 def _llama_call(t: Tool, key: str = "parameters") -> str:
@@ -586,6 +588,22 @@ def _gemma_call(t: Tool) -> str:
     root = _ref(t.root, t.root)
     obj = gv.obj(root if root else {"type": "object", "properties": {}})
     return f"{lit(t.name)} {obj} {t.g.token(GemmaParser.CLOSE)}"
+
+
+def _params(g: Grammar, items: list[tuple[str, bool]]) -> str:
+    """A tagged call's parameters (each the text of one, whether required) as a model may write them: the optional ones
+    anywhere, the required ones each once, in any order (more than ``MAX_PERMUTE``: in the schema's), as llama.cpp's
+    grammars take them (Qwen's ``permute``, MiniCPM5's any order). A key that comes twice has its last value."""
+    optional = " | ".join(item for item, req in items if not req)
+    skip = g.rule(f"({optional})*", "o") if optional else ""
+    required = [item for item, req in items if req]
+    if len(required) > MAX_PERMUTE:
+        return " ".join([skip, *(f"{item} {skip}" for item in required)])
+    rest = {0: skip}  # (what may follow, by the set of required parameters still to come)
+    for left in range(1, 1 << len(required)):
+        rest[left] = g.rule(f"{skip} (" + " | ".join(f"{item} {rest[left & ~(1 << i)]}" for i, item in
+                                                    enumerate(required) if left >> i & 1) + ")", "p")
+    return rest[(1 << len(required)) - 1]
 
 
 def _seq(g: Grammar, items: list[tuple[str, bool]], sep: str) -> str:

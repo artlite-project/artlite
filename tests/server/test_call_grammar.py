@@ -380,6 +380,22 @@ TYPED = functions([{"type": "function", "function": {"name": "set", "parameters"
     {"type": "function", "function": {"name": "ping", "parameters": {"type": "object", "properties": {}}}}])
 
 
+@pytest.mark.parametrize("syntax,call", [(QWEN_XML, qwen_call), (GLM45, glm_call), (MINICPM5, cpm_call)],
+                         ids=["qwen", "glm", "minicpm5"])
+@pytest.mark.parametrize("n", [3, CG.MAX_PERMUTE + 1])
+def test_parameter_order(syntax: Syntax, call: Callable[..., str], n: int) -> None:
+    """A tagged call's parameters come in any order, the optional ones anywhere, no required one missing (more required
+    ones than ``MAX_PERMUTE``: those in the schema's order)."""
+    names = [f"r{i}" for i in range(n)]
+    g = grammar(syntax, functions([{"type": "function", "function": {"name": "f", "parameters": {
+        "type": "object", "properties": {k: {"type": "integer"} for k in ["a", *names, "z"]}, "required": names}}}]))
+    back = names[::-1]
+    for keys, good in [(["a", *names, "z"], True), (["z", *names, "a"], True), ([names[0], "z", "a", *names[1:]], True),
+                       (names, True), (back, n <= CG.MAX_PERMUTE), (["z", back[0], "a", *back[1:]], n <= CG.MAX_PERMUTE),
+                       (names[1:], False), (["a", "z"], False), ([*names, "q"], False)]:
+        assert takes(g, TOY.encode(call("f", **dict.fromkeys(keys, "1")))) == good, keys
+
+
 def _valid_typed(name: str, args: dict) -> bool:
     if name == "ping":
         return args == {}
@@ -403,7 +419,7 @@ def test_random_walks(family: str) -> None:
     for walk in range(24):
         m = S.GrammarMask(v, g)
         ids: list[int] = []
-        for _ in range(400):
+        for _ in range(4000):  # (an optional parameter may repeat)
             b = m.bits()
             a = np.flatnonzero(np.unpackbits(b.view(np.uint8), bitorder="little")[:v.n])
             a = a[~np.isin(a, [*v.eos, *([v.special_id(TH)] if syntax is INKLING else [])])]  # (no thought: free)
@@ -756,7 +772,7 @@ def test_minicpm5_values(tok: Toy, v: S.Vocab) -> None:
                        (cpm_raw("set", o='<![CDATA[{"a": 1}'), False), (cpm_raw("set", n="<![CDATA[1]]>"), True),
                        ('<function name="set"></function>', True), ('<function name="set">', False),
                        ('<function name="other"></function>', False),
-                       (cpm_call("set", n="1", s="x"), False)]:  # (the schema's order)
+                       (cpm_call("set", n="1", s="x"), True)]:  # (any order)
         assert takes(g, tok.encode(text), v) == good, text
     fns = functions([{"type": "function", "function": {"name": "any", "parameters": {}}}])  # (parameters of any name)
     g = grammar(MINICPM5, fns, v)
