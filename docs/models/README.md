@@ -78,7 +78,7 @@ with a warning that names them: its output may be wrong.
 | | Kev-4B (decision model: [`/v1/systemone`](../server.md#decisions)) | ggml-org Q4_K_M |
 | qwen35moe | Qwen3.6 35B-A3B | lmstudio-community Q4_K_M, with ggml-org's MTP drafter (Q4_0); its mmproj BF16 (images); z-lab's PARO checkpoint (int4) |
 | | Occamy 1.0 (Qwen3.6 35B-A3B fine-tune, abliterated) | IsValorum APEX-I-MiniPlus V2.1 (IQ3_XXS / Q3_K experts), with its MTP drafter (Q4_K_M); its mmproj Q8_0 (images) |
-| qwen4exp | Qwen4 35B-A3B (one sequence: [qwen4](qwen4.md)) | unsloth UD-IQ4_XS, UD-IQ2_XS (two files: the second the n-gram table); its DFlash2 drafter (`MTP/dflash-*-Q4_K_M.gguf`; UD-IQ2_XS: its MTP block), else its MTP block; its mmproj BF16 (images); ISTA-DASLab GSQ-RCO (IQ2_S .. IQ3_S, Q3_K_XXS .. Q4_K_S: the n-gram table linked as the second file), with its MTP block |
+| qwen4exp | Qwen4 35B-A3B (one sequence: [qwen4](qwen4.md)) | unsloth UD-IQ4_XS, UD-IQ2_XS (two files: the second the n-gram table); its DFlash2 drafter (`MTP/dflash-*-Q4_K_M.gguf`; UD-IQ2_XS: its MTP block), else its MTP block; its mmproj BF16 (images, videos); ISTA-DASLab GSQ-RCO (IQ2_S .. IQ3_S, Q3_K_XXS .. Q4_K_S: the n-gram table linked as the second file), with its MTP block |
 | dflash | Qwen3.8 27B's DFlash2 drafter | z-lab Q4_K_M |
 | | Flint's DFlash2 drafter | incoai Q4_K_M |
 | | Spark-X2.6 4B's and 1.7B's DSpark drafters | XHToken BF16 |

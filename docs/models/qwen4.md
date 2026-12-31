@@ -37,8 +37,8 @@ $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.g
 
 unsloth's UD-IQ2_XS runs too (its first file 13.0 GB, the routed experts IQ2_XS, IQ2_S and IQ3_XXS; its second file is
 UD-IQ4_XS's n-gram table byte for byte, so a link to that serves). After 1024 tokens of the essays the decode's KL from
-llama.cpp's serial run is 0.015 (llama.cpp's batched run: 0.022); generation runs 19.6 tokens/s after 1K tokens (a step
-50.8 ms), 27.9 with its MTP block. It drafts with its MTP block, as does any file of experts under 4 bits per weight:
+llama.cpp's serial run is 0.048 (llama.cpp's batched run: 0.067); generation runs 20.4 tokens/s after 1K tokens (a step
+48.9 ms), 27.2 with its MTP block. It drafts with its MTP block, as does any file of experts under 4 bits per weight:
 the DFlash2 drafter's design of 8 slots takes tiles of 16 rows at most, and theirs have more (IQ2_XS and IQ2_S 24,
 IQ3_XXS 23; `--spec-type draft-dflash` is refused).
 
@@ -151,7 +151,8 @@ Either drafter also takes draft tokens from the prompt where the text repeats it
 
 With its mmproj (`--mmproj`, unsloth's `mmproj-BF16.gguf`) Qwen4 takes images through the Qwen3-VL vision encoder
 ([qwen35](qwen35.md#images-qwen35--36--38-qwen4)); an image's tokens enter the n-gram hash as its image token, as in
-llama.cpp. artlite-server's [router mode](../server.md#several-models-router-mode) pairs the mmproj by itself.
+llama.cpp. [Videos](qwen35.md#videos-qwen35--36--38-qwen4) go the same way. artlite-server's
+[router mode](../server.md#several-models-router-mode) pairs the mmproj by itself.
 After an image DFlash2 is ahead of the MTP block on structured answers (an invoice as a Markdown table: 54 against 43
 tokens/s) and behind it on descriptions (26 against 32), as after text.
 An image of more than 4096 tokens is resized under that bound first: through artlite-server a question
