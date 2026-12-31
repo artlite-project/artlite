@@ -32,6 +32,7 @@ from models.detokenizer import DATA
 from models.model import QWEN_MARKERS
 from models.templating import (
     chat_template,
+    closes_thought,
     effort_levels,
     switches,
     template_kwargs,
@@ -226,6 +227,12 @@ def test_chat_prompt_template() -> None:
     assert "Reasoning effort" not in chat_prompt(g, MESSAGES, reasoning_effort="low")  # (no thought)
     with pytest.raises(jinja2.TemplateError, match="Unexpected reasoning effort high"):
         chat_prompt(g, MESSAGES, enable_thinking=True, reasoning_effort="high")
+
+
+def test_closes_thought() -> None:
+    """A template that writes an empty thought when asked to think, not one that leaves the thought open."""
+    assert not closes_thought("<think>\n{% if not enable_thinking %}</think>{% endif %}")
+    assert closes_thought("<think>\n\n</think>\n\n")
 
 
 def test_continue_and_efforts() -> None:

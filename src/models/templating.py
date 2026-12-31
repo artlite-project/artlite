@@ -183,6 +183,17 @@ def thought_end(template: str, close: str) -> str:
     return end if close in end else close
 
 
+@functools.lru_cache(maxsize=16)
+def closes_thought(template: str) -> bool:
+    """Whether a chat template writes an empty thought even when asked to think (``enable_thinking``; openbmb's
+    MiniCPM-V 4.7): its model has no thinking mode. False where the template refuses the message."""
+    try:
+        text = chat_template(template, [{"role": "user", "content": "User message"}], enable_thinking=True)
+    except Exception:  # noqa: BLE001 (any failure of the template's: a request reports it)
+        return False
+    return text.rstrip().endswith("</think>")
+
+
 def check_chat_template(template: str, **variables: object) -> None:
     """ValueError unless a chat template renders a user message with ``variables`` (llama.cpp's check of a template
     it is given: a broken one fails at load, not at the first request)."""

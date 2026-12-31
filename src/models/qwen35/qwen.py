@@ -85,7 +85,7 @@ from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Penalties, Sampling
 from ..sequence import MEDIA, Sequence, token_ids
 from ..spec_options import drafter_type
-from ..templating import switches
+from ..templating import TEMPLATE_KEY, closes_thought, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
 from .drafting import MtpDrafting
@@ -637,13 +637,18 @@ class Qwen(Model):
     any model's), else the most that it holds at the capacity of the ``load`` (the image packed from there)."""
 
     name = "Qwen3.5"
-    thinks = True
     reasoning = QWEN_MARKERS[:2]
     thought_first = True
     markers = QWEN_MARKERS  # (Qwen3.5 / 3.6 / 3.8's user-defined tokens, Qwen4's control tokens: the text keeps them)
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = minicpmv_npu.PROJECTORS + qwen3vl_npu.PROJECTORS
     _image_prompt: Callable[..., Sequence] | None = None  # (``vision``'s: how its images go into a prompt)
+
+    @property
+    def thinks(self) -> bool:
+        """Whether the chat template (``chat_template``, else the file's) has a thinking mode (``closes_thought``)."""
+        template = self.chat_template or self.gguf.meta.get(TEMPLATE_KEY)
+        return template is None or not closes_thought(str(template))
 
     def _eight(self) -> bool:
         """Whether the model's design runs steps of 8 tokens with a drafter (``drafts_eight``)."""

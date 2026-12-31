@@ -9,8 +9,8 @@ decision models vllm-sr d3-lite, d3-nano and Kev-4B ([below](#decision-models-vl
 3.8 models (and [Qwen4](qwen4.md), which runs on this code) take images through their Qwen3-VL vision encoder
 ([below](#images-qwen35--36--38-qwen4)). The architecture, tokenizer and chat template are read from the file's
 metadata.
-Running them: [artlite-cli](../cli.md); `--think` lets the model think (default: an empty thought); default sampling:
-the file's (`general.sampling.*`), else the model card's (MiniCPM-V's: temperature 0.7, top-p 0.95, top-k 100,
+Running them: [artlite-cli](../cli.md); `--think` lets the model think (default: an empty thought; MiniCPM-V
+4.7's chat template has no thinking mode); default sampling: the file's (`general.sampling.*`), else the model card's (MiniCPM-V's: temperature 0.7, top-p 0.95, top-k 100,
 repetition penalty 1.03).
 
 ## Speed
