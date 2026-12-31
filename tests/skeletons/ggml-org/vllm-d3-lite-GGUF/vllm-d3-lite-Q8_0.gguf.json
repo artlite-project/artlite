@@ -44,6 +44,7 @@
 ["tokenizer.ggml.add_bos_token", "BOOL", false],
 ["tokenizer.ggml.add_eos_token", "BOOL", false],
 ["tokenizer.ggml.normalizer.nfc", "BOOL", true],
+["tokenizer.ggml.clean_spaces", "BOOL", false],
 ["general.quantization_version", "UINT32", 2],
 ["general.file_type", "UINT32", 7]
 ],
