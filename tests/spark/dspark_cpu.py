@@ -39,8 +39,8 @@ class DSparkCpu:
         self.block = int(m("block_size"))
         self.window = int(m("attention.sliding_window"))  # keys P - window .. P - 1 before the anchor
         self.taps = [int(x) for x in m("target_layers")]
-        rot = int(m("rope.dimension_count_swa", self.hd))
-        base = float(m("rope.freq_base_swa", 10000.0))
+        rot = int(m("rope.dimension_count_swa", m("rope.dimension_count", self.hd)))
+        base = float(m("rope.freq_base_swa", m("rope.freq_base", 10000.0)))
         self.inv = torch.from_numpy(base ** (-np.arange(0, rot, 2, dtype=np.float64) / rot))
         self.mask_id = int(g.meta["tokenizer.ggml.mask_token_id"])
         self.gelu_form = gelu_form

@@ -1746,10 +1746,11 @@ class DSparkConfig:
     head, ``markov_w1``; XHToken's llama.cpp fork's ``src/models/dflash.cpp``), from the metadata of its file:
     ``layers`` sliding-window layers of the model's shape (``hidden``, ``ffn`` with GeGLU, ``heads`` query heads with a
     sigmoid output gate each over ``kv_heads`` KV heads of ``head_dim``, no q / k norms; RoPE on ``rope_dims`` dims,
-    base ``rope_base``), a block of ``block`` rows (the anchor, then ``mask_token``) that sees the ``window`` positions
-    before its anchor and itself whole; ``taps``: the model's layers whose inputs feed its cache (fc of their
-    concatenation, ``fc_norm`` per tap); the Markov head of ``rank`` dims (``markov_w1`` / ``markov_w2``, vocab x rank) and
-    the confidence head (``conf_proj``: hidden + rank -> 1)."""
+    base ``rope_base``: the file's one RoPE, ``rope.dimension_count`` / ``rope.freq_base``, or its ``_swa`` keys' where
+    it has them), a block of ``block`` rows (the anchor, then ``mask_token``) that sees the ``window`` positions before
+    its anchor and itself whole; ``taps``: the model's layers whose inputs feed its cache (fc of their concatenation,
+    ``fc_norm`` per tap); the Markov head of ``rank`` dims (``markov_w1`` / ``markov_w2``, vocab x rank) and the
+    confidence head (``conf_proj``: hidden + rank -> 1)."""
 
     layers: int
     hidden: int
@@ -1797,7 +1798,8 @@ class DSparkConfig:
                    taps=tuple(int(x) for x in m("target_layers")),
                    mask_token=int(gguf.meta["tokenizer.ggml.mask_token_id"]), vocab_size=w1.rows, rank=w1.cols,
                    rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")),
-                   rope_base=float(m("rope.freq_base_swa", 10000.0)), rope_dims=int(m("rope.dimension_count_swa", hd)))
+                   rope_base=float(m("rope.freq_base_swa", m("rope.freq_base", 10000.0))),
+                   rope_dims=int(m("rope.dimension_count_swa", m("rope.dimension_count", hd))))
 
     def rope_theta(self, positions: np.ndarray | range | list) -> np.ndarray:
         """(n, rope_dims / 2) float32 angles of positions (``SparkConfig.rope_theta``'s)."""
