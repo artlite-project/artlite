@@ -1,11 +1,11 @@
 """The GGUF files' BPE tokenizer (models.tokenizer) against llama.cpp's llama-tokenize, on a file of each pre-tokenizer
 (qwen35: Qwen3.5-9B, qwen4: Qwen4-35B-A3B (a llama.cpp build with its architecture), qwen2: Qwen3 0.6B, lfm2: LFM3-1.7B;
 split natively: spark2_5: Spark-X2.6-1.7B, flint: Flint, inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in
-``TEXTS``' last lines; minicpm5: MiniCPM5-15B-A2.5B, its digits split first in ``TEXTS``' last line, and the whole essay
-corpus and source files too): essays, code, Unicode (CJK runs between digits and Latin, full-width digits), special
-tokens, the chat template's prompts; a template in place of the file's and the template's variables; LFM3's template
-(its ``generation`` block, thinking, tool calls) as llama-server renders it; the variables that name a model's own
-switches (no NPU)."""
+``TEXTS``' last lines; gpt-4o: gpt-oss-20b, that split with the merges applied; minicpm5: MiniCPM5-15B-A2.5B, its digits
+split first in ``TEXTS``' last line, and the whole essay corpus and source files too): essays, code, Unicode (CJK runs
+between digits and Latin, full-width digits), special tokens, the chat template's prompts; a template in place of the
+file's and the template's variables; LFM3's template (its ``generation`` block, thinking, tool calls) as llama-server
+renders it; the variables that name a model's own switches (no NPU)."""
 
 import argparse
 import importlib
@@ -20,6 +20,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import (
     flint_gguf,
+    gpt_oss_gguf,
     inkling_gguf,
     lfm3_gguf,
     minicpm5_gguf,
@@ -69,13 +70,16 @@ TEXTS = [
     "camelCaseWord HTTPServer getHTTPResponse iPhone McDonald's ÀÉÎ ǅ x'S y'Ll z'VE \t\tq ;\n\n  \r\n x",
     "ÉCOLE École HELLOworld HELLOé x\u0301abc \u0301abc ABCdéf 'S'T a/b\n/c .\n/ ./\n\n/x ΣΊΣΥΦΟΣ МИР мир \x00\x7f\u0085y",
     "a  123 pi is  3.14159\n\n  42\t\t7   1234567's  ٣٤٥٦  Ⅻ1  x\u03012  \u3000 5 \u00a06\r\n  7  ",
+    ("<|start|>assistant to=functions.f<|channel|>commentary <|constrain|>json<|message|>{}<|call|>"
+     "<|channel|>analysis<|message|>t<|end|><|channel|>final<|message|>a<|return|>"),
 ]
 MESSAGES = [{"role": "system", "content": "You are terse."}, {"role": "user", "content": "Factorize x^2 + x - 6 = 0"}]
 
 
 # (essays per pre-tokenizer: prose is plain English, the pre-tokenizers differ in what TEXTS holds; qwen35's regex is
 # the long-text sensitive one)
-ESSAYS = {"qwen35": 2, "qwen4": 1, "qwen2": 1, "lfm2": 1, "spark2_5": 1, "flint": 1, "inkling2": 1, "minicpm5": 1}
+ESSAYS = {"qwen35": 2, "qwen4": 1, "qwen2": 1, "lfm2": 1, "spark2_5": 1, "flint": 1, "inkling2": 1, "gpt-4o": 1,
+          "minicpm5": 1}
 MINICPM5 = ("minicpm5", "MiniCPM5-15B-A2.5B")  # (``require_name``: its pre-tokenizer)
 _TOKENIZERS: dict[str, tuple[str, BpeTokenizer]] = {}
 
@@ -84,7 +88,7 @@ def _tok(pre: str) -> tuple[str, BpeTokenizer]:
     if pre not in _TOKENIZERS:
         path = {"qwen35": qwen_gguf("Q4_K_M", "9B"), "qwen4": qwen4_gguf(), "qwen2": qwen3_gguf("0.6B"),
                 "lfm2": lfm3_gguf(), "spark2_5": spark_gguf("1.7B"), "flint": flint_gguf(), "inkling2": inkling_gguf(),
-                "minicpm5": minicpm5_gguf()}[pre]
+                "gpt-4o": gpt_oss_gguf(), "minicpm5": minicpm5_gguf()}[pre]
         require(path)
         if pre == "qwen4":
             require_name(QWEN4)
@@ -324,7 +328,8 @@ TURNS = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A",
                                                ("models.lfm.lfm", "Lfm", False),
                                                ("models.spark.spark", "Spark", True),
                                                ("models.flint.flint", "Flint", True),
-                                               ("models.inkling2.inkling", "Inkling", True)])
+                                               ("models.inkling2.inkling", "Inkling", True),
+                                               ("models.gpt_oss.chat", "GptOssChat", False)])
 def test_switch_variables(module: str, name: str, drops: bool) -> None:
     """A template variable that names a switch of ``chat_text``'s arguments wins over the argument (``drops``: the model
     leaves the thoughts out of the messages itself when they are not kept)."""

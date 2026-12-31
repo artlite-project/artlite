@@ -26,11 +26,18 @@ the token ``<|python_tag|>`` or without it. A call's name is one of the function
 | ``Inkling`` | ``{"name":NAME,"args":{...}}``, the arguments' JSON its keys sorted (the template's ``dictsort``) |
 | ``MiniCPM5`` | ``<param name="K">V</param>`` as Qwen's; V as it is or a ``<![CDATA[V]]>`` section |
 | ``Hermes`` | the JSON ``{"name": NAME, "arguments": {...}}`` between ``<tool_call>`` and ``</tool_call>`` |
+| ``Harmony`` | the arguments' JSON as the message's text |
 
 An Inkling call is a block of the model's turn (``Model.blocks``): its grammar holds the whole turn
 (``Constraint.turn``), as llama.cpp's: thought and text blocks (their text free: any token but the blocks' end, header
 and call markers and the end of the turn) before the calls; required: thought blocks alone before them; with a
 response format, the value is a text block; ``tool_choice`` none: thought and text blocks alone (``no_calls``).
+
+A Harmony call is a message of the turn too (gpt-oss), its grammar the whole turn's, as llama.cpp's: thoughts and
+commentary notes, then one call, its header naming the recipient after the channel or after ``assistant``; under auto a
+call or the final message; with a response format, the value is the final message; ``tool_choice`` none: the final
+message after the others. A call, a final message end with a token of the end of the turn, which the grammar leaves to
+the sampler.
 
 A Qwen or GLM-4.5 value is the raw text of a parameter whose schema allows only strings (its ``enum``, ``const``,
 ``pattern``, ``minLength``, ``maxLength`` held; up to the closing tag, which it cannot contain, Qwen's newline before it
@@ -59,10 +66,11 @@ import dataclasses
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import llguidance
 
+from ..model import Blocks, Harmony
 from ..structured import (
     Constraint,
     ConstraintError,
@@ -70,6 +78,9 @@ from ..structured import (
     Vocab,
     closed_objects,
     grammar_error,
+    harmony_free,
+    harmony_messages,
+    harmony_tokens,
     log_loosened,
     loosened,
     schema_error,
@@ -82,6 +93,7 @@ from .tools import (
     GemmaParser,
     GemmaValue,
     Glm45Parser,
+    HarmonyParser,
     HermesParser,
     InklingParser,
     MiniCPM5Parser,
@@ -89,9 +101,6 @@ from .tools import (
     resolve,
     schema_types,
 )
-
-if TYPE_CHECKING:
-    from ..model import Blocks
 
 log = logging.getLogger("artlite.server")
 
@@ -452,7 +461,7 @@ def _inkling_call(t: Tool) -> str:
     return f"{lit(t.name)} {g.token(P.CALL)} {t.json_call('args', root)} {g.token(P.CLOSE)}"
 
 
-def _blocks(g: Grammar, blocks: "Blocks", *, text: bool = True) -> str:
+def _blocks(g: Grammar, blocks: Blocks, *, text: bool = True) -> str:
     """A rule of a turn's thought blocks (``text``: and text blocks), any number: their text any token but the
     blocks' markers that cannot be in it (the end, a header, a call's) and the end of the turn."""
     stops = {g.special(t) for t in (blocks.end, blocks.header, blocks.call) if t} | set(g.v.eos)
@@ -465,13 +474,16 @@ def _turn(g: Grammar, start: str) -> Constraint:
     return dataclasses.replace(g.constraint(start), turn=True)
 
 
-def no_calls(blocks: "Blocks", v: Vocab) -> Constraint:
-    """A block model's turn without calls (``tool_choice`` none: its thought and text blocks alone)."""
+def no_calls(blocks: Blocks | Harmony, v: Vocab) -> Constraint:
+    """A block model's turn without calls (``tool_choice`` none: its thought and text blocks alone; a harmony model's:
+    its thoughts and notes, then the final message)."""
     g = Grammar(v)
+    if isinstance(blocks, Harmony):
+        return _turn(g, f"{_harmony_thoughts(g, blocks)} {_harmony_final(g, blocks)}")
     return _turn(g, _blocks(g, blocks))
 
 
-def _inkling(g: Grammar, calls: Calls, bodies: list[str], response: Constraint | None, b: "Blocks") -> Constraint:
+def _inkling(g: Grammar, calls: Calls, bodies: list[str], response: Constraint | None, b: Blocks) -> Constraint:
     """The whole turn of an Inkling answer with calls (module docstring)."""
     call = g.rule(f"{g.token(b.header)} ({' | '.join(bodies)})", "call")
     many = g.rule(f"{call}+" if calls.parallel else call, "calls")
@@ -481,6 +493,48 @@ def _inkling(g: Grammar, calls: Calls, bodies: list[str], response: Constraint |
     if calls.choice != "auto":
         return _turn(g, f"{_blocks(g, b, text=False)} {many}")
     return _turn(g, f"{_blocks(g, b)} {call}{'*' if calls.parallel else '?'}")
+
+
+def _harmony_thoughts(g: Grammar, h: Harmony) -> str:
+    """A rule of a turn's thoughts and commentary notes (``structured.harmony_messages``)."""
+    return g.rule(harmony_messages(h, g.v), "thoughts")
+
+
+def _harmony_final(g: Grammar, h: Harmony) -> str:
+    """A rule of the final message of free text (``constrain`` and a type before the text as the model may write)."""
+    t = harmony_tokens(h, g.v)
+    kind = f'(" "? <[{t["constrain"]}]> /[a-zA-Z0-9_-]+/)?'
+    return g.rule(f'<[{t["channel"]}]> "final" {kind} <[{t["message"]}]> {harmony_free(h, g.v)}', "final")
+
+
+def _harmony_call(t: Tool, h: Harmony) -> tuple[str, str]:
+    """A function's call after its header's recipient, in either form: ``NAME <|constrain|>json<|message|>ARGUMENTS``
+    where the recipient follows the channel, ``NAME<|channel|>commentary json<|message|>ARGUMENTS`` where it follows
+    ``assistant``."""
+    g = t.g
+    ch, msg, con = (g.token(m) for m in (h.channel, h.message, h.constrain))
+    kind = f'(" "? {con} "json" | " json")?'
+    root = _ref(t.root, t.root)
+    args = g.rule(t.json_value({"type": "object", **root}, loose={"type": "object"}), "args")
+    return (g.rule(f"{lit(t.name)} {kind} {msg} {args}", "fn"),
+            g.rule(f'{lit(t.name)} {ch} "commentary" {kind} {msg} {args}', "fn"))
+
+
+def _harmony(g: Grammar, calls: Calls, bodies: list[tuple[str, str]], response: Constraint | None, h: Harmony
+             ) -> Constraint:
+    """The whole turn of a harmony model's answer with calls (module docstring)."""
+    t = harmony_tokens(h, g.v)
+    recipient = lit(" to=functions.")
+    after_channel = f'<[{t["channel"]}]> "commentary" {recipient} ({" | ".join(a for a, _ in bodies)})'
+    after_role = f'{recipient} ({" | ".join(r for _, r in bodies)})'
+    call = g.rule(f"{after_channel} | {after_role}", "call")
+    thoughts = _harmony_thoughts(g, h)
+    if calls.choice != "auto":
+        return _turn(g, f"{thoughts} {call}")
+    if response is None:
+        return _turn(g, f"{thoughts} ({call} | {_harmony_final(g, h)})")
+    final = f'<[{t["channel"]}]> "final" <[{t["message"]}]> {response_value(response)}'
+    return _turn(g, f"{thoughts} ({call} | {final})")
 
 
 class _Gemma:
@@ -632,16 +686,19 @@ def _seq(g: Grammar, items: list[tuple[str, bool]], sep: str) -> str:
 # ----------------------------------------------------------------------
 
 
-def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks: "Blocks | None" = None
+def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks: Blocks | Harmony | None = None
            ) -> Constraint:
     """The grammar of an answer with ``calls`` (``Calls.choice``: auto, required or a named function;
     ``Calls.parallel``) over ``v``'s tokens, and with ``response`` (a JSON response format, under auto: a call or that
-    value); ``blocks``: the model's turn of blocks (``Model.blocks``: Inkling's calls are blocks of it). ConstraintError:
+    value); ``blocks``: the model's turn of blocks (``Model.blocks``: Inkling's calls are blocks of it, gpt-oss's
+    messages of it). ConstraintError:
     a strict tool's schema that does not compile exactly, a response format that is not JSON."""
     if response is not None and not response.json:
         raise ConstraintError("a grammar, a regex or choices cannot be combined with tools (a JSON schema can)")
-    if calls.syntax.parser_class is InklingParser and blocks is None:
+    if calls.syntax.parser_class is InklingParser and not isinstance(blocks, Blocks):
         raise ConstraintError("Inkling's calls are blocks of a turn: the model's blocks are needed")
+    if calls.syntax.parser_class is HarmonyParser and not isinstance(blocks, Harmony):
+        raise ConstraintError("a harmony call is a message of a turn: the model's messages are needed")
     g = Grammar(v)
     syntax = calls.syntax
     fns = [f["function"] for f in calls.functions if calls.name is None or f["function"]["name"] == calls.name]
@@ -651,14 +708,17 @@ def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks
     end = {"QwenParser": "\n" + QwenParser.END, "Glm45Parser": Glm45Parser.VALUE_END, "GemmaParser": GemmaValue.Q,
            "MiniCPM5Parser": "" if g.special(MiniCPM5Parser.END) is not None else MiniCPM5Parser.END,
            }.get(syntax.parser_class.__name__)  # (a string value's closing text; "": a special token)
+    tools = [Tool(g, fn, fn["name"] in calls.strict, calls.custom.get(fn["name"]), end=end) for fn in fns]
+    if isinstance(blocks, Harmony) and syntax.parser_class is HarmonyParser:
+        return _harmony(g, calls, [_harmony_call(t, blocks) for t in tools], response, blocks)
     bodies = []
-    for fn in fns:
-        t = Tool(g, fn, fn["name"] in calls.strict, calls.custom.get(fn["name"]), end=end)
+    for t in tools:
         body = {"QwenParser": _qwen_call, "Glm45Parser": _glm_call, "GemmaParser": _gemma_call,
                 "LlamaParser": _llama_call, "InklingParser": _inkling_call,
                 "MiniCPM5Parser": _minicpm5_call, "HermesParser": _hermes_call}[syntax.parser_class.__name__](t)
         bodies.append(g.rule(body, "fn"))
     if syntax.parser_class is InklingParser:
+        assert isinstance(blocks, Blocks)
         return _inkling(g, calls, bodies, response, blocks)
     names = " | ".join(bodies)
     P = syntax.parser_class

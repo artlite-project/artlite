@@ -23,10 +23,19 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ..detokenizer import StreamDecoder
+from ..model import Harmony
 from ..sequence import Sequence
 from ..structured import Ban, GrammarMask, thought_of
 from .jobs import Cancelled, Delta, Done, Job, Progress, prob_entry, timings
-from .textflow import BlockSplitter, ReasoningSplitter, StopMatcher, ThoughtBudget, thought_split
+from .textflow import (
+    BlockSplitter,
+    HarmonySplitter,
+    HarmonyStops,
+    ReasoningSplitter,
+    StopMatcher,
+    ThoughtBudget,
+    thought_split,
+)
 from .tools import visible_parts
 
 if TYPE_CHECKING:
@@ -47,7 +56,7 @@ class Generation:
     def __init__(self, engine: Engine, job: Job, lane: Lane):
         self.engine, self.job, self.lane = engine, job, lane
         self.npu, self.model, self.cache = lane.npu, engine.model, lane.cache
-        self._blocks = self.model.blocks if job.chat else None  # (a chat answer's blocks: ``textflow.BlockSplitter``)
+        self._blocks = self.model.blocks if job.chat else None  # (a chat answer's blocks: ``textflow.thought_split``)
         self.ids = job.ids
         self.gen: list[int] = []  # (the generation's tokens)
         self.finish = "length"
@@ -67,7 +76,9 @@ class Generation:
         self.budget: ThoughtBudget | None = None
         self.mask: Any = None
         self.stop = StopMatcher(job.stop)
-        self.split: ReasoningSplitter | BlockSplitter | None = None
+        if isinstance(self._blocks, Harmony):  # (a prompt that ends inside a message: no header comes first)
+            self.stop = HarmonyStops(job.stop, self._blocks, header=not (job.continued or job.opened))
+        self.split: ReasoningSplitter | BlockSplitter | HarmonySplitter | None = None
         self.calls: Any = None
         self.text: StreamDecoder | None = None
         self.entries: list[dict[str, Any]] = []  # (llama-server's probs: one per sampled token)
@@ -121,7 +132,12 @@ class Generation:
         calls' names."""
         job, model = self.job, self.model
         tools = job.tools
-        self.force = tools.force if tools is not None else None
+        # (a harmony prompt that ends inside a message, a continued one: ``into``, the header that opened it. The
+        # grammar of the whole turn starts with it, and holds a call to come: no opener goes after the message's text)
+        h, into = self._blocks, ""
+        if isinstance(h, Harmony) and (job.continued or job.opened):
+            into = h.analysis if job.opened else h.answer
+        self.force = tools.force if tools is not None and not into else None
         thought = job.reasoning and model.reasoning is not None and (job.inside or job.think)
         end = job.thought_end(empty=not job.continued) if self.budget is not None and self.budget.due() else ""
         if end:
@@ -137,6 +153,8 @@ class Generation:
                            ends=tools.syntax.ends if tools is not None else (), marks=model.marks)
             self.mask = GrammarMask(self.engine.vocab(), job.grammar.grammar, thought=thought,
                                     digits=job.grammar.json, name=job.name, opens=job.grammar.opens)
+            for t in model.tokenizer.encode(into) if into else ():  # (the prompt's tokens: the mask's alone)
+                self.mask.accept(t)
             if tools is not None:  # (the grammar holds the answer to its call: no opener after the thought)
                 self.late = ""
         elif job.ban:
@@ -260,7 +278,7 @@ class Generation:
         """The tokens, in steps: a step that ends where a forced opener goes is followed by the opener."""
         npu, model, ids, gen = self.npu, self.model, self.ids, self.gen
         logits = self.logits
-        self._send(self._parse(self.early_text))
+        self._send(self._parse(self.stop.skip(self.early_text) + self.early_text))
         while True:
             kind = self._tokens(logits)
             if kind is None or self.finish == "stop":
@@ -270,7 +288,7 @@ class Generation:
             tokens = model.tokenizer.encode(text)
             logits = npu.forward((ids + gen)[n:] + tokens)
             self._forced(tokens)
-            self._send(self._parse(text))
+            self._send(self._parse(self.stop.skip(text) + text))
             if kind == "end":
                 self.budget.feed(text)
             else:

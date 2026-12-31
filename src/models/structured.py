@@ -54,7 +54,7 @@ from .detokenizer import Marks
 from .sampling import Mask, pack_mask
 
 if TYPE_CHECKING:
-    from .model import Blocks
+    from .model import Blocks, Harmony
 
 log = logging.getLogger("artlite")
 
@@ -591,22 +591,66 @@ def thought_blocks(blocks: "Blocks", v: Vocab) -> str:
     return f"(<[{t['header']}]> <[{t['thought']}]> {free} <[{t['end']}]>)*"
 
 
-def framed(grammar: str, blocks: "Blocks", v: Vocab) -> str:
+def harmony_tokens(h: "Harmony", v: Vocab) -> dict[str, int]:
+    """A harmony model's markers as special tokens of ``v`` (start, channel, message, end, constrain).
+    ConstraintError: one is not a special token."""
+    out: dict[str, int] = {}
+    for k in ("start", "channel", "message", "end", "constrain"):
+        i = v.special_id(getattr(h, k))
+        if i is None:
+            raise ConstraintError(f"{getattr(h, k)!r} is no special token")
+        out[k] = i
+    return out
+
+
+def harmony_free(h: "Harmony", v: Vocab) -> str:
+    """A Lark expansion of a harmony message's text: any token but the markers and the end of the turn."""
+    stops = set(harmony_tokens(h, v).values()) | set(v.eos)
+    return "<[^" + ",".join(str(i) for i in sorted(stops)) + "]>*"
+
+
+def harmony_messages(h: "Harmony", v: Vocab) -> str:
+    """A Lark expansion of a harmony turn's messages before its last one (any number of thoughts and commentary notes,
+    each ended and the next one begun)."""
+    t = harmony_tokens(h, v)
+    return (f'(<[{t["channel"]}]> ("analysis" | "commentary") <[{t["message"]}]> {harmony_free(h, v)} '
+            f'<[{t["end"]}]> <[{t["start"]}]> "assistant")*')
+
+
+def framed(grammar: str, blocks: "Blocks | Harmony", v: Vocab) -> str:
     """A grammar (``Constraint.grammar``'s) as a block model's turn: its thought blocks, then the answer's text block
-    holding the grammar (llama.cpp's response format for Inkling)."""
+    holding the grammar (llama.cpp's response format for Inkling); a harmony model's: its thoughts, then the final
+    message holding the grammar."""
+    from .model import Harmony  # (model imports this module)
+
     if grammar.lstrip().startswith("{"):  # (llguidance's grammars: the first is the start)
         top = json.loads(grammar)
         first, *rest = top["grammars"]
     else:
         top, first, rest = {}, {"lark_grammar": grammar}, []
-    t = turn_tokens(blocks, v)
-    frame = (f"%llguidance {{}}\nstart: {thought_blocks(blocks, v)} <[{t['header']}]> <[{t['text']}]> @answer "
-             f"<[{t['end']}]>\n")
+    if isinstance(blocks, Harmony):  # (no end: the answer's last token is one of the end of the turn)
+        t = harmony_tokens(blocks, v)
+        frame = (f'%llguidance {{}}\nstart: {harmony_messages(blocks, v)} <[{t["channel"]}]> "final" '
+                 f'<[{t["message"]}]> @answer\n')
+    else:
+        t = turn_tokens(blocks, v)
+        frame = (f"%llguidance {{}}\nstart: {thought_blocks(blocks, v)} <[{t['header']}]> <[{t['text']}]> @answer "
+                 f"<[{t['end']}]>\n")
     return json.dumps({**top, "grammars": [{"lark_grammar": frame}, {**first, "name": "answer"}, *rest]},
                       ensure_ascii=False)
 
 
-def compiled(constraint: Constraint, v: Vocab, *, blocks: "Blocks | None" = None) -> Compiled:
+def _opens(blocks: "Blocks | Harmony", v: Vocab) -> tuple[int, ...]:
+    """The tokens that open the answer in a framed grammar (``framed``)."""
+    from .model import Harmony  # (model imports this module)
+
+    if isinstance(blocks, Harmony):
+        t = harmony_tokens(blocks, v)
+        return (t["channel"], *v.tokenizer.tokenize_str("final"), t["message"])
+    return tuple(turn_tokens(blocks, v)[k] for k in ("header", "text"))
+
+
+def compiled(constraint: Constraint, v: Vocab, *, blocks: "Blocks | Harmony | None" = None) -> Compiled:
     """A constraint's grammar for ``v``'s tokens, validated (kept: the last ``COMPILED``); a lenient schema's ignored
     keywords logged once; ``blocks``: a block model's (the answer its text block, after its thoughts: ``framed``; a
     constraint that holds the turn already, ``Constraint.turn``, as it is). ConstraintError: it does not compile
@@ -619,6 +663,7 @@ def compiled(constraint: Constraint, v: Vocab, *, blocks: "Blocks | None" = None
             return _compiled[key]
     grammar = constraint.grammar(v)
     if frame:
+        assert blocks is not None
         grammar = framed(grammar, blocks, v)
     messages: list[str] = []
     if constraint.kind == "json_schema":  # (the schema alone first: its messages without the grammar around it)
@@ -631,7 +676,7 @@ def compiled(constraint: Constraint, v: Vocab, *, blocks: "Blocks | None" = None
             log.info("structured output%s: %s (a lenient schema: the keyword is not enforced)",
                      f" {constraint.name!r}" if constraint.name else "", _message(m))
     out = Compiled(constraint, grammar, turn=constraint.turn or frame,
-                   opens=tuple(turn_tokens(blocks, v)[k] for k in ("header", "text")) if frame else ())
+                   opens=_opens(blocks, v) if frame else ())
     with _compiled_lock:
         _compiled[key] = out
         while len(_compiled) > COMPILED:
@@ -706,7 +751,7 @@ def ends_inside(tokenizer: Any, ids: Sequence[int], opener: str) -> bool:
 
 
 def prompt_thinks(tokenizer: Any, ids: Sequence[int], reasoning: tuple[str, str] | None, think: bool, *,
-                  blocks: "Blocks | None" = None) -> bool:
+                  blocks: "Blocks | Harmony | None" = None) -> bool:
     """Whether the model thinks first after a prompt, as its template rendered it: the prompt ends inside a thought
     (the template opened one) or after an empty one (it closed it), else ``think`` (what the template was asked; a
     model that opens its thought itself). A template may decide against ``enable_thinking`` (inline tags such as

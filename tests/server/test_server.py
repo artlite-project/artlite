@@ -32,6 +32,7 @@ from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from websockets.sync.client import connect as ws_connect
 
+from models.gpt_oss.chat import GptOssChat
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
 from models.sequence import MEDIA
@@ -54,6 +55,8 @@ from .fakes import (
     BOS,
     ENGINES,
     GEMMA,
+    HARMONY,
+    HARMONY_TEMPLATE,
     QWEN,
     TEMPLATE,
     TIME,
@@ -478,6 +481,143 @@ def test_blocks() -> None:
         assert msg == {"role": "assistant", "content": "Yes", "reasoning_content": "A B\n\nEnough."}
         ran = model.tokenizer.decode_bytes(npu.seq[:npu.position]).decode()
         assert ran.endswith(f"{H}{TH}A B\n\nEnough.{E}{H}{TX}Yes{E}"), ran
+
+
+def test_harmony() -> None:
+    """A model that writes its turn as harmony messages (gpt-oss's): the analysis is the thought, the final message and
+    a commentary note the content, a message to a function a call (streamed, its arguments as written); reasoning_format
+    none leaves the thought in the content; no thought is the model's "low", other levels its own; a budget's end of a
+    thought begins the final message, or any with tools; tool_choice and a response format hold the whole turn."""
+    model, npu, engine = make(blocks=HARMONY)
+    model.efforts, model.effort_levels = GptOssChat.efforts, GptOssChat.effort_levels
+    ch, msg, end, con = HARMONY.channel, HARMONY.message, HARMONY.end, HARMONY.constrain
+    start = [HARMONY.start, "assistant"]
+    thought = [ch, "analysis", msg, "Let", " me", " think", end, *start]
+    final = [ch, "final", msg, "The", " answer"]
+    args = '{"city":"Paris"}'
+    call = [ch, "commentary", " to=functions.", "get_weather", " ", con, "json", msg, args]
+    for p in (*thought, *final, *call, "get_time", "{}", '{"ok":', " true}"):
+        model.tokenizer.id(p)  # (the tokens structured output knows: those of its first request)
+    with TestClient(app_of(engine, template=HARMONY_TEMPLATE)) as client:
+        assert wait_ready(engine, 5)
+        caps = client.get("/props").json()["chat_template_caps"]
+        assert caps["reasoning_effort_levels"] == ["low", "medium", "high"] and caps["supports_tools"]
+        assert not caps["supports_parallel_tool_calls"]
+        npu.replies = [[*thought, *final]] * 2
+        evs = events(chat(client, "Q", stream=True))
+        assert deltas(evs, "reasoning_content") == "Let me think" and deltas(evs) == "The answer"
+        assert chat(client, "Q", reasoning_effort="none").json()["choices"][0]["message"] == {
+            "role": "assistant", "content": "The answer", "reasoning_content": "Let me think"}
+        assert model.thought is False and model.variables["reasoning_effort"] == "low"
+        for effort, level in (("minimal", "low"), ("high", "high"), ("xhigh", "high")):
+            npu.replies = [[*final]]
+            assert chat(client, "Q", reasoning_effort=effort).status_code == 200
+            assert model.variables["reasoning_effort"] == level
+        npu.replies = [[*thought, *final]]
+        raw = chat(client, "Q", reasoning_format="none").json()["choices"][0]["message"]
+        assert raw == {"role": "assistant", "content": f"{HARMONY.analysis}Let me think{end}The answer"}
+        # a call after a note, streamed
+        note = [ch, "commentary", msg, "On", " it.", end, *start]
+        npu.replies = [[*thought, *note, *call]]
+        evs = events(chat(client, "Weather?", tools=[WEATHER, TIME], stream=True))
+        assert deltas(evs, "reasoning_content") == "Let me think" and deltas(evs) == "On it."
+        (c,) = streamed_calls(evs)
+        assert (c["name"], c["arguments"]) == ("get_weather", args)
+        assert evs[-2]["choices"][0]["finish_reason"] == "tool_calls"
+        npu.replies = [[*thought, *call]]
+        got = chat(client, "Time?", tools=[WEATHER, TIME], tool_choice="required").json()["choices"][0]
+        assert got["finish_reason"] == "tool_calls" and got["message"]["reasoning_content"] == "Let me think"
+        assert got["message"]["tool_calls"][0]["function"] == {"name": "get_weather", "arguments": args}
+        npu.replies = [[*thought, *call]]  # (tool_choice none: no call)
+        msg_ = chat(client, "Time?", tools=[WEATHER, TIME], tool_choice="none").json()["choices"][0]["message"]
+        ran = model.tokenizer.decode_bytes(npu.seq[:npu.position]).decode()
+        assert "tool_calls" not in msg_ and "to=functions." not in ran, ran
+        rf = {"type": "json_schema", "json_schema": {"name": "o", "schema": {
+            "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}}}
+        npu.replies = [[*thought, ch, "final", msg, '{"ok":', " true}"]]
+        msg_ = chat(client, "Q", response_format=rf).json()["choices"][0]["message"]
+        assert msg_ == {"role": "assistant", "content": '{"ok": true}', "reasoning_content": "Let me think"}
+    with TestClient(app_of(engine, template=HARMONY_TEMPLATE, reasoning_budget_message="Enough.")) as client:
+        thinking = [ch, "analysis", msg, "A", " B", " C", " D"]
+        for tools, after, forced in (([], ["Yes"], f"{end}{HARMONY.turn}{HARMONY.answer}"),
+                                     ([WEATHER], [*final[:3], "Yes"], f"{end}{HARMONY.turn}{HARMONY.answer}")):
+            npu.replies = [thinking, after]
+            body = {"tools": tools} if tools else {}
+            got = chat(client, "Q", reasoning_budget_tokens=2, **body).json()["choices"][0]["message"]
+            assert got == {"role": "assistant", "content": "Yes", "reasoning_content": "A B\n\nEnough."}, got
+            ran = model.tokenizer.decode_bytes(npu.seq[:npu.position]).decode()
+            assert ran.endswith(f"{HARMONY.analysis}A B\n\nEnough.{forced}Yes"), ran
+
+
+def test_harmony_continued() -> None:
+    """A continued message of a harmony model with a grammar of the whole turn (tools, ``tool_choice`` none, a response
+    format): the grammar goes on from the message's header, which the prompt holds; a call cannot be required of a
+    continued final message. Stop strings match no header word, also after a forced end of a thought."""
+    model, npu, engine = make(blocks=HARMONY)
+    turn = model.chat
+
+    def continued(messages: list[dict[str, object]], *, variables: dict[str, object] | None = None,
+                  **kw: object) -> list[int]:
+        """(``GptOssChat.chat_text``'s continuation: the turn's prompt, the message's header, its text so far)"""
+        kind = (variables or {}).get("continue_final_message")
+        if not kind:
+            return turn(messages, variables=variables, **kw)
+        last = messages[-1]
+        text = HARMONY.analysis + str(last["reasoning_content"]) if kind == "reasoning_content" else \
+            HARMONY.answer + str(last["content"])
+        return turn(messages[:-1], variables=variables, **kw) + model.tokenizer.encode(text)
+
+    model.chat = continued
+    ch, msg, end, con = HARMONY.channel, HARMONY.message, HARMONY.end, HARMONY.constrain
+    start = [HARMONY.start, "assistant"]
+    rest = [" still", end, *start]
+    final = [ch, "final", msg, "The", " answer"]
+    args = '{"city":"Paris"}'
+    call = [ch, "commentary", " to=functions.", "get_weather", " ", con, "json", msg, args]
+    value = [ch, "final", msg, '{"ok":', " true}"]
+    for p in (*rest, *final, *call, *value, ch, "analysis", "T", "{}", " more", " text"):
+        model.tokenizer.id(p)
+    rf = {"type": "json_schema", "json_schema": {"name": "o", "schema": {
+        "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}}}
+    q = {"role": "user", "content": "Q"}
+    thought = {"role": "assistant", "content": "", "reasoning_content": "Hm"}
+    text = {"role": "assistant", "content": "Par"}
+
+    def ran() -> str:
+        return model.tokenizer.decode_bytes(npu.seq[:npu.position]).decode()
+
+    with TestClient(app_of(engine, template=HARMONY_TEMPLATE)) as client:
+        assert wait_ready(engine, 5)
+        for body, reply, content in [({"tools": [WEATHER]}, final, "The answer"),
+                                     ({"tools": [WEATHER], "tool_choice": "none"}, final, "The answer"),
+                                     ({"response_format": rf}, value, '{"ok": true}'),
+                                     ({"tools": [WEATHER], "response_format": rf}, value, '{"ok": true}')]:
+            npu.replies = [[*rest, *reply]]
+            got = chat(client, [q, thought], continue_final_message=True, max_tokens=40, **body).json()["choices"][0]
+            assert got["message"] == {"role": "assistant", "content": content, "reasoning_content": " still"}, body
+            assert got["finish_reason"] == "stop" and ran().endswith(f"{HARMONY.analysis}Hm{''.join(rest + reply)}")
+        npu.replies = [[*rest, *call]]
+        got = chat(client, [q, thought], continue_final_message=True, max_tokens=40, tools=[WEATHER],
+                   tool_choice="required").json()["choices"][0]
+        assert got["finish_reason"] == "tool_calls" and got["message"]["reasoning_content"] == " still"
+        assert got["message"]["tool_calls"][0]["function"] == {"name": "get_weather", "arguments": args}
+        for body in ({"tools": [WEATHER]}, {"tools": [WEATHER], "continue_final_message": True},
+                     {"tools": [WEATHER], "tool_choice": "none"}):
+            npu.replies = [[" more", " text"]]
+            got = chat(client, [q, text], max_tokens=40, **body).json()["choices"][0]
+            assert got["message"] == {"role": "assistant", "content": " more text"}, body
+            assert ran().endswith(f"{HARMONY.answer}Par more text"), ran()
+        r = chat(client, [q, text], tools=[WEATHER], tool_choice="required")
+        assert r.status_code == 400 and "cannot be required" in r.json()["error"]["message"]
+        # stop strings
+        for stop, content in ((["final", "assistant", "analysis"], "The answer"), ([" ans"], "The")):
+            npu.replies = [[ch, "analysis", msg, "T", end, *start, *final]]
+            got = chat(client, "Q", stop=stop).json()["choices"][0]["message"]
+            assert got == {"role": "assistant", "content": content, "reasoning_content": "T"}, stop
+        npu.replies = [[ch, "analysis", msg, "T", " text"], final[:]]
+        got = chat(client, "Q", stop=["final", "assistant"], tools=[WEATHER], reasoning_budget_tokens=1,
+                   reasoning_budget_message="").json()["choices"][0]["message"]
+        assert got == {"role": "assistant", "content": "The answer", "reasoning_content": "T"}, (got, ran())
 
 
 def test_preserve_reasoning() -> None:

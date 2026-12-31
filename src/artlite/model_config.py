@@ -1,6 +1,6 @@
 """Model architectures from the metadata of a GGUF file (:class:`LlamaConfig`, :class:`GemmaConfig`,
 :class:`QwenConfig`, :class:`LfmConfig`, :class:`SparkConfig`, :class:`FlintConfig`, :class:`MiniCPM5Config`,
-:class:`InklingConfig`), and where model files live.
+:class:`GptOssConfig`, :class:`InklingConfig`), and where model files live.
 
 Model directories live under :data:`MODELS_DIR` (``ARTLITE_MODELS_DIR``) as ``<org>/<repository>/`` (the Hugging Face
 repository a file comes from):
@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ LLAMA_ORG = LLAMA_ORGS[0]
 SAMPLING_KEYS = ("top_k", "top_p", "min_p", "temp", "penalty_repeat", "penalty_last_n")
 # the drafters' architectures: what is wrong in one costs accepted tokens, never the text
 DRAFTER_ARCHS = ("dflash", "gemma4-assistant")
+# the architectures whose code applies a file's YaRN RoPE scaling
+YARN_ARCHS = ("gpt-oss",)
 # the matrices' scales that the models' code applies (NVFP4 files'), by architecture (names as ``tensor_names``')
 SCALES = {arch: ("blk.ffn_gate_up_exps.scale", "blk.ffn_down_exps.scale") for arch in ("inkling2_loop", "inkling2")}
 
@@ -63,12 +66,14 @@ def _tensor_kinds(gguf: Any) -> dict[str, str]:
 
 
 def _rope_scaling(gguf: Any) -> str | None:
-    """A file's RoPE scaling, or None: as llama.cpp reads it, a file that names no type scales linearly, and a linear
-    factor of 1 is none."""
+    """A file's RoPE scaling that its model's code does not apply, or None: as llama.cpp reads it, a file that names no
+    type scales linearly, and a linear factor of 1 is none; YaRN is applied by ``YARN_ARCHS``."""
     m = gguf.arch_meta
     kind = str(m("rope.scaling.type", "linear"))
     factor = float(m("rope.scaling.factor", m("rope.scale_linear", 0.0))) or 1.0
-    return None if kind == "none" or kind == "linear" and factor == 1.0 else f"{kind} RoPE scaling (rope.scaling.*)"
+    if kind == "none" or kind == "linear" and factor == 1.0 or kind == "yarn" and gguf.arch in YARN_ARCHS:
+        return None
+    return f"{kind} RoPE scaling (rope.scaling.*)"
 
 
 def refusal(gguf: Any) -> str | None:
@@ -481,6 +486,12 @@ def minicpm5_gguf(quant: str = "Q4_K_M", size: str = "15B-A2.5B") -> str:
     """A MiniCPM5 file in openbmb's repositories: size "15B-A2.5B" (the MoE model), "1B" or "2B" (dense)."""
     name = f"MiniCPM5-{size}"
     return os.path.join(MODELS_DIR, "openbmb", f"{name}-GGUF", f"{name}-{quant}.gguf")
+
+
+def gpt_oss_gguf(quant: str = "Q4_K_M") -> str:
+    """A gpt-oss-20b file of unsloth's repository (GGUF architecture ``gpt-oss``): "Q4_K_M" (MXFP4 experts; Q5_0, Q8_0 and
+    Q4_K attention weights)."""
+    return os.path.join(MODELS_DIR, "unsloth", "gpt-oss-20b-GGUF", f"gpt-oss-20b-{quant}.gguf")
 
 
 # (unsloth's repository: its root and ``Mainline_Support/`` files the ``inkling2_loop`` layout, ``Old_Support/``'s
@@ -1189,6 +1200,124 @@ class MiniCPM5Config:
     def rope_inv_freq(self) -> np.ndarray:
         """RoPE frequencies (head_dim / 2,) float64: base^(-2 i / head_dim)."""
         return self.rope_base ** (-np.arange(0, self.head_dim, 2, dtype=np.float64) / self.head_dim)
+
+
+@dataclass(frozen=True)
+class GptOssConfig:
+    """Architecture of OpenAI's gpt-oss (GGUF ``gpt-oss``: gpt-oss-20b), from the metadata of its GGUF file (llama.cpp's
+    ``src/models/openai-moe.cpp``).
+
+    A pre-norm transformer: per layer ``h = x + o(attn(norm1(x)))``, ``x' = h + moe(norm2(h))``, RMSNorm; norm2 is
+    ``post_attention_norm``. Attention: ``num_attention_heads`` query heads over ``num_key_value_heads`` KV heads of
+    ``head_dim``, biases on the q, k, v and o projections, NeoX RoPE with YaRN on every dim (``rope_inv_freq``; q and k
+    times ``rope_scale``), scores q k / sqrt(head_dim), a learned sink per query head (``attn_sinks``: an extra logit
+    in the softmax with no value). Layer kinds (``kinds[l]``): "swa" (the even layers: keys p - ``sliding_window`` +
+    1 .. p) and "full" (all positions). FFN: every layer an MoE of ``n_experts`` experts of ``expert_ffn`` without a
+    shared expert: the ``n_experts_used`` largest router logits (with its bias), weighted by their softmax; an expert is
+    down(g sigmoid(1.702 g) (u + 1)) with g = min(gate x, 7), u = clamp(up x, -7, 7), a bias in each matmul. The LM
+    head is ``output``."""
+
+    vocab_size: int
+    hidden_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    kinds: tuple[str, ...]
+    sliding_window: int
+    rms_norm_eps: float
+    rope_base: float
+    rope_factor: float
+    rope_original_context: int
+    max_position_embeddings: int
+    eos_token_ids: tuple[int, ...]
+    sampling: dict[str, float]
+    n_experts: int
+    n_experts_used: int
+    expert_ffn: int
+
+    ARCHS: ClassVar[tuple[str, ...]] = ("gpt-oss",)
+    # (llama.cpp's end-of-generation tokens of gpt-oss: the end of an answer, of a tool call, of a text; not <|end|>,
+    # which ends a message inside a turn)
+    EOG: ClassVar[tuple[str, ...]] = ("<|return|>", "<|call|>", "<|endoftext|>")
+    moe: ClassVar[bool] = True
+    causal: ClassVar[bool] = True
+    n_dense: ClassVar[int] = 0
+    shared_ffn: ClassVar[int] = 0
+    TENSORS: ClassVar[frozenset[str]] = tensor_names(
+        "token_embd output_norm output",
+        "attn_norm attn_q attn_q.bias attn_k attn_k.bias attn_v attn_v.bias attn_output attn_output.bias attn_sinks "
+        "post_attention_norm ffn_gate_inp ffn_gate_inp.bias ffn_gate_exps ffn_gate_exps.bias ffn_up_exps "
+        "ffn_up_exps.bias ffn_down_exps ffn_down_exps.bias")
+
+    @classmethod
+    def from_gguf(cls, gguf: Any) -> GptOssConfig:
+        """From an ``artlite.gguf_model.GGUFFile``."""
+        assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        check_file(gguf, cls.TENSORS)
+        m = gguf.arch_meta
+        n = int(m("block_count"))
+        hd = int(m("attention.key_length"))
+        assert int(m("attention.value_length", hd)) == hd and int(m("rope.dimension_count", hd)) == hd
+        vocab = gguf.string_count("tokenizer.ggml.tokens")
+        # (the special tokens: the vocabulary's last ones, before the reserved ones)
+        ids = json.loads(gguf.strings_json("tokenizer.ggml.tokens", np.arange(max(0, vocab - 4096), vocab)))
+        eos = [i for i in eos_token(gguf) if i != ids.get("<|end|>")]
+        eos += sorted(ids[t] for t in cls.EOG if t in ids)
+        yarn = str(m("rope.scaling.type", "")) == "yarn"
+        context = int(m("context_length"))
+        return cls(
+            vocab_size=vocab,
+            hidden_size=int(m("embedding_length")),
+            num_hidden_layers=n,
+            num_attention_heads=int(m("attention.head_count")),
+            num_key_value_heads=int(m("attention.head_count_kv")),
+            head_dim=hd,
+            kinds=tuple("full" if i % 2 else "swa" for i in range(n)),
+            sliding_window=int(m("attention.sliding_window")),
+            rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")),
+            rope_base=float(m("rope.freq_base")),
+            rope_factor=float(m("rope.scaling.factor")) if yarn else 1.0,
+            rope_original_context=int(m("rope.scaling.original_context_length", context)),
+            max_position_embeddings=context,
+            eos_token_ids=tuple(dict.fromkeys(eos)),
+            sampling=_sampling(gguf),
+            n_experts=int(m("expert_count")),
+            n_experts_used=int(m("expert_used_count")),
+            expert_ffn=int(m("expert_feed_forward_length")),
+        )
+
+    def layers(self, kind: str) -> list[int]:
+        """The layers of a kind ("swa", "full"; "moe", "dense": by FFN)."""
+        if kind in ("moe", "dense"):
+            return list(range(self.num_hidden_layers)) if kind == "moe" else []
+        return [i for i, k in enumerate(self.kinds) if k == kind]
+
+    def moe_layer(self, layer: int) -> bool:
+        return True
+
+    @property
+    def q_per_kv(self) -> int:
+        return self.num_attention_heads // self.num_key_value_heads
+
+    @property
+    def rope_scale(self) -> float:
+        """YaRN's attention factor, which multiplies the rotated q and k: 0.1 ln(rope_factor) + 1."""
+        return 0.1 * math.log(self.rope_factor) + 1.0
+
+    def rope_inv_freq(self) -> np.ndarray:
+        """RoPE frequencies (head_dim / 2,) float64 of every layer, with YaRN as ggml computes it: f_i = base^(-2 i /
+        head_dim), divided by ``rope_factor`` from pair ``high`` on, unchanged up to pair ``low``, blended linearly
+        between them; low / high: head_dim ln(orig / (b 2 pi)) / (2 ln base) with b = 32 / 1, floored / ceiled."""
+        d = self.head_dim
+        f = self.rope_base ** (-np.arange(0, d, 2, dtype=np.float64) / d)
+        if self.rope_factor == 1.0:
+            return f
+        low, high = (d * math.log(self.rope_original_context / (beta * 2 * math.pi)) / (2 * math.log(self.rope_base))
+                     for beta in (32.0, 1.0))
+        low, high = max(0, math.floor(low)), min(d - 1, math.ceil(high))
+        mix = 1 - np.clip((np.arange(d // 2) - low) / max(0.001, high - low), 0, 1)
+        return f * (mix + (1 - mix) / self.rope_factor)
 
 
 @dataclass(frozen=True)

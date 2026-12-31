@@ -15,6 +15,7 @@ from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
 from .. import structured
+from ..model import Blocks, Harmony
 from ..sampling import TOP_K_ALL, Sampling
 from ..sequence import Sequence, token_ids
 from ..templating import chat_template, effort_levels, thought_end
@@ -94,9 +95,10 @@ class ApiContext:
     properties (``syntax``: its tool calls, None: it takes no tools; ``parallel_calls``: several of them in a message,
     ``parallel_calls``; ``typed``, ``typed_results``: content as text parts, a tool result's; ``first``: a system message only first; ``loads``: deferred tools, ``loads_tools``;
     ``efforts``: the ``reasoning_effort`` levels it renders distinctly (``none`` among them where it renders a dedicated
-    one: Inkling's effort 0); ``keeps_reasoning``: it can keep the earlier answers' thoughts, ``keeps_reasoning``;
-    ``thought_end``: what it writes after a thought, ``templating.thought_end``), ``store`` (the Responses API's, for
-    ``previous_response_id``), ``replies`` (the spoken replies: their audio ids in later turns)."""
+    one: Inkling's effort 0; a model that declares its levels, ``Model.effort_levels``: those); ``keeps_reasoning``: it
+    can keep the earlier answers' thoughts, ``keeps_reasoning``; ``thought_end``: what it writes after a thought,
+    ``templating.thought_end``), ``store`` (the Responses API's, for ``previous_response_id``), ``replies`` (the spoken
+    replies: their audio ids in later turns)."""
 
     def __init__(self, engine: Engine, options: Options, info: ModelInfo):
         self.engine, self.options, self.info = engine, options, info
@@ -107,13 +109,19 @@ class ApiContext:
         self.typed_results = self.typed and takes_parts(info.chat_template, result=True)
         self.first = system_first(info.chat_template)
         self.loads = self.typed_results and loads_tools(info.chat_template)
-        self.efforts = effort_levels(info.chat_template) if info.chat_template else []
+        self._efforts = effort_levels(info.chat_template) if info.chat_template else []
         self.keeps_reasoning = keeps_reasoning(info.chat_template)
         self.store = agents.Store()
         self.replies = Replies()
         self.prompts = PromptBuilder(self)
         self.ahead = RunAhead(self)
         self.starting = 0  # (chat requests between ``start`` and the engine: nothing is rendered ahead meanwhile)
+
+    @property
+    def efforts(self) -> list[str]:
+        """The ``reasoning_effort`` levels: the loaded model's own (``Model.effort_levels``), else the template's."""
+        levels = self.engine.model.effort_levels if self.engine.model is not None else None
+        return self._efforts if levels is None else list(levels)
 
     @functools.cached_property
     def thought_end(self) -> str:
@@ -315,7 +323,7 @@ class ApiContext:
         self.engine.submit(j)
         return j, events
 
-    def thought_budget(self, req: ChatRequest) -> tuple[int, str, str, bool]:
+    def thought_budget(self, req: ChatRequest, *, calls: bool = False) -> tuple[int, str, str, bool]:
         """llama-server's reasoning budget of a chat request: a thought's tokens at most (its
         ``reasoning_budget_tokens``, else ``thinking_budget_tokens``, the web UI's and Anthropic's; -1 or none: its
         ``reasoning_effort``'s, ``EFFORT_BUDGETS``, where the template renders no levels of its own - Qwen3.8's and
@@ -323,7 +331,8 @@ class ApiContext:
         ``Job.thought_end``: in a separate paragraph), the template's own end of a thought after it (``thought_end``:
         Qwen's ``"\\n</think>\\n\\n"``, so that the next request, which renders the cut thought again, continues
         the cached tokens; llama-server forces the message and the close marker alone) and whether the control route
-        may end it (``reasoning_control``)."""
+        may end it (``reasoning_control``). A harmony model's end of a thought begins its next message
+        (``Harmony.thought_end``): the final one, or with ``calls`` (the answer may be a call) one of its choice."""
         model = self.engine.model
         n = req.reasoning_budget_tokens if req.reasoning_budget_tokens is not None else req.thinking_budget_tokens
         if n is not None and n < -1:
@@ -335,7 +344,8 @@ class ApiContext:
             n = self.options.reasoning_budget if n is None else n
         message = req.reasoning_budget_message if req.reasoning_budget_message is not None else \
             self.options.reasoning_budget_message
-        return n, message.strip(), self.thought_end, bool(req.reasoning_control)
+        end = model.blocks.thought_end(calls=calls) if isinstance(model.blocks, Harmony) else self.thought_end
+        return n, message.strip(), end, bool(req.reasoning_control)
 
     async def start(self, req: ChatRequest, *, api: str = "chat", conv_id: str | None = None, cid: str = "",
                     request: Request | None = None) -> tuple[Job, asyncio.Queue[tuple[str, dict[str, Any]]]]:
@@ -359,6 +369,10 @@ class ApiContext:
             raise not_supported("audio output is not supported by artlite-server")
         req.messages = await prompts.fetched(req.messages)  # (once: the prompt may be rendered again)
         fns, calls = prompts.calls_of(req)
+        if calls is not None and calls.choice != "auto" and cont == "content" and \
+                isinstance(self.engine.model.blocks, Harmony):
+            raise bad_request("tool_choice: a call cannot be required of a continued final message (a harmony call "
+                              "is a message of its own)")
         got = self.constraint(req, tools=calls is not None)
         grammar = await self.compile(got, calls=calls, chat=True)
         ban: tuple[int, ...] = ()
@@ -374,7 +388,7 @@ class ApiContext:
         messages = hinted(req.messages, hint)
         ids, think = await prompts.render(messages, req.chat_template_kwargs, effort=req.reasoning_effort,
                                           tools=fns, cont=cont, request=request)
-        budget = self.thought_budget(req)
+        budget = self.thought_budget(req, calls=calls is not None)
         if budget[:2] == (0, "") and not budget[3] and cont is None and prompts.inside(ids):
             # a thought of no token and no message: the template's prompt without a thought where the next request
             # renders this answer's empty thought in its tokens (Qwen's "<think>\n\n</think>\n\n"; the end forced
@@ -397,11 +411,11 @@ class ApiContext:
         # thought is empty (Qwen's "<think>\n" then becomes "<think>\n\n</think>", which changes the prompt's last
         # token). A checkpoint where the last message begins lets the next turn continue from there; where the message
         # before it has a hint, which the next request's does not, one where that begins (the last one of the prompt
-        # of a model of blocks, whose prompt opens no turn).
+        # of a model of blocks (``Blocks``), whose prompt opens no turn).
         keeps = prompts.template_options(req.chat_template_kwargs)[1] and self.keeps_reasoning
         mark = int(not keeps or (cont is None and prompts.inside(ids)))
         if messages is not req.messages:
-            mark = 1 if self.engine.model.blocks is not None else 2
+            mark = 1 if isinstance(self.engine.model.blocks, Blocks) else 2
         return self.job(req, ids, think=think, reasoning=reasoning, max_tokens=req.max_completion_tokens,
                         conv_id=conv_id, tools=calls, mark=mark, grammar=grammar, ban=ban,
                         opened=True if cont == "reasoning_content" else None, budget=budget, cid=cid,

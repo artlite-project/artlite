@@ -13,6 +13,7 @@ model writes a call, parsed as the text streams (``Parser``: text in, content an
 | ``Inkling`` | Inkling 2 | a block of the turn ``<|message_model|>NAME<|content_invoke_tool_json|>{"name":NAME,"args":{...}}<|end_message|>`` |
 | ``MiniCPM5`` | MiniCPM5 | ``<function name="NAME"><param name="K">V</param>...</function>``, no wrapper; V as it is or in ``<![CDATA[...]]>`` |
 | ``Hermes`` | Qwen3 | ``<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>`` |
+| ``Harmony`` | gpt-oss | a message ``<|channel|>commentary to=functions.NAME <|constrain|>json<|message|>{...}<|call|>`` |
 
 A Qwen parameter's value is the text up to ``</parameter>`` (one newline after the tag and one before the closing tag
 are the syntax's): a string where the function's schema allows only strings, streamed as it comes; otherwise JSON when
@@ -21,12 +22,12 @@ string (Qwen writes True and False). A GLM-4.5 value (``<arg_value>``) the same,
 (GLM-4.5's newlines) dropped, and a MiniCPM5 value (``<param>``) the same, nothing dropped but the CDATA markers
 around it (llama.cpp's; a ``]]>`` that ``</param>`` does not follow is the value's). A Gemma, Llama or Hermes call goes out
 whole at its end, its arguments typed the same way (``typed``). An Inkling call's name is its JSON's (llama.cpp's: a
-model may write none before the marker), its arguments the JSON as written, streamed. A call that does not parse is
-content.
+model may write none before the marker), its arguments the JSON as written, streamed. A Harmony call's name is its
+header's, its arguments the message's text as written, streamed. A call that does not parse is content.
 
 An argument that no JSON text carries to a client is not a value (``_json_value``: ``NaN``, ``Infinity``, half a
 surrogate pair, lists and objects nested more than ``MAX_DEPTH`` deep): a Qwen, GLM-4.5 or MiniCPM5 value is then its
-text, a Gemma, Llama or Hermes call content. An Inkling call's arguments go out as written.
+text, a Gemma, Llama or Hermes call content. An Inkling or Harmony call's arguments go out as written.
 
 A call is held to the request's functions by a grammar built from these parsers' texts (``call_grammar``): its name
 is one of theirs, its arguments follow the function's schema in this syntax. Without it a model invents names
@@ -1084,7 +1085,37 @@ class LlamaParser(Parser):
         return out
 
 
-class InklingParser(Parser):
+class JsonParser(Parser):
+    """Calls whose arguments are a JSON value streamed as it is written: where it ends (``_scan``)."""
+
+    depth, quoted, escape = 0, False, False  # (the value's JSON so far)
+
+    def _scan(self, b: str) -> int | None:
+        """Where the arguments' JSON value ends in ``b`` (its state carried from the text before), or None: not yet."""
+        for i, c in enumerate(b):
+            if self.quoted:
+                if self.escape:
+                    self.escape = False
+                elif c == "\\":
+                    self.escape = True
+                elif c == '"':
+                    self.quoted = False
+                    if self.depth == 0:  # (a string value)
+                        return i + 1
+            elif c == '"':
+                self.quoted = True
+            elif c in "{[":
+                self.depth += 1
+            elif c in "}]" or (c == "," and self.depth == 0):
+                if self.depth == 0:  # (a scalar value: the call's own brace or comma follows it)
+                    return i
+                self.depth -= 1
+                if self.depth == 0:
+                    return i + 1
+        return None
+
+
+class InklingParser(JsonParser):
     """Inkling's calls (``Inkling``): blocks of the turn (a ``textflow.BlockSplitter`` passes them as content, their
     markers kept) ``<|message_model|>NAME<|content_invoke_tool_json|>{"name":NAME,"args":{...}}<|end_message|>``; the
     name the JSON's, the arguments streamed as written (a JSON value, up to its end); a block that is no call is
@@ -1098,7 +1129,7 @@ class InklingParser(Parser):
         super().__init__(functions, parallel=parallel)
         self.state = "text"  # text, name (after the header), head (after the marker), args, tail (after the args)
         self.block = ""  # (the call's text so far: content again if it is no call)
-        self.depth, self.quoted, self.escape, self.lead = 0, False, False, False  # (the arguments' JSON so far)
+        self.lead = False  # (the arguments' value has begun)
 
     def _not_call(self, out: list[Part]) -> None:
         if self.cut:
@@ -1183,29 +1214,93 @@ class InklingParser(Parser):
         self.state = "text"
         return True
 
-    def _scan(self, b: str) -> int | None:
-        """Where the arguments' JSON value ends in ``b`` (its state carried from the text before), or None: not yet."""
-        for i, c in enumerate(b):
-            if self.quoted:
-                if self.escape:
-                    self.escape = False
-                elif c == "\\":
-                    self.escape = True
-                elif c == '"':
-                    self.quoted = False
-                    if self.depth == 0:  # (a string value)
-                        return i + 1
-            elif c == '"':
-                self.quoted = True
-            elif c in "{[":
-                self.depth += 1
-            elif c in "}]" or (c == "," and self.depth == 0):
-                if self.depth == 0:  # (a scalar value: the call's own brace or comma follows it)
-                    return i
-                self.depth -= 1
-                if self.depth == 0:
-                    return i + 1
-        return None
+
+class HarmonyParser(JsonParser):
+    """gpt-oss's calls (``Harmony``), as ``textflow.HarmonySplitter`` passes them however the model wrote their headers:
+    ``<|channel|>commentary to=functions.NAME<|message|>`` JSON, then ``<|end|>`` where the message has one
+    (``<|call|>``, which ends the generation, reaches no parser). The arguments are streamed as written; the call is
+    complete where their JSON object ends, at the message's end, or at the generation's unless a limit cut it."""
+
+    OPEN, CALL, CLOSE = "<|channel|>commentary to=functions.", "<|message|>", "<|end|>"
+    NAME_HEAD, NAME_END = OPEN, CALL
+    LONGEST = 256  # a name's characters at most
+
+    def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
+        super().__init__(functions, parallel=parallel)
+        self.state = "text"  # text, name, args, tail (after the arguments, to the message's end)
+        self.lead = self.object = False  # (the arguments have begun; they are an object, which ends them)
+
+    def _feed(self, text: str) -> list[Part]:
+        self.buf += text
+        out: list[Part] = []
+        while self._step(out):
+            pass
+        return out
+
+    def _flush(self) -> list[Part]:
+        out: list[Part] = []
+        while self._step(out, final=True):
+            pass
+        if self.state == "args" and not self.cut:
+            self._end_call(out)
+        return out
+
+    def _end_call(self, out: list[Part]) -> None:
+        if not self.lead:
+            out.append(("tool_call", ToolCall(self.started - 1, arguments="{}")))
+        self._ended()
+        self.state = "tail"
+
+    def _step(self, out: list[Part], *, final: bool = False) -> bool:
+        """One step of the parse; False: it waits for more text."""
+        b = self.buf
+        if self.state == "text":
+            if self.done:  # (the generation ends here)
+                self.buf = ""
+                return False
+            if self._text(out, self.OPEN, final=final) < 0:
+                return False
+            self.state = "name"
+            return True
+        if self.state == "name":
+            i = b.find(self.CALL)
+            if 0 < i <= self.LONGEST and self.CLOSE not in b[:i]:
+                out.append(("tool_call", self._begin(b[:i])))
+                self.buf, self.state = b[i + len(self.CALL):], "args"
+                self.depth, self.quoted, self.escape, self.lead = 0, False, False, False
+                return True
+            if not final and len(b) <= self.LONGEST and self.CLOSE not in b:
+                return False
+            if self.cut:
+                self._drop()
+                return False
+            self._content(out, self.gap + self.OPEN)  # (not a call: what follows is read as text again)
+            self.state = "text"
+            return True
+        if self.state == "args":
+            if not self.lead:  # (blanks before the value dropped)
+                b = self.buf = b.lstrip()
+            i = b.find(self.CLOSE)
+            limit = i if i >= 0 else len(b) - (0 if final else held(b, (self.CLOSE,)))
+            if limit and not self.lead:
+                self.lead, self.object = True, b[0] == "{"
+            end = self._scan(b[:limit]) if self.object else None
+            stop = limit if end is None else end
+            frag, self.buf = b[:stop], b[stop:]
+            if frag:
+                out.append(("tool_call", ToolCall(self.started - 1, arguments=frag)))
+            if end is None and i < 0:
+                return False
+            self._end_call(out)
+            return True
+        # tail: what follows the arguments, dropped to the message's end
+        i = b.find(self.CLOSE)
+        if i < 0:
+            self.buf = "" if final else b[len(b) - held(b, (self.CLOSE,)):]
+            return False
+        self.buf = b[i + len(self.CLOSE):]
+        self.state = "text"
+        return True
 
 
 @dataclass(frozen=True)
@@ -1258,13 +1353,17 @@ INKLING = Syntax("inkling", InklingParser, InklingParser.OPEN,
 HERMES = Syntax("hermes", HermesParser, '<tool_call>\n{"name": "', '<tool_call>\n{{"name": {qname}, "arguments": ',
                 gap="\n\n", ends=("<tool_call>",))
 MINICPM5 = Syntax("minicpm5", MiniCPM5Parser, '<function name="', '<function name="{name}">', gap="\n\n")
+HARMONY = Syntax("harmony", HarmonyParser, HarmonyParser.OPEN,
+                 HarmonyParser.OPEN + "{name} <|constrain|>json<|message|>")
 
 
 def syntax_of(template: str) -> Syntax | None:
     """The tool-call syntax of a chat template's source (as llama.cpp's ``common_chat_template_detect_params_init``
-    and its autoparser find these seven), or None: the template takes no tools."""
+    and its autoparser find these eight), or None: the template takes no tools."""
     if InklingParser.CALL in template and "<|message_model|>" in template:
         return INKLING
+    if "<|channel|>commentary" in template and "functions." in template:
+        return HARMONY
     if "'<|tool_call>call:'" in template:
         return GEMMA4
     # (the guidelines' line too: K2 Horizon's template writes ``<function name=`` and ``<param name=`` unquoted)

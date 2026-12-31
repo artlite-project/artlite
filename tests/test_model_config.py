@@ -24,7 +24,8 @@ LAYER = ("blk.0.attn_norm.weight", "blk.1.attn_q.weight")
 # each configuration's files here: (architecture, the tensors and the metadata that make a file its own)
 FILES: dict[type, list[tuple[str, tuple[str, ...], dict[str, bool]]]] = {
     **{c: [(a, LAYER, {}) for a in c.ARCHS] for c in (mc.LlamaConfig, mc.LfmConfig, mc.SparkConfig, mc.FlintConfig,
-                                                      mc.MiniCPM5Config, mc.InklingConfig, mc.QwenConfig)},
+                                                      mc.MiniCPM5Config, mc.GptOssConfig, mc.InklingConfig,
+                                                      mc.QwenConfig)},
     mc.GemmaConfig: [("gemma4", LAYER, {})],
     mc.DFlashConfig: [("dflash", LAYER, {})],
     mc.DSpineConfig: [("dflash", (*LAYER, "dspine_codebook.weight"), {})],
@@ -114,6 +115,31 @@ def test_old_rope_scale(tmp_path: Path) -> None:
     assert mc.refusal(_file(tmp_path / "b.gguf", "llama", llama__rope__scale_linear=1.0)) is None
 
 
+@pytest.mark.parametrize("scaling, refused", [
+    ({"type": "yarn", "factor": 32.0}, False), ({"type": "linear", "factor": 4.0}, True), ({"factor": 4.0}, True),
+    ({"type": "longrope"}, True)])
+def test_applied_yarn(tmp_path: Path, scaling: dict[str, float | str], refused: bool) -> None:
+    """gpt-oss's YaRN is applied by its code: not refused; another scaling type of it is."""
+    meta = {f"gpt-oss.rope.scaling.{k}": v for k, v in scaling.items()}
+    assert (mc.refusal(_file(tmp_path / "m.gguf", "gpt-oss", **meta)) is not None) == refused
+
+
+def test_gpt_oss() -> None:
+    """gpt-oss-20b's configuration: its layer kinds, the tokens that end a turn (not <|end|>) and YaRN's frequencies, as
+    ggml's: the first 9 pairs unchanged, from pair 18 on divided by the factor, blended between them."""
+    g = GGUFFile(skeletons.path(mc.gpt_oss_gguf()))
+    cfg = mc.GptOssConfig.from_gguf(g)
+    assert cfg.kinds == ("swa", "full") * 12 and cfg.layers("swa") == list(range(0, 24, 2))
+    assert cfg.layers("moe") == list(range(24)) and not cfg.layers("dense")
+    assert (cfg.hidden_size, cfg.expert_ffn, cfg.n_experts, cfg.n_experts_used, cfg.q_per_kv) == (2880, 2880, 32, 4, 8)
+    assert sorted(cfg.eos_token_ids) == [199999, 200002, 200012]  # (<|endoftext|>, <|return|>, <|call|>)
+    assert cfg.rope_scale == pytest.approx(1.3465736, abs=1e-6)
+    plain = 150000.0 ** (-np.arange(32) / 32)
+    inv = cfg.rope_inv_freq()
+    assert np.allclose(inv[:9], plain[:9]) and np.allclose(inv[18:], plain[18:] / 32)
+    assert np.allclose(inv[13], plain[13] * (0.5 + 0.5 / 32))
+
+
 def test_unread_tensors(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Tensors the model's code does not read are named in one warning per file, a kind of them once."""
     extra = [f"blk.{layer}.{name}" for layer in range(3) for name in ("attn_q.bias", "attn_k.bias")]
@@ -133,7 +159,8 @@ def test_unread_tensors(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Non
                                     mc.qwen3_gguf(), mc.minicpm5_gguf("Q4_K_M", "1B"), mc.decision_gguf("kai"),
                                     mc.moss_gguf())),
     (mc.GemmaConfig, mc.gemma_gguf()), (mc.SparkConfig, mc.spark_gguf()), (mc.FlintConfig, mc.flint_gguf()),
-    (mc.MiniCPM5Config, mc.minicpm5_gguf()), (mc.InklingConfig, mc.inkling_gguf()),
+    (mc.MiniCPM5Config, mc.minicpm5_gguf()), (mc.GptOssConfig, mc.gpt_oss_gguf()),
+    (mc.InklingConfig, mc.inkling_gguf()),
     *((mc.LfmConfig, p) for p in (mc.lfm3_gguf(), mc.lfm3omni_gguf(), mc.d1_gguf())),
     *((mc.QwenConfig, p) for p in (mc.qwen_gguf(), mc.unsloth_mtp_gguf(), mc.occamy_gguf(), mc.swift_gguf(),
                                    mc.minicpmv_gguf(), mc.decision_gguf("kev"), mc.qwen4_gguf(), mc.qwen4_gsq_gguf(),

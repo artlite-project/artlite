@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from artlite.decode.model import HostRecords
 from models.lfm3a.host import asr_system
-from models.model import Blocks, Capabilities, Model
+from models.model import Blocks, Capabilities, Harmony, Model
 from models.npu_model import Checkpoint, NpuModel
 from models.readouts import Readouts
 from models.sampling import LogitsLike, Mask, Penalties, Probs, Sampling, top_logits
@@ -38,9 +38,10 @@ from models.server.settings import ModelInfo, Options
 VOCAB = 2048
 BLOCKS = Blocks("<|message_model|>", "<|content_thinking|>", "<|content_text|>", "<|end_message|>",
                 call="<|content_invoke_tool_json|>")  # (Inkling's)
-SPECIAL = ["<s>", "</s>", "<|system|>", "<|user|>", "<|assistant|>", *BLOCKS.tokens, "<think>", "</think>",
-           "<|channel>thought", "<channel|>", "<tool_call>", "</tool_call>"]  # (single tokens in a text; the first
-CONTROL = 10  # CONTROL control tokens, the blocks' among them, the rest user-defined: text a model writes, Qwen's tags)
+HARMONY = Harmony()  # (gpt-oss's)
+SPECIAL = ["<s>", "</s>", "<|system|>", "<|user|>", "<|assistant|>", *BLOCKS.tokens, *HARMONY.tokens, "<think>",
+           "</think>", "<|channel>thought", "<channel|>", "<tool_call>", "</tool_call>"]  # (single tokens in a text)
+CONTROL = 15  # CONTROL control tokens, the blocks' and messages' among them, the rest user-defined: Qwen's tags, text)
 BOS, EOS = 0, 1
 QWEN = ("<think>", "</think>")
 GEMMA = ("<|channel>thought", "<channel|>")
@@ -54,6 +55,9 @@ BLOCKS_TEMPLATE = (  # (Inkling's turn of blocks: its tool-call syntax, its thou
     '{"name":{{ c.function.name|tojson }},"args":{{ c.function.arguments|tojson }}}<|end_message|>{%- endfor -%}'
     "</s>{%- else -%}<|{{ m.role }}|>{{ m.content }}{%- endif -%}{%- endfor -%}"
     "{{ {'low': 'L', 'high': 'H'}.get(reasoning_effort, '') }}")
+HARMONY_TEMPLATE = (  # (gpt-oss's: its tool-call syntax, a message's first call alone written, any reasoning_effort)
+    "{%- for m in messages if m.tool_calls -%}<|channel|>commentary to=functions.{{ m.tool_calls[0].function.name }}"
+    "{%- endfor -%}Reasoning: {{ reasoning_effort }}")
 
 
 CHARS = "\t\n\r" + "".join(map(chr, range(32, 127)))  # (``chars``: separate pieces from the start)
@@ -109,17 +113,21 @@ class FakeTokenizer:
 
 class FakeModel(Model):
     """``reasoning``: the thought markers (QWEN: the prompt opens the thought when the model thinks); ``blocks``: a turn
-    of blocks (``BLOCKS``, Inkling's: the model opens its own, the prompt opens no turn); ``takes``: the
+    of blocks (``BLOCKS``, Inkling's: the model opens its own, the prompt opens no turn) or of messages (``HARMONY``,
+    gpt-oss's: the prompt opens the first one); ``takes``: the
     ``reasoning_effort`` levels its template takes (Qwen3.8's raises for another; None: any); ``efforts``: the model's
     mapping of the levels (``Model.efforts``)."""
 
     name = "Fake"
 
-    def __init__(self, *, reasoning: tuple[str, str] | None = None, chars: bool = True, blocks: Blocks | None = None):
+    def __init__(self, *, reasoning: tuple[str, str] | None = None, chars: bool = True,
+                 blocks: Blocks | Harmony | None = None):
         self.tokenizer = FakeTokenizer(chars=chars)
         self.eos_token_ids = (EOS,)
         self.blocks = blocks
-        if blocks is not None:
+        if isinstance(blocks, Harmony):
+            reasoning = (blocks.analysis, blocks.end)
+        elif blocks is not None:
             reasoning = (blocks.header + blocks.thought, blocks.end)
         self.reasoning = reasoning
         self.markers = tuple(SPECIAL[5:])  # (the special tokens but the turns': the blocks', thoughts', calls')
@@ -147,6 +155,8 @@ class FakeModel(Model):
             calls = "".join(f" call {c['function']['name']} {json.dumps(c['function']['arguments'])}"
                             for c in m.get("tool_calls") or [])
             text += f"<|{m['role']}|>{m['content']}{calls}"
+        if isinstance(self.blocks, Harmony):
+            return self.tokenizer.encode(text + self.blocks.turn)
         if self.blocks is not None:  # (the model opens its own blocks)
             return self.tokenizer.encode(text)
         text += "<|assistant|>"
@@ -510,7 +520,7 @@ def wait_ready(engine: Engine, timeout: float) -> bool:
 
 def make(*, reasoning: tuple[str, str] | None = None, load: object = None, vision: bool = False, audio: bool = False,
          turns: tuple[str, str] | None = None, cache: dict[str, int] | None = None, chars: bool = True,
-         blocks: Blocks | None = None, **kw: object) -> tuple[FakeModel, FakeNpu, Engine]:
+         blocks: Blocks | Harmony | None = None, **kw: object) -> tuple[FakeModel, FakeNpu, Engine]:
     """A fake model's engine, started (and loaded, unless ``load`` is given: a request before that answers 503):
     ``turns``: the model's ``turn`` and ``user_turn`` (its prompt cache's marks),
     ``cache``: the prompt cache's options; ``chars``: the tokenizer's ``chars``; ``blocks``: the model's

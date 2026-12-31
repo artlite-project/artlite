@@ -19,6 +19,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import (
     gemma_gguf,
+    gpt_oss_gguf,
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
@@ -30,12 +31,15 @@ from artlite.model_config import (
 from models import model_class
 from models import structured as S
 from models.detokenizer import Marks, StreamDecoder
+from models.gpt_oss.chat import GptOssChat
 from models.inkling2.inkling import Inkling
+from models.model import Harmony
 from models.server import call_grammar as CG
-from models.server.textflow import BlockSplitter
+from models.server.textflow import BlockSplitter, HarmonySplitter
 from models.server.tools import (
     GEMMA4,
     GLM45,
+    HARMONY,
     HERMES,
     INKLING,
     LLAMA3,
@@ -49,9 +53,11 @@ from models.server.tools import (
 )
 
 from .test_tools import (
+    ANALYSIS,
     CODE,
     GEMMA,
     GLM,
+    HARMONY_VECTORS,
     HERMES_VECTORS,
     INKLING_VECTORS,
     LLAMA,
@@ -62,6 +68,8 @@ from .test_tools import (
     cpm_call,
     cpm_raw,
     glm_call,
+    harmony_call,
+    harmony_parse,
     hermes_call,
     inkling_parse,
     parse,
@@ -70,6 +78,7 @@ from .test_tools import (
 
 TAGS = ["<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", '<|"|>']  # (user-defined: text, one token)
 BLOCKS = Inkling.blocks
+MESSAGES = Harmony()
 SPECIALS = ["<|end|>", *BLOCKS.tokens]  # (control: the end of the turn, Inkling's blocks' markers)
 H, TH, TX, CALL, E = BLOCKS.header, BLOCKS.thought, BLOCKS.text, BLOCKS.call, BLOCKS.end
 
@@ -134,7 +143,8 @@ MV = S.Vocab(MARKED, 0, [MARKED.pieces.index(b"<|end|>")])
 
 
 def grammar(syntax: Syntax, fns: list[dict], v: S.Vocab = V, **kw: object) -> str:
-    return S.compiled(CG.answer(Calls(syntax, fns, **kw), v, blocks=BLOCKS if syntax is INKLING else None), v).grammar
+    blocks = {INKLING: BLOCKS, HARMONY: MESSAGES}.get(syntax)
+    return S.compiled(CG.answer(Calls(syntax, fns, **kw), v, blocks=blocks), v).grammar
 
 
 def ink_call(name: str, args: str) -> str:
@@ -268,6 +278,87 @@ def test_inkling_digits() -> None:
     assert not (b[TOY.encode("1")[0] >> 5] >> (TOY.encode("1")[0] & 31)) & 1  # (the run's bound)
 
 
+class HarmonyToy(Toy):
+    """``Toy`` with gpt-oss's markers and ends of a turn as control tokens."""
+
+    MARKS = (*MESSAGES.tokens, "<|call|>", "<|return|>")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.marks = {m: len(self.pieces) + i for i, m in enumerate(self.MARKS)}
+        self.pieces += [m.encode() for m in self.MARKS]
+        self.special += self.marks.values()
+
+    def encode(self, text: str) -> list[int]:
+        parts = re.split("(" + "|".join(map(re.escape, self.MARKS)) + ")", text)
+        return [t for p in parts for t in ([self.marks[p]] if p in self.marks else self.encode_plain(p))]
+
+
+HT = HarmonyToy()
+HV = S.Vocab(HT, 0, [HT.marks["<|call|>"], HT.marks["<|return|>"]])
+
+
+def harmony_grammar(**kw: object) -> str:
+    calls = Calls(HARMONY, TOOLS, **kw)  # ty: ignore[invalid-argument-type]
+    return S.compiled(CG.answer(calls, HV, blocks=MESSAGES), HV).grammar
+
+
+def test_harmony_vectors() -> None:
+    """gpt-oss's vectors (``test_tools``) under the grammar (auto): a turn is taken when it ends with a final message or
+    a whole call of a function, its arguments the schemas'; a built-in tool's, a call without arguments or cut is
+    not."""
+    g = harmony_grammar()
+    want = [True, True, True, True, True, False, False, False, False, True]
+    assert len(want) == len(HARMONY_VECTORS)
+    for (text, _thought, _content, _calls), good in zip(HARMONY_VECTORS, want, strict=True):
+        assert takes(g, HT.encode(text), HV) == good, text
+
+
+def test_harmony_modes() -> None:
+    """gpt-oss's calls: auto, thoughts and notes then a call or the final message; required, a call after them; a named
+    function's alone; a JSON response format beside the tools: a call or the value in the final message; a response
+    format alone (``structured.framed``) and tool_choice none (``no_calls``): no call; the markers as tokens alone."""
+    call = harmony_call("get_time", '{"city":"Paris"}')
+    role = harmony_call("get_time", '{"city":"Paris"}', role=True)
+    other = harmony_call("get_weather", '{"city":"Rome"}')
+    final = "<|channel|>final<|message|>Sure."
+    thought = ANALYSIS
+    note = "<|channel|>commentary<|message|>Let me look.<|end|><|start|>assistant"
+    auto = harmony_grammar()
+    for text in (call, role, final, thought + call, thought + note + thought + role, thought + final,
+                 "<|channel|>final <|constrain|>json<|message|>{}",
+                 thought + HARMONY.opener("get_time") + '{"city":"a"}'):
+        assert takes(auto, HT.encode(text), HV), text
+    for text in (thought, "Sure.", thought + "Sure.", call + other, call + "<|end|>", final + "<|end|>",
+                 harmony_call("nope", "{}"), harmony_call("get_time", '{"town":"a"}')):
+        assert not takes(auto, HT.encode(text), HV), text
+    required = harmony_grammar(choice="required")
+    assert takes(required, HT.encode(thought + call), HV) and not takes(required, HT.encode(thought + final), HV)
+    named = harmony_grammar(choice="required", name="get_weather", parallel=False)
+    assert takes(named, HT.encode(thought + other), HV) and not takes(named, HT.encode(call), HV)
+    rf = S.Constraint.json_schema({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]})
+    value = '<|channel|>final<|message|>{"ok": true}'
+    both = S.compiled(CG.answer(Calls(HARMONY, TOOLS), HV, rf, blocks=MESSAGES), HV).grammar
+    assert takes(both, HT.encode(thought + call), HV) and takes(both, HT.encode(thought + value), HV)
+    assert not takes(both, HT.encode(thought + final), HV)
+    framed = S.compiled(rf, HV, blocks=MESSAGES)
+    assert framed.turn and takes(framed.grammar, HT.encode(thought + note + value), HV)
+    assert takes(framed.grammar, HT.encode(value), HV)
+    for text in (thought, thought + final, thought + call, '{"ok": true}'):
+        assert not takes(framed.grammar, HT.encode(text), HV), text
+    none = S.compiled(CG.no_calls(MESSAGES, HV), HV).grammar
+    assert takes(none, HT.encode(thought + note + final), HV) and not takes(none, HT.encode(thought + call), HV)
+    with pytest.raises(S.ConstraintError, match="messages"):
+        CG.answer(Calls(HARMONY, TOOLS), HV)
+    digits = S.compiled(S.Constraint.json_schema({"type": "object", "properties": {"n": {"type": "integer"}}}), HV,
+                        blocks=MESSAGES)
+    m = S.GrammarMask(HV, digits.grammar, digits=True, opens=(*digits.opens,))
+    for t in HT.encode('<|channel|>analysis<|message|>"7' + "1" * 40 + "<|end|><|start|>assistant") + \
+            HT.encode('<|channel|>final<|message|>{"n": '):
+        assert m.valid_prefix([t]) == 1
+        m.accept(t)
+
+
 TEMPLATES = {  # (each syntax's call as its template writes it; a function of every type)
     "qwen": [QWEN_XML, lambda: minicpmv_gguf(), qwen_call("special_function_with_opt", arg1="1", arg2="2"),
              qwen_call("edit", filename="a.c", oldString="x\n</para", newString="y")],
@@ -285,6 +376,8 @@ TEMPLATES = {  # (each syntax's call as its template writes it; a function of ev
                 ink_call("special_function_with_opt", '{"arg1":1,"arg2":2}')],
     "qwen3": [HERMES, qwen3_gguf, hermes_call("get_time", city="Paris"),
               hermes_call("python", code=CODE) + "\n" + hermes_call("special_function", arg1=1)],
+    "gpt-oss": [HARMONY, gpt_oss_gguf, harmony_call("get_time", '{"city":"Paris"}'),
+                harmony_call("special_function_with_opt", '{"arg1":1,"arg2":2}', role=True)],
 }
 
 
@@ -294,6 +387,8 @@ def tokenizer_of(syntax: Syntax, path: str) -> object:
         return GemmaTokenizer(GGUFFile(path))
     from models.tokenizer import BpeTokenizer
     g = GGUFFile(path)
+    if syntax is HARMONY:
+        return BpeTokenizer(g, preserved=GptOssChat.markers)
     return BpeTokenizer(g, preserved=model_class(g.meta["general.architecture"]).markers
                         if syntax is MINICPM5 else ())
 
@@ -305,10 +400,12 @@ def model_vocab(family: str) -> tuple[Syntax, object, S.Vocab]:
         pytest.skip(f"{path}: not here")
     tok = tokenizer_of(syntax, path)
     g = GGUFFile(path)
+    ends = ("<|eot_id|>", "<|eom_id|>", "<turn|>", "<|im_end|>", *(("<|call|>",) if syntax is HARMONY else ()))
     eos = [int(g.meta["tokenizer.ggml.eos_token_id"])] + \
         [int(i) for i in np.flatnonzero(np.asarray(g.meta["tokenizer.ggml.token_type"]) == 3)
-         if g.strings("tokenizer.ggml.tokens")[int(i)] in ("<|eot_id|>", "<|eom_id|>", "<turn|>", "<|im_end|>")]
-    markers = Marks(tok, model_class(g.meta["general.architecture"]).markers).ids  # (the model's: ``Model.marks``)
+         if g.strings("tokenizer.ggml.tokens")[int(i)] in ends]
+    model = GptOssChat if syntax is HARMONY else model_class(g.meta["general.architecture"])
+    markers = Marks(tok, model.markers).ids  # (the model's: ``Model.marks``)
     return syntax, tok, S.vocab(tok, 0, sorted(set(eos)), markers=list(markers))
 
 
@@ -319,7 +416,8 @@ def test_templates(family: str) -> None:
     syntax, tok, v = model_vocab(family)
     g = grammar(syntax, TOOLS, v)
     for text in TEMPLATES[family][2:]:
-        lead = "" if syntax is LLAMA3 else f"{H}{TH}Let me look.{E}" if syntax is INKLING else "Let me look. "
+        lead = "" if syntax is LLAMA3 else f"{H}{TH}Let me look.{E}" if syntax is INKLING else \
+            ANALYSIS if syntax is HARMONY else "Let me look. "
         ids = tok.encode(lead + text)
         m = S.GrammarMask(v, g)
         for i, t in enumerate(ids):
@@ -328,8 +426,9 @@ def test_templates(family: str) -> None:
             m.accept(t)
         b = m.bits()
         assert m.active and any((b[e >> 5] >> (e & 31)) & 1 for e in v.eos), family
-        if syntax is INKLING:
-            calls = [(n, json.loads(a)) for n, a in inkling_parse(lead + text, len(text))[2]]
+        if syntax is INKLING or syntax is HARMONY:
+            split = inkling_parse if syntax is INKLING else harmony_parse
+            calls = [(n, json.loads(a)) for n, a in split(lead + text, len(text))[2]]
         else:
             _, calls = parse(syntax, lead + text, len(text))
         assert calls and all(valid(n, a) for n, a in calls)
@@ -418,7 +517,11 @@ def test_random_walks(family: str) -> None:
     lens = np.array([len(p) for p in v.pieces])
     for walk in range(24):
         m = S.GrammarMask(v, g)
-        ids: list[int] = []
+        # (gpt-oss: from a header of either form, past the thoughts, whose text is free)
+        head = "" if syntax is not HARMONY else HARMONY.open if walk % 2 else " to=functions."
+        ids = tok.encode(head)
+        for t in ids:
+            m.accept(t)
         for _ in range(4000):  # (an optional parameter may repeat)
             b = m.bits()
             a = np.flatnonzero(np.unpackbits(b.view(np.uint8), bitorder="little")[:v.n])
@@ -435,7 +538,7 @@ def test_random_walks(family: str) -> None:
             dec = StreamDecoder(tok, marks=Marks(tok, model_class("minicpm5_moe").markers))
             text = "".join(dec.feed(t) for t in ids)
         p = syntax.parser(TYPED, parallel=False)
-        split = BlockSplitter(BLOCKS) if syntax is INKLING else None
+        split = BlockSplitter(BLOCKS) if syntax is INKLING else HarmonySplitter(MESSAGES) if syntax is HARMONY else None
         content = [("content", text)] if split is None else split.feed(text) + split.flush()
         parts = p.parts(content) + p.flush()
         got = [c for k, c in parts if k == "tool_call"]

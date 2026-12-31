@@ -283,10 +283,12 @@ class PromptBuilder:
         server = {**options.chat_template_kwargs,
                   **({"reasoning_effort": options.reasoning_effort} if options.reasoning_effort else {})}
         level = ctx.engine.model.efforts.get(effort, effort)  # (the template's spelling of a level: ``Model.efforts``)
+        # (no thought: no level, but where the model has one for it, ``Model.efforts``: gpt-oss always thinks)
+        unlevelled = effort == "none" and "none" not in ctx.engine.model.efforts
         asked = {} if effort is None else {"enable_thinking": effort != "none"} | \
-            ({"reasoning_effort": level} if effort != "none" else {})
+            ({} if unlevelled else {"reasoning_effort": level})
         kw = {**server, **asked, **(kwargs or {})}
-        if effort == "none" and "reasoning_effort" not in (kwargs or {}):
+        if unlevelled and "reasoning_effort" not in (kwargs or {}):
             kw.pop("reasoning_effort", None)
         for k in kw.keys() & TEMPLATE_RESERVED:
             ctx.warn_once(("chat_template_kwargs", k), "chat_template_kwargs.%s is the request's, not a variable: "

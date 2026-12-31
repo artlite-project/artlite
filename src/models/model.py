@@ -69,6 +69,46 @@ class Blocks:
 
 
 @dataclass(frozen=True)
+class Harmony:
+    """A turn the model writes as OpenAI's harmony messages (gpt-oss; ``Model.blocks``): each ``header`` ``message``
+    text ``end``, the next one after ``start`` and ``assistant``. The header names a ``channel`` (``analysis``: a
+    thought; ``final``: the answer; ``commentary``: a note to the user, or with ``to=functions.NAME`` a tool call, the
+    recipient after the channel or after ``assistant``; ``constrain`` before the text's type). The last message ends
+    with a token of the model's end of sequence (``<|return|>``, ``<|call|>``) instead. The template opens the reply's
+    first message with ``start`` and ``assistant``, no channel. The markers are control tokens that the generation's
+    text keeps (llama.cpp's preserved tokens: ``tokens``)."""
+
+    start: str = "<|start|>"
+    channel: str = "<|channel|>"
+    message: str = "<|message|>"
+    end: str = "<|end|>"
+    constrain: str = "<|constrain|>"
+
+    @property
+    def analysis(self) -> str:
+        """The text that opens a thought."""
+        return self.channel + "analysis" + self.message
+
+    @property
+    def answer(self) -> str:
+        """The text that opens an answer's final message."""
+        return self.channel + "final" + self.message
+
+    @property
+    def turn(self) -> str:
+        """The text that begins another message of the model's."""
+        return self.start + "assistant"
+
+    def thought_end(self, *, calls: bool) -> str:
+        """The text that ends a thought early: the answer follows, or with ``calls`` a message of the model's choice."""
+        return self.end + self.turn + ("" if calls else self.answer)
+
+    @property
+    def tokens(self) -> tuple[str, ...]:
+        return (self.start, self.channel, self.message, self.end, self.constrain)
+
+
+@dataclass(frozen=True)
 class Capabilities:
     """What a loaded model takes and gives beyond text (the server's listings and routes, the tools' options read it)."""
 
@@ -92,8 +132,12 @@ class Model:
     # a reasoning_effort level as the chat template takes it, where the template refuses levels clients send (Spark-X's
     # takes high and low); a level not in it goes as it is
     efforts: dict[str, str] = {}  # noqa: RUF012
+    # the reasoning_effort levels the model was trained with, where its template renders any text (gpt-oss); None: the
+    # levels that the template renders distinctly (``templating.effort_levels``)
+    effort_levels: tuple[str, ...] | None = None
     thought_first = False  # a thought only begins an answer (its markers later in the answer are text)
-    blocks: Blocks | None = None  # a turn the model writes as blocks (``Blocks``: Inkling's), or None
+    # a turn the model writes as blocks (``Blocks``: Inkling's) or as messages (``Harmony``: gpt-oss's), or None
+    blocks: Blocks | Harmony | None = None
     # the markers of its thoughts and tool calls that the model writes as a token each, which the parsers of its text
     # find only as those tokens (``marks``; llama.cpp's preserved tokens)
     markers: tuple[str, ...] = ()

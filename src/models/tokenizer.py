@@ -1,6 +1,6 @@
 """The GPT-2 BPE tokenizer and the chat template of a GGUF file, from the file's metadata: the qwen35 architecture's
 files (Qwen3.5 on), the llama package's (Llama 3, whose chat template call is its own: ``llama.tokenizer``; Qwen3, its
-embedding, reranker and decision models), LFM3's, Spark-X's, Flint's, Inkling 2's and MiniCPM5's.
+embedding, reranker and decision models), LFM3's, Spark-X's, Flint's, Inkling 2's, MiniCPM5's and gpt-oss's.
 
 ``tokenizer.ggml.model == "gpt2"``: GPT-2 byte-level BPE, run by gigatoken (its native API) from a tokenizer.json built
 from the file's vocabulary and merges (``gguf_model.bpe_tokenizer_json``). The split regex is the tokenizer.json form of
@@ -11,11 +11,12 @@ say; ``llama-bpe`` and ``lfm2``: Llama 3's split, ``ignore_merges`` too); contro
 message's text where the file's chat protocol has it as data (Qwen4's: ``as_data``). A pre-tokenizer gigatoken has no
 scanner for (``SPLITS``: ``spark2_5``, four regexes in sequence, a CJK run split before the main one; ``flint``: three,
 the last o200k's as llama.cpp runs it, the letter cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs
-it, only the ASCII letters with a case, and ``ignore_merges``; ``minicpm5``: three, the digits split first, so
-whitespace before a number ends a piece, and ``ignore_merges``) encodes natively: the special tokens cut out, the rest
-split as llama.cpp's regexes split it (``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` / ``_minicpm5`` over
-the text's codepoints and their classes, ``unicode_classes``: the categories the regexes collapse a codepoint to) and
-each piece merged (``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No
+it, only the ASCII letters with a case, and ``ignore_merges``; ``gpt-4o``: that split, the merges applied;
+``minicpm5``: three, the digits split first, so whitespace before a number ends a piece, and ``ignore_merges``) encodes
+natively: the special tokens cut out, the rest split as llama.cpp's regexes split it
+(``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` / ``_minicpm5`` over the text's codepoints and their
+classes, ``unicode_classes``: the categories the regexes collapse a codepoint to) and each piece merged
+(``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No
 BOS (the chat templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py).
 """
 
@@ -67,7 +68,7 @@ IGNORE_MERGES = {"llama-bpe", "lfm2", "inkling2", "minicpm5", "qwen4"}
 PLAIN_DATA = {"qwen4"}
 SPLITS = {"spark2_5": _native.pretokenize_spark2_5,  # (the pre-tokenizers split natively: module docstring)
           "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o,
-          "minicpm5": _native.pretokenize_minicpm5}
+          "gpt-4o": _native.pretokenize_gpt4o, "minicpm5": _native.pretokenize_minicpm5}
 T_NORMAL, T_CONTROL, T_USER = 1, 3, 4  # tokenizer.ggml.token_type (5: unused, [PAD...]: not in the tokenizer)
 
 # A codepoint's class for the native splits (``_native.pretokenize_spark2_5``'s PreClass): an ASCII one by the ranges

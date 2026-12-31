@@ -1,6 +1,7 @@
 """The tool-call syntaxes of ``models.server.tools`` on the host: llama.cpp's test vectors (``tests/test-chat.cpp``)
 for each syntax, each output fed whole, in pieces of 3 characters and one character at a time (the content and the
-arguments' fragments join to the same result; Inkling's through the split of its blocks, ``textflow.BlockSplitter``);
+arguments' fragments join to the same result; Inkling's and gpt-oss's through the splits of their turns,
+``textflow.BlockSplitter``, ``HarmonySplitter``);
 detection from the templates of the model files, their thoughts kept or dropped; requests' functions and call
 arguments. The call grammars: ``test_call_grammar``."""
 
@@ -13,6 +14,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import (
     gemma_gguf,
+    gpt_oss_gguf,
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
@@ -23,12 +25,14 @@ from artlite.model_config import (
     qwen_gguf,
     spark_gguf,
 )
+from models.model import Harmony
 from models.server.constraints import constraint_of
 from models.server.errors import ApiError
-from models.server.textflow import BlockSplitter
+from models.server.textflow import BlockSplitter, HarmonySplitter
 from models.server.tools import (
     GEMMA4,
     GLM45,
+    HARMONY,
     HERMES,
     INKLING,
     INPUT,
@@ -556,6 +560,80 @@ def test_malformed_parameters(parameters: dict) -> None:
         assert json.loads("".join(c.arguments for k, c in parts if k == "tool_call")) == {"city": "Oslo"}, syntax.name
 
 
+MESSAGES = Harmony()
+ANALYSIS = "<|channel|>analysis<|message|>We need it.<|end|><|start|>assistant"
+
+
+def harmony_parse(text: str, step: int, *, parallel: bool = False, reasoning: bool = True, cut: bool = False
+                  ) -> tuple[str, str, list[tuple[str, str]]]:
+    """A gpt-oss turn's thought, content and calls (name, arguments as written) fed ``step`` characters at a time
+    through the split of its messages and the parser."""
+    split, p = HarmonySplitter(MESSAGES, reasoning=reasoning), HARMONY.parser(TOOLS, parallel=parallel)
+    parts = []
+    for i in range(0, len(text), step):
+        parts += p.parts(split.feed(text[i:i + step]))
+    parts += p.parts(split.flush()) + p.flush(cut=cut)
+    calls: dict[int, list[str]] = {}
+    for kind, c in parts:
+        if kind == "tool_call":
+            if c.index not in calls:
+                assert c.id and c.id.startswith("call_") and c.name, "a call's first part names it"
+                calls[c.index] = [c.name, ""]
+            calls[c.index][1] += c.arguments
+    assert p.calls == len(calls) or p.calling
+    return ("".join(v for k, v in parts if k == "reasoning_content"), "".join(v for k, v in parts if k == "content"),
+            [(n, a) for n, a in calls.values()])
+
+
+def harmony_call(name: str, args: str, *, role: bool = False) -> str:
+    """A call's message, the recipient after the channel (``role``: after ``assistant``)."""
+    if role:
+        return f" to=functions.{name}<|channel|>commentary json<|message|>{args}"
+    return f"<|channel|>commentary to=functions.{name} <|constrain|>json<|message|>{args}"
+
+
+NOTE = "<|channel|>commentary<|message|>Let me look.<|end|><|start|>assistant"
+HARMONY_VECTORS = [  # (thought, content, calls with their arguments as written)
+    (ANALYSIS + "<|channel|>final<|message|>Hello, world!\nWhat's up?", "We need it.", "Hello, world!\nWhat's up?", []),
+    (ANALYSIS + harmony_call("get_time", '{"city":"Oslo"}'), "We need it.", "", [("get_time", '{"city":"Oslo"}')]),
+    (harmony_call("get_time", '{"city": "Oslo"}', role=True), "", "", [("get_time", '{"city": "Oslo"}')]),
+    (NOTE + harmony_call("get_time", '{"city":"Oslo"}'), "", "Let me look.", [("get_time", '{"city":"Oslo"}')]),
+    (harmony_call("python", '{"code":"x = {\\"a\\": [1]}\\n"}'), "", "",
+     [("python", '{"code":"x = {\\"a\\": [1]}\\n"}')]),
+    (harmony_call("empty_args", ""), "", "", [("empty_args", "{}")]),
+    (harmony_call("empty_args", "{}<|end|>"), "", "", [("empty_args", "{}")]),
+    (harmony_call("get_time", "not json"), "", "", [("get_time", "not json")]),
+    (harmony_call("get_time", '{"city":'), "", "", [("get_time", '{"city":')]),
+    ("<|channel|>final<|message|>Say to=functions.get_time", "", "Say to=functions.get_time", []),
+]
+
+
+@pytest.mark.parametrize("text,thought,content,calls", HARMONY_VECTORS)
+def test_harmony(text: str, thought: str, content: str, calls: list) -> None:
+    for step in (1, 3, len(text)):
+        assert harmony_parse(text, step) == (thought, content, calls), step
+
+
+def test_harmony_cut() -> None:
+    """A call that a limit cut stays open, one whose object is whole is complete; with parallel calls, one per message;
+    reasoning off: the thought in the content."""
+    text = ANALYSIS + harmony_call("get_time", '{"city":"Oslo"}')
+    split, p = HarmonySplitter(MESSAGES), HARMONY.parser(TOOLS, parallel=False)
+    p.parts(split.feed(text[:-3]))
+    p.parts(split.flush())
+    assert p.flush(cut=True) == [] and p.calling and not p.done
+    split, p = HarmonySplitter(MESSAGES), HARMONY.parser(TOOLS, parallel=False)
+    p.parts(split.feed(text))
+    assert p.done and not p.calling
+    two = harmony_call("get_time", '{"city":"Oslo"}') + "<|end|><|start|>assistant" + harmony_call("get_weather", "{}")
+    assert [n for n, _ in harmony_parse(two, 4, parallel=True)[2]] == ["get_time", "get_weather"]
+    assert harmony_parse(two, 4)[1:] == ("", [("get_time", '{"city":"Oslo"}')])
+    assert harmony_parse(text, 5, reasoning=False)[1] == "<|channel|>analysis<|message|>We need it.<|end|>"
+    for name in (None, "get_time"):  # (a forced opener, then the model's text)
+        rest = '{"city":"Oslo"}' if name else 'get_time <|constrain|>json<|message|>{"city":"Oslo"}'
+        assert harmony_parse(HARMONY.opener(name) + rest, 1)[2] == [("get_time", '{"city":"Oslo"}')], name
+
+
 def test_openers() -> None:
     """A forced opener, then the model's text: the parser reads them as one call."""
     for syntax, rest, name in [(QWEN_XML, "get_time>\n<parameter=city>\nOslo\n</parameter>\n</function>\n</tool_call>",
@@ -576,7 +654,7 @@ def test_openers() -> None:
 
 
 def test_detection() -> None:
-    """The seven syntaxes from templates like the model files' (their marker lines), none from a template without
+    """The eight syntaxes from templates like the model files' (their marker lines), none from a template without
     tools."""
     qwen = "{{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}{{- '<parameter=' + args_name + '>\\n' }}"
     gemma = "{{- '<|tool_call>call:' + function['name'] + '{' -}}"
@@ -588,6 +666,8 @@ def test_detection() -> None:
     assert syntax_of(glm) is GLM45 and syntax_of(inkling) is INKLING
     hermes = "{{- '<tool_call>\\n{\"name\": \"' + tool_call.name + '\", \"arguments\": ' }}"
     assert syntax_of(hermes) is HERMES
+    harmony = '{{- "<|start|>assistant to=functions." ~ name ~ "<|channel|>commentary " }}'
+    assert syntax_of(harmony + '{{- "<|channel|>commentary<|message|>" }}') is HARMONY
     cpm = ("{{- '\\nTool usage guidelines:\\n' }}{{- '<function name=\"' ~ name ~ '\">' }}"
            "{{- '<param name=\"' ~ k ~ '\">' }}")
     assert syntax_of(cpm) is MINICPM5
@@ -618,14 +698,15 @@ FILES = {"qwen": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), QWEN_XML), "minicpmv":
          "gemma": (gemma_gguf, GEMMA4), "llama": (lambda: llama_gguf("Q4_K_M", "8B"), LLAMA3),
          "lfm3": (lambda: lfm3_gguf("QAD-Q4_0"), QWEN_XML), "spark": (lambda: spark_gguf("1.7B"), GLM45),
          "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML), "minicpm5": (minicpm5_gguf, MINICPM5),
-         "qwen3": (qwen3_gguf, HERMES)}
+         "qwen3": (qwen3_gguf, HERMES), "gpt-oss": (gpt_oss_gguf, HARMONY)}
 
 
 @pytest.mark.parametrize("family", FILES)
 def test_model_templates(family: str) -> None:
     """The model files' templates: their syntax, a call with its result rendered as the model writes it, and the
     call's thought before a later user message kept with preserve_thinking (Qwen3.6's, Gemma's and LFM3's templates;
-    MiniCPM-V's drops it); Qwen4's thought ends at "</think>" alone."""
+    MiniCPM-V's drops it; gpt-oss's drops it after an answer, ``tests/gpt_oss/test_chat.py``); Qwen4's thought ends at
+    "</think>" alone."""
     path, syntax = FILES[family][0](), FILES[family][1]
     if not os.path.exists(path):
         pytest.skip(f"{path}: not here")
@@ -660,6 +741,13 @@ def test_model_templates(family: str) -> None:
         assert '<|message_model|>get_time<|content_invoke_tool_json|>{"name":"get_time","args":{"city":"Oslo"}}' \
             '<|end_message|>' in text and '"name":"get_time"' in text
         assert text.endswith("<|message_tool|>get_time<|content_text|>09:30<|end_message|>")  # (no turn opened)
+    elif family == "gpt-oss":
+        from models.gpt_oss.chat import GptOssChat
+        text = GptOssChat(path).chat_text(msgs, tools=fns)
+        # (the content beside a call without a thought: the template's analysis)
+        assert "<|channel|>analysis<|message|>Checking.<|end|><|start|>assistant to=functions.get_time" \
+            '<|channel|>commentary json<|message|>{"city": "Oslo"}<|call|>' in text
+        assert text.endswith("commentary<|message|>09:30<|end|><|start|>assistant")
     elif family == "minicpm5":
         from models.minicpm5.minicpm5 import MiniCPM5
         m = MiniCPM5(path)
@@ -705,7 +793,7 @@ def test_model_templates(family: str) -> None:
             assert thought_end(str(g.meta["tokenizer.chat_template"]), "</think>") == "</think>"
             assert text.endswith("<|im_start|>tool\n09:30\n<|im_end|>\n<|im_start|>assistant\n<think></think>")
     assert "09:30" in text
-    if family != "llama":
+    if family not in ("llama", "gpt-oss"):  # (gpt-oss's template drops the thoughts before an answer itself)
         later = [msgs[0], {**msgs[1], "reasoning_content": "Oslo's clock."}, msgs[2], {"role": "assistant",
                  "content": "09:30."}, {"role": "user", "content": "And Rome?"}]
         kept = [("Oslo's clock." in chat_prompt(g, later, tools=fns, preserve_thinking=p)) for p in (False, True)]
