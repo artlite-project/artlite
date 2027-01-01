@@ -130,8 +130,9 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
   registers (17-20 `vmov`s, never pipelined, ~85 cycles per 8 panels). Fission through an L1 scratch fixes it: loop 1
   produces the code bytes and the expanded scales (II 32), and loop 2 zips, MACs and pushes (II 34), taking 750 -> 590
   cycles per 64 rows.
-- A bfp16 panel push costs a push and a flush on the store slot, and the pushes form a chain, so ~3 cycles per panel is
-  the floor for any dequant that writes panels through one output stream.
+- A bfp16 panel push through `al::BOut` costs a push and a flush on the store slot, and the pushes form a chain: ~3
+  cycles per panel. One flush per 8 pushes (aie-kernel-loops `pipelining.md`) leaves ~1.1 stores a panel, and another
+  bound takes over (2.5 in Q4_0's `_dq`: the vector slot).
 
 ## R7 Port-bound loops: fewer shuffles (the prefill GEMMs' dequant)
 
@@ -545,7 +546,9 @@ the lookup formats there or near it (scheduled cycles: IQ4_XS 748 -> 459, IQ3_XX
   the bfp16 push. It saves the bf16 form of v (two shuffles and an OR a panel) and the bf16 scale per lane. M needs
   |S| 2^23 within fp32 (a GGUF's d is fp16). One accumulator serves two row halves: the second half's M sits in the lower
   16 bits, read shifted up (`al::mac_up16`, `al::sub_up16`: `intmac.h`). IQ3_S's form: K = 2^23 E + 128 M
-  from the exponent and significand bytes of S, then K + M q (|q| < 16) stays in K's binade.
+  from the exponent and significand bytes of S, then K + M q (|q| < 16) stays in K's binade. The tile-major `_dq` of the
+  Q4 formats puts d q there and subtracts M + 8 d (- m'): 19-22 vector ops per 8 panels where the bf16 form's zips held
+  `L_RM_PORT` for 36-40 cycles (a call 163-195 -> 115-143).
 - **The entry's values in the table in their final format**: IQ3_XXS's 4 values as the bits of bf16(g) - 0x4000 (8 B an
   entry, 4 KB with both copies' halves): `vaddsub16` against 0x4000 applies the sign and restores the exponent in one op.
 - **An entry's 8 values as nibbles, expanded by one integer MMUL** (IQ2): a 4x32 gather brings a panel row's 8 codes

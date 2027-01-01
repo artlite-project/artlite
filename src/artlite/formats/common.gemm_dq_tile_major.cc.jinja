@@ -1,5 +1,7 @@
 {% set aff = fmt in ("Q4_1", "Q4_1_64", "Q4_K", "P4_128") %}
 {% set z = 0 if fmt in ("Q4_K", "P4_128") else 8 %}
+{# the k-step behind which an iteration prepares the next one's scales, the register rewriter, the II #}
+{% set ahead, hint, ii = ((2, "AIE_LOOP_REG_REWRITE_SWPAWARE", 26) if z else (3, "AIE_LOOP_REG_REWRITE_LATENCYAWARE", 23)) if aff else (4, "", 20) %}
 // Dequantize k-tile kt of super-block sb: b ({{ tq // 2 }} KB) = {{ 16 * tq }} packed panels [tile {{ tq }}][k-step
 // (il, s)][half][row][word] -> stage = the same panels as bfp16ebs8 w, the MAC's B operands (GemmQd: the
 // dequantizing core's output; GemmQ: a core's half of the k-tile, tq = 2 of the pass's 4 tiles)
@@ -31,39 +33,48 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% set off = "m'" if z else "m" %}
     // w = {{ "d (q - 8) + m'" if aff and z else "d q + m" if aff else "d (q - 8)" }}: d q as integers in the low bits of M (intmac.h: M and d's significands from the scales), less
     // E = M{{ " + 8 d" if z else "" }}{{ " - " + off if aff else "" }} in fp32{{ ": exact but for " + off + ", rounded on the grid of d's last bit (a block's own rounding is 16 to 64 times" if aff else ", exact" }}
-    // {{ "coarser). " if aff else "" }}A flush of the panels' stream per 8 pushes (they share L_RM_PORT). II {{ ("28" if z else "26") if aff else "24" }} per 8 panels, latency-bound
-    // ({{ 21 if aff and z else 19 }} vector ops)
+    // {{ "coarser). " if aff else "" }}A flush of the panels' stream per 8 pushes (they share L_RM_PORT). An iteration prepares the next one's scales{{ " behind its push " ~ 2 * ahead if ahead < 4 else " last" }}:
+    // the chain from their load to the first products is then not in the way of the overlap. II {{ ii }} per 8 panels ({{ 22 if aff and z else 20 if aff else 19 }} vector ops)
+    v64acc32 Mn;
+    v64uint8 n0, n1;
+    al::row_scales(aie::load_v<16>(hd), Mn, n0, n1);
+    hd += 16;
     AIE_PREPARE_FOR_POSTPIPELINING
-    {{ "AIE_LOOP_REG_REWRITE_LATENCYAWARE" if aff else "AIE_LOOP_REG_REWRITE_SWPAWARE" }}
+{% if hint %}
+    {{ hint }}
+{% endif %}
     for (int it = 0; it < {{ 2 * tq }}; it++) {  // (tile, group) = (it / 2, 2 kt + it % 2)
-        v64acc32 M;
-        v64uint8 s0, s1;
-        al::row_scales(aie::load_v<16>(hd), M, s0, s1);
-        hd += 16;
+        const v64acc32 M = Mn;
+        const v64uint8 s0 = n0, s1 = n1;
 {% if aff %}
         aie::vector<bfloat16, 64> m0, m1;
         al::rep8x2(aie::load_v<16>(hm), m0, m1);
         hm += 16;
 {% endif %}
-{% if z %}
-        const v64accfloat {{ "c" if aff else "e" }}0 = (v64accfloat)mac_elem_64(k8, s0, M), {{ "c" if aff else "e" }}1 = (v64accfloat)al::mac_up16(M, k8, s1);
-{% endif %}
 {% if aff and z %}
-        const v64accfloat e0 = sub(c0, (v64accfloat)aie::accum<accfloat, 64>(m0)), e1 = sub(c1, (v64accfloat)aie::accum<accfloat, 64>(m1));
+        const v64accfloat e0 = sub((v64accfloat)mac_elem_64(k8, s0, M), (v64accfloat)aie::accum<accfloat, 64>(m0));
+        const v64accfloat e1 = sub((v64accfloat)al::mac_up16(M, k8, s1), (v64accfloat)aie::accum<accfloat, 64>(m1));
 {% elif aff %}
         const v64accfloat e0 = sub((v64accfloat)M, (v64accfloat)aie::accum<accfloat, 64>(m0));
         const v64accfloat e1 = al::up16_sub(M, (v64accfloat)aie::accum<accfloat, 64>(m1));
+{% else %}
+        const v64accfloat e0 = (v64accfloat)mac_elem_64(k8, s0, M), e1 = (v64accfloat)al::mac_up16(M, k8, s1);
 {% endif %}
         const auto push = [&](v64acc32 z, v64accfloat e) __attribute__((always_inline)) {
             fifo_st_push(po, aie::accum<accfloat, 64>(sub((v64accfloat)z, e)).template to_vector<bfp16ebs8>().to_native(), fs);
         };
-        AIE_LOOP_UNROLL_FULL
-        for (int st = 0; st < 4; st++) {
+{% for st in range(4) %}
+        {
             const v64uint8 q0 = aie::unpack(aie::load_v<64>(pb)), q1 = aie::unpack(aie::load_v<64>(pb + 32));
             pb += 64;
             push(mac_elem_64(q0, s0, M), e0);
             push(al::mac_up16(M, q1, s1), e1);
         }
+{% if loop.index == ahead %}
+        al::row_scales(aie::load_v<16>(hd), Mn, n0, n1);
+        hd += 16;
+{% endif %}
+{% endfor %}
         fifo_st_flush(po, fs);
     }
 {% if "ev_dq" in ablate %}

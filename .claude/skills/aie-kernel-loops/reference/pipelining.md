@@ -70,7 +70,9 @@ or spills.
   each pop an operand is bound at 2 cycles per MMUL; reuse every popped panel for two or more MMULs (R13). Output
   streams behave the same way: the push / flush chain of one `BOut` bounds a loop that pushes two panels per
   iteration at II ~16-17 (slot bound 7), and two `BOut`s share the one store FIFO, whose state is spilled around every
-  push (II 22; the router norm's hi and lo panels are not pipelined at all: 62 cycles, bound 14).
+  push (II 22; the router norm's hi and lo panels are not pipelined at all: 62 cycles, bound 14). A push stores 64 bytes
+  and leaves 8 in the FIFO, so a loop of 8 pushes an iteration needs one flush, not 8 (`fifo_st_push` / `fifo_st_flush`:
+  7 `rm` ops less, GemmQ's `_dq`).
 - **Pop each panel right before its first use.** The order of the statements decides how many popped panels live at a
   time: a loop of four chains over both planes of Q and of K (12 pops, 24 MACs) spilled with its pops ahead of the MACs
   (II 34-50) and reaches its bound of 24 with each pop ahead of the first MAC that reads it (the group attention's
@@ -79,7 +81,11 @@ or spills.
   (II 13), whereas the same 8 panels held as four `BV x[2]` arrays reached II 8, the MMUL bound.
 - **Chains**: a single long dependence chain (dequant -> scale -> MAC) has an II about equal to its latency. Unroll it
   2x into independent chains and pipeline post-RA (a fused dequant GEMV went from 14 cycles per group to 13 per two
-  groups). 4x bodies exceed what the pipeliner handles (> ~70 bundles).
+  groups). 4x bodies exceed what the pipeliner handles (> ~70 bundles). Where a chain starts with work on the
+  iteration's own constants (load a group's scales, split them, broadcast them) and two copies of it spill, prepare the
+  next iteration's constants in the middle of this one: load the first ones before the loop, copy `n` to `s` at the
+  top, and try each place for the preparation (GemmQ's `_dq`: II 24 / 28 / 26 -> 20 / 26 / 23 per 8 panels, the best
+  place and register hint another for each format). The last iteration's load then reads one step past the table.
 - **Output fusion**: compute several outputs that share a loaded operand in one loop (4 GEMV rows: II 4 vs. 3 per row)
   until accumulator pressure causes spills (8 rows did). An epilogue fused into a loop that is already near its
   register budget spills instead (a row maximum folded into Q K^T's epilogue).
