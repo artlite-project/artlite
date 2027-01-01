@@ -425,7 +425,7 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
 // C (m x {{ n }}, 8x8 row-major sub-blocks) += A (m x 64 bfp16ebs8 panels in MAC pop order) @ the pass's B in two
 // halves of {{ n // 2 }} columns (GemmQ pair): the core's own (columns {{ n // 2 }} h .., in its memory), then its partner's (in the
 // partner's memory): the pair never streams B from one memory at the same time (one loop, gemm/mac.py split)
-// (k-tile kt: C in pC, out pCb when kt is even, else from pCb into pC: two C tiles)
+// (k-tile kt: C in pC, out pCb when kt is even, else from pCb into pC: two C tiles{{ '; B: the kt % 2-th k-tile of both objects' if kts > 1 }})
 void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict own, const al::panel *__restrict other,
                 bfloat16 *__restrict pC, bfloat16 *__restrict pCb, int32_t h, int32_t kt)
 {
@@ -437,6 +437,10 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict o
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     const bool odd = kt & 1;
+{% if kts > 1 %}
+    own += odd * {{ n // 2 }};
+    other += odd * {{ n // 2 }};
+{% endif %}
     {{ mac }}(pA_in, own, other, al::bank<aie_dm_resource::c>(odd ? pCb : pC),
                 al::bank<aie_dm_resource::c>(odd ? pC : pCb), h);
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}

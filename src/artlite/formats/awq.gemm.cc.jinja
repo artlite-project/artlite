@@ -5,13 +5,13 @@
 // slots 2, 3 (of {{ 128 * tq }} words in hb) hold words 0 .. 7, 8 .. 15 of the {{ tq }} tiles.
 // the 16 rows' word w of tile t (64 B) in hb, bytes
 #define {{ p }}_HW(t, w) (4 * (((2 + ((w) >> 3)) * {{ tq }} + (t)) * 128 + ((w) & 7) * 16))
-// k-tile slot kt of the header (one {{ tq // 2 }} KB L1 object) -> hb + {{ tq // 2 }} KB kt (the unit's first half: the
+// k-tile slot kt of the header ({{ tq // 2 }} KB of an L1 object) -> hb + {{ tq // 2 }} KB kt (the unit's first half: the
 // tile before's bytes)
 void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t kt)
 {
     if (kt < 2)
         return;
-    al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b);
+    al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b{{ ' + (kt & 1) * %d' % (256 * tq) if kts > 1 }});
 }
 
 // super-block sb's groups of tile t, plane pl: the word's [row 16][j 2] -> o [group 8 / 2][tile][group % 2][row 16]

@@ -112,7 +112,8 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | Passes of up to 128 rows (`n_max`) for every planar down / O | Q5_K down 5.55 -> 6.04 ms, Q4_1 (14 rows) 8.06 -> 9.09 ms; adopted only where `planar_seconds` estimates them 15% faster (Q3_K with 21 rows, Q4_0) |
 | A Q5_K_M layer's V GEMM (Q6_K, a separate op) on 1 or 2 MAC rows at T = 256 (for a smaller `ConfigureOp`) | 147.8 / 147.2 vs. 146.8 ms on 3 rows |
 | GemmQ pairs: the split MAC loop ([half][band][block], 3-D walks) at II 32 | II 33 with every pragma (ii32, post, rewrite / realloc / OLP / WAW hints, two seek orders) |
-| GemmQ pairs: unroll the 4-iteration dequant (fully / by 2) to avoid its 76-cycle ramp | 212 / 227 vs. 196 cycles |
+| GemmQ pairs: unroll the 4-iteration dequant (fully / by 2) to avoid its ramp | 267 / 292 vs. 129 cycles (Q4_0; spills): two k-tiles a call instead (`restructurings.md` R9) |
+| GemmQ pairs: the MAC loop over two k-tiles a call too (its ramp: 42 of 554 cycles a k-tile) | not built: A objects of twice the bytes fit beside the C tiles in gate / ups only, an estimated 1% of a chunk |
 | GemmQ pairs on gate/up: memtile weight FIFO depth 3 / 4, L1 A depth 3 (`cons(depth=3)`) | 1693 / 1711 / 1741 vs. 1728 us device busy: noise (the GEMM runs close to its weight stream's rate) |
 | Llama prefill gate/up at T = 128 on pair GemmQ instead of a 2-row GemmQd | 119.9 vs. 117.9 ms (3B, 128 tokens) |
 | Plain planar GemmQd (Gemma prefill qkv / o / down) with a C ping-pong: one C object plus a C tile `acc`, accumulating the first k-tile in `acc` alone, then `acc` -> C -> `acc` | the MAC window drops from 974 to 927 cycles (memory stall 159 -> 112) and qkv alone from 0.242 to 0.232 ms, but the 1152-token chunk is unchanged (391 ms; +1% at 288 tokens), because waits on the single C object's drain offset the gain. Its "separate" placement (both A objects in one region, both D objects in another): 0.275 ms |

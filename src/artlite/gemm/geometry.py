@@ -747,16 +747,17 @@ def _qt_tile(qt: tuple[tuple[int, int, int], ...], qg: int, n_kc: int, rt: int, 
 
 @dataclass(frozen=True)
 class L1Plan:
-    """The L1 choices of a GemmQd's cores (GemmQ: one-deep C objects for ``c_pairs``, else the defaults): the C objects
-    (1: the next pass waits for the drain), the SiLU scratch in ``sxp`` parts, the dequantizing core's weight objects
-    of each stream, the gate/up epilogue's two C tiles
-    in different L1 regions (``pingpong``) and in halves 16 KB apart (``csplit``)."""
+    """The L1 choices of a GEMM's cores (GemmQ: one-deep C objects for ``c_pairs``, a pair's ``kts``, else the defaults):
+    the C objects (1: the next pass waits for the drain), the SiLU scratch in ``sxp`` parts, the dequantizing core's
+    weight objects of each stream, the gate/up epilogue's two C tiles in different L1 regions (``pingpong``) and in
+    halves 16 KB apart (``csplit``), the k-tiles of a pair's weight object, which one call dequantizes (``kts``)."""
 
     c_depth: int = 2
     sxp: int = 1
     b_depth: tuple[int, ...] = (B_DEPTH,)
     pingpong: bool = False
     csplit: int = 0
+    kts: int = 1
 
 
 if TYPE_CHECKING:

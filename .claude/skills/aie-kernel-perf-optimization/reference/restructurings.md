@@ -227,6 +227,10 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   prefill norm's 8 tokens. Their 32-lane sums go through L1 (a rolled loop folds two tokens to 8 lanes with two unzips,
   then `al::row8_reduce`: 706 -> 191 cycles). A 64-lane fp32 vector assembled in registers from eight folds lives in the
   accumulators and spilled all of them (1.3-2.1 KB of stack, more than a core's 1 KB).
+- **Enter a short loop half as often**: a pipelined loop of 4 iterations costs as much in its prologue and epilogue as
+  in its steady state (GemmQ's `_dq`: 60 of 115 cycles). Objects of twice the size, so that a call runs 8, took 18-21
+  cycles off each k-tile of ~670 and a lock handshake in two: prompts 1.7-2.2% faster. Only the FIFOs' L1 objects grow
+  (the DMA walks stay), where the regions of the next loop's streams hold them (`GemmQOperator._plan_l1`).
 - **Pack lanes**: compute the GDN gates (softplus and expm1 in fp32, because they feed the fp32 state) for two heads
   per call (`GdnPrepOperator`).
 - **Size epilogues to the tile**: a decode tile's row epilogue (the main core's `collect`) ran after the slower core's

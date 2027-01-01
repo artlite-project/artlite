@@ -1,11 +1,14 @@
 {% if not planar and fmt == "Q4_1_64" %}
-// k-tile slot kt of the header unit of 1024-column tiles (a {{ tq // 2 }} KB L1 object; the upper half of a slice-sized
+// k-tile slot kt of the header unit of 1024-column tiles ({{ tq // 2 }} KB of an L1 object; the upper half of a slice-sized
 // unit read from 1 KB before the tile, Q4_0's place and permutation): a row's header word w (sb = w / 4, p = w % 4) is
 // the bf16 pair (d_2p, d_2p+1) of super-block sb's 4 group pairs (p = 0, 1), or (m_2p-4, m_2p-3) (p = 2, 3). Slot kt
 // holds the words 8 hw + 2 kt + j (hw, j = 0, 1): part kt % 2 (d, m) of super-block 2 hw + kt / 2, pairs 2 j, 2 j + 1 ->
 // ws [part][w'][tile][h][row 16] as Q4_1's (w' = 4 sb + kt': groups 8 sb + 2 kt' + h, both of pair kt')
 void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t plane, int32_t kt)
 {
+{% if kts > 1 %}
+    b += (kt & 1) * {{ 256 * tq }};  // (two slots an object)
+{% endif %}
     const uint32_t *__restrict src = (const uint32_t *)b + 8;
     bfloat16 *__restrict dst = ws + {{ 512 * tq }} * (kt & 1) + {{ 128 * tq }} * (kt >> 1);
     AIE_LOOP_NO_UNROLL
@@ -31,13 +34,16 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 {% include "gemm/dq_tile_major" %}
 {% elif not planar %}
 {% set parts = 2 if fmt == "Q4_1" else 1 %}
-// k-tile slot kt of the header unit of 1024-column tiles (a {{ tq // 2 }} KB L1 object; {{ "d | m': the whole slice-sized unit" if parts == 2 else "d: the upper half of a slice-sized unit read from 1 KB before the tile" }}). The memtile's permutation
+// k-tile slot kt of the header unit of 1024-column tiles ({{ tq // 2 }} KB of an L1 object; {{ "d | m': the whole slice-sized unit" if parts == 2 else "d: the upper half of a slice-sized unit read from 1 KB before the tile" }}). The memtile's permutation
 // puts row r of header word w (the bf16 pair of groups 2 w, 2 w + 1 of the row's 32) at permutation row {{ "8 P + r / 2 (part P)" if parts == 2 else "8 + r / 2" }},
 // step 2 (r % 2) + w / 8 of k-tile slot (w % 8) / 2: slot kt holds the words 8 hw + 2 kt + j (hw, j = 0, 1), tile t's
 // 8 even / odd rows of a word as 8 consecutive words -> ws [part][w][tile][h][row 16] (the dequant's layout: group 2 w + h
 // = 8 sb + 2 kt' + h of super-block sb and k-tile kt')
 void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t plane, int32_t kt)
 {
+{% if kts > 1 %}
+    b += (kt & 1) * {{ 256 * tq }};  // (two slots an object)
+{% endif %}
     const uint32_t *__restrict src = (const uint32_t *)b{{ " + 8" if parts == 1 else "" }};
     bfloat16 *__restrict dst = ws + {{ 64 * tq }} * kt;
     AIE_LOOP_NO_UNROLL

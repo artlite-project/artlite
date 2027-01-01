@@ -4,7 +4,8 @@
 {% set ahead, hint, ii = ((2, "AIE_LOOP_REG_REWRITE_SWPAWARE", 26) if z else (3, "AIE_LOOP_REG_REWRITE_LATENCYAWARE", 23)) if aff else (4, "", 20) %}
 // Dequantize k-tile kt of super-block sb: b ({{ tq // 2 }} KB) = {{ 16 * tq }} packed panels [tile {{ tq }}][k-step
 // (il, s)][half][row][word] -> stage = the same panels as bfp16ebs8 w, the MAC's B operands (GemmQd: the
-// dequantizing core's output; GemmQ: a core's half of the k-tile, tq = 2 of the pass's 4 tiles)
+// dequantizing core's output; GemmQ: a core's half of the k-tile, tq = 2 of the pass's 4 tiles{{ '; k-tiles kt and kt + 1,
+// one after the other in b, ws and stage: the loop is entered half as often' if kts > 1 }})
 void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt)
 {
@@ -43,7 +44,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% if hint %}
     {{ hint }}
 {% endif %}
-    for (int it = 0; it < {{ 2 * tq }}; it++) {  // (tile, group) = (it / 2, 2 kt + it % 2)
+    for (int it = 0; it < {{ 2 * tq * kts }}; it++) {  // (tile, group) = ({{ 'it / 2 %% %d' % tq if kts > 1 else 'it / 2' }}, 2 kt + it % 2){{ ' of k-tile kt + it / %d' % (2 * tq) if kts > 1 }}
         const v64acc32 M = Mn;
         const v64uint8 s0 = n0, s1 = n1;
 {% if aff %}

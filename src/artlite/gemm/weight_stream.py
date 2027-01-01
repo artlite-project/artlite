@@ -42,12 +42,12 @@ def d_type(geo: Geometry) -> MemType:
     return array((geo.nm * KT * 9 // 8,), np.uint8)
 
 
-def dq_source(geo: Geometry, p: str, *, dq_core: bool) -> str:
+def dq_source(geo: Geometry, p: str, *, dq_core: bool, kts: int = 1) -> str:
     """The dequantizing kernels (``extern "C"`` functions) of a geometry's weights under the prefix p; dq_core: GemmQd's
-    (GemmQ dequantizes on its MAC cores)."""
+    (GemmQ dequantizes on its MAC cores, ``kts`` k-tiles a call: ``geometry.L1Plan``)."""
     variables: dict[str, object] = {"p": p, "fmt": geo.fmt, "nsb": geo.nsb, "R": geo.R, "tiles": geo.tiles,
                                     "TR": geo.TR, "tq": geo.tq, "us": geo.us, "k": KT, "ablate": geo.ablate,
-                                    "planar": geo.planar, "dqb": dq_core}
+                                    "planar": geo.planar, "dqb": dq_core, "kts": kts}
     if dq_core:
         variables |= {"nd": geo.n, "n_mac": geo.nm, "halves": geo.dq_halves, "hu": geo.hdr_units,
                       "planes": FORMATS[geo.fmt].planes, "hp0": geo.hdr_plane0,

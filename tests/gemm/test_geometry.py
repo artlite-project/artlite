@@ -68,7 +68,7 @@ def test_geometry_of_tile_major_tiles() -> None:
 
 def test_operators_read_their_geometry() -> None:
     q = GemmQOperator(**_spec().operator_kwargs())
-    assert isinstance(q.geo, Geometry) and q.plan == L1Plan() and q.m in (64, 48, 32, 16)
+    assert isinstance(q.geo, Geometry) and q.plan == L1Plan(kts=2) and q.m in (64, 48, 32, 16)
     assert (q.n, q.n_out, q.passes, q.mc, q.w_bytes) == (q.geo.n, q.geo.n_out, q.geo.passes, q.geo.mc, q.geo.w_bytes)
     qd = GemmQdOperator(mac_rows=3, m=64, **_planar().operator_kwargs())
     assert qd.geo.m == 64 and qd.nrows == 3 and qd.M == 192 and qd.T == 192

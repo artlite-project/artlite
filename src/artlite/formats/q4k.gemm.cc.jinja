@@ -7,13 +7,13 @@
 // the 16 rows' word w of tile t (64 B) in hb, bytes
 #define {{ p }}_HW(t, w) (4 * ((({{ 4 - nsb // 2 }} + ((w) >> 3)) * {{ tq }} + (t)) * 128 + ((w) & 7) * 16))
 {% include "gemm/scales6" %}
-// k-tile slot kt of the Q4_K header (one {{ tq // 2 }} KB L1 object) -> hb + {{ tq // 2 }} KB kt: the records of a
+// k-tile slot kt of the Q4_K header ({{ tq // 2 }} KB of an L1 object) -> hb + {{ tq // 2 }} KB kt: the records of a
 // super-block span all four slots, so _hdr_q4k expands them once the header is complete
 void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t kt)
 {
     if (kt < 2)  // (the unit's first half: the tile before's bytes)
         return;
-    al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b);
+    al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b{{ ' + (kt & 1) * %d' % (256 * tq) if kts > 1 }});
 }
 
 {% if dqb %}

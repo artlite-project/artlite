@@ -20,30 +20,31 @@ bfp16 B panel holds 8 rows x 8 k. The memtile S2MM writes each super-block as
 + i % 2), i.e. every L1 k-tile arrives as 32-byte packed panels in the
 MAC loop's B pop order (``mac.py``) [16-row block][k-step][8-row half][row][word].
 
-The core rows of a column dequantize in pairs (rows 2 / 3, 4 / 5): the lower core of a pair converts the pass's
-tiles 0, 1 of every k-tile, the upper one tiles 2, 3 (the memtile ``split``s each k-tile object between them), each
-into bfp16 panels in its own memory (zip each code byte with 0x43 -> bf16 128 + q, times the expanded group scales
-plus -136 d: exactly d (q - 8) in fp32, one rounding) that it hands to its partner through a FIFO (adjacent cores:
-shared memory, no DMA). Both run the MAC loop (``mac.py`` split; A as bfp16 panels from DDR) over their own half,
-then the partner's, so the pair never streams B from one memory at once, into the L1 C tile (bf16 between
-k-tiles). The k-tiles alternate between two C tiles (with one, the MAC loop's loads and stores of a block meet,
-~90 conflicts per k-tile); the second one (``st``) also collects the Q4_K header at a K chunk's start and
-is the SiLU epilogue's scratch (the sum is in the first after every even number of k-tiles). The scale header comes
-as a unit through the same memtile objects (a row-major tile's through the same permutation; Q4_K's word-major one as
-it lies); ``_hdr`` (Q4_K: ``_hcp`` + ``_hdr_q4k``) expands the core's two tiles' scales into a
-workspace. (Every core converting whole k-tiles cost ~980 instead of ~800 cycles per k-tile: 9B qwen35 gate/up 2.19 ->
-1.71 ms.) BFP16 tiles hold MMUL operands: the MAC reads the k-tile objects.
+The core rows of a column dequantize in pairs (rows 2 / 3, 4 / 5): the lower core of a pair converts the pass's tiles
+0, 1 of every k-tile, the upper one tiles 2, 3 (the memtile ``split``s each k-tile object between them), each into
+bfp16 panels in its own memory (the codes times their group's scale as integers in an fp32's low bits, ``intmac.h``:
+exactly d (q - 8), one rounding) that it hands to its partner through a FIFO (adjacent cores: shared memory, no DMA).
+A call dequantizes two k-tiles where L1 has the room (``_plan_l1``): half of a call of one is its loop's entry and
+exit (97 / 124 / 113 cycles a k-tile for Q4_0 / Q4_1 / Q4_K instead of 115 / 143 / 133: prompts 1.7 - 2.2% faster).
+Both run the MAC loop (``mac.py`` split; A as bfp16 panels from DDR) over their own half, then the partner's, so the
+pair never streams B from one memory at once, into the L1 C tile (bf16 between k-tiles). The k-tiles alternate between
+two C tiles (with one, the MAC loop's loads and stores of a block meet, ~90 conflicts per k-tile); the second one
+(``st``) also collects the Q4_K header at a K chunk's start and is the SiLU epilogue's scratch (the sum is in the
+first after every even number of k-tiles). The scale header comes as a unit through the same memtile objects (a
+row-major tile's through the same permutation; Q4_K's word-major one as it lies); ``_hdr`` (Q4_K: ``_hcp`` +
+``_hdr_q4k``) expands the core's two tiles' scales into a workspace. (Every core converting whole k-tiles takes about
+twice the dequant's cycles: 9B qwen35 gate/up 2.19 against 1.71 ms.) BFP16 tiles hold MMUL operands: the MAC reads the
+k-tile objects.
 
-Tokens come in chunks of 4 m (m <= 64 per core row, the largest that fits L1
-(``_size``); the weights stream once per chunk; the weights reach the cores
-in 2 KB k-tile objects so that m = 64 fits); ``nrows = 2`` halves the program
-images for short prompts (each op of a fused ELF is a reconfiguration). The core
-buffers are pinned (``_l1_layout``) by the MAC loop's streams (A, the dequantized half, the two C tiles) in the
-four 16 KB bank regions (``_pair_layout``). At m = 64 the A stream (4.6 KB per k-tile, ~580 cycles of a
-64-bit DMA channel) is not the limit: the dequant + MAC take ~850 cycles per k-tile. A comes as bfp16ebs8
-panels [M / 8][K / 8][72 B] (half the bytes of bf16, which would bound 32 tokens per core row: 128 KB
-per pass; resident in the memtile up to ``dataflow.A_RESIDENT_MAX``, else refetched per pass), ``c_bfp16``
-writes the gate/up SiLU output in the same layout for the down GEMM.
+Tokens come in chunks of 4 m (m <= 64 per core row, the largest that fits L1 (``_size``); the weights stream once per
+chunk; the weights reach the cores in k-tile objects of 2 KB, a half to each core of a pair, so that m = 64 fits);
+``nrows = 2`` halves the program images for short prompts (each op of a fused ELF is a reconfiguration). The core
+buffers are pinned (``_l1_layout``) by the MAC loop's streams (A, the dequantized half, the two C tiles) in the four
+16 KB bank regions (``_pair_layout``). At m = 64 the A stream (4.6 KB per k-tile, ~580 cycles of a 64-bit DMA channel)
+is not the limit: the dequant and the MAC loop take ~650 - 680 cycles per k-tile. A comes as bfp16ebs8 panels [M /
+8][K / 8][72 B] (half the bytes of bf16, which would bound 32 tokens per core row: 128 KB per pass; resident in the
+memtile up to ``dataflow.A_RESIDENT_MAX``, else refetched per pass), ``c_bfp16`` writes the gate/up SiLU output in the
+same layout for the down GEMM.
 
 Tiles of 1024 columns (``kc=1024``: the Llama and Qwen images): a row tile's K chunks are consecutive tiles
 (``kc_group``: in groups of the decode's activation objects for down). A Q4_K tile's header (1 KB)
@@ -270,8 +271,19 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
 
     def _plan_l1(self, g: Geometry) -> L1Plan:
         """The L1 choices of the geometry (m chosen): ``c_pairs``' C objects one deep (the epilogue writes its object
-        after the MAC loop: the previous one drains meanwhile), else none."""
-        return L1Plan(c_depth=1) if g.c_pairs else L1Plan()
+        after the MAC loop: the previous one drains meanwhile); a pair's weight objects of two k-tiles, if they fit and
+        the MAC loop's streams stay in the regions they have with one; else none."""
+        one, two = L1Plan(c_depth=1 if g.c_pairs else 2), L1Plan(kts=2)
+        if not g.pair or self._l1_bytes(g, two) > L1_BUDGET:
+            return one
+        regions = [lay and {b: [a // REGION for a in lay[b]] for b in ("X", "A", "st", self._target(g))}
+                   for lay in (self._layout(g, one), self._layout(g, two))]
+        return two if regions[1] and regions[0] == regions[1] else one
+
+    @staticmethod
+    def _target(g: Geometry) -> str:
+        """The buffer that holds the MAC loop's C tile."""
+        return "acc" if g.silu or g.c_pairs or g.dual else "C"
 
     def _lines_ok(self, plain: Geometry, lines: Geometry) -> bool:
         """Whether the whole-line variant keeps what the plain one has: the drains' queue (``_drains_fit``), a pinned L1
@@ -370,12 +382,12 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         m = g.m
         lut = (1 if (g.silu and g.act != "silu") or g.dual else 0, kmath.TABLES[g.act].table_words().nbytes)
         if g.pair:
-            return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
+            return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words * lp.kts),
                     "C": (2, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                     "acc": (1 if g.silu or g.dual else 0, m * g.n * 2),
                     "ws": (1, 1024 * g.nsb * g.ws_planes * g.tq // TILES),
                     "st": (1, max(m * g.n * 2, 16 * g.b_l1_words if slot(g.fmt).gemm_q_collects else 0)),
-                    "X": (2, g.n // 2 * KT * 9 // 8), "lut": lut, "lutb": lut}
+                    "X": (2, g.n // 2 * KT * 9 // 8 * lp.kts), "lut": lut, "lutb": lut}
         return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
                 "C": (lp.c_depth, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                 "acc": (1 if g.silu or g.c_pairs else 0, m * g.n * (4 if g.c_pairs else 2)),
@@ -399,7 +411,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         after it (its last rows' blocks share B's region).
         """
         sizes = self._buffers(g, lp)
-        target = "acc" if g.silu or g.c_pairs or g.dual else "C"  # the MAC's C tile
+        target = self._target(g)
         if g.pair and g.m > 32 and (lay := self._pair_layout(sizes, target)) is not None:
             return lay
         # (buffer, allowed regions in order of preference)
@@ -459,7 +471,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         nxt = [2048, REGION, 2 * REGION, 3 * REGION]
         lay: dict[str, list[int]] = {}
         order = [("X", [0]), ("X", [0]), (target, [2]), ("st", [2]), *([("C", [3])] if target == "C" else []),
-                 ("A", [3]), ("A", [1]), ("ws", [1]), ("B", [3]), ("B", [3])]
+                 ("A", [3]), ("A", [1]), ("ws", [1]), ("B", [3]), ("B", [3, 1])]
         order += [("lut", [1, 3]), ("lutb", [3, 0])] if sizes["lut"][0] else []
         order += [("C", [0, 1, 3])] * 2 if target != "C" else []
         for name, regions in order:
@@ -489,7 +501,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         if self.c_pairs:
             mac += render_mac(name=MACF, k=KT, f32=True)
         return KERNEL_TEMPLATE.render(p=self.p, mac=f"{MAC}<{self.m}, {self.n}>", m=self.m, n=self.n, halves=1,
-                                  silu=self.silu, act=self.act, clip=self.clip, situ_lb=self.situ_lb, dq_src=dq_source(self.geo, self.p, dq_core=False),
+                                  silu=self.silu, act=self.act, clip=self.clip, situ_lb=self.situ_lb, dq_src=dq_source(self.geo, self.p, dq_core=False, kts=self.plan.kts), kts=self.plan.kts,
                                   c_bfp16=self.c_bfp16, ablate=self.ablate, mac_src=mac,
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False,
                                   sxp=1, csplit=0, pair=self.pair,
@@ -576,7 +588,8 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         i32 = np.int32
         df = self.flow
         B_l2_ty = array((df.b_obj,), i32)
-        B_l1_ty = array((df.b_l1,), i32)
+        kts = self.plan.kts  # (k-tiles of a weight object and of a dequant call: pairs)
+        B_l1_ty = array((kts * df.b_l1,), i32)
         cb = self.c_bfp16
         A_l2_ty = array((df.a_obj,), bfloat16)
         A_l1_ty = array((df.a_l1,), bfloat16)
@@ -705,27 +718,30 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         def chunk_fn(bf: Input, af: ObjectFifoHandle, xo: ObjectFifoHandle, xi: ObjectFifoHandle, hdr: Kernel,
                      dq: Kernel, mm: Kernel, ws: Buffer, st: Buffer, h: int, acc: Buffer | Val, sbs: Iterator[Val],
                      *extra: Kernel | Buffer) -> None:  # a K chunk's super-blocks sbs
-            for pl in range(planes):  # header planes, one k-tile slot per L1 object (this half's tiles)
-                for kt in range_(4):
+            for pl in range(planes):  # header planes, kts k-tile slots per L1 object (this half's tiles)
+                for kt in range_(4 // kts):
                     b = bf.acquire(1)
-                    hdr(b, st if q4k else ws, *([] if q4k else [pl]), kt)
+                    for j in range(kts):
+                        hdr(b, st if q4k else ws, *([] if q4k else [pl]), kts * kt + j)
                     bf.release(1)
             if q4k:
                 DP.kernel(extra[-1])(st, ws)
             for sb in sbs:
-                for kt in range_(4):
+                for kt in range_(4 // kts):
                     b = bf.acquire(1)
                     x = xo.acquire(1)
-                    dq(b, ws, x, sb, kt)
+                    dq(b, ws, x, sb, kts * kt)
                     # (the partner may read x now; this core keeps reading it: the FIFO hands the object back
-                    # for the next k-tile but one, after the partner's release)
+                    # for the next object but one, after the partner's release)
                     xo.release(1)
                     bf.release(1)
-                    a = af.acquire(1)
                     y = xi.acquire(1)
-                    mm(a, x, y, acc, st, h, kt)  # (the C tiles acc and st in turn: an even count per chunk)
+                    for j in range(kts):
+                        a = af.acquire(1)
+                        # (the C tiles acc and st in turn: an even count per chunk)
+                        mm(a, x, y, acc, st, h, kts * kt + j)
+                        af.release(1)
                     xi.release(1)
-                    af.release(1)
 
         workers = []
         prm = self._mc_prm()
