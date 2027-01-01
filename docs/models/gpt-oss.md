@@ -114,6 +114,14 @@ places of about the same size: weights and inputs as blocks of 8-bit mantissas, 
 questions (arithmetic, dates, counting), answered greedily, llama.cpp gets 36 right and the NPU 35: the same four wrong
 in both, and one more on the NPU, where two next tokens were almost equally likely.
 
+llama.cpp rounds the activations to 8 bits itself. Against a float32 run of the same file (128 tokens of 6 essays), KL:
+
+| | NPU decode | NPU prefill | llama.cpp decode | llama.cpp prompt |
+|---|---|---|---|---|
+| Q4_K_M | 0.005 | 0.019 | 0.014 | 0.012 |
+| Q5_K_M | 0.016 | 0.023 | 0.027 | 0.026 |
+| Q4_0 | 0.006 | 0.011 | 0.010 | 0.011 |
+
 At temperature 0 a thought can repeat itself until the token limit, in llama.cpp too: the model is made for temperature
 1, its default here.
 
