@@ -347,7 +347,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
         return;
     }
     if (flags & {{ F_ACCUM }})
-        {{ p }}_qacc(ws, G, R, row0 + r0, flags, aw + {{ ACC_AT // 4 }});
+        {{ p }}_qacc(ws, G, R, row0 + r0, nv, flags, aw + {{ ACC_AT // 4 }});
     else
         {{ p }}_rows(ws, flags, {{ YB }} * G);
     AIE_LOOP_NO_UNROLL

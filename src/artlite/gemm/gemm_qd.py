@@ -11,10 +11,10 @@ the gate/up SiLU epilogue. Data movement otherwise as GemmQ (``dataflow``, ``b_t
 ``c_taps``): the weights reach the dequantizing core instead of all cores, A per MAC row through
 memtile 2 row, C joined from the MAC cores.
 
-Planar tiles (``geometry.planar``: Q5_K, Q6_K, Q2_K, Q3_K, Q4_0 / Q4_1 of other than 16 rows or of 512 columns) of
-R rows: the memtile gathers a k-tile's words of the pass's ``tiles`` x R rows from the tiles' 32-byte planes
-(``TileFormat.planes``, plane- or row-major slices) into [plane][row][word 2] (word-major Q2_K / Q3_K tiles: [word]
-[row]), its rows zero-padded to the MMUL's n; the
+Planar tiles (``geometry.planar``: Q5_K, Q6_K, Q2_K, Q3_K, Q4_0 / Q4_1 of other than 16 rows or of 512 columns; with
+``gather`` Q4_0's 16-row ones too: Inkling's experts) of R rows: the memtile gathers a k-tile's words of the pass's
+``tiles`` x R rows from the tiles' 32-byte planes (``TileFormat.planes``, plane- or row-major slices) into
+[plane][row][word 2] (word-major Q2_K / Q3_K tiles: [word][row]), its rows zero-padded to the MMUL's n; the
 header units (slice-sized, from ``hdr_skip`` bytes before the tile when the header is shorter) go through the
 same gather: the dequantizing core collects their four k-tile slots (``_hcp``) and expands a super-block's
 scales before its k-tiles (``_hdr_sb``; Q6_K: d once per K chunk, ``_hdr_d``). A column's projection runs in passes of whole tiles
@@ -163,7 +163,7 @@ class GemmQdOperator(GemmQOperator):
         assert 1 <= mac_rows <= 3 and "nrows" not in kw and m > 0 and m % 16 == 0
         # (planar SiLU passes of a whole group: two C tiles of its halves, no pingpong)
         self._want_pingpong = (bool(kw.get("silu")) and not kw.get("up")
-                               and (not planar(kw.get("fmt", "Q4_0"), rows, kw["kc"]) or tiles * rows == 64)
+                               and (not (kw.get("gather") or planar(kw.get("fmt", "Q4_0"), rows, kw["kc"])) or tiles * rows == 64)
                                if pingpong is None else pingpong)
         self.T = M
         step = mac_rows * m

@@ -8,7 +8,9 @@ from pathlib import Path
 import ml_dtypes
 import numpy as np
 import pytest
+from gguf import GGMLQuantizationType, quants
 
+from artlite.gguf_model import GGUFFile
 from artlite.model_config import (
     decision_gguf,
     llama_gguf,
@@ -60,6 +62,24 @@ def llama_path(quant: str, size: str) -> str:
             "": lambda: llama_gguf(quant, name)}[family]()
     require(path)
     return path
+
+
+def reencoded(path: str, types: dict[str, str], directory: Path) -> GGUFFile:
+    """A GGUF file with some of its tensors in other types ({name: Q4_0, Q4_1, Q5_0, Q5_1 or Q8_0}: their values encoded
+    again by ``gguf``'s quantizers), read from a second file in ``directory``."""
+    g, second = GGUFFile(path), directory / "reencoded.bin"
+    infos, at = {}, 0
+    with second.open("wb") as f:
+        for name, qtype in types.items():
+            values = np.asarray(g.tensor(name).dequantize(), np.float32)
+            raw = quants.quantize(values, GGMLQuantizationType[qtype]).tobytes()
+            f.write(raw + bytes(-len(raw) % 32))
+            infos[name] = (g.tensor_info[name][0], qtype, at, len(raw))
+            at = f.tell()
+    g.shards.append((str(second), np.memmap(second, np.uint8, "r")))
+    for name, info in infos.items():
+        g._place(name, info, len(g.shards) - 1)
+    return g
 
 
 def write_safetensors(path: Path, tensors: dict[str, np.ndarray], meta: dict[str, str] | None = None) -> str:

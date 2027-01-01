@@ -27,3 +27,26 @@ const uint32_t *tab_ab = al::addr<const uint32_t>(ta[0]), *tab_cd = al::addr<con
 {% macro store_chain(n, pitch8, pitch2=None, pc="pc") -%}
 {{ store_acc("c8", n, pitch8, pc) if slots == 8 else store_acc("sum2", n, pitch8 if pitch2 is none else pitch2, pc) }}
 {%- endmacro %}
+
+{# The sums of super-block u of a core's two into y (mmv/dtab): y += c (its 32-k groups' exact sums) times the scales tab, of G
+   groups of 8 rows; its rows at y + u ys (row groups of 4), or with ys < 0 (B_G8) each half's at y - 2 u ys, - ys on. #}
+{% macro sum_groups(G, c, tab, u="u") -%}
+{% if rg and rg_all %}
+if (ys < 0) {
+    {{ p }}_sc4<{{ G }}>({{ c }}, {{ tab }}, y - 2 * ys * {{ u }});
+    {{ p }}_sc4<{{ G }}>({{ c }} + {{ 4 * G * L }}, {{ tab }} + 32, y - 2 * ys * {{ u }} - ys);
+} else
+{% endif %}
+{{ p }}_sc1<{{ G }}>({{ c }}, {{ tab }}, y{{ " + %s * ys" % u if rg else "" }});
+{%- endmacro %}
+
+{# An affine format's offsets of a core's two super-blocks into y (mmv/off; m: their rows' of P bf16), as ``sum_groups``. #}
+{% macro offsets(P, m) -%}
+{% if rg and rg_all %}
+if (ys < 0) {
+    {{ p }}_off<{{ P }}>({{ m }}, xs + H, y, -2 * ys, 0xF0F0F0F0F0F0F0F0ULL);
+    {{ p }}_off<{{ P }}>({{ m }}, xs + H, y - ys, -2 * ys, 0x0F0F0F0F0F0F0F0FULL);
+} else
+{% endif %}
+{{ p }}_off<{{ P }}>({{ m }}, xs + H, y{{ ", ys" if rg else "" }});
+{%- endmacro %}

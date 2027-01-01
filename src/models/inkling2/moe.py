@@ -1,6 +1,7 @@
 """Inkling's MoE in the prefill (``prefill.InklingPrefill``'s FFN; ``artlite.moe``'s work-list operators on
-``image``'s expert units of 512, 512 and 128 channels of h; NVFP4, Q8_0 or Q5_K tiles). Per visit, after its FFN norm
-(XR: rms(x) ffn_norm as [hi | lo] bfp16 panels; XF: the FFN's input x as bf16 rows):
+``image``'s expert units of 512, 512 and 128 channels of h; NVFP4, Q8_0 or Q4_0 tiles, a gate / up's Q5_K, a down's
+Q5_0 or Q5_1). Per visit, after its FFN norm (XR: rms(x) ffn_norm as [hi | lo] bfp16 panels; XF: the FFN's input x as
+bf16 rows):
 
 1. the router (``artlite.moe.gemm.router``: its F32 rows as BFP16 planes against XR, one item over the chunk that
    reads each weight k-tile once and sums both planes' products and each expert's pair into fp32 logits, LG; the
@@ -13,13 +14,14 @@
    applies in its GEMVs), the columns' chunk counts; while the NPU runs the gathered norm, the host writes the rest
    (``host_streams``): the control streams of the experts' GEMMs (CBU0 .., CBD) and of the combine (CBC), the weights
    (DS);
-3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale); the experts' gate / up (EH, h = situ(gate,
-   up)) in items of equal passes over the units' tail groups in order, as few as a chunk's drains fit their lock's range
-   (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one design; UD-Q4_K_M's
-   Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one before; the
-   experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part; rows of bfp16ebs8 blocks of 8 values, as
-   reading them bounds the combine, in mini-blocks of tokens: ``expert_gemm``); the combine (DL: per token sum_i w_i
-   EY_i, bf16 rows; one per size and the downs' layouts: NVFP4's, Q8_0's), which the FFN's post conv takes.
+3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale); the experts' gate / up (EH, h =
+   situ(gate, up)) in items of equal passes over the units' tail groups in order, as few as a chunk's drains fit their
+   lock's range (``gate_ups``: NVFP4 2 of 18 passes, the first unit 0 and an eighth of unit 1, Q8_0 3 of 24), one
+   design; Q5_K units end in zero windows: an item each, at its first column, over the spare columns of the one
+   before; the experts' down (EY: units 0 and 1 as the two halves, unit 2 the third part; rows of bfp16ebs8 blocks of
+   8 values, as reading them bounds the combine, in mini-blocks of tokens: ``expert_gemm``; bf16 where a tile's rows
+   are no whole blocks: Q5_0's 13, Q5_1's 12); the combine (DL: per token sum_i w_i EY_i, bf16 rows; one per size and
+   the downs' layouts: NVFP4's, Q8_0's, ...), which the FFN's post conv takes.
 
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""
@@ -68,8 +70,10 @@ class InkMoE:
             gu, (gus, width) = image.region(L, "exp_gu0"), self.gate_ups(L)
             ops = {f"gu{n}": self._op(ExpertGemmOperator.of("gu", gu, cap=self.cap, out=width, expert_halves=1, act="situ",
                                                             situ_lb=lb, row_tiles=n)) for n, *_ in gus}
-            ops["dn"] = self._op(ExpertGemmOperator.of("down", dn, cap=self.cap, out=self.H, third=third,
-                                                       a_pitch=width if width != cfg.expert_ffn else 0, y_bfp16=True))
+            down = functools.partial(ExpertGemmOperator.of, "down", dn, cap=self.cap, out=self.H, third=third,
+                                     a_pitch=width if width != cfg.expert_ffn else 0)
+            op = down()  # (its rows of Y as bfp16 blocks where its layout allows them)
+            ops["dn"] = self._op(down(y_bfp16=True) if op.y_fits_bfp16 else op)
             self.units[L] = ops
             # (per item: its control stream, its operator, its slab's offset in the image, where its weights and columns
             # are (``ExpertGemmOperator.streams``), A, C)
@@ -83,9 +87,9 @@ class InkMoE:
         self.comb = {}
         for u in self.units.values():
             for T in sizes:
-                key = (T, u["dn"].y_layout)
+                key = (T, u["dn"].y_layout, u["dn"].c_blocks)
                 if key not in self.comb:
-                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K, y_bfp16=True)
+                    self.comb[key] = CombineOperator(E=self.H, T=T, ds_pitch=0, y_layout=key[1], K=self.K, y_bfp16=key[2])
         # the host's tables per layer: exp_probs_b, the downs' scales times expert_weights_scale, the gate / up scales
         g = image.gguf
 
@@ -126,6 +130,11 @@ class InkMoE:
         """One object per distinct design (the layers share them)."""
         return self._ops.setdefault((op.kind, op.fmt, op.R, op.N, op.G, op.passes, op.cap, op.a_pitch), op)
 
+    def _combine(self, L: int, T: int) -> CombineOperator:
+        """Layer L's combine of T tokens: of its down's rows."""
+        dn = self.units[L]["dn"]
+        return self.comb[(T, dn.y_layout, dn.c_blocks)]
+
     @property
     def operators(self) -> list[ArtcOperator]:
         return [self.gnorm, *self._ops.values(), *self.comb.values()]
@@ -164,7 +173,7 @@ class InkMoE:
         FFN norm weight's slice."""
         u = self.units[L]
         g = self.gnorm
-        cb = self.comb[(T, u["dn"].y_layout)]
+        cb = self._combine(L, T)
         rl = [(g, sl("CBG", 0, g, 0), norm, sl("GS", 0, g, 2), sl("XP", 0, g, 3))]
         for name, op, _, _, a, c in self.gemm_items[L]:
             o = u[op]
@@ -220,7 +229,7 @@ class InkMoE:
         op.marks(plan, dev.view(b)[o:o + 2 * COLS * self.cap * op.a_slot])
         for name, op, slab, where, a, c in self.gemm_items[L]:
             self._write(name, u[op], plan, dev=dev, at=addr(name), slab=addr("W") + slab, a=addr(a), c=addr(c), **where)
-        self._write("CBC", self.comb[(T, u["dn"].y_layout)], plan.pos, dev=dev, at=addr("CBC"), y=addr("EY"))
+        self._write("CBC", self._combine(L, T), plan.pos, dev=dev, at=addr("CBC"), y=addr("EY"))
         row = 2 * ds_row(0, self.K)
         _native.moe_weights(wts, T, dev.view("DS")[:T * row].view(np.float32), row // 4, wt_row(self.K))
 

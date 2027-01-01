@@ -5,8 +5,8 @@ high bit of step s). Planes of 32 B per row, as Q6_K's: the prefill's dequantizi
 memtile pattern.
 
 Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_sb``, ``_dq`` with its constants, ``dq_table``, in the ``ex`` buffer);
-a ``Region.qt`` input's tail tile holds a super-block of each row tile of its group, their records moved to the rows of
-super-block 0 (``_hqt``)."""
+a tile that holds a super-block of each row tile of a pass (``Geometry.shared_tiles``: a ``Region.qt`` input's tail
+tile): their records moved to the rows of super-block 0 (``_hqt``)."""
 
 from __future__ import annotations
 
@@ -79,10 +79,10 @@ class Q5KSlot(Slot):
         table = dq_table(self.dq_z)
         ex_ty = array(table.shape, np.int32)
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [ex_ty]), collect=True,
-                         unit=False, ex_ty=ex_ty, ex_init=table, qt=kernel("hqt", [hb_ty]) if op.qt else None)
+                         unit=False, ex_ty=ex_ty, ex_init=table, qt=kernel("hqt", [hb_ty]) if op.shared_tiles else None)
 
     def qd_template_vars(self, op: Geometry) -> dict[str, object]:
-        return {"qt": int(bool(op.qt)), "dq_z": self.dq_z}
+        return {"qt": int(op.shared_tiles), "dq_z": self.dq_z}
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

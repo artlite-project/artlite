@@ -126,11 +126,14 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
 {
     const uint32_t *__restrict src = hb + (sb & 1) * {{ 16 * n }} + (sb >> 1) * {{ 2 * n }};
 {% if R == 16 %}
+{% if fmt == "Q4_0" %}
+    src += 8;  // (the loop's first access: Peano's pointer optimizer asserts on one that never reads its pointer's address)
+{% endif %}
     bfloat16 *__restrict dst = ws->h;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tiles }}; t++) {
 {% for part in range(parts) %}
-{% set u0 = 8 * (1 if fmt == "Q4_0" else part) %}
+{% set u0 = 8 * part %}
 {% for j in range(4) %}
         {
             const uint32_t *__restrict w = src + {{ (j // 2) * 8 * n + (j % 2) * n + u0 }};
@@ -180,6 +183,24 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
 }
 {% endif %}
 
+{% if qt %}
+{# (word j of super-block 0's record, steps 2 e (rows of parity e) <- of super-block t's, slots 2 (t % 2) .., steps 2 e + t / 2) #}
+{% set moves = [] %}
+{% for part in range(parts) %}
+{% for e in range(2) %}
+{% for j in range(4) %}
+{% set at = j // 2 * hs + 4 * e * nd + j % 2 * nd %}
+{% set srcs = [] %}
+{% for t in range(tiles) %}
+{% set _ = srcs.append((at + 2 * (t % 2) * hs + t // 2 * 2 * nd, False)) %}
+{% endfor %}
+{% set _ = moves.append((at, srcs)) %}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% include "gemm/hqt" %}
+
+{% endif %}
 // k-tile kt of super-block sb -> {{ n }} x 64 bfp16 panels in the MAC pop order [16-row block][k-step 4 ii + s]
 // [8-row half]: {{ "w = d (q - 8) + m' = (128 + q) d + (m' - 136 d)" if parts == 2 else "w = d (q - 8) = (128 + q) d - 136 d" }}, exact in fp32, rounded once{{ " (m': the tile's centered offset)" if parts == 2 else "" }}
 void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al::panel *__restrict stage,

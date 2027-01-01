@@ -70,8 +70,11 @@ records ``DqKernels.qt`` moves to super-block 0's rows), C = situ(gate, up)
 of their own, which runs once the first's have left the shim, in the same BDs). Its down is one operator: units 0 and 1
 as the two halves, 2 super-blocks a slot (G 2, per slot and half a BD), and in every slot after them 2 k-tiles of
 unit 2 (``third``: tiles of row groups of half a super-block, G 8: slot j's are the k-tiles 2 j, 2 j + 1 of 4; the tile,
-one weight object, comes whole in every slot, a BD). Its 6 weight BDs leave none to queue A strips
-early. A chunk's drained objects count on its shim lock, at most ``MAX_REPEAT`` (Q8_0's units: 3 items, not 2).
+one weight object, comes whole in every slot, a BD; a format with a header unit: the tile's, whose super-blocks' records
+``DqKernels.qt`` moves to super-block 0's rows, as a tail tile's). Its 6 weight BDs leave none to queue A strips early.
+Both share tiles between a pass's rows, which the planar gather takes apart: Q4_0's 16-row tiles go through it too
+(``GemmSpec.gather``). A chunk's drained objects count on its shim lock, at most ``MAX_REPEAT`` (Q8_0's units: 3 items,
+not 2).
 """
 
 from __future__ import annotations
@@ -86,7 +89,7 @@ from ml_dtypes import bfloat16
 from .. import _native, txn
 from ..array.model import Module
 from ..decode.image import Region
-from ..formats import FORMATS, GU_WINDOW, KT, gu_tiles
+from ..formats import FORMATS, GU_WINDOW, KT, gu_tiles, slot
 from ..gemm import design_parts as DP
 from ..gemm.dataflow import Dataflow
 from ..gemm.gemm_qd import D_DEPTH, GemmQdOperator
@@ -198,19 +201,22 @@ class ExpertGemmOperator(GemmQdOperator):
         self.chunk = chunk = mac_rows * M  # (the pairs of a chunk)
         self.a_half = a_half
         self.c_blocks = y_bfp16
-        self.kind, self.cap, self.eh, self.a_pitch, self.third = kind, cap, expert_halves, a_pitch, third
-        self.dq_states = 2 if kind == "down" else 1  # (a down: both halves' headers held)
+        self.kind, self.cap, self.eh, self.a_pitch = kind, cap, expert_halves, a_pitch
+        # (a down: both halves' headers held, and the third part's)
+        self.dq_states = 1 if kind == "gu" else 3 if third and not slot(fmt).unit_bytes(fmt, R, kc // 256) else 2
         # (the MAC cores' D objects; the dequantizing core's: ``D_DEPTH``)
         self.d_mac = D_DEPTH + (kind == "gu" and act == "situ")
         self._blocks: dict[tuple, _native.CtlBlocks] = {}
         eh = expert_halves
         kw: dict[str, object]
+        # (a pass's row tiles share tiles, whose headers ``DqKernels.qt`` moves: the planar gather, Q4_0's too)
+        gather = bool(qt or third) and not planar(fmt, R, kc)
         if kind == "gu":
             if qt:  # (passes of one tail group's row tiles: their whole [8 gate | 8 up] windows, 64 rows, Q8_0's 8-row
                 # tiles 32, Q5_K's 13-row ones 48)
                 tp = kc // 256 // qt
                 rows = tp * R // 16 * 16
-                assert planar(fmt, R, kc) and rows in (32, 48, 64), (fmt, R)
+                assert rows in (32, 48, 64), (fmt, R)
             elif up:  # (64 gate rows, then their 64 up rows)
                 tp, rows = -(-GU_WINDOW // R), 2 * GU_WINDOW
             elif gu_groups(fmt, R, kc) and row_tiles % gu_tiles(R) == 0:  # (a whole SiLU group)
@@ -247,18 +253,21 @@ class ExpertGemmOperator(GemmQdOperator):
                   "out_cols": [[tiles * G * R * p for p in range(passes)]] * COLS, "kc_group": 1,
                   "region_rt": row_tiles, "rt_stride": 1, "groups": G,
                   "blocks": ((0, passes),), "c_pack": True, "slots": 2}
-            if planar(fmt, R, kc):
+            if gather or planar(fmt, R, kc):
                 kw["tiles"] = tiles
             self.ph = passes
+        if gather:
+            kw["gather"] = True
         if ablate:  # (GemmQOperator's experiment switches)
             kw["ablate"] = ablate
         if clip:
             kw["clip"] = clip
         super().__init__(mac_rows=mac_rows, m=M, M=chunk, tile_bytes=tile_bytes, col_bytes=0, kc=kc, **kw)
         if third:  # (in every slot its k-tiles after the halves')
-            assert not self.hdr_units and self.slots == G and third == kc // (2 * self.nsb), (fmt, R, third)
+            assert self.hdr_units <= 1 and self.slots == G and third == kc // (2 * self.nsb), (fmt, R, third)
+            assert not self.hdr_units or self.tiles == self.nsb, "a header's records: a pass of one tile of the third part"
             assert self.tiles % self.nsb == 0 and row_tiles % self.tiles == 0, (R, row_tiles)
-            self.geo = replace(self.geo, KA=self.geo.KA + third)
+            self.geo = replace(self.geo, KA=self.geo.KA + third, third=third)
             self.flow = Dataflow.make(self.geo)
         assert self.mc == 1 and self.flow.b_obj > 0
         assert self.act != "situ" or (self.sxp == 1 and not self.csplit), "situ's bands: a C tile's, not a part's"
@@ -414,11 +423,21 @@ class ExpertGemmOperator(GemmQdOperator):
         hu = self.hdr_units
         spg = self.nsb // self.G
         if spg > 1:  # (per slot and half its super-blocks)
-            assert hu == 0
+            assert self.third or not hu
             n = nt // self.nsb  # (the third part's tiles of a pass)
-            tail = [fill(third // 2, (n, self.nsb, sw), (n * tw, tw, sw))] if self.third else []
-            return [[w for j in range(self.G) for w in
-                     [fill(h * half + j * spg * sw, (spg, nt, sw), (nt * rs * tw, sw, rs * tw)) for h in range(2)] + tail]]
+
+            def part(j: int) -> list[WeightFill]:
+                """Slot j's fills: the header units before slot 0's super-blocks (``hu``; the third part's tile: its header for
+                tile 0, the others' slots its next units, then super-block t for tile t)."""
+                u0, u1 = hu + j * spg if j else 0, hu + (j + 1) * spg
+                fills = [fill(h * half + u0 * sw, (u1 - u0, nt, sw), (nt * rs * tw, sw, rs * tw)) for h in range(2)]
+                if not self.third:
+                    return fills
+                if not hu:
+                    return [*fills, fill(third // 2, (n, self.nsb, sw), (n * tw, tw, sw))]
+                return [*fills, fill(third // 2 + bool(j) * sw, (1 if j else 2, nt, sw), (tw, sw, sw))]
+
+            return [[w for j in range(self.G) for w in part(j)]]
         assert hu + self.G <= len(W_BDS), hu
         return [[fill(j * sw, (2, nt, sw), (nt * rs * tw, half, rs * tw)) for j in range(hu + self.G)]]
 
@@ -666,7 +685,7 @@ class ExpertGemmOperator(GemmQdOperator):
         # (the up rows' weights in a stream of their own: its FIFO last, for the memtile's BDs)
         b_f += [weights(i) for i in range(1, len(w_streams))]
         passes, nsb, halves = self.passes, self.nsb, self.halves
-        assert not self.third or w_streams[0].kernels.units, "a third part: tiles of units"
+        spg, hu = nsb // self.G, self.hdr_units
 
         def dq_fn(prm: ScratchpadParameter, dfo: ObjectFifoHandle,
                   *rest: ObjectFifoHandle | Kernel | Buffer) -> None:  # (rest: per weight stream its FIFO and arguments)
@@ -676,9 +695,20 @@ class ExpertGemmOperator(GemmQdOperator):
                 for _ in range_(passes):
                     if self.third:  # (per slot its super-blocks of both halves, its k-tiles of the third part's)
                         for j in range(self.G):
-                            for _ in range_(2 * (nsb // self.G)):
-                                cores[0].super_block(j)
-                            cores[0].super_block(j, kts=range(j * 4 // self.G, (j + 1) * 4 // self.G))
+                            kts = range(j * 4 // self.G, (j + 1) * 4 // self.G)
+                            if not hu:
+                                for _ in range_(2 * spg):
+                                    cores[0].super_block(j)
+                                cores[0].super_block(j, kts=kts)
+                                continue
+                            for h in range(2):  # (state h: the half's header, 2: the third part's)
+                                if j == 0:
+                                    cores[0].header(0, h)
+                                for q in range_(spg):
+                                    cores[0].super_block(j * spg + q, h)
+                            if j == 0:
+                                cores[0].shared_header(2)
+                            cores[0].super_block(0, 2, kts=kts)
                     elif self.kind == "down":  # (its halves: the K chunk's two states, ``w_chains``' order)
                         cores[0].chunk(range_(nsb))
                     else:

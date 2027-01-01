@@ -14,8 +14,9 @@ checks a tensor's first blocks to choose the format.
 
 Prefill: tiles of 16 rows x 1024 columns take the tile-major permutation (GemmQ, GemmQd; ``_hdr`` expands the scale
 header, read as a slice-sized unit: Q4_0's and Q4_1_64's from 1 KB before the tile, Q4_1_64's pairs into both groups of a
-pair), any other (14 or 32 rows, or 512 columns) GemmQd's planar gather (the nibbles as 4 planes [row][step][32 B];
-Gemma's 512-column Q4_0 tiles of 32 rows: one header unit per 4 K chunks, ``GemmQOperator.hg``)."""
+pair), any other (14 or 32 rows, or 512 columns; Q4_0's 16-row tiles whose super-blocks belong to different rows:
+``GemmSpec.gather``) GemmQd's planar gather (the nibbles as 4 planes [row][step][32 B]; Gemma's 512-column Q4_0 tiles of
+32 rows: one header unit per 4 K chunks, ``GemmQOperator.hg``)."""
 
 from __future__ import annotations
 
@@ -94,13 +95,14 @@ class Q4Slot(Slot):
             return super().qd_kernels(op, kernel, B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
         # the slots of every header unit collected, then expanded per super-block
         hdr, sb = collected_header(kernel, B_l1_ty, ws_ty, hb_ty, unit=True, chunk=op.hg > 1)
-        return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True, unit=True)
+        return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty), collect=True, unit=True,
+                         qt=kernel("hqt", [hb_ty]) if op.shared_tiles else None)
 
     def qd_template_vars(self, op: Geometry) -> dict[str, object]:
         if op.planar and op.nsb == 2:  # (the header rows of a 512-column tile: whole unit rows of 128 B, 32-row blocks)
             assert op.hdr_skip % 128 == 0 and op.R % 32 == 0, (op.hdr_skip, op.R)
             assert op.hg == 1 or (op.R == 32 and op.us == 2 and op.fmt == "Q4_0"), (op.hg, op.R, op.us)
-        return {"hrow0": op.hdr_skip // 128, "hg": op.hg}
+        return {"hrow0": op.hdr_skip // 128, "hg": op.hg, "qt": int(op.shared_tiles)}
 
     sources: ClassVar[dict[str, str]] = {"gemm/Q4_0": _GEMM, "gemm/Q4_1": _GEMM, "gemm/Q4_1_64": _GEMM, "mmv/q4mm": _MM,
                                          "mmv/q4s": _Q4S, "mmv/Q4_0": _MMV, "mmv/Q4_1": _MMV41, "mmv/Q4_1_64": _MMV41H}

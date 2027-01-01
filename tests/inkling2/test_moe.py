@@ -17,17 +17,24 @@ from ..common import sized, to_numpy
 from ..model_files import require
 from ..moe.plans import computed, plan_of, random_plan
 from ..numerics import rel, rel_max, to_panels
+from ..random_model import random_gguf
 
 _state: dict[str, object] = {}
 
 
 def _image(L: int, quant: str = "UD-Q4_K_XL") -> tuple[GGUFFile, InklingConfig, object, np.ndarray]:
-    """Layer L's image of a file, packed (the last one cached per module)."""
+    """Layer L's image of a file, packed (the last one cached per module); quant "gu+dn": UD-Q4_K_XL's with random experts
+    whose gate and up are of the type gu, their downs of dn."""
     if _state.get("L") != (L, quant):
         from models.inkling2.image import InklingImage
 
-        path = inkling_gguf(quant)
-        require(path)
+        gu, _, dn = quant.partition("+")
+        if dn:
+            path = random_gguf(inkling_gguf(), types={r"ffn_gate_up_exps\.weight": gu, r"ffn_down_exps\.weight": dn},
+                               fill=rf"^blk\.{L}\.ffn_(gate_up|down)_exps", around={r"_exps\.scale": 0.005})
+        else:
+            path = inkling_gguf(quant)
+            require(path)
         g = GGUFFile(path)
         img = InklingImage(g, layers=[L], vocab=COLS * 64)
         W = np.zeros(img.nbytes, np.uint8)
@@ -40,7 +47,8 @@ def _situ(g: np.ndarray, u: np.ndarray, lb: float) -> np.ndarray:
     return 4 * np.tanh(g / 4) / (1 + np.exp(-g)) * lb * np.tanh(u / lb)
 
 
-@pytest.mark.parametrize(("quant", "L"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 20), ("UD-Q4_K_M", 20)], ids=str)
+@pytest.mark.parametrize(("quant", "L"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 20), ("UD-Q4_K_M", 20), ("Q5_K+Q5_1", 0),
+                                          ("Q5_K+Q5_0", 0), ("Q4_0+Q4_0", 0)], ids=str)
 def test_expert_gemms(quant: str, L: int) -> None:
     """Inkling's expert GEMMs (``models.inkling2.moe.InkMoE``'s operators and items) in one program (per column a work
     list of 192-token chunks of random experts, rows 64 .. 191 active or not, some of two columns' chunks pairs of one
@@ -49,9 +57,9 @@ def test_expert_gemms(quant: str, L: int) -> None:
     records moved) an item a unit, into an EH of 1168 columns), H = situ(gate, up) on the chunk's A panels (scaled by the
     expert's gate / up scale, as the gathered norm does; the bands before the markers, ``ExpertGemmOperator.marks``); the
     down (units 0 and 1 as two halves: row groups of 2, two super-blocks a slot; unit 2 the third part: half a
-    super-block a slot; its rows bfp16ebs8 blocks of 8 values) against the exact product of the NPU's H (and that
-    product rounded to such blocks), and its blocks bit for bit against the rows of the same down writing bf16, rounded
-    to them."""
+    super-block a slot; its rows bfp16ebs8 blocks of 8 values, Q5_0's and Q5_1's tiles bf16) against the exact product of
+    the NPU's H (and that product rounded to such blocks), and its blocks bit for bit against the rows of the same down
+    writing bf16, rounded to them. Q5_1 (as most published files with Q5_K gate / ups have it) and Q5_0: random weights."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address
@@ -107,6 +115,8 @@ def test_expert_gemms(quant: str, L: int) -> None:
         b.sync_from_device()
     hv = buf["EH"].numpy().reshape(COLS, moe.cap, -1)
     yv = ops["dn"].y_rows(buf["EY"].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H]
+    blocks = ops["dn"].c_blocks  # (else both downs are one)
+    yv = yv if blocks else yv.view(bfloat16)
     y16 = plain.y_rows(buf["EY bf16"].numpy().view(np.int16).reshape(COLS, moe.cap, -1))[..., :H].view(bfloat16)
     b = f"blk.{L}."
     errs: dict[str, list[float]] = {"EH": [], "EY bf16": [], "EY": [], "EY rounded": []}
@@ -124,7 +134,8 @@ def test_expert_gemms(quant: str, L: int) -> None:
             errs["EY bf16"].append(rel_max(y16[c, k, rows].astype(np.float64), want))
             errs["EY"].append(rel_max(yv[c, k, rows].astype(np.float64), want))
             errs["EY rounded"].append(rel_max(yv[c, k, rows].astype(np.float64), bfp16.values(want).astype(np.float64)))
-            assert np.array_equal(yv[c, k, rows], bfp16.values(y16[c, k, rows].astype(np.float32))), (c, k)
+            both = y16[c, k, rows].astype(np.float32)
+            assert np.array_equal(yv[c, k, rows].astype(np.float32), bfp16.values(both) if blocks else both), (c, k)
     print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
     # rms error is 0.8%; the down up to 1.5e-2, 2.1e-2 with its rows rounded to blocks)

@@ -444,6 +444,7 @@ GROUPS = [
     ("Q8_0H", 9216, 4, ("inkling",), "output.weight"),
     ("NVFP4", 9216, 8, ("inkling",), "blk.0.ffn_down_exps.weight"),
     ("Q8_0", 9216, 8, ("inkling",), "blk.20.ffn_down_exps.weight"),
+    *((f, 9216, 8, ("random",), f) for f in ("Q5_1", "Q5_0", "Q4_0", "Q4_1", "Q8_0", "NVFP4")),
 ]
 GROUPS = [(*c, 4) for c in GROUPS] + [
     (f, 9280, 4, ("random",), f, slots) for slots in (4, 8)

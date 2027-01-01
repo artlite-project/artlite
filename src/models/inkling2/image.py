@@ -1,7 +1,7 @@
 """The weight image of an Inkling 2 model (``decode.image.NormedImage``): the file's tile formats over K chunks of 1024
-columns (``KC``), objects of 9216 B (Q8_0's 8 rows, NVFP4's 16, BFP16's 8); an input of the hidden 2304 (2 chunks and a
-quarter) is a ``Region.qt`` region (the row tiles in groups of 4 sharing a tail tile: no zero super-blocks but in a
-block's last group of fewer row tiles).
+columns (``KC``), objects of 9216 B (Q8_0's 8 rows, NVFP4's and Q4_0's 16, Q5_K's and Q5_0's 13, Q5_1's 12, BFP16's
+8); an input of the hidden 2304 (2 chunks and a quarter) is a ``Region.qt`` region (the row tiles in groups of 4 sharing
+a tail tile: no zero super-blocks but in a block's last group of fewer row tiles).
 
 Column-major: a column's regions of a physical layer in a visit's order (the loop core's 3 passes stream the same
 regions), each normed phase's norm-weight objects before its tiles, the experts' slabs after the layers. Column c
@@ -30,9 +30,10 @@ The BF16 tensors read as two planes (sink, the tap deltas) are substituted by F3
 
 The experts (``EXPERT_UNITS``): an expert's h (``expert_ffn`` 1152) in units of 512, 512 and 128 channels; unit u of
 expert e has its gate / up rows ("exp_gu<u>": [8 gate | 8 up] windows over K 2304, whole windows in a tail group,
-``unit_gu_rows``) and its down's rows over the unit's K slice ("exp_dn<u>": every hidden row of the expert, ``Block.kslice``, as row groups of
-kc / 512 = 2 or kc / 128 = 8 rows: the last unit's of half a super-block each). The six slab regions back to back
-per expert: expert e's units are one run of the image.
+``unit_gu_rows``) and its down's rows over the unit's K slice ("exp_dn<u>": every hidden row of the expert, then padding
+rows up to a whole tile of the last unit, ``Block.kslice``, as row groups of kc / 512 = 2 or kc / 128 = 8 rows: the last
+unit's of half a super-block each). The six slab regions back to back per expert: expert e's units are one run of the
+image.
 
 "lm": rows vocab / 8 c .. of ``output`` (the vocabulary padded to whole C objects per column; rows past the file's
 vocabulary zero), screened (``decode.screen``: the Q8_0 head's high plane, Q8_0H). With a drafter (``listed``: the
@@ -64,8 +65,8 @@ PLANES = ("sink", "kd", "vd")  # the blocks of BF16 tensors read as two planes
 def unit_gu_rows(E: int, F: int, h0: int, n: int, R: int, qg: int = KC // 256) -> np.ndarray:
     """(E, rows) of ``ffn_gate_up_exps`` (expert e's rows e 2 F .., gate then up) of a unit: its outputs h0 .. h0 + n as
     [8 gate | 8 up] windows of 16 rows in order, in tail groups of qg row tiles of R rows (``Region.qt``) of qg R / 16
-    windows each (NVFP4's 16-row tiles 4, Q8_0's 8-row ones 2, Q5_K's 13-row ones 3: its group's last 4 rows padding,
-    -1); a unit's last group of fewer windows (Q5_K's) ends in padding rows."""
+    windows each (NVFP4's and Q4_0's 16-row tiles 4, Q8_0's 8-row ones 2, Q5_K's 13-row ones 3: its group's last 4 rows
+    padding, -1); a unit's last group of fewer windows (Q5_K's) ends in padding rows."""
     W, nw = n // 8, qg * R // 16
     p = np.arange(qg * R)  # (a group's rows)
     w = np.arange(-(-W // nw))[:, None] * nw + p // 16  # (groups, qg R): a row's window
@@ -192,9 +193,13 @@ class InklingImage(NormedImage):
         E, F, H = cfg.n_experts, cfg.expert_ffn, cfg.hidden_size
         gu, dn = b + "ffn_gate_up_exps.weight", b + "ffn_down_exps.weight"
         down = H * np.arange(E)[:, None] + np.arange(H)[None]  # (E, H): expert e's rows of the down
+        R = self.R[self.fmt(dn)]
+        # (every unit's tiles hold as many rows, those of the smallest's: its tile is the prefill's pass of the others')
+        per = KC // min(n for _, n in EXPERT_UNITS) * R
+        down = np.pad(down, ((0, 0), (0, -H % per)), constant_values=-1)
         for u, (h0, n) in enumerate(EXPERT_UNITS):
             self._add_slab(L, f"exp_gu{u}", [("gu", (gu,), unit_gu_rows(E, F, h0, n, self.R[self.fmt(gu)]))], H)
-            K, R = unit_k(n), self.R[self.fmt(dn)]
+            K = unit_k(n)
             self._add_slab(L, f"exp_dn{u}", [("down", (dn,), group_rows(down, R, KC // K))], K, G=KC // K)
             r = self.slabs[-1]
             r.blocks[0] = replace(r.blocks[0], kslice=(h0, n))

@@ -5,10 +5,10 @@ epilogue of a B_QT group, ``hqgu``, its sub-phases, ``hsub``, the combine, ``hac
 routing and the epilogues). Part of ``design.cc.jinja``. #}
 {% if part == "collect" %}
 {% if qtails %}
-// An expert's down tile of G row groups (F_ACCUM; R <= 16 rows each, group j's in yt's block j): per slot with a weight
-// (the item's, wsc; every slot with F_ACC0, which stores) its rows times the weight onto the slot's grid (as ``gacc``)
-// into acc at row q
-__attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, int R, int q, int flags, float *__restrict acc)
+// An expert's down tile of G row groups (F_ACCUM; R <= 16 rows each, group j's in yt's block j), nv valid rows: per slot
+// with a weight (the item's, wsc; every slot with F_ACC0, which stores) its rows times the weight onto the slot's grid (as
+// ``gacc``) into acc at row q
+__attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, int R, int q, int nv, int flags, float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict yt = ws->yt;
@@ -19,8 +19,20 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
         if (!(wb & 0x7FFFFFFF) && !st0)  // (an expert the slot does not route to: its rows add zeros)
             continue;
         const float w = __builtin_bit_cast(float, wb);
-        const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
         const aie::vector<float, 16> wv = aie::broadcast<float, 16>(w);
+{% if odd_downs %}
+        // (rows of no whole vector: rotated onto the window of 32 at their first row's 16-aligned base)
+        int a = q, left = nv;
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < G && left > 0; j++, a += R, left -= R) {
+            const float *__restrict y = yt + {{ YB }} * j + 8 * s;
+            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }})), wv);
+            const int sh = a & 15;
+            const aie::vector<float, 16> r = aie::shuffle_up_rotate(v, sh);
+            {{ p }}_gacc(ws, s, acc + {{ HW }} * s + (a & ~15), aie::concat(r, r), st0, sh, sh + (left < R ? left : R));
+        }
+{% else %}
+        const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
         float *__restrict pa = acc + {{ HW }} * s + q;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G; j++, pa += R) {
@@ -32,6 +44,7 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
             else
                 aie::store_v(pa, st0 ? vg.template extract<8>(0) : aie::add(aie::load_v<8>(pa), vg.template extract<8>(0)));
         }
+{% endif %}
     }
 }
 {% endif %}

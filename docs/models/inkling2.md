@@ -26,6 +26,11 @@ $ARTLITE_MODELS_DIR/unsloth/Inkling-2-Mini-GGUF/        unsloth/Inkling-2-Mini-G
     mmproj-F16.gguf                                     (its vision encoder: optional, for images)
 ```
 
+Files of other repositories load if their experts' gate and up are NVFP4, Q8_0, Q5_K or Q4_0, their experts' down NVFP4,
+Q8_0, Q5_1, Q5_0 or Q4_0, and their other tensors of the types above: the Q5_K_S files that llama.cpp writes (Q5_K and
+Q5_1 experts), such as bartowski's `Inkling-2-Mini-Q5_K_S.gguf`. Other types (Q4_K, Q6_K, Q4_1, ...) are refused as the
+file loads, with a message that names them.
+
 Either layout of a file: mainline llama.cpp's `inkling2_loop` (the repository's root, and its `Mainline_Support/`
 directory) or unsloth's looped `inkling2` (its `Old_Support/` directory; a `.gguf_file` there renamed to `.gguf`).
 
@@ -125,8 +130,8 @@ and the MoE layers of `artlite.moe` with an expert's units of 512 and 128 channe
 
 Memory: the weights the NPU streams are re-laid-out into device buffers at load, in memory, at their quantization's
 size: 17.15 GB, UD-Q4_K_M's 16.22 GB (a K of 2304 as two chunks of 1024 and a quarter of one, nothing padded but
-UD-Q4_K_M's Q5_K gate / up, 14% over the file's bytes: a quarter chunk's 4 tiles of 13 rows hold 3 windows of 8 gate
-and 8 up rows); nothing is written to disk. A decode step streams 1.93 GB of dense weights (the looped layers' at each
+Q5_K gate / ups, 14% over the file's bytes: a quarter chunk's 4 tiles of 13 rows hold 3 windows of 8 gate and 8 up
+rows); nothing is written to disk. A decode step streams 1.93 GB of dense weights (the looped layers' at each
 of their 3 visits) and the 8 experts of each visit (1.86 GB of expert tiles a token, UD-Q4_K_M's 1.80 GB). The
 sliding-window visits' caches are rings past 8K positions of capacity (8192 positions, the prefill's largest chunk):
 they, the full visits' caches and the convs' state take 1.5 GB at 33K positions (each sequence of `-np` its own), 3.3

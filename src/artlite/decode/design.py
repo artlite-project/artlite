@@ -430,14 +430,15 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         (``moe.image.expert_downs``): 4 slots, where all of them are paged: the pages of such formats of 16-row tiles
         collect a down's tiles (the main core's second entry, ``pgx``: code that the resident core has no room for), if
         there is room for it (``paging.link``'s ``optional``); 8 slots: the pages of these formats (none given: every
-        format's) add a down tile into acc (``dpages``); hcu: (hc, 8 slots) the formats of the hcu phases' tiles
-        (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none given: every
-        format); width: the model's hidden size where ``hidden`` pads it to whole residual slices (gpt-oss: 2880 in 3072:
-        zeros past it in x, in the residual and in the combine's objects, not in acc, whose rows are ``width`` long); parts:
-        (moe) the parts of an expert half's channels, each a gate / up and a down sub-phase of at most OBJ_K channels (gpt-oss:
-        3 of 480); clip: (moe, a gated unit of gpt-oss's) the gate rows at most ``clip`` before ``act``, the up rows clamped
-        to +-``clip``, then + 1; row_bias: (moe) phases whose tiles end in their rows' biases, and a residual phase's biases in
-        an earlier phase's norm-weight object (``protocol.BIAS``)."""
+        format's) add a down tile into acc (``dpages``); a qtails design: the stores of a down tile's rows (``qacc``);
+        hcu: (hc, 8 slots) the formats of the hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such
+        tiles' rows, ``pgm_pages``; none given: every format); width: the model's hidden size where ``hidden`` pads it
+        to whole residual slices (gpt-oss: 2880 in 3072: zeros past it in x, in the residual and in the combine's
+        objects, not in acc, whose rows are ``width`` long); parts: (moe) the parts of an expert half's channels, each a
+        gate / up and a down sub-phase of at most OBJ_K channels (gpt-oss: 3 of 480); clip: (moe, a gated unit of
+        gpt-oss's) the gate rows at most ``clip`` before ``act``, the up rows clamped to +-``clip``, then + 1; row_bias:
+        (moe) phases whose tiles end in their rows' biases, and a residual phase's biases in an earlier phase's
+        norm-weight object (``protocol.BIAS``)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert not (moe and slots == 8) or hc, "MoE designs of 8 slots: hyper-connections (Qwen4's)"
         self.split = any(up for _, up in gate_up)  # (gate / up blocks of two formats)
@@ -554,6 +555,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                    and moe and slots == 4 and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages
                                    and all(x in self.paged for x, _ in downs)))
+        self.odd_downs = qtails and any(rows[f] % 8 for f, _ in downs)  # (``qacc``: tiles of 12 or 13 rows)
         # (an MoE design of 8 slots) The pages with a down's format, whose entries add a down tile into acc (``pga`` and, the
         # helper's, ``pha``: no code of it is resident): (the page, its down tiles' rows, whether they are blocks of 16
         # rows at 16-aligned rows: ``xacc``, else ``dacc``)
@@ -846,6 +848,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  split=self.split,
                                  POST_K=POST_K, xh=self.xh,
                                  tails=self.tails, tail_pairs=self.tail_pairs, qtails=self.qtails,
+                                 odd_downs=self.odd_downs,
                                  keep_sg=self.shared_gate or not self.qtails,  # (B_KEEP: a shared expert's gate)
                                  COLS=COLS, paged=bool(self.paged),
                                  packed=self.packed, MAX_K=MAX_K, ablate=self.ablate, ACT8=self.act8_addresses(),

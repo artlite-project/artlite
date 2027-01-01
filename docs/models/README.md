@@ -56,10 +56,11 @@ chunk is compute bound.
 Files are named by Hugging Face account and quant.
 
 A file that Artlite would compute wrong is refused before the load, with a sentence that names the reason: PrismML's
-Bonsai 2 and 2.5 (their weights are stored in a Hadamard basis), NVFP4 files with a `.scale` tensor beside their
-matrices (Inkling 2's run; an NVFP4 file without these tensors runs), and RoPE scaling (`rope.scaling.*`; gpt-oss's YaRN
-runs, a drafter's is only warned about). A file with tensors that Artlite does not read, such as those of a finetune's
-added layers, runs with a warning that names them: its output may be wrong.
+Bonsai 2 and 2.5 and Inkling 2 files with rotated experts (their weights are stored in a Hadamard basis), NVFP4 files
+with a `.scale` tensor beside their matrices (Inkling 2's run; an NVFP4 file without these tensors runs), and RoPE
+scaling (`rope.scaling.*`; gpt-oss's YaRN runs, a drafter's is only warned about). A file with tensors that Artlite
+does not read, such as those of a finetune's added layers, runs with a warning that names them: its output may be
+wrong.
 
 | architecture | model | files |
 |---|---|---|

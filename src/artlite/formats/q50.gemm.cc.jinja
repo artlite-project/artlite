@@ -33,4 +33,20 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
     }
 }
 
+{% if qt %}
+{# (words 0 .. 3 of pair 0's d record, slots 0 and 1 <- words 4 (t % 2) .. of pair t / 2's, slots 2 (t % 2) ..; m' alike) #}
+{% set moves = [] %}
+{% for pl in range(2 if q5m else 1) %}
+{% for j in range(4) %}
+{% set at = j // 2 * hs + (2 * (hdr0 + pl * nsb // 2) + j % 2) * nd %}
+{% set srcs = [] %}
+{% for t in range(tiles) %}
+{% set _ = srcs.append((at + 2 * (t % 2) * hs + t // 2 * 2 * nd, False)) %}
+{% endfor %}
+{% set _ = moves.append((at, srcs)) %}
+{% endfor %}
+{% endfor %}
+{% include "gemm/hqt" %}
+
+{% endif %}
 {% include "gemm/q5k_dq" %}

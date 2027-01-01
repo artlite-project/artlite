@@ -1,8 +1,8 @@
 {# Q5_0's and Q5_1's decode GEMV (q5m: Q5_1), each with its rows R and its codes at byte ``codes`` of a tile #}
+{% from "artlite/formats/common.macros.cc.jinja" import offsets, sum_groups with context %}
 {% set name = "q51" if q5m else "q50" %}
 {% set R = R51 if q5m else R5 %}
 {% set codes = q51_codes if q5m else q5_codes %}
-{% set ys = " + u * ys" if rg else "" %}
 // ---- {{ "Q5_1" if q5m else "Q5_0" }} (R = {{ R }} rows, row group 1 = rows 8 .. and junk): scales d{{ ", then offsets m'" if q5m else "" }} [pair 2][row R][sb of the pair 2][i 8] bf16 | codes
 // [sb][plane 5][row R][32 B] as Q5_K's (mmv/q5kc). Per super-block its codes (_q5k_tr), the 32-k groups' sums c centered at
 // q - 16 (_q5k_mm), y += sum_i c_i d_i (_sc1: mmv/dtab){{ "; y += the activations' sums times m' (_off: mmv/off)" if q5m else "" }}. Scratch: the codes w (4 KB) | tab [sb 2][g][i][r] | c [i][g][{{ L }}]{{ "
@@ -15,12 +15,12 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(uint8_t *__restrict a, const a
 {
     {{ p }}_dtab<16>((const bfloat16 *)(a + {{ 32 * R }} * H), scr->tab);
 {% if q5m %}
-    {{ p }}_off<16>((const bfloat16 *)(a + {{ codes // 2 }} + {{ 32 * R }} * H), xs + H, y{{ ", ys" if rg else "" }});
+    {{ offsets(16, "(const bfloat16 *)(a + %d + %d * H)" % (codes // 2, 32 * R)) | indent(4) }}
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         {{ p }}_q5k_tr<{{ R }}>(a + {{ codes }} + {{ 5 * 32 * R }} * (2 * H + u), scr->w);
         {{ p }}_q5k_mm(al::step<32>(xp, u), xs + H, scr->w, scr->c, u);
-        {{ p }}_sc1<2>(scr->c, scr->tab + 128 * u, y{{ ys }});
+        {{ sum_groups(2, "scr->c", "scr->tab + 128 * u") | indent(8) }}
     }
 }

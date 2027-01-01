@@ -168,19 +168,18 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     a page a format; a page of several enters one entry, which dispatches on the format word). ``rg``: the format word's
     B_G4 tiles of the ``RG_FORMATS`` (row groups of 4, an MoE's expert downs and the HC mixers' ups:
     ``decode.image.Block.G``) put super-block 2 H + 1's rows ``yb`` floats after 2 H's instead of adding them;
-    ``rg_all``: and those of ``RG_ALL`` (a design whose every format's
-    tiles may be row groups: the tail tiles of ``decode.image.Region.qt`` regions), and B_G8 tiles of NVFP4 and Q8_0
-    (row groups of half super-blocks: each super-block's halves are separate rows, ``yb`` apart: ys -yb). ``slots``: the
-    design's token slots (module docstring). ``tab``: the gather tables' two copies per core half (default
-    ``formats.TAB``). ``compact``: formats whose kernels trade cycles for program memory (a design's code pages of
-    little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 528 B less, ~27% more cycles a half tile at
-    8 slots; Q6_K: 544 B less, ~7% more; "Q5_K.qh": Q5_K's qh masks loop alone, 144 B less, ~1% more; "Q5_K.tab": its
-    tables, 240 B less, ~7% more). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of
-    8 slots (a design of 16 slots: n 2): each lane's panels and outputs those strides after the previous lane's
-    (``slots`` 8); a format of ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane.
-    ``small_stack``: the cores have ``design.STACK8``'s stacks (a design ``tight`` in L1): kernels whose frames would
-    not fit take slower forms with smaller frames (Q5_K's tables a call per super-block: "Q5_K.tab"). ``bias``: the tiles
-    of the ``BIASED`` formats leave room for biases (``bias_room``)."""
+    ``rg_all``: and those of ``RG_ALL`` (a design whose every format's tiles may be row groups: the tail tiles of
+    ``decode.image.Region.qt`` regions), and B_G8 tiles (row groups of half super-blocks: each super-block's halves are
+    separate rows, ``yb`` apart: ys -yb). ``slots``: the design's token slots (module docstring). ``tab``: the gather
+    tables' two copies per core half (default ``formats.TAB``). ``compact``: formats whose kernels trade cycles for
+    program memory (a design's code pages of little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 528
+    B less, ~27% more cycles a half tile at 8 slots; Q6_K: 544 B less, ~7% more; "Q5_K.qh": Q5_K's qh masks loop alone,
+    144 B less, ~1% more; "Q5_K.tab": its tables, 240 B less, ~7% more). ``lanes``: (n, x panel bytes, sum panel bytes,
+    output floats) of a step of n lanes of 8 slots (a design of 16 slots: n 2): each lane's panels and outputs those
+    strides after the previous lane's (``slots`` 8); a format of ``LANE_FORMATS`` takes them in one call, the others'
+    kernels run once per lane. ``small_stack``: the cores have ``design.STACK8``'s stacks (a design ``tight`` in L1):
+    kernels whose frames would not fit take slower forms with smaller frames (Q5_K's tables a call per super-block:
+    "Q5_K.tab"). ``bias``: the tiles of the ``BIASED`` formats leave room for biases (``bias_room``)."""
     assert all(supported(f, nsb) for f in fmts), (fmts, nsb)
     assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)
     assert not small_stack or slots == 8, (small_stack, slots)

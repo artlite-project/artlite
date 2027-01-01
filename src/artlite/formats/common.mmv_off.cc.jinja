@@ -1,6 +1,7 @@
 // ---- The offsets of the affine formats (Q4_1, Q4_1_64, Q5_1): w = d (q - z) + m', m' = m + z d a 32-k group's offset with its codes
 // centered (the packer's bf16): y[g] += sum_i XS_i m'_i of the core's super-blocks 2 H, 2 H + 1, their 32-k sum panels against m'
-// [r][i] as bfp16 hi + lo panels (hi alone: 4.6e-3 of y instead of 2.8e-3, 9 cycles less){{ "; rg: 2 H + 1's rows into y + ys" if rg else "" }}
+// [r][i] as bfp16 hi + lo panels (hi alone: 4.6e-3 of y instead of 2.8e-3, 9 cycles less){{ "; rg: 2 H + 1's rows into y + ys" if rg else "" }}{{ "; zero: lanes
+// [r][i] whose offsets are left out (B_G8: the groups of a super-block's other half)" if rg and rg_all else "" }}
 
 // Q4_1_64's 8 rows of both super-blocks (row r at m + r P: [u 2][d of the 4 group pairs | m' of the 4]) -> M0, M1 = super-block u's m'
 // [r][i], a pair's in both its groups
@@ -20,7 +21,7 @@ template <int P>
 
 // m: the core's first super-block's offsets, rows of P bf16 (``_rows2``; PAIRS: Q4_1_64's header words, ``_off_pairs``)
 template <int P, bool PAIRS = false>
-__attribute__((noinline)) void {{ p }}_off(const bfloat16 *__restrict m, const {{ p }}_xs *__restrict xsum, float *__restrict y{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_off(const bfloat16 *__restrict m, const {{ p }}_xs *__restrict xsum, float *__restrict y{{ ", int ys" if rg else "" }}{{ ", uint64_t zero = 0" if rg and rg_all else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
@@ -38,6 +39,10 @@ __attribute__((noinline)) void {{ p }}_off(const bfloat16 *__restrict m, const {
             {{ p }}_off_pairs<P>(m + 8 * P * g, M0, M1);
         else
             {{ p }}_rows2<P>(m + 8 * P * g, M0, M1);
+{% if rg and rg_all %}
+        M0 = aie::select(M0, bfloat16(0), aie::mask<64>::from_uint64(zero));
+        M1 = aie::select(M1, bfloat16(0), aie::mask<64>::from_uint64(zero));
+{% endif %}
         al::BV h0, l0, h1, l1;
         al::split_hilo(aie::accum<accfloat, 64>(M0), nI, h0, l0);
         al::split_hilo(aie::accum<accfloat, 64>(M1), nI, h1, l1);

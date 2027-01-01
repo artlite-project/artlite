@@ -114,13 +114,13 @@ class DqKernels:
     then per super-block ``sb(hb, ws, sb)`` and per k-tile ``dq(b, ws, d, sb, kt, [half,] [ex])`` (GemmQ ``hg`` > 1:
     the header unit once per group of K chunks, ``sb(hb, ws, sb, q)`` with the chunk q in the group); ``ex_ty``:
     the type of a buffer of the core that ``dq`` takes last (``ex_init``: its initial value, Q5_K's constants). The
-    optional kernels and the ``ex`` buffer are the Worker's arguments after ``hb``, in this order. ``qt``: (a
-    ``Region.qt`` input of a format with a header: an MoE's expert gate / up, ``moe.expert_gemm``) after the tail
-    chunk's header unit ``qt(hb)``, which moves each row tile's records of the tail tile to the rows ``sb`` reads for
-    super-block 0. ``units`` (``unit_kernels``): no header kernel (``hdr`` None); per unit ``sb(b, ws, hb, sb)`` (if the
-    format has one) on the weight object, then ``dq`` per k-tile on the same object. ``table``: a lookup table the core
-    holds twice (its uint32 words: ``table_copies``; buffers "tab", "tabb" of ``Slot.qd_scratch``, in two 16 KB regions),
-    passed to ``dq`` after ``ex``."""
+    optional kernels and the ``ex`` buffer are the Worker's arguments after ``hb``, in this order. ``qt``: (a format
+    with a header whose passes read tiles shared by their row tiles, ``Geometry.shared_tiles``: an MoE's experts,
+    ``moe.expert_gemm``) after such a tile's header unit ``qt(hb)``, which moves each row tile's records to the rows
+    ``sb`` reads for super-block 0. ``units`` (``unit_kernels``): no header kernel (``hdr`` None); per unit ``sb(b, ws,
+    hb, sb)`` (if the format has one) on the weight object, then ``dq`` per k-tile on the same object. ``table``: a
+    lookup table the core holds twice (its uint32 words: ``table_copies``; buffers "tab", "tabb" of ``Slot.qd_scratch``,
+    in two 16 KB regions), passed to ``dq`` after ``ex``."""
 
     hdr: Kernel | None
     dq: Kernel
@@ -308,6 +308,8 @@ SOURCES = {
 "mmv/off": templating.source("artlite/formats/common.mmv_off.cc.jinja"),
 # the header slots of the planar gather's formats (Q6_K, Q5_K, Q5_0, Q5_1, P5_128, planar Q4_0 / Q4_1), collected
 "gemm/hcp": templating.source("artlite/formats/common.gemm_hcp.cc.jinja"),
+# the records of a header whose tile holds a super-block of each row tile of a pass (``Geometry.shared_tiles``), moved
+"gemm/hqt": templating.source("artlite/formats/common.gemm_hqt.cc.jinja"),
 # the 6-bit scale expansion of Q4_K and Q5_K
 "gemm/scales6": templating.source("artlite/formats/common.gemm_scales6.cc.jinja"),
 # GemmQ / GemmQd's dequant of the tile-major Q4 tiles (Q4_0 / Q4_1 of 16 rows x 2048, Q4_K); BFP16 kernels render it

@@ -1,0 +1,19 @@
+{# _hqt of a planar format whose header is collected (``gemm/hcp``): ``moves``: per word of super-block 0's record (its place in hb,
+   per row tile t the place of its super-block t's word in the shared tile's rows, 0 .. {{ R - 1 }}: (words, whether its upper half)) #}
+// (tiles whose super-block t is row tile t's: ``Geometry.shared_tiles``) hb's rows 0 .. {{ R - 1 }} are such a tile's header: every word
+// _hdr_sb reads for super-block 0, row g = {{ R }} t + r of the pass <- row r of super-block t's, the columns of the row tiles
+// joined by constant lane shifts (``al::join_rows``; every source read before the stores)
+void {{ p }}_hqt(uint32_t *__restrict hb)
+{
+{% for dst, srcs in moves %}
+    {
+{% for src, high in srcs %}
+        const aie::vector<uint32, 16> s{{ loop.index0 }} = {{ "aie::downshift(aie::load_v<16>(hb + %d), 16)" % src if high else "aie::load_v<16>(hb + %d)" % src }};
+{% endfor %}
+{% for w in range(nd // 16) %}
+{% set t = 16 * w // R %}
+        aie::store_v(hb + {{ dst + 16 * w }}, al::join_rows<{{ R }}, {{ 16 * w % R }}>(s{{ t }}, {{ "s%d" % (t + 1) if t + 1 < tiles else "aie::zeros<uint32, 16>()" }}));
+{% endfor %}
+    }
+{% endfor %}
+}

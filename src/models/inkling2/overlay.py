@@ -138,7 +138,11 @@ from .decode import InklingDecodeOperator
 from .image import EXPERT_UNITS, InklingImage
 
 KINDS = ("swa", "full")
-FORMATS = frozenset({"Q8_0", "BFP16", "NVFP4", "Q5_K", "Q8_0H"})  # (the formats the overlay runs so far)
+# the tile formats the overlay and the prefill run: of the attention, the router and the LM head; of the experts' gate / up
+# and down (its K of 1152 is no multiple of a K-quant's 256: llama.cpp writes Q5_1 and Q5_0 in the place of Q5_K and Q4_K)
+FORMATS = frozenset({"Q8_0", "BFP16", "NVFP4", "Q8_0H"})
+GU_FORMATS = frozenset({"Q8_0", "BFP16", "NVFP4", "Q4_0", "Q5_K"})
+DOWN_FORMATS = frozenset({"Q8_0", "BFP16", "NVFP4", "Q4_0", "Q5_0", "Q5_1"})
 PHASES = ("q", "k", "v", "att", "o")  # (a visit's attention phases)
 FFN_PHASES = ("router", "moe")  # (its FFN's: the router's GEMV, the MoE operator phase)
 RING = 9216  # (a raw ring's bytes: one A object, its first 8 KB the ring)
@@ -249,17 +253,21 @@ class InklingOverlay(AttentionOverlay):
         super().__init__(gguf, layers=vs, vocab=vocab, kv_k=kv_k, weights=None, image=image, sequences=sequences)
         img = self.image
         fmts = {b.fmt for L in img.layers for name in ("q", "k", "v", "o", "router") for b in img.region(L, name).blocks}
-        fmts |= {f for r in img.slabs for b in r.blocks for f in b.formats}
         if self.lm_ok:
             fmts |= set(img.region(-1, "lm").blocks[0].formats)
-        if fmts - FORMATS:
-            raise NotImplementedError(f"{', '.join(sorted(fmts - FORMATS))} tiles")
+        gu, dn = ({f for r in img.slabs if r.name.startswith(name) for b in r.blocks for f in b.formats}
+                  for name in ("exp_gu", "exp_dn"))
+        for got, run, where in ((gu, GU_FORMATS, "in the experts' gate / up"), (dn, DOWN_FORMATS, "in the experts' down"),
+                                (fmts, FORMATS, "outside the experts")):
+            if got - run:
+                raise NotImplementedError(f"{', '.join(sorted(got - run))} tiles {where}")
+        fmts |= gu | dn
         self.hd, self.q_heads = cfg.head_dim, cfg.q_per_kv
         self.at = at = Attn(hds=(self.hd,), rot=(0,), chain=1, heads=self.q_heads, kp=self.kp, v_norm=True,
                             eps=cfg.rms_norm_eps, a_bytes=self.T, ink=True, moe=True, acc=4 * (SLOTS * self.H + 32))
         self.op = InklingDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=self.T,
                                         eps=cfg.rms_norm_eps, attn=at, moe=(cfg.n_experts, cfg.n_experts_used),
-                                        situ=(cfg.situ_beta, cfg.situ_linear_beta))
+                                        situ=(cfg.situ_beta, cfg.situ_linear_beta), downs=tuple(sorted(dn)))
         # (the experts' gate / up: tail groups of 16-row tiles, of 8-row ones in pairs or of 13-row ones (3 windows), whole
         # [8 gate | 8 up] windows: ``image.unit_gu_rows``)
         assert all(r.qt and r.qg % 2 == 0 for r in img.slabs if r.name.startswith("exp_gu")) and \

@@ -2,6 +2,8 @@
 slices of its visits (a visit's attention, its ring, the attention cores, o, the FFN, the prelude, a pass, the loop)
 against the reference's (``ref.Model``) from the same fp32 states."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -14,7 +16,7 @@ from models.inkling2.overlay import InklingOverlay, psums
 from models.tokenizer import BpeTokenizer
 
 from ..decode.attn_ink_ref import InkAttentionRef
-from ..model_files import require
+from ..model_files import reencoded, require
 from ..numerics import rel
 from .ref import Model, VisitCache, rms
 
@@ -244,16 +246,20 @@ def test_o(ink: tuple[GGUFFile, InklingConfig], v: int) -> None:
     assert rel(hist, y[T - 6:].numpy()) < 1.5e-2  # (K one block per 8 dims: 1.1e-2, hi + lo 0.75e-2)
 
 
-@pytest.mark.parametrize(("quant", "v"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 5), ("UD-Q4_K_M", 44)], ids=str)
-def test_ffn(ink: tuple[GGUFFile, InklingConfig], quant: str, v: int) -> None:
+@pytest.mark.parametrize(("quant", "v"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 5), ("UD-Q4_K_M", 44), ("+Q5_1", 0),
+                                          ("+Q5_0", 0), ("Q4_0+Q4_0", 0)], ids=str)
+def test_ffn(ink: tuple[GGUFFile, InklingConfig], quant: str, v: int, tmp_path: Path) -> None:
     """A whole visit with its FFN (the MoE: the router on the FFN's mix, the routing by sigmoid + bias, the units' situ
     and downs, the combine and its residual step) over steps of 1, then 4, 4, 3 slots: the visit's output (cur) and the
     next visit's attention-mix partial sums against the reference's ``visit`` from the same states (fp32; the NPU's
     activations bf16), but where the routing's 8th and 9th keys tie within 5e-3 (a near-tie may choose the other
-    expert). UD-Q4_K_M's visit 44 (layer 20): Q5_K gate / up, 3 windows a tail group."""
-    if quant == "UD-Q4_K_XL":
-        g, cfg = ink
-    else:
+    expert). UD-Q4_K_M's visit 44 (layer 20): Q5_K gate / up, 3 windows a tail group. "<gate / up>+<down>": UD-Q4_K_XL
+    with the layer's experts encoded again (most published files with Q5_K gate / ups hold Q5_1 downs)."""
+    g, cfg = ink
+    if "+" in quant:
+        types = zip(("gate_up", "down"), quant.split("+"))
+        g = reencoded(g.path, {f"blk.{cfg.visits[v].layer}.ffn_{n}_exps.weight": t for n, t in types if t}, tmp_path)
+    elif quant != "UD-Q4_K_XL":
         path = inkling_gguf(quant)
         require(path)
         g = GGUFFile(path)

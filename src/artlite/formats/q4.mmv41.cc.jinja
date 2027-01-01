@@ -1,3 +1,4 @@
+{% from "artlite/formats/common.macros.cc.jinja" import offsets, sum_groups with context %}
 // ---- Q4_1 ({{ R41 }} rows): d | m' = m + 8 d [row][sb][i] bf16 | codes (mmv/q4s); w = d (q - 8) + m'
 
 // super-blocks 2 H, 2 H + 1 of a Q4_1 tile (d (q - 8) as Q4_0's, then the offsets: mmv/off{{ "; rg: 2 H + 1's rows into y + ys" if rg else "" }})
@@ -14,6 +15,6 @@ __attribute__((noinline)) void {{ p }}_q41(uint8_t *__restrict a, const al::pane
     {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr->w, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)
-        {{ p }}_sc1<2>(c + {{ 16 * L }} * u, tab + 128 * u, y{{ " + u * ys" if rg else "" }});
-    {{ p }}_off<32>((const bfloat16 *)a + {{ 32 * R41 }} + 16 * H, xs + H, y{{ ", ys" if rg else "" }});
+        {{ sum_groups(2, "c + %d * u" % (16 * L), "tab + 128 * u") | indent(8) }}
+    {{ offsets(32, "(const bfloat16 *)a + %d + 16 * H" % (32 * R41)) | indent(4) }}
 }

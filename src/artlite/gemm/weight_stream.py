@@ -186,6 +186,13 @@ class StreamCore:
             for s in range(len(self.states)):
                 self.header(unit, s)
 
+    def shared_header(self, s: int = 0) -> None:
+        """The header unit of a tile that the pass's row tiles share (``Geometry.shared_tiles``) into state s, its records
+        moved to super-block 0's rows."""
+        assert self.stream.geo.hdr_units == 1
+        self.header(0, s)
+        self.kernels["qt"](self.states[s][1])
+
     def expand(self) -> None:
         """What the format computes once per K chunk from its header (Q6_K: d of the rows)."""
         if "chunk" in self.kernels:
@@ -194,8 +201,8 @@ class StreamCore:
 
     def super_block(self, sb: Val | int, s: int = 0, *, kts: Iterable[int] | None = None,
                     q: Val | None = None) -> None:
-        """Super-block sb's k-tiles (kts: these alone) into D objects, from state s's scales (q: the K chunk in the header
-        unit's group, ``Geometry.hg``)."""
+        """Super-block sb's k-tiles (kts: these alone, by constants) into D objects, from state s's scales (q: the K chunk in
+        the header unit's group, ``Geometry.hg``)."""
         ws, hb = self.states[s]
         sbk = self.kernels.get("sb")
         if self.stream.kernels.units:  # (one weight object: the super-block's unit)
@@ -206,12 +213,19 @@ class StreamCore:
                 self._k_tile(b, ws, sb, kt)
             self.b.release(1)
             return
-        assert kts is None, "k-tiles of a part of a super-block: units"
         if sbk is not None:  # (the super-block's records, just before its k-tiles)
             sbk(hb, ws, sb, *([] if q is None else [q]))
-        for kt in range_(4):
+        if kts is None:
+            for kt in range_(4):
+                b = self.b.acquire(1)
+                self._k_tile(b, ws, sb, kt)
+                self.b.release(1)
+            return
+        mine = set(kts)
+        for kt in range(4):  # (the others' weight objects taken, not read)
             b = self.b.acquire(1)
-            self._k_tile(b, ws, sb, kt)
+            if kt in mine:
+                self._k_tile(b, ws, sb, kt)
             self.b.release(1)
 
     def _k_tile(self, b: Val, ws: Buffer, sb: Val | int, kt: Val | int) -> None:

@@ -169,6 +169,7 @@ class GemmSpec:
     a_split: int = 0
     c_u8: bool = False
     w_res: bool = False
+    gather: bool = False
     up: tuple[str, int, int] | tuple[()] = ()
 
     def __post_init__(self) -> None:
@@ -291,6 +292,8 @@ class Geometry:
     c_u8: bool  # (C bytes, round(255 sigmoid), in bricks of ``U8_BRICK`` tokens: ``GemmSpec.c_u8``)
     w_res: bool  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
     m: int = 0
+    third: int = 0  # (an expert's down, ``moe.expert_gemm``: A's columns past the two halves', whose tiles hold a
+    # super-block of each of a pass's row tiles)
     up: "Geometry | None" = None  # (``GemmSpec.up``) the up rows' weights, a stream of their own: the weights here (and
     # their passes' row tiles) are the gate rows'
 
@@ -390,6 +393,12 @@ class Geometry:
         tiles after the first's, its tail tile its own: the A strips then stream once per two groups)."""
         return _qt_groups(self.planar, self.tiles, self.qg) if self.qt else 1
 
+    @property
+    def shared_tiles(self) -> bool:
+        """Whether the passes read tiles whose super-blocks are their row tiles' (``qt``, ``third``): the header's records
+        of super-block t move to row tile t's rows of super-block 0 (``DqKernels.qt``)."""
+        return bool(self.qt or self.third)
+
     def tail_unit(self, p: int, t: int) -> int:
         """(``qt``) The first unit of pass p's tile t in its tail tile (``tile(p, t, n_kc - 1)``): its row tile's place in
         its group times the tail's super-blocks (past the group's row tiles, a pass's padding tiles: the units after)."""
@@ -445,7 +454,8 @@ class Geometry:
             return plain, lines
         fmt, rows, kc, M, K, nrows, groups = spec.fmt, spec.rows, spec.kc, spec.M, spec.K, spec.nrows, spec.groups
         silu, k_rep, c_pairs = spec.silu, spec.k_rep, spec.c_pairs
-        is_planar = planar(fmt, rows, kc)
+        is_planar = spec.gather or planar(fmt, rows, kc)
+        assert not spec.gather or fmt == "Q4_0", fmt
         assert is_planar or tile_major(fmt, rows, kc), f"no GEMM path reads {fmt} tiles of {rows} rows x {kc}"
         assert not is_planar or dq_core, f"{fmt} tiles of {rows} rows x {kc}: GemmQdOperator"
         assert spec.pace is None or 0 <= spec.pace < len(PACE_CLASSES), spec.pace
@@ -805,6 +815,7 @@ if TYPE_CHECKING:
         object_tiles: int
         qt: tuple[tuple[int, int, int], ...]
         KA: int
+        third: int
         a_k0: int
         a_K: int
         overrun: int

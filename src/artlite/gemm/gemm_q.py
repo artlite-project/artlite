@@ -164,6 +164,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         a_split: int = 0,
         c_u8: bool = False,
         w_res: bool = False,
+        gather: bool = False,
         up: tuple[str, int, int] | tuple[()] = (),
         periodic: bool = False,
         clip: float = 0.0,
@@ -223,11 +224,12 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
         buffers on 4 KB pages, a page per run. ``w_res`` (GemmQd): passes outer, token chunks inner: each column's
         memtile holds a pass's weights and sends them once per chunk, A comes per pass and chunk in K chunks (the
         weights once per GEMM where the token chunks would stream them each: an output projection whose A strip is not
-        resident over a whole prompt chunk). ``up`` (GemmQd, ``silu``): the up rows' tile format, rows per tile and the
-        windows of a group (``decode.image.Block.fmt2``, ``R2``, ``run``; fmt and ``rows`` are the gate rows'): each pass
-        reads its gate rows over the whole K, then its up rows (``Geometry.up``; ``tiles``: the gate rows').
-        ``periodic`` (a library's GEMM): the token-chunk loops' middles as periodic regions of the runtime sequence
-        (``_chunks``).
+        resident over a whole prompt chunk). ``gather`` (GemmQd, Q4_0): tiles of the tile-major permutation through the
+        planar gather instead (an MoE's experts that share tiles, ``Geometry.shared_tiles``). ``up`` (GemmQd, ``silu``):
+        the up rows' tile format, rows per tile and the windows of a group (``decode.image.Block.fmt2``, ``R2``,
+        ``run``; fmt and ``rows`` are the gate rows'): each pass reads its gate rows over the whole K, then its up rows
+        (``Geometry.up``; ``tiles``: the gate rows'). ``periodic`` (a library's GEMM): the token-chunk loops' middles as
+        periodic regions of the runtime sequence (``_chunks``).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -239,7 +241,7 @@ class GemmQOperator(ArtcOperator, GeometryAttrs):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res, up=up)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res, gather=gather, up=up)
         assert not clip or (silu and act not in ("silu", "situ") and self.DQ_CORE), (clip, act)
         self.situ_lb, self.periodic, self.clip = situ_lb, periodic, clip
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)

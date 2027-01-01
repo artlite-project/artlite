@@ -93,6 +93,13 @@ def test_scales(tmp_path: Path) -> None:
         assert mc.refusal(_file(tmp_path / "b.gguf", arch, (*LAYER, *names))) is None, arch
 
 
+def test_rotated_experts(tmp_path: Path) -> None:
+    """Experts stored in a Hadamard basis are refused, the matrix named."""
+    name = "blk.0.ffn_rot_ff_had.weight"
+    why = mc.refusal(_file(tmp_path / "a.gguf", "inkling2_loop", (*LAYER, name)))
+    assert why is not None and name in why
+
+
 @pytest.mark.parametrize("scaling, refused", [
     ({}, False), ({"type": "none"}, False), ({"type": "none", "factor": 4.0}, False),
     ({"type": "linear", "factor": 1.0}, False), ({"type": "linear"}, False), ({"type": "linear", "factor": 4.0}, True),

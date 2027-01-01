@@ -78,14 +78,18 @@ def _rope_scaling(gguf: Any) -> str | None:
 
 def refusal(gguf: Any) -> str | None:
     """Why Artlite would compute a file (``artlite.gguf_model.GGUFFile``) wrong, or None: a LoRA adapter (its architecture
-    is its base model's), weights stored in another basis (PrismML's Bonsai 2: ``prism.hadamard.*``), matrices whose
-    scales the model's code does not apply (llama.cpp's ``<matrix>.scale`` of NVFP4 files, a factor of the whole matrix
-    or of an expert) and RoPE scaling (a drafter's: ``check_file`` warns)."""
+    is its base model's), weights stored in another basis (PrismML's Bonsai 2: ``prism.hadamard.*``; experts rotated by
+    Hadamard matrices: ``ffn_rot_*_had``), matrices whose scales the model's code does not apply (llama.cpp's
+    ``<matrix>.scale`` of NVFP4 files, a factor of the whole matrix or of an expert) and RoPE scaling (a drafter's:
+    ``check_file`` warns)."""
     if gguf.meta.get("general.type") == "adapter":
         return "a LoRA adapter, not a model"
     if any(key.startswith("prism.hadamard.") for key in gguf.meta):
         return "weights in a Hadamard basis (prism.hadamard.*, as PrismML's Bonsai 2 files) are not supported"
-    scales = [name for kind, name in _tensor_kinds(gguf).items()
+    kinds = _tensor_kinds(gguf)
+    if had := [name for kind, name in kinds.items() if re.fullmatch(r"blk\.ffn_rot_\w+_had", kind)]:
+        return f"experts in a Hadamard basis ({had[0]}) are not supported"
+    scales = [name for kind, name in kinds.items()
               if kind.endswith(".scale") and kind not in SCALES.get(gguf.arch, ())]
     if scales:
         return (f"matrices with separate scales ({scales[0]}, as in NVFP4 files) are not supported: take another "
@@ -494,15 +498,11 @@ def gpt_oss_gguf(quant: str = "Q4_K_M") -> str:
     return os.path.join(MODELS_DIR, "unsloth", "gpt-oss-20b-GGUF", f"gpt-oss-20b-{quant}.gguf")
 
 
-# (unsloth's repository: its root and ``Mainline_Support/`` files the ``inkling2_loop`` layout, ``Old_Support/``'s
-# ``inkling2``)
-INKLING_REPO = "unsloth/Inkling-2-Mini-GGUF"
-
-
-def inkling_gguf(quant: str = "UD-Q4_K_XL") -> str:
-    """An Inkling 2 Mini file of unsloth's repository (``quant``: "UD-Q4_K_XL", "UD-IQ1_S", ...), in its root: either
-    layout (``InklingConfig``; the ``Old_Support/`` files, renamed to .gguf, too)."""
-    return os.path.join(MODELS_DIR, INKLING_REPO, f"Inkling-2-Mini-{quant}.gguf")
+def inkling_gguf(quant: str = "UD-Q4_K_XL", org: str = "unsloth") -> str:
+    """An Inkling 2 Mini file of a GGUF repository, in its root: unsloth's (``quant``: "UD-Q4_K_XL", "UD-IQ1_S", ...; the
+    ``inkling2_loop`` layout, or an ``Old_Support/`` file, the ``inkling2`` one, renamed to .gguf: ``InklingConfig``), or
+    of ``org`` "bartowski" ("Q5_K_S")."""
+    return os.path.join(MODELS_DIR, org, "Inkling-2-Mini-GGUF", f"Inkling-2-Mini-{quant}.gguf")
 
 
 def _inkling_dirs(model: str) -> list[str]:
