@@ -72,15 +72,9 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 // words (the nibbles of step s of groups 2 kt + ii), rows g of the pass's tiles zero-padded to {{ n }}. The header
 // ({{ hu }} unit{{ "s" if hu > 1 else "" }}: d{{ " | m'" if parts == 2 else "" }} [row][sb][group] bf16, gathered like the codes, so a word holds the
 // bf16 pair of groups 2 j, 2 j + 1 of one row) spans the four k-tile slots of each unit: _hcp collects them in hb
-// ([unit][kt][s][ii][g] words), _hdr_sb expands a super-block's scales before its k-tiles into ws [group 8][d | m'][g].
+// ([unit][kt][s][ii][g] words), _hdr_sb expands a super-block's scales before its k-tiles into ws [group 8][d{{ " | m'" if parts == 2 else ", unused" }}][g] bf16.
 {% set hcp_unit = True %}
 {% include "gemm/hcp" %}
-
-// The scratch: a super-block's scales [group 8][d | m'][g {{ n }}] bf16{{ " (m' unused)" if parts == 1 else "" }}, or as words of row pairs
-union {{ p }}_gw {
-    bfloat16 h[{{ 16 * n }}];
-    uint32_t w[{{ 8 * n }}];
-};
 
 {% if nsb == 2 %}
 {% set Rs = R // us %}
@@ -89,7 +83,7 @@ union {{ p }}_gw {
 // r's 32 B of chunk q are step s = r % 4 of unit row u = 8 q + r / 4, gathered at row (u / {{ Rs }}) {{ tiles * Rs }} + {{ Rs }} t + u % {{ Rs }}
 // (sub-units); group pair j of super-block sb is word 4 sb + j (slot 2 sb + j / 2, word ii j % 2): per 8 unit rows the
 // 4 steps' words, transposed [s][u] -> [u][s] = rows 4 u + s
-void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, int32_t sb, int32_t q)
+void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int32_t sb, int32_t q)
 {
     const uint32_t *__restrict src = hb + sb * {{ 16 * n }} + (q >> 1) * {{ tiles * Rs }} + (q & 1) * 8;
 {% else %}
@@ -97,11 +91,11 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
 // (the unit starts {{ 128 * hrow0 }} B before the tile){{ ", gathered at row (u / %d) %d + %d t + u %% %d (sub-units)" % (Rs, tiles * Rs, Rs, Rs) if us > 1 else "" }}; group pair j of
 // super-block sb is word 4 sb + j (slot 2 sb + j / 2, word ii j % 2): per 8 unit rows the 4 steps' words, transposed
 // [s][u] -> [u][s] = rows 4 u + s
-void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, int32_t sb)
+void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int32_t sb)
 {
     const uint32_t *__restrict src = hb + sb * {{ 16 * n }};
 {% endif %}
-    bfloat16 *__restrict dst = ws->h;
+    bfloat16 *__restrict dst = ws;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tiles }}; t++) {
 {% for uu in range(R // 32) %}
@@ -125,17 +119,40 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
     }
 }
 {% else %}
+{% if R != 16 %}
+// one tile's rows of 4 group pairs: windows of 16 words (even rows; odd rows {{ 4 * n }} words on) into windows of 32 rows of the
+// pair's groups h = 0, 1, whose rows `even` and `odd` they replace; down: the bytes from a destination row to its word
+inline __attribute__((always_inline)) void {{ p }}_hdr_rows(const bfloat16 *__restrict src, bfloat16 *__restrict dst, int down, uint32_t even, uint32_t odd)
+{
+    const auto get = [](const bfloat16 *w) __aie_inline { return aie::concat(aie::load_v<16>(w), aie::load_v<16>(w + 16)); };
+    const auto put = [&](bfloat16 *o, const aie::vector<bfloat16, 32> &e, const aie::vector<bfloat16, 32> &d) __aie_inline {
+        aie::vector<bfloat16, 32> v = get(o);
+        v = ::sel(v, e, even);
+        v = ::sel(v, d, odd);
+        aie::store_v(o, v.template extract<16>(0));
+        aie::store_v(o + 16, v.template extract<16>(1));
+    };
+{% for j in range(4) %}
+    {
+        const aie::vector<bfloat16, 32> e = get(src + {{ 2 * ((j // 2) * 8 * n + (j % 2) * n) }}), o = get(src + {{ 2 * ((j // 2) * 8 * n + (j % 2) * n + 4 * n) }});
+        put(dst + {{ 2 * j * 2 * n }}, ::shift_bytes(e, e, down & 63), ::shift_bytes(o, o, (down - 2) & 63));
+        put(dst + {{ (2 * j + 1) * 2 * n }}, ::shift_bytes(e, e, (down + 2) & 63), ::shift_bytes(o, o, down & 63));
+    }
+{% endfor %}
+}
+
+{% endif %}
 // the header of 1024 columns: part P's 64 B of tile row r start at byte {{ 64 * R }} P' + 64 r of the unit
 // ({{ "the unit starts " ~ (64 * R) ~ " B before the tile, P' = 1" if fmt == "Q4_0" else "P' = P" }}): gathered row u = {{ R // 2 }} P' + r / 2, rows r = 2 v, 2 v + 1 in steps
 // sb / 2 and 2 + sb / 2; group pair j is word (sb % 2) 4 + j (slot 2 (sb % 2) + j / 2, word ii j % 2)
-void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, int32_t sb)
+void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int32_t sb)
 {
     const uint32_t *__restrict src = hb + (sb & 1) * {{ 16 * n }} + (sb >> 1) * {{ 2 * n }};
 {% if R == 16 %}
 {% if fmt == "Q4_0" %}
     src += 8;  // (the loop's first access: Peano's pointer optimizer asserts on one that never reads its pointer's address)
 {% endif %}
-    bfloat16 *__restrict dst = ws->h;
+    bfloat16 *__restrict dst = ws;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tiles }}; t++) {
 {% for part in range(parts) %}
@@ -153,38 +170,32 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
         dst += 16;
     }
 {% else %}
-    // (rows of a 16-row block span tiles: 32-bit stores of row pairs)
-    uint32_t *__restrict dst = ws->w;
-    AIE_LOOP_NO_UNROLL
-    for (int t = 0; t < {{ tiles }}; t++) {
-        AIE_LOOP_NO_UNROLL
-        for (int v = 0; v < {{ R // 2 }}; v++) {
-{% for part in range(parts) %}
-{% set u0 = (R // 2) * (1 if fmt == "Q4_0" else part) %}
-{% for j in range(4) %}
-            {
-                const uint32_t we = src[{{ (j // 2) * 8 * n + (j % 2) * n + u0 }} + v], wo = src[{{ (j // 2) * 8 * n + (j % 2) * n + u0 + 4 * n }} + v];
-                dst[{{ (2 * j * 2 * n + part * n) // 2 }} + v] = (we & 0xFFFFu) | (wo << 16);
-                dst[{{ ((2 * j + 1) * 2 * n + part * n) // 2 }} + v] = (we >> 16) | (wo & 0xFFFF0000u);
-            }
-{% endfor %}
-{% endfor %}
-        }
-        src += {{ R }};
-        dst += {{ R // 2 }};
-    }
+    // (tiles of {{ R }} rows start at any row of a 16-row block: the window of 32 destination rows around a tile's is read,
+    // takes the tile's rows and is written back. A part's {{ R // 2 }} words of even rows and of odd rows are read as windows of
+    // 16 words; word v holds the pair's two groups of one row, so 2 rotations of each window put every second row of
+    // group h in place. Neither window leaves the {{ n }} rows)
+    bfloat16 *__restrict dst = ws;
 {% if n > TR %}
     // (the padding rows' scales: zero, so their MMUL columns are 0)
-    uint32_t *__restrict wz = ws->w;
-    AIE_LOOP_NO_UNROLL
-    for (int g = {{ TR // 2 }}; g < {{ n // 2 }}; g++) {
-{% for part in range(parts) %}
-{% for i in range(8) %}
-        wz[{{ (i * 2 * n + part * n) // 2 }} + g] = 0;
+    bfloat16 *__restrict z = dst + {{ TR // 16 * 16 }};
+    for (int i = 0; i < {{ 8 * parts }}; i++) {
+{% for g in range(0, n - TR // 16 * 16, 16) %}
+        aie::store_v(z + {{ g }}, aie::zeros<bfloat16, 16>());
 {% endfor %}
-{% endfor %}
+        z += {{ n * 2 // parts }};
     }
 {% endif %}
+    AIE_LOOP_NO_UNROLL
+    for (int t = 0; t < {{ tiles }}; t++) {
+        const int g = {{ R }} * t, g0 = std::min(g & ~15, {{ n - 32 }});  // (the tile's first row, the window's)
+        const uint32_t rows = {{ "0x%Xu" % (2 ** R - 1) }} << (g - g0), even = rows & 0x55555555u, odd = rows & 0xAAAAAAAAu;
+{% for part in range(parts) %}
+        {
+            const int u = g + {{ (R // 2) * (1 if fmt == "Q4_0" else part) }}, u0 = std::min(u & ~7, {{ n - 16 }});
+            {{ p }}_hdr_rows((const bfloat16 *)(src + u0), dst + g0{{ " + %d" % (part * n) if part else "" }}, 4 * (u - u0) - 2 * (g - g0), even, odd);
+        }
+{% endfor %}
+    }
 {% endif %}
 }
 {% endif %}
@@ -209,7 +220,7 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
 {% endif %}
 // k-tile kt of super-block sb -> {{ n }} x 64 bfp16 panels in the MAC pop order [16-row block][k-step 4 ii + s]
 // [8-row half]: {{ "w = d (q - 8) + m' = (128 + q) d + (m' - 136 d)" if parts == 2 else "w = d (q - 8) = (128 + q) d - 136 d" }}, exact in fp32, rounded once{{ " (m': the tile's centered offset)" if parts == 2 else "" }}
-void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }})
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -219,7 +230,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
     return;
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const bfloat16 *__restrict sc = ws->h;
+    const bfloat16 *__restrict sc = ws;
 {% if halves > 1 %}
 {% if us == 1 %}
     b += half * {{ 8 * n_mac }};  // (the half's 16-row blocks)

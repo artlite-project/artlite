@@ -416,6 +416,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
     "inkling2-Q5_K_S": (inkling_gguf("Q5_K_S", "bartowski"), _inkling),
     "gpt-oss-Q4_K_M": (gpt_oss_gguf(), _gpt_oss),
+    "gpt-oss-Q4_1": (gpt_oss_gguf("Q4_1"), _gpt_oss),
     "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
     "minicpm5-1B-Q4_K_M": _llama(minicpm5_gguf(size="1B"), "single"),
     "minicpm5-2B-Q4_K_M": _llama(minicpm5_gguf(size="2B"), "single"),

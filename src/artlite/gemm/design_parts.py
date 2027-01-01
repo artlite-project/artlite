@@ -54,7 +54,7 @@ def c_join(df: Dataflow, l2_ty: MemType, l1_ty: MemType, rows: int, depth: int
     l3: list[ObjectFifo] = []
     l1: list[list[ObjectFifo]] = [[] for _ in range(rows)]
     for c in range(COLS):
-        f = ObjectFifo(l2_ty, name=f"gqC_{c}", depth=2, to_stream=df.c_dims)
+        f = ObjectFifo(l2_ty, name=f"gqC_{c}", depth=df.c_l2, to_stream=df.c_dims)
         l3.append(f)
         parts = f.prod().join([df.c_l1 * i for i in range(rows)], obj_types=[l1_ty] * rows,
                               names=[f"gqC1_{c}_{row}" for row in range(rows)], depths=[depth] * rows, tile=Tile(c, 1))

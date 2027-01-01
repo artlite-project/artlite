@@ -53,6 +53,7 @@ class Dataflow:
     a_pieces: int
     turns: int  # (two weight streams: the turns that each takes in a pass, over K / turns)
     c_l1: int
+    c_l2: int  # (the memtile's C objects: 2, or 1 where the A strip is resident only beside one)
     c_dims: TensorAccessPattern | None
     b_repeat: int  # (``w_res``: the pass's weight object sent once per token chunk)
 
@@ -115,21 +116,26 @@ class Dataflow:
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
         # (``w_res``: the memtile object holds the pass's slices, one deep, each read as a slice object is)
         n_obj = geo.pass_fill_words // 2 // obj_w if geo.w_res else 1
-        others = (n_obj if geo.w_res else 2) * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
+        c_l2, c_col = 2, geo.nrows * c_obj
+        others = (n_obj if geo.w_res else 2) * obj_w * 4 + c_l2 * c_col  # (B: depth 2)
         if geo.up is not None:  # (the up rows' weights)
             others += 2 * geo.up.tiles * geo.up.slice
-        room = min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
+        room = min(A_RESIDENT_MAX, MEMTILE_BYTES - others)
         sweeps = geo.passes * geo.G * len(geo.weights)  # (over the A strip, per token chunk)
         one = (sweeps == 1 and not (geo.a_split or geo.dual) and K % geo.kc == 0
                and 2 * m * geo.kc * 9 // 8 <= room)
         # (``a_split``: the column's core rows' strips in one memtile object)
-        a_res = not (one or geo.w_res) and (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= room
+        strip = (geo.nrows if geo.a_split else 1) * m * K * 9 // 8
+        if sweeps > 1 and not geo.w_res and room < strip <= min(A_RESIDENT_MAX, room + c_col):
+            # (one C object: a pass's leaves the memtile in a tenth of the next pass's time)
+            c_l2, room = 1, room + c_col
+        a_res = not (one or geo.w_res) and strip <= room
         assert a_res or not geo.a_split, "a_split: the column's strips resident in its memtile"
         assert a_res or all(w.kc == geo.kc and w.hg == 1 and not w.tail for w in geo.weights[1:]), "turns of whole K chunks"
         ak = K if a_res else geo.kc
         if geo.w_res:  # (A's K chunks two deep beside the pass's weights: the largest that fit)
             ak = next((a for a in (geo.kc, geo.kc // 2, geo.kc // 4) if K % a == 0 and a % KT == 0
-                       and 2 * m * a * 9 // 8 <= MEMTILE_BYTES - others - 4096), 0)
+                       and 2 * m * a * 9 // 8 <= MEMTILE_BYTES - others), 0)
             if not ak:
                 raise MemtileError(f"w_res: no K chunks of A fit beside the pass's {n_obj * obj_w * 4} weight bytes")
         # bfp16 panels (36 bf16 units) arrive [kt][token group g = 2 band + half][k-step][panel] (shim
@@ -157,7 +163,7 @@ class Dataflow:
             turns=1 if a_res or geo.up is None else geo.n_kc,
             # (whole k-tiles; ``a_split``'s strips come in one after another, not piece by piece)
             a_pieces=next(n for n in (4, 2, 1) if ak // KT % n == 0) if a_res and not geo.a_split else 1,
-            c_l1=c_l1,
+            c_l1=c_l1, c_l2=c_l2,
             # the join of the 4 cores' 8x8 sub-blocks is un-panelized to row-major on the way to the shim
             # (packed C objects: row-major already, the columns past n_out dropped: a partial read of each
             # core's segment of the join)

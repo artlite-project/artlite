@@ -150,7 +150,8 @@ and 139 MB). With `-np` above 1 the drafter is not loaded.
 | ... with the DSpark drafter | 16.7 tokens/s | 13.6 tokens/s |
 
 UD-Q4_K_M: prompts take the same time, a step 1.0 ms less (13.4 tokens/s against 13.2 after 1K: its experts' 1.80 GB a
-token against 1.86).
+token against 1.86). bartowski's Q5_K_S (19.2 GB): 769 tokens/s for a prompt of 1024 tokens, 12.0 tokens/s generating,
+at KL 0.0019 from llama.cpp's run of the file (llama.cpp's own prompt graph: 0.0021).
 
 The tokens of a step share its dense weights' stream; each further token (drafts, or other requests with `-np`) adds the
 experts it routes to. Drafts (the DSpark drafter's, the context's) keep the text the same as the model writes alone.

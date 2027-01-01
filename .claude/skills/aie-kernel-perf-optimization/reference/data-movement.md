@@ -233,6 +233,10 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   based on bytes (the refetches vs. each part's C written and read by the residual add) plus ~50 us per part: Qwen 27B's
   down projection uses 4-6 parts and its output projections 2 (prefill +3.6%). The residual add sums any number of
   parts (`PrefillNormOperator` hold design).
+- **A strip that misses the memtile by a little**: count its other buffers to the byte before splitting K. A GEMM's C
+  objects need two in the memtile only where a pass is as short as its C's way out; beside one, 96 tokens x K 4096 stay
+  resident with 80 output columns (`Dataflow.c_l2`: gpt-oss's Q5_K output projection 1.31 -> 0.94 ms a layer of a
+  1024-token chunk, its 7-pass Q4_1 one 1.46 -> 1.04 with two C objects and no spare bytes).
 - **Write long runs, not scattered pieces**: an output scattered in 36-byte pieces at a 72-byte stride (two cores
   writing the halves of each panel) made a 27B norm take 468 instead of 257 us for the same bytes. Assemble whole rows
   in the memtile (a one-input join whose `from_stream` interleaves the pieces: `prefill.norm` hold design) and let the
