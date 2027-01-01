@@ -99,6 +99,8 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          # Q4_K and Q4_0 blocks in pairs of row tiles: pass pairs)
          ("spark-tails", "Q4_K_M", "4B", (0, 4), 0, "gate_up", 256), ("spark-tails", "Q8_0", "4B", (0,), 0, "gate_up", 256),
          ("spark-bartowski-tails", "Q4_0", "4B", (0,), 0, "gate_up", 256),
+         # (16-row Q4_1 tiles: a file of that type alone, random weights)
+         ("qwen3-tails", "Q4_1", "embedding-4B", (0,), 0, "gate_up", 256),
          # (gate Q4_K and up Q5_K with GELU's erf form: two weight streams)
          ("spark-bartowski-tails", "Q4_K_M", "4B", (0, 3), 3, "gate_up", 256),
          # (the Qwen3-4B family's and Kev-4B's half regions: "-halves" a readout model's image (every tail tile read for
@@ -147,6 +149,12 @@ def _mixed(model: str, formats: str) -> str:
                        types={r"^blk\.0\.ffn_gate\.": gate, r"^blk\.0\.ffn_up\.": up})
 
 
+def _all(model: str, fmt: str) -> str:
+    """The file ``model`` with every weight matrix of the format ``fmt``, layer 0's random."""
+    names = r"\.(ffn|attn)_(gate|up|down|q|k|v|output)\.weight|^(token_embd|output)\.weight"
+    return random_gguf(model, fill=r"^blk\.0\.", types={names: fmt})
+
+
 def _base(model: str) -> str:
     """A case's model without its layout suffix ("-tails": half regions and the image's pairs; "-halves": without
     pairs)."""
@@ -161,7 +169,8 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
     path = {"llama": lambda: llama_gguf(quant, size),
             "qwen35": lambda: _mixed(qwen_gguf("Q4_K_M", size), quant) if mixed else qwen_gguf(quant, size),
             "gemma4": lambda: _mixed(gemma_gguf("Q4_0"), quant) if mixed else gemma_gguf(quant), "occamy": occamy_gguf,
-            "d3-lite": decision_gguf, "swift": swift_gguf, "kev": lambda: decision_gguf("kev"), "qwen3": lambda: qwen3_gguf(size), "lfm": lambda: lfm3_gguf(quant),
+            "d3-lite": decision_gguf, "swift": swift_gguf, "kev": lambda: decision_gguf("kev"), "lfm": lambda: lfm3_gguf(quant),
+            "qwen3": lambda: _all(qwen3_gguf(size), quant) if quant else qwen3_gguf(size),
             "spark": lambda: spark_gguf(size, quant), "spark-bartowski": lambda: spark_gguf(size, quant, "bartowski"),
             "flint": lambda: flint_gguf(quant), "qwen3-paro": lambda: checkpoint("qwen3-0.6B-paro"),
             "inkling": lambda: inkling_gguf(quant), "qwen4": qwen4_gguf, "gpt-oss": gpt_oss_gguf,

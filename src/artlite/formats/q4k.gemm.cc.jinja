@@ -55,6 +55,7 @@ void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
     dims_3d_t wl = dims_3d_from_steps(2, 64, {{ tq }}, 512, 256), wc = dims_3d_from_steps(2, 64, {{ tq }}, 512, 128);
     dims_3d_t wd = dims_3d_from_steps(2, 0, {{ tq }}, 512, 128), wo = dims_3d_from_steps(2, {{ 128 * tq }}, {{ tq }}, 32, {{ 128 * tq * nsb }});
     AIE_LOOP_NO_UNROLL
+    AIE_LOOP_SUBTREE_PRESSURE  // (II 33 per 128 scales, 42 without)
     for (int it = 0; it < {{ 4 * tq }}; it++) {  // (pl, t, parity) = (it / {{ 2 * tq }}, it / 2 % {{ tq }}, it % 2)
         const aie::vector<uint8, 128> cr = {{ p }}_t16(bc);
 {% for h in range(2) %}
