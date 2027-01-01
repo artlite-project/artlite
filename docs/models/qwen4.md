@@ -109,7 +109,8 @@ range), so its greedy text is the same with drafts or without.
 The DFlash2 drafter's block is causal, of 8 positions (the round's token and 7 drafts), with 2 KV heads of 8 query
 heads; its cache takes the attention mixers' outputs (the attention blocks' inputs) at layers 20, 24, 28, 32 and 36 of
 the last 2048 positions, from each step and prompt chunk, and its head is the first rows of the model's screened
-head's plane, as Qwen3.8's ([qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10)).
+head's plane, as Qwen3.8's ([qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10)),
+or of the head itself where its type has no plane (Q4_0).
 The model then runs its design of 8 slots, whose attention and QSA run each step in sub-steps of up to 4 tokens (so no
 sibling branches, which need a branch slot computed as a step of one): a step of 1 .. 8 tokens takes 48.3 / 56.8 / 61.7
 / 67.3 / 76.0 / 80.4 / 85.4 / 89.0 ms at up to 1K (the design of 4's step of one: 46.7). The block takes 6.2 ms, and 6.8

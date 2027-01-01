@@ -13,6 +13,7 @@ import torch
 
 from artlite.decode.image import BLOCK_BYTES
 from artlite.decode.protocol import norm_objects
+from artlite.decode.screen import plane
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import QwenConfig, decision_gguf, qwen4_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.operators import bfp16
@@ -27,6 +28,7 @@ from ..formats.pack_ref import pack_tile, slice_fields
 from ..model_files import require, size_gguf
 from ..moe.ref import experts
 from ..numerics import bf16_round
+from ..random_model import random_gguf
 from ..tensors import random_tensor
 
 S = 9280
@@ -377,6 +379,17 @@ def test_pack_tails(size: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) -> 
     check_tails(img, pad, {"gdn_in", "attn_in", "gate_up", "lm"} if kev else {"down"})
     if not (pairs and kev):
         check_unpaired(img, pad)
+
+
+@pytest.mark.parametrize("head", ["Q6_K", "Q4_0"])
+def test_qwen4_drafter_head(head: str) -> None:
+    """Qwen4's image with a DFlash2 drafter (the file's header, no weights): the head's rows lead each column of the LM
+    head, of a type with a plane (``decode.screen``) in the screened plane's tiles, of another in its own."""
+    g = GGUFFile(random_gguf(qwen4_gguf(), types={r"^output\.": head}, fill="(?!)"))
+    img = QwenImage(g, QwenConfig.from_gguf(g), layers=[0], mtp=False, dflash=(0,))
+    b = img.region(-1, "lm").block("lm")
+    assert img.draft_cols and img.draft_cols % b.R == 0
+    assert (img.screen, b.fmt) == ((True, plane(head)) if head == "Q6_K" else (False, head))
 
 
 def test_paro_drafter_head() -> None:
