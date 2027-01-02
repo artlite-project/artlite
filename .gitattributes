@@ -6,6 +6,3 @@ docs/images/paging/*.svg linguist-generated
 
 # Kernel templates: LF everywhere (a template's text is a kernel source; Windows checkouts too)
 *.jinja text eol=lf
-
-# The AIE API (Xilinx/aie_api): the headers the kernels include, unchanged
-src/artlite/include/aie_api/** linguist-vendored text eol=lf

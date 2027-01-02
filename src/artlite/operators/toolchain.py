@@ -60,7 +60,6 @@ def clang_cmd_common() -> list[str]:
         "-Wno-macro-redefined",
         "-Wno-empty-body",
         "-Wno-deprecated-declarations",
-        "-D__AIE_API_AIE_ADF_HPP__",
         "-DNDEBUG",
         "-I" + INCLUDE_DIR,
     ]
