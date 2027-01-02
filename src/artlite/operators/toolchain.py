@@ -26,6 +26,10 @@ AIE_TARGET = "aie2p-none-unknown-elf"
 
 _SHOWN = 80  # lines of a failed tool's output in its error, about
 
+# The tools' environment, as at the import. A child started without one, by vfork, reads the C library's ``environ``
+# while the other threads go on: one of them that sets a variable just then makes the exec fail (EFAULT).
+_ENV = dict(os.environ)
+
 
 class ToolchainError(RuntimeError):
     """A tool of the build toolchain is missing."""
@@ -86,8 +90,8 @@ def run(cmd: list[str], *, log: TextIO | None = None, cwd: str | None = None) ->
     text = shlex.join(cmd) if cwd is None else f"cd {shlex.quote(cwd)} && {shlex.join(cmd)}"
     if settings.LOG_COMMANDS.get():
         print(f"  $ {text}", file=sys.stderr)
-    r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                       check=False)
+    r = subprocess.run(cmd, cwd=cwd, env=_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                       errors="replace", check=False)
     if log is not None:
         output = f"{r.stdout.rstrip()}\n".lstrip("\n")
         log.write(f"$ {text}\n{output}[exit code {r.returncode}]\n\n")

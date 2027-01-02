@@ -3,10 +3,13 @@ replaced by fakes), a precompiled header that outlives a touch of its files (cla
 
 import dataclasses
 import io
+import itertools
 import os
+import shutil
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TextIO
 
@@ -302,3 +305,22 @@ def test_failed_tool_shows_its_errors() -> None:
     text = toolchain._excerpt("\n".join(lines))
     assert text.splitlines()[:6] == ["... (2000 lines)", lines[2000], *lines[2001:2004], f"... ({5000 - 40 - 2004} lines)"]
     assert text.endswith("\n".join(lines[-40:])) and len(text.splitlines()) == 46
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="vfork is POSIX's")
+def test_tools_start_while_the_environment_changes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Tools start on several threads while another one sets variables, as pytest does around each test."""
+    tool = shutil.which("true")
+    assert tool is not None
+    with ThreadPoolExecutor(8) as pool:
+        runs = [pool.submit(toolchain.run, [tool], cwd=str(tmp_path)) for _ in range(2000)]
+        for k in itertools.count():
+            monkeypatch.setenv(f"CHANGED_{k % 400}", "v" * (k % 300))
+            if k % 3 == 0:
+                monkeypatch.delenv(f"CHANGED_{7 * k % 400}", raising=False)
+            if k % 50 == 0:
+                time.sleep(0.0005)  # (the GIL to the threads)
+            if all(r.done() for r in runs[-8:]):
+                break
+        for r in runs:
+            r.result()
