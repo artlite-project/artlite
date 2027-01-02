@@ -305,14 +305,14 @@ class KernelSource:
         names: dict[str, str] = {}
         for scc in _sccs(edges):
             members = sorted(scc)
-            h = hashlib.sha256()
+            parts: dict[str, None] = {}  # (an item rendered several times counts once: a helper of several helpers)
             for i in members:
                 item = self.items[i]
                 text = _NAME.sub(lambda m: names.get(m.group(), m.group()), _normal(item.text))
-                h.update(f"{item.wrapper}\0{text}\0".encode())
-                for m, t in sorted(self.macro_text.get(i, {}).items()):
-                    h.update(f"{m}\0{_normal(_DIRECTIVE.search(t).group())}\0".encode())
-            digest = h.hexdigest()[:_HASH]
+                macro = [f"{m}\0{_normal(_DIRECTIVE.search(t).group())}\0"
+                         for m, t in sorted(self.macro_text.get(i, {}).items())]
+                parts["".join([f"{item.wrapper}\0{text}\0", *macro])] = None
+            digest = hashlib.sha256("".join(parts).encode()).hexdigest()[:_HASH]
             for i in members:
                 for n in self.items[i].defines:
                     if n.startswith(MARK):

@@ -78,6 +78,13 @@ def test_translation_unit_holds_each_definition_once() -> None:
     assert "__artlite_" not in tu
 
 
+def test_a_helper_rendered_twice() -> None:
+    once = _source(2, 8)
+    i = once.index("\n}  // namespace")
+    a, b = KernelSource(once), KernelSource(once[:i] + _helper(2) + once[i:])
+    assert a.names == b.names
+
+
 def test_macro_context() -> None:
     """An unprefixed macro is part of the code that uses it: another definition renames its users and is emitted
     before them."""
