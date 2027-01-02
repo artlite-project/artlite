@@ -12,7 +12,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% if "dq" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if halves > 1 %}
     b += half * {{ 4 * n_mac }};  // (the half's 16-row blocks)
     ws += half * {{ 32 * n_mac }};
@@ -21,31 +21,29 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     const bfloat16 __aie_dm_resource_c *__restrict ps =  // (sub-block j = 4 kt + jj: h = kt / 2, s = 4 (kt % 2) + jj)
         al::bank<aie_dm_resource::c>(ws + 256 * (kt >> 1) + 32 * (kt & 1));
     al::BOut<aie_dm_resource::b> out(stage);
-    const aie::vector<uint8, 128> m3 = aie::broadcast<uint8, 128>(3), m12 = aie::broadcast<uint8, 128>(12);
-    const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43), c42 = aie::broadcast<uint8, 64>(0x42);
-    const aie::vector<bfloat16, 64> k128 = aie::broadcast<bfloat16, 64>(-128.0f);
-    const aie::vector<bfloat16, 64> k96 = aie::broadcast<bfloat16, 64>(96.0f);
-    const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
+    const al::vec<uint8, 64> c43 = al::broadcast<uint8, 64>(0x43), c42 = al::broadcast<uint8, 64>(0x42);
     int cw = 0, cs = 0;
-    // (no pragma: post-RA II 28 per 4 panels; post-RA only: 30-33)
+    // (no pragma: II 26 per 4 panels, with AIE_PREPARE_FOR_POSTPIPELINING 27 - 29)
     for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (16-row block, sub-block jj) = (it / 4, it % 4)
-        const aie::vector<uint8, 128> v = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)pw));
-        const aie::vector<uint8, 128> q0 = aie::bit_and(v, m3), q1 = aie::bit_and(v, m12);
+        const al::vec<uint8, 128> v = al::load_nibbles<128>(al::bank<aie_dm_resource::a>(pw));
+        const al::vec<uint8, 128> q0 = al::bit_and(v, 3), q1 = al::bit_and(v, 12);
         // per 8-row half: A, C = B - 128 A per lane; the panels in pop order (a = 1 of the first half waits in w10)
-        {{ p }}_BV w10;
+        al::BV w10;
+{% for h in range(2) %}
         {
-            const aie::vector<bfloat16, 64> A = al::rep8(aie::load_v<8>(ps));
-            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::rep8(aie::load_v<8>(ps + 128)), one);
-            out.push(aie::mac(C, al::zip_b16(q0.template extract<64>(0), c43), A).template to_vector<bfp16ebs8>());
-            w10 = aie::mac(aie::mac(C, A, k96), al::zip_b16(q1.template extract<64>(0), c42), A).template to_vector<bfp16ebs8>();
-        }
-        {
-            const aie::vector<bfloat16, 64> A = al::rep8(aie::load_v<8>(ps + 64));
-            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::rep8(aie::load_v<8>(ps + 192)), one);
-            out.push(aie::mac(C, al::zip_b16(q0.template extract<64>(1), c43), A).template to_vector<bfp16ebs8>());
+            const al::vec<bfloat16, 64> A = al::rep8(al::load<8>(ps{{ " + 64" if h else "" }}));
+            const al::acc<64> C = al::mac(al::mul(A, -128.0f), al::rep8(al::load<8>(ps + {{ 128 + 64 * h }})), 1.0f);
+            out.push(al::to_bfp16(al::mac(C, al::zip_b16(al::extract<64>(q0, {{ h }}), c43), A)));
+            const al::vec<bfloat16, 64> c1 = al::zip_b16(al::extract<64>(q1, {{ h }}), c42);
+            const al::BV w1 = al::to_bfp16(al::mac(al::mac(C, A, 96.0f), c1, A));
+{% if h == 0 %}
+            w10 = w1;
+{% else %}
             out.push(w10);
-            out.push(aie::mac(aie::mac(C, A, k96), al::zip_b16(q1.template extract<64>(1), c42), A).template to_vector<bfp16ebs8>());
+            out.push(w1);
+{% endif %}
         }
+{% endfor %}
         // next sub-block's word, or the next 16-row block's first
         pw = add_2d_byte(pw, {{ 64 - 12 * n }}, 3, cw, {{ 4 * n }});
         ps = add_2d_ptr(ps, 488, 3, cs, 8);

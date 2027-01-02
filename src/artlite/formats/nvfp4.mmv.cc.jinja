@@ -8,16 +8,15 @@
 // sct [j 16][row 16] = the scale codes' values d (sc: [j][row 16] u8): bf16 of the bits b << 4, times 2^116 (exact)
 __attribute__((noinline)) void {{ p }}_nv_ss(const uint8_t *__restrict sc, bfloat16 *__restrict sct)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<bfloat16, 32> k = aie::broadcast<bfloat16, 32>({{ SCALE_MUL }});
+    set_rnd(rnd_conv_even);
+    const al::vec<bfloat16, 32> k = al::broadcast<bfloat16, 32>({{ SCALE_MUL }});
     AIE_LOOP_UNROLL_FULL
     for (int u = 0; u < 4; u++) {
-        const aie::vector<uint8, 64> b = aie::load_v<64>(sc + 64 * u);
+        const al::vec<uint8, 64> b = al::load<64>(sc + 64 * u);
         AIE_LOOP_UNROLL_FULL
         for (int h = 0; h < 2; h++) {
-            const aie::vector<bfloat16, 32> v =
-                aie::upshift(aie::unpack(b.template extract<32>(h)), 4).template cast_to<bfloat16>();
-            aie::store_v(sct + 64 * u + 32 * h, aie::mul(v, k).template to_vector<bfloat16>());
+            const al::vec<bfloat16, 32> v = al::cast<bfloat16>(al::shl(al::unpack(al::extract<32>(b, h)), 4));
+            al::store(sct + 64 * u + 32 * h, al::to_bf16(al::mul(v, k)));
         }
     }
 }
@@ -29,44 +28,34 @@ __attribute__((noinline)) void {{ p }}_nv_ss(const uint8_t *__restrict sc, bfloa
 __attribute__((noinline)) void {{ p }}_nv_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                             bfloat16 *__restrict c)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
-    v64bfp16ebs8 W;
-    W.exponent = al::e8(0x85);
+    // (panel k of the weights: signed codes)
+    const auto wt = [&](int k) AL_LAMBDA { return al::bfp(al::load<64>(pw + 64 * k), 0x85); };
     AIE_TRY_INITIATION_INTERVAL(12)
     for (int i = 0; i < 8; i++) {
-        v64accfloat C0, C1, C2, C3;  // (h 0: g 0, 1; h 1: g 0, 1)
-        const v64bfp16ebs8 X0 = xs.pop();
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw);
-        C0 = mul_8x8_8x8T(X0, 1, W, 1);
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 64);
-        C1 = mul_8x8_8x8T(X0, 1, W, 1);
-        const v64bfp16ebs8 X1 = xs.pop();
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 128);
-        C0 = mac_8x8_8x8T(X1, 1, W, 1, C0);
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 192);
-        C1 = mac_8x8_8x8T(X1, 1, W, 1, C1);
-        const v64bfp16ebs8 X2 = xs.pop();
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 256);
-        C2 = mul_8x8_8x8T(X2, 1, W, 1);
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 320);
-        C3 = mul_8x8_8x8T(X2, 1, W, 1);
-        const v64bfp16ebs8 X3 = xs.pop();
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 384);
-        C2 = mac_8x8_8x8T(X3, 1, W, 1, C2);
-        W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 448);
-        C3 = mac_8x8_8x8T(X3, 1, W, 1, C3);
+        al::acc<64> C0, C1, C2, C3;  // (h 0: g 0, 1; h 1: g 0, 1)
+{% for h in range(2) %}
+{% for k in range(2) %}
+{% set x = 2 * h + k %}
+        const al::BV X{{ x }} = xs.pop();
+{% for g in range(2) %}
+{% set c = 2 * h + g %}
+        C{{ c }} = {{ "al::mac(C%d, " % c if k else "al::mul(" }}X{{ x }}, wt({{ 4 * h + 2 * k + g }}));
+{% endfor %}
+{% endfor %}
+{% endfor %}
 {% if slots == 8 %}
 {% for k in range(4) %}
-        const aie::vector<bfloat16, 64> c{{ k }} = {{ p }}_c8(C{{ k }});
-        aie::store_v(pc + {{ 128 * (k // 2) + 32 * (k % 2) }}, c{{ k }}.template extract<32>(0));
-        aie::store_v(pc + {{ 128 * (k // 2) + 32 * (k % 2) + 64 }}, c{{ k }}.template extract<32>(1));
+        const al::vec<bfloat16, 64> c{{ k }} = {{ p }}_c8(C{{ k }});
+        al::store(pc + {{ 128 * (k // 2) + 32 * (k % 2) }}, al::extract<32>(c{{ k }}, 0));
+        al::store(pc + {{ 128 * (k // 2) + 32 * (k % 2) + 64 }}, al::extract<32>(c{{ k }}, 1));
 {% endfor %}
 {% else %}
 {% for k in range(4) %}
-        aie::store_v(pc + {{ 128 * (k // 2) + 32 * (k % 2) }}, {{ p }}_sum2(C{{ k }}));
+        al::store(pc + {{ 128 * (k // 2) + 32 * (k % 2) }}, {{ p }}_sum2(C{{ k }}));
 {% endfor %}
 {% endif %}
         pw += 512;
@@ -80,7 +69,7 @@ __attribute__((noinline)) void {{ p }}_nv_x(const al::panel *__restrict xp, cons
 __attribute__((noinline)) void {{ p }}_nv_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
                                              float *__restrict y{{ ", int h" if rg and rg_all else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if rg and rg_all %}
     const int n = h ? 8 : 16;
     AIE_LOOP_NO_UNROLL
@@ -89,24 +78,24 @@ __attribute__((noinline)) void {{ p }}_nv_sc(const bfloat16 *__restrict c, const
     {
         constexpr int n = 16;
 {% endif %}
-    aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
+    al::acc<{{ L }}> Y0(al::load<{{ L }}>(y)), Y1(al::load<{{ L }}>(y + {{ L }}));
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int j = 0; j < n; j++) {
 {% if slots == 8 %}
-        const aie::vector<bfloat16, 64> c0 = aie::concat(aie::load_v<32>(pc), aie::load_v<32>(pc + 64));
-        const aie::vector<bfloat16, 64> c1 = aie::concat(aie::load_v<32>(pc + 32), aie::load_v<32>(pc + 96));
+        const al::vec<bfloat16, 64> c0 = al::concat(al::load<32>(pc), al::load<32>(pc + 64));
+        const al::vec<bfloat16, 64> c1 = al::concat(al::load<32>(pc + 32), al::load<32>(pc + 96));
 {% else %}
-        const aie::vector<bfloat16, 32> c0 = aie::load_v<32>(pc), c1 = aie::load_v<32>(pc + 32);
+        const al::vec<bfloat16, 32> c0 = al::load<32>(pc), c1 = al::load<32>(pc + 32);
 {% endif %}
-        Y0 = aie::mac(Y0, c0, aie::load_v<8>(ps).template grow_replicate<{{ L }}>());
-        Y1 = aie::mac(Y1, c1, aie::load_v<8>(ps + 8).template grow_replicate<{{ L }}>());
+        Y0 = al::mac(Y0, c0, al::repeat<{{ L }}>(al::load<8>(ps)));
+        Y1 = al::mac(Y1, c1, al::repeat<{{ L }}>(al::load<8>(ps + 8)));
         pc += 128;
         ps += 16;
     }
-    aie::store_v(y, Y0.template to_vector<float>());
-    aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+    al::store(y, al::to_f32(Y0));
+    al::store(y + {{ L }}, al::to_f32(Y1));
     }
 }
 

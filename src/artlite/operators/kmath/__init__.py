@@ -7,11 +7,11 @@ the first use (``{{ e.src }}``) and the name to call (``{{ e }}``):
     {% set exp2 = km.exp2(64, below="zero") %}
     {{ exp2.src }}
     ...
-        const aie::vector<float, 64> e = {{ exp2 }}(aie::sub(s, m));
+        const al::vec<float, 64> e = {{ exp2 }}(al::sub(s, m));
 
 A contract no implementation meets is an error. The definitions render under one stem (``km``: ``kernel_source``):
 equal contracts render equal text, so a fused ELF holds one copy whichever operators ask for it, and a core that
-runs several of them one body. They assume ``aie::rounding_mode::conv_even``.
+runs several of them one body. They assume ``set_rnd(rnd_conv_even)``.
 
 An ``Fn`` also carries its contract (``func``, ``params``), its domain and its error bound there (stated in its
 comment): tests/operators/test_kmath.py checks them on the NPU against the variant's numpy model

@@ -7,7 +7,7 @@ template <bool FIRST>
 [[clang::always_inline]] inline void {{ p }}_term(const al::panel *__restrict xn, const uint8 *__restrict sg,
                                                  float *__restrict acc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const al::BV I = al::eye();
     al::BIn<aie_dm_resource::a> xi(xn);
     const uint8 __aie_dm_resource_b *__restrict pg = al::bank<aie_dm_resource::b>(sg);
@@ -15,22 +15,22 @@ template <bool FIRST>
     // iteration's load through a register copy, a recurrence of II 27 instead of 18
     const float *pl = acc;
     float *ps = acc;
-    const aie::vector<bfloat16, 64> qh = aie::broadcast<bfloat16, 64>({{ qh }}f);
-    const aie::vector<bfloat16, 64> ql = aie::broadcast<bfloat16, 64>({{ ql }}f);
+    const al::vec<bfloat16, 64> qh = al::broadcast<bfloat16, 64>({{ qh }}f);
+    const al::vec<bfloat16, 64> ql = al::broadcast<bfloat16, 64>({{ ql }}f);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ R // 8 }}; kb++) {
-        al::MM8 t;
-        t.mul(xi.pop(), aie::op_transpose(I));  // (the panel's values, exact in bf16)
-        const aie::vector<bfloat16, 64> x = t.to_accum().template to_vector<bfloat16>();
-        const aie::vector<uint16, 64> b = aie::unpack(aie::load_v<64>(pg));
+        al::acc<64> t;
+        t = al::mul(xi.pop(), I);  // (the panel's values, exact in bf16)
+        const al::vec<bfloat16, 64> x = al::to_bf16(t);
+        const al::vec<uint16, 64> b = al::unpack(al::load<64>(pg));
         pg += 64;
-        const aie::vector<bfloat16, 64> g = aie::concat(aie::to_float<bfloat16>(b.template extract<32>(0)),
-                                                        aie::to_float<bfloat16>(b.template extract<32>(1)));
-        const aie::vector<bfloat16, 64> s = aie::mac(aie::mul(g, qh), g, ql).template to_vector<bfloat16>();
+        const al::vec<bfloat16, 64> g = al::concat(al::to_bf16(al::extract<32>(b, 0)),
+                                                   al::to_bf16(al::extract<32>(b, 1)));
+        const al::vec<bfloat16, 64> s = al::to_bf16(al::mac(al::mul(g, qh), g, ql));
         if constexpr (FIRST)
-            aie::store_v(ps, aie::mul(x, s).template to_vector<float>());
+            al::store(ps, al::to_f32(al::mul(x, s)));
         else
-            aie::store_v(ps, aie::mac(aie::accum<accfloat, 64>(aie::load_v<64>(pl)), x, s).template to_vector<float>());
+            al::store(ps, al::to_f32(al::mac(al::acc<64>(al::load<64>(pl)), x, s)));
         pl += 64;
         ps += 64;
     }
@@ -54,7 +54,7 @@ void {{ p }}_s(const al::panel *__restrict xn, const uint8 *__restrict g, float 
 // the group's block input from acc -> out: {{ "[hi panels | lo panels]" if panels == 2 else "panels" if panels else "" }}{{ " | " if panels and rows }}{{ "rows [token 8][" ~ R ~ "] bf16" if rows }}
 void {{ p }}_o(const float *__restrict acc, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const float __aie_dm_resource_a *__restrict pa = al::bank<aie_dm_resource::a>(acc);
 {% if panels %}
     al::BOut<aie_dm_resource::c> oh(out);
@@ -68,7 +68,7 @@ void {{ p }}_o(const float *__restrict acc, al::panel *__restrict out)
 {% endif %}
     AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < {{ R // 8 }}; kb++) {
-        const aie::accum<accfloat, 64> v(aie::load_v<64>(pa));
+        const al::acc<64> v(al::load<64>(pa));
         pa += 64;
 {% if panels == 2 %}
         al::BV hi, lo;
@@ -76,12 +76,12 @@ void {{ p }}_o(const float *__restrict acc, al::panel *__restrict out)
         oh.push(hi);
         ol.push(lo);
 {% elif panels %}
-        oh.push(v.template to_vector<bfp16ebs8>());
+        oh.push(al::to_bfp16(v));
 {% endif %}
 {% if rows %}
-        const aie::vector<bfloat16, 64> b = v.template to_vector<bfloat16>();
+        const al::vec<bfloat16, 64> b = al::to_bf16(v);
 {% for t in range(8) %}
-        aie::store_v(pr + {{ R * t }}, b.template extract<8>({{ t }}));
+        al::store(pr + {{ R * t }}, al::extract<8>(b, {{ t }}));
 {% endfor %}
         pr += 8;
 {% endif %}

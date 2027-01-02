@@ -1,7 +1,7 @@
 
 {% set r, s, t = 8, 8, 8 %}
 {% set ks = k // s %}
-{% set ct = "float" if f32 else "bfloat16" %}
+{% set ct, to_ct = ("float", "al::to_f32") if f32 else ("bfloat16", "al::to_bf16") %}
 {% set crow = c_row if c_row else "N * " ~ r %}
 {#  an fp32 C: the accumulators' loads fill load port a (16 a block), so both panel streams are on port b; at k 64
     (36 loads there for 32 MMULs) but for the A pops of k-steps 4 and 5, on port a beside B's #}
@@ -11,8 +11,8 @@
 {#  B pops first on the fill k-steps (pops 0 and 8 trigger fifo_ld_fill), so the
     fill issues ahead of the A-stream ops: keeps RA from spilling on the C chain. #}
     {
-      aie::block_vector<bfp16ebs8, {{ r * s }}> A0, A1;
-      aie::block_vector<bfp16ebs8, {{ s * t }}> B0, B1;
+      al::BV A0, A1;
+      al::BV B0, B1;
 {% if bfill %}
       B0 = b_stream.pop();
       B1 = b_stream.pop();
@@ -24,10 +24,10 @@
       B0 = b_stream.pop();
       B1 = b_stream.pop();
 {% endif %}
-      acc0.mac(A0, aie::op_transpose(B0));
-      acc1.mac(A0, aie::op_transpose(B1));
-      acc2.mac(A1, aie::op_transpose(B0));
-      acc3.mac(A1, aie::op_transpose(B1));
+      acc0 = al::mac(acc0, A0, B0);
+      acc1 = al::mac(acc1, A0, B1);
+      acc2 = al::mac(acc2, A1, B0);
+      acc3 = al::mac(acc3, A1, B1);
     }
 {% endmacro %}
 // C (M x N, 8x8 row-major sub-blocks) += A @ B over one {{ k }}-k tile (gemm/mac.py{{ "; B: halves pB (h), pB1" if split else "" }})
@@ -39,11 +39,10 @@ static inline __attribute__((always_inline)) void {{ name }}(
 {% endif %}
     const {{ ct }} __aie_dm_resource_c *__restrict pCld,
     {{ ct }} __aie_dm_resource_c *__restrict pCst{{ ", int h" if split else "" }}{{ ", int nbr" if nbr_arg else "" }}{{ ", dims_3d_t &patA, dims_3d_t &patB, dims_3d_t &patL, dims_3d_t &patS" if pats else "" }}) {
-  using MMUL = aie::mmul<{{ r }}, {{ s }}, {{ t }}, bfp16ebs8>;
   static_assert(M % {{ 2 * r }} == 0 && N % {{ 2 * t }} == 0{{ " && N % " ~ 4 * t ~ " == 0" if split else "" }});
   constexpr int NB = N / {{ 2 * t }}, NBR = M / {{ 2 * r }};  // (16-col blocks, 16-row bands)
 {% if a_split %}
-  al::BInP a_stream(pA);
+  al::BInR<> a_stream(pA);
 {% else %}
   al::BInR<aie_dm_resource::{{ "b" if f32 else "a" }}> a_stream(pA);
 {% endif %}
@@ -80,17 +79,17 @@ static inline __attribute__((always_inline)) void {{ name }}(
 {% else %}
   for (int it = 0; it < NBR * NB; it++) {
 {% endif %}
-    MMUL acc0((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld))));
-    MMUL acc1((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }}))));
-    MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ crow }}))));
-    MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }} + {{ crow }}))));
+    al::acc<{{ r * t }}> acc0(al::load<{{ r * t }}>(pCld));
+    al::acc<{{ r * t }}> acc1(al::load<{{ r * t }}>(pCld + {{ r * t }}));
+    al::acc<{{ r * t }}> acc2(al::load<{{ r * t }}>(pCld + {{ crow }}));
+    al::acc<{{ r * t }}> acc3(al::load<{{ r * t }}>(pCld + {{ r * t }} + {{ crow }}));
 {% for step in range(ks) %}
     {{ kstep(step, step % 4 == 0) }}
 {%- endfor %}
-    aie::store_v(pCst, acc0.template to_vector<{{ ct }}>());
-    aie::store_v(pCst + {{ r * t }}, acc1.template to_vector<{{ ct }}>());
-    aie::store_v(pCst + {{ crow }}, acc2.template to_vector<{{ ct }}>());
-    aie::store_v(pCst + {{ r * t }} + {{ crow }}, acc3.template to_vector<{{ ct }}>());
+    al::store(pCst, {{ to_ct }}(acc0));
+    al::store(pCst + {{ r * t }}, {{ to_ct }}(acc1));
+    al::store(pCst + {{ crow }}, {{ to_ct }}(acc2));
+    al::store(pCst + {{ r * t }} + {{ crow }}, {{ to_ct }}(acc3));
 {% if pats %}
     a_stream.seek_byte(patA);
 {% else %}

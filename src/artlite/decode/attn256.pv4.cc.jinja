@@ -24,15 +24,14 @@ __attribute__((noinline)) void {{ p }}_pv4(const al::panel *v, const al::panel *
         const al::BV A = v0.pop(), B = v0.pop(), C = v1.pop(), D = v1.pop();
         AIE_LOOP_UNROLL_FULL
         for (int o = 0; o < NO; o++) {
-            al::MM8 c(aie::accum<accfloat, 64>(aie::concat(aie::load_v<32>(yl + {{ 64 * (ND + 1) }} * o),
-                                                           aie::load_v<32>(yl + {{ 64 * (ND + 1) }} * o + {{ 32 * (ND + 1) }}))));
-            c.mac(P0[o], aie::op_transpose(A));
-            c.mac(P1[o], aie::op_transpose(B));
-            c.mac(P2[o], aie::op_transpose(C));
-            c.mac(P3[o], aie::op_transpose(D));
-            const aie::vector<float, 64> r = c.to_accum().template to_vector<float>();
-            aie::store_v(ys + {{ 64 * (ND + 1) }} * o, r.template extract<32>(0));
-            aie::store_v(ys + {{ 64 * (ND + 1) }} * o + {{ 32 * (ND + 1) }}, r.template extract<32>(1));
+            al::acc<64> c(al::load_rows<2, 32>(yl + {{ 64 * (ND + 1) }} * o, {{ 32 * (ND + 1) }}));
+            c = al::mac(c, P0[o], A);
+            c = al::mac(c, P1[o], B);
+            c = al::mac(c, P2[o], C);
+            c = al::mac(c, P3[o], D);
+            const al::vec<float, 64> r = al::to_f32(c);
+            al::store(ys + {{ 64 * (ND + 1) }} * o, al::extract<32>(r, 0));
+            al::store(ys + {{ 64 * (ND + 1) }} * o + {{ 32 * (ND + 1) }}, al::extract<32>(r, 1));
         }
         yl += 32;
         ys += 32;

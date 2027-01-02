@@ -24,13 +24,13 @@ void {{ p }}_hdr_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, int32_
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     // groups 8 sb .. 8 sb + 7 -> ws [plane][sb][group / 2][tile][group % 2][row 16]
     ws += sb * {{ 128 * tq }};
     const uint8_t *__restrict bl = b + {{ p }}_HW(0, 0) + 64 * sb;
     const uint8_t *__restrict bc = b + {{ p }}_HW(0, 8) + 64 * (sb & 1);
     const uint8_t *__restrict bd = b + {{ p }}_HW(0, 12) + 64 * (sb >> 1);
-    const aie::vector<uint8, 64> cm = {{ p }}_cmask(sb >> 1), ck = {{ p }}_cmul(sb >> 1);
+    const al::vec<uint8, 64> cm = {{ p }}_cmask(sb >> 1), ck = {{ p }}_cmul(sb >> 1);
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ tq }}; t++) {
 {% for pl in range(2) %}
@@ -46,7 +46,7 @@ void {{ p }}_hdr_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, int32_
 {% else %}
 void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     // per plane pl (A: sc, d; B: mn, -dmin), tile t and parity: super-blocks parity (the crumb word's & 3) and 2 + parity
     // (& 12), d in half parity of the words 12 and 13 (plane B: the lo words + 4, the crumb and d words + 2)
     const uint8_t *__restrict bl = b + {{ p }}_HW(0, 0);
@@ -57,9 +57,10 @@ void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_SUBTREE_PRESSURE  // (II 33 per 128 scales, 42 without)
     for (int it = 0; it < {{ 4 * tq }}; it++) {  // (pl, t, parity) = (it / {{ 2 * tq }}, it / 2 % {{ tq }}, it % 2)
-        const aie::vector<uint8, 128> cr = {{ p }}_t16(bc);
+        const al::vec<uint8, 128> cr = {{ p }}_t16(bc);
 {% for h in range(2) %}
-        {{ p }}_scales6({{ p }}_t16(bl + {{ 128 * h }}), cr, {{ p }}_cmask({{ h }}), {{ p }}_cmul({{ h }}), {{ p }}_dh(bd + {{ 64 * h }}, it & 1), ws + {{ 256 * tq * h }}, {{ 32 * tq }});
+        {{ p }}_scales6({{ p }}_t16(bl + {{ 128 * h }}), cr, {{ p }}_cmask({{ h }}), {{ p }}_cmul({{ h }}),
+                       {{ p }}_dh(bd + {{ 64 * h }}, it & 1), ws + {{ 256 * tq * h }}, {{ 32 * tq }});
 {% endfor %}
         bl = add_3d_byte(bl, wl);
         bc = add_3d_byte(bc, wc);

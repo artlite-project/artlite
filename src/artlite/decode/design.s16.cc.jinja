@@ -42,13 +42,13 @@ __attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__
         AIE_LOOP_NO_UNROLL
         for (int g = R >> 3; g < {{ YT // 128 }}; g++) {
             const int v = R - 8 * g < 0 ? 0 : R - 8 * g;
-            const aie::mask<32> m = aie::mask<32>::from_uint32(((0xFFu << v) & 0xFFu) * 0x01010101u);
+            const al::mask<32> m = al::mask<32>(((0xFFu << v) & 0xFFu) * 0x01010101u);
             AIE_LOOP_NO_UNROLL
             for (int l = 0; l < nl; l++) {
                 AIE_LOOP_UNROLL_FULL
                 for (int h = 0; h < 2; h++) {
                     float *__restrict py = yt + {{ YT // 2 }} * l + 64 * g + 32 * h;
-                    aie::store_v(py, aie::select(aie::load_v<32>(py), aie::zeros<float, 32>(), m));
+                    al::store(py, al::select(al::load<32>(py), al::zeros<float, 32>(), m));
                 }
             }
         }
@@ -64,7 +64,7 @@ __attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__
                 AIE_LOOP_UNROLL_FULL
                 for (int q = 0; q < 4; q++) {  // (q = 2 g + half: the window's [g 2][slot 16][r 8] at 32 (2 (2 g + l) + half))
                     float *__restrict py = yt + {{ YT // 2 }} * l + 64 * (q >> 1) + 128 * w + 32 * (q & 1);
-                    aie::store_v(py, aie::add(aie::load_v<32>(py), aie::load_v<32>(pv + 32 * (4 * (q >> 1) + 2 * l + (q & 1)))));
+                    al::store(py, al::add(al::load<32>(py), al::load<32>(pv + 32 * (4 * (q >> 1) + 2 * l + (q & 1)))));
                 }
             }
             release({{ L_WE }}, 1);
@@ -80,8 +80,8 @@ __attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__
             for (int l = 0; l < nl; l++) {
                 AIE_LOOP_UNROLL_FULL
                 for (int q = 0; q < 4; q++)
-                    aie::store_v(po + 32 * (4 * (q >> 1) + 2 * l + (q & 1)),
-                                 aie::load_v<32>(yt + {{ YT // 2 }} * l + 64 * (q >> 1) + 128 * w + 32 * (q & 1)));
+                    al::store(po + 32 * (4 * (q >> 1) + 2 * l + (q & 1)),
+                              al::load<32>(yt + {{ YT // 2 }} * l + 64 * (q >> 1) + 128 * w + 32 * (q & 1)));
             }
             release({{ 48 + L_WF }}, 1);
             wp ^= 2;
@@ -92,7 +92,7 @@ __attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__
             for (int l = 0; l < nl; l++) {
                 AIE_LOOP_UNROLL_FULL
                 for (int i = 0; i < {{ YT // 2 }}; i += 64)
-                    aie::store_v(yt + {{ YT // 2 }} * l + i, aie::zeros<float, 64>());
+                    al::store(yt + {{ YT // 2 }} * l + i, al::zeros<float, 64>());
             }
             if (tl == 0)
                 {{ p }}_fin(st);

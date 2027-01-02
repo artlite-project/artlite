@@ -7,35 +7,36 @@
 // - _iq3_w: per panel the gather offsets 8 idx, 4 gathers of the grid, the signs: int8 weight panels;
 // - _iq3_x: each x panel against the 3 row groups' weight panels: the groups' sums c, in place of their panels;
 // - _iq3_sc: y[g] += hilo(sum_i c_i S_i) d.
-// Scratch: w / c [i 8][l 4][g 3][64 B] | mk [i][l 4][g 4][r 8] (bytes b, vectors v) | sct [i][g 4][r 8] bf16 | dg [g 4][r
-// 8] bf16 | the tables' addresses ta
+// Scratch: w / c [i 8][l 4][g 3][64 B] | mk [i][l 4][g 4][r 8] bytes | sct [i][g 4][r 8] bf16 | dg [g 4][r 8] bf16 |
+// the tables' addresses ta
 {{ region_struct(p ~ "_iq3_s", {"w": 0, "c": 0, "mk": 6144, "sct": 7168, "dg": 7936, "ta": 8000, "size": 8064}, c="bfloat16",
-                 mk={"b": "uint8_t", "v": "v16int32"}, sct="bfloat16", dg="bfloat16", ta="int32_t") }}
+                 mk="int32_t", sct="bfloat16", dg="bfloat16", ta="int32_t") }}
 
 // A super-block's signs and scales (w: its sign / scale words, [i][row] 4 R B per group): per group i rows 0 .. 15 (A)
 // and 16 .. 31 (B; 16 .. R - 1: row group 2, the rest junk) of its words (_k23w2); mk [i][l 4][g 4][r 8] (the 16-byte
 // rows of A's and B's signs interleaved), sct [i][g 4][r 8]
-__attribute__((noinline)) void {{ p }}_iq3_ss(const uint8_t *__restrict w, v16int32 *__restrict mk, bfloat16 *__restrict sct)
+__attribute__((noinline)) void {{ p }}_iq3_ss(const uint8_t *__restrict w, int32_t *__restrict mk,
+                                              bfloat16 *__restrict sct)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    v64bfp16ebs8 LW, LX;
-    {{ p }}_iq3_panels(LW, LX);
+    set_rnd(rnd_conv_even);
+    const al::BV LW = {{ p }}_iq3_lw();
     uintptr_t o = (uintptr_t)w;
     bfloat16 *__restrict ps = sct;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 8; i++) {
-        v16int32 A, B;
+        al::vec<int32, 16> A, B;
         {{ p }}_k23w2(o, {{ 4 * RI3 }}, A, B);
-        v64int8 ma, mb;
-        v8int32 sa, sb;
-        {{ p }}_iq3_signs((v64int8)A, LX, LW, ma, sa);
-        {{ p }}_iq3_signs((v64int8)B, LX, LW, mb, sb);
-        mk[0] = ::shuffle((v16int32)ma, (v16int32)mb, T128_2x4_lo);
-        mk[1] = ::shuffle((v16int32)ma, (v16int32)mb, T128_2x4_hi);
-        *(v8int32 *)ps = sa;
-        *(v8int32 *)(ps + 16) = sb;
+        al::vec<int8, 64> ma, mb;
+        al::vec<bfloat16, 16> sa, sb;
+        {{ p }}_iq3_signs(al::cast<int8>(A), LW, ma, sa);
+        {{ p }}_iq3_signs(al::cast<int8>(B), LW, mb, sb);
+        const auto [lo, hi] = al::zip<16>(ma, mb);
+        al::store(mk, al::cast<int32>(lo));
+        al::store(mk + 16, al::cast<int32>(hi));
+        al::store(ps, sa);
+        al::store(ps + 16, sb);
         o += {{ 4 * RI3 }};
-        mk += 2;
+        mk += 32;
         ps += 32;
     }
 }
@@ -44,27 +45,28 @@ __attribute__((noinline)) void {{ p }}_iq3_ss(const uint8_t *__restrict w, v16in
 // pair h) and (panel l', row group g) the gather offsets 8 ix (one load per two: upshifted into an accumulator) + the
 // copies' bases (lanes 0, 1: tab_ab, 2, 3: tab_cd), 4 gathers per panel, the signs (mk [i][l][g 4][r 8]: the pair's 64
 // bytes, one load)
-__attribute__((noinline)) void {{ p }}_iq3_w(const uint8_t *__restrict ix, const uint8_t *__restrict mk,
+__attribute__((noinline)) void {{ p }}_iq3_w(const uint8_t *__restrict ix, const int32_t *__restrict mk,
                                              const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd,
                                              uint8_t *__restrict wp)
 {
-    const v16int32 b16 = al::table_b16(tab_ab, tab_cd);
-    const v32uint8 __aie_dm_resource_a *__restrict pi = (const v32uint8 __aie_dm_resource_a *)ix;
-    const v16int32 __aie_dm_resource_b *__restrict pm = (const v16int32 __aie_dm_resource_b *)mk;
-    v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
+    const al::vec<int32, 16> b16 = al::table_bases(tab_ab, tab_cd);
+    const uint8_t __aie_dm_resource_a *__restrict pi = al::bank<aie_dm_resource::a>(ix);
+    const int32_t __aie_dm_resource_b *__restrict pm = al::bank<aie_dm_resource::b>(mk);
+    uint8_t __aie_dm_resource_c *__restrict pw = al::bank<aie_dm_resource::c>(wp);
     int cw = 0;
     AIE_PREPARE_FOR_POSTPIPELINING  // (II 36; pre-RA 39)
     for (int t = 0; t < 16; t++) {
-        const v16int32 m = *pm++;  // ([l' 2][g 4][r 8])
-        const v32acc32 q0 = ups_to_v32acc32(pi[0], 3, 0), q1 = ups_to_v32acc32(pi[1], 3, 0), q2 = ups_to_v32acc32(pi[2], 3, 0);
-        pi += 3;
-        pw[0] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q0, 0), b16), ext_v2int32(m, 0));  // (l' 0: g 0, 1, 2)
-        pw[1] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q0, 1), b16), ext_v2int32(m, 1));
-        pw[2] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q1, 0), b16), ext_v2int32(m, 2));
-        pw[3] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q1, 1), b16), ext_v2int32(m, 4));  // (l' 1)
-        pw[4] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q2, 0), b16), ext_v2int32(m, 5));
-        pw[5] = {{ p }}_iq3_panel(add((v16int32)extract_v16acc32(q2, 1), b16), ext_v2int32(m, 6));
-        pw = add_2d_ptr(pw, 6, 1, cw, 6);  // (panels l = 2 h, 2 h + 1 of the 3 row groups)
+        const al::vec<int32, 16> m = al::load<16>(pm);  // ([l' 2][g 4][r 8])
+        const al::iacc<32> q0 = al::ups(al::load<32>(pi), 3), q1 = al::ups(al::load<32>(pi + 32), 3),
+                           q2 = al::ups(al::load<32>(pi + 64), 3);
+        pm += 16;
+        pi += 96;
+{% for k in range(6) %}{# (panels: l' 0: g 0, 1, 2, then l' 1) #}
+        al::store(pw + {{ 64 * k }}, al::cast<uint8>({{ p }}_iq3_panel(
+            al::add(al::srs<int32>(al::extract<16>(q{{ k // 2 }}, {{ k % 2 }})), b16),
+            al::mask64(m, {{ k + k // 3 }}))));
+{% endfor %}
+        pw = add_2d_ptr(pw, 384, 1, cw, 384);  // (panels l = 2 h, 2 h + 1 of the 3 row groups)
     }
 }
 
@@ -81,12 +83,13 @@ __attribute__((noinline)) void {{ p }}_iq3(uint8_t *__restrict a, const al::pane
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         uint8_t *un = a + {{ U3 }} * (2 * H + u);  // (the super-block's unit: [ix | ss | d], odd ones [d | ss | ix])
-        {{ p }}_iq3_ss(un + (u ? {{ U3 - I3 - S3 }} : {{ I3 }}), scr->mk.v, sct);
-        const aie::vector<bfloat16, 32> dv = aie::vector<int32, 16>({{ p }}_k23w1((uintptr_t)(un + (u ? 0 : {{ I3 + S3 }})), {{ 2 * RI3 }})).template cast_to<bfloat16>();
+        {{ p }}_iq3_ss(un + (u ? {{ U3 - I3 - S3 }} : {{ I3 }}), scr->mk, sct);
+        const al::vec<bfloat16, 32> dv = al::cast<bfloat16>(al::vec({{ p }}_k23w1(
+            (uintptr_t)(un + (u ? 0 : {{ I3 + S3 }})), {{ 2 * RI3 }})));
         AIE_LOOP_UNROLL_FULL
         for (int g = 0; g < 3; g++)
-            aie::store_v(dg + 8 * g, dv.template extract<8>(g));
-        {{ p }}_iq3_w(un + (u ? {{ U3 - I3 }} : 0), scr->mk.b, tab_ab, tab_cd, scr->w);
+            al::store(dg + 8 * g, al::extract<8>(dv, g));
+        {{ p }}_iq3_w(un + (u ? {{ U3 - I3 }} : 0), scr->mk, tab_ab, tab_cd, scr->w);
         {{ p }}_iq3_x(al::step<32>(xp, u), scr->w, scr->c);
         {{ p }}_iq3_sc(scr->c, sct, dg, y{{ " + u * ys" if rg else "" }});
     }

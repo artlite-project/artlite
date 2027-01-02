@@ -11,44 +11,40 @@ __attribute__((noinline)) void {{ p }}_q6h_tab(const uint8_t *__restrict hw, con
                                                bfloat16 *__restrict sct, float *__restrict yu, bfloat16 *__restrict dg,
                                                int u)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v64bfp16ebs8 I = al::eye();
+    set_rnd(rnd_conv_even);
+    const al::BV I = al::eye();
     al::BIn<> xsp(xs16->p);
 {% if slots == 8 %}
-    const v64bfp16ebs8 X0 = xsp.pop(), X0l = xsp.pop(), X1 = xsp.pop(), X1l = xsp.pop();
+    const al::BV X0 = xsp.pop(), X0l = xsp.pop(), X1 = xsp.pop(), X1l = xsp.pop();
 {% else %}
-    const v64bfp16ebs8 X0 = xsp.pop(), X1 = xsp.pop();
+    const al::BV X0 = xsp.pop(), X1 = xsp.pop();
 {% endif %}
-    const uint8_t __aie_dm_resource_a *ps = al::bank<aie_dm_resource::a>(hw + 512 * u);
-    const uint8_t __aie_dm_resource_b *pd = (const uint8_t __aie_dm_resource_b *)(hw + 1024 + 128 * u);
+    const int32 __aie_dm_resource_a *ps = al::bank<aie_dm_resource::a>((const int32 *)(hw + 512 * u));
+    const bfloat16 __aie_dm_resource_b *pd = al::bank<aie_dm_resource::b>((const bfloat16 *)(hw + 1024 + 128 * u));
     bfloat16 *__restrict pt = sct, *__restrict pg = dg;
     float *__restrict pu = yu;
-    v64bfp16ebs8 S0, S1, H0, H1;
-    S0.exponent = S1.exponent = al::e8(0x85);
-    H0.exponent = H1.exponent = al::e8(0x84);
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 4; g++) {
         // (a word's row group: [row 8][4 B]; two words of the rows -> [row][sub-block 8])
-        const v16int32 a = concat(*(const v8int32 __aie_dm_resource_a *)ps, *(const v8int32 __aie_dm_resource_a *)(ps + 128));
-        const v16int32 b = concat(*(const v8int32 __aie_dm_resource_a *)(ps + 256), *(const v8int32 __aie_dm_resource_a *)(ps + 384));
-        ps += 32;
-        S0.mantissa = H0.mantissa = (v64int8)shuffle(a, a, T32_2x8);
-        S1.mantissa = H1.mantissa = (v64int8)shuffle(b, b, T32_2x8);
-        const aie::vector<bfloat16, 16> dm = aie::load_v<16>((const bfloat16 __aie_dm_resource_b *)pd);  // [row 8][d', 0]
-        pd += 32;
-        aie::store_v(pg, aie::filter_even(dm, 1));
+        const auto two = [](auto *w) AL_LAMBDA {
+            return al::cast<int8>(al::transpose<2, 8>(al::load_rows<2, 8>(w, 32)));
+        };
+        const al::vec<int8, 64> sa = two(ps), sb = two(ps + 64);
+        ps += 8;
+        const al::BV S0 = al::bfp(sa, 0x85), S1 = al::bfp(sb, 0x85), H0 = al::bfp(sa, 0x84), H1 = al::bfp(sb, 0x84);
+        const al::vec<bfloat16, 16> dm = al::load<16>(pd);  // [row 8][d', 0]
+        pd += 16;
+        al::store(pg, al::evens(dm));
         pg += 8;
-        aie::store_v(pt, aie::accum<accfloat, 64>(mul_8x8_8x8T(I, 1, S0, 1)).template to_vector<bfloat16>());
-        aie::store_v(pt + 64, aie::accum<accfloat, 64>(mul_8x8_8x8T(I, 1, S1, 1)).template to_vector<bfloat16>());
+        al::store(pt, al::to_bf16(al::mul(I, S0)));
+        al::store(pt + 64, al::to_bf16(al::mul(I, S1)));
         pt += 128;
 {% if slots == 8 %}
-        aie::store_v(pu, aie::accum<accfloat, 64>(
-            mac_8x8_8x8T(X1l, 1, H1, 1, mac_8x8_8x8T(X1, 1, H1, 1, mac_8x8_8x8T(X0l, 1, H0, 1, mul_8x8_8x8T(X0, 1, H0, 1)))))
-            .template to_vector<float>());
+        al::store(pu, al::to_f32(al::mac(al::mac(al::mac(al::mul(X0, H0), X0l, H0), X1, H1), X1l, H1)));
         pu += 64;
 {% else %}
-        const aie::vector<float, 64> ms = aie::accum<accfloat, 64>(mac_8x8_8x8T(X1, 1, H1, 1, mul_8x8_8x8T(X0, 1, H0, 1))).template to_vector<float>();
-        aie::store_v(pu, aie::add(ms.template extract<32>(0), ms.template extract<32>(1)));
+        const al::vec<float, 64> ms = al::to_f32(al::mac(al::mul(X0, H0), X1, H1));
+        al::store(pu, al::add(al::extract<32>(ms, 0), al::extract<32>(ms, 1)));
         pu += 32;
 {% endif %}
     }
@@ -61,34 +57,27 @@ template <int H>
 __attribute__((noinline)) void {{ p }}_q6h(uint8_t *__restrict a, const al::panel *__restrict xp,
                                            const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q6h_s *__restrict scr)
 {
-{% if slots == 8 %}
     uint8_t *hw = scr->hw;
     bfloat16 *sct = scr->sct, *dg = scr->dg, *c = scr->c;
-    float *yu = scr->yu, *zy = scr->zy;
-    aie::store_v(zy, aie::zeros<float, 64>());
+    float *yu = scr->yu{{ ", *zy = scr->zy" if slots == 8 else "" }};
+{% if slots == 8 %}
+    al::store(zy, al::zeros<float, 64>());
+{% endif %}
     {{ p }}_k23al(a + {{ 4 * R2 * 8 }} * H, hw, 8, {{ 4 * R2 }});  // (the scales of the two)
     {{ p }}_k23al(a + {{ 4 * R2 * 16 }} + {{ 4 * R2 * 2 }} * H, hw + 1024, 2, {{ 4 * R2 }});  // (d')
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         {{ p }}_q6h_tab(hw, xs + (2 + 2 * H + u), sct, yu, dg, u);
+{% if slots == 8 %}
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < 2; h++) {  // (sub-blocks 8 h ..: the offsets with the first half's)
             {{ p }}_q2k_mm8(al::step<16>(al::step<32>(xp, u), h),
                             a + {{ 4 * R2 * NW2 }} + {{ 4 * R2 * 16 }} * (2 * H + u) + {{ 4 * R2 * 8 }} * h, c);
             {{ p }}_k23scg<4, 8, 256, 64, 8, 128>(c, sct + 64 * h, h ? zy : yu, h ? 0 : 64, dg, y);
         }
-    }
 {% else %}
-    uint8_t *hw = scr->hw;
-    bfloat16 *sct = scr->sct, *dg = scr->dg, *c = scr->c;
-    float *yu = scr->yu;
-    {{ p }}_k23al(a + {{ 4 * R2 * 8 }} * H, hw, 8, {{ 4 * R2 }});  // (the scales of the two)
-    {{ p }}_k23al(a + {{ 4 * R2 * 16 }} + {{ 4 * R2 * 2 }} * H, hw + 1024, 2, {{ 4 * R2 }});  // (d')
-    AIE_LOOP_NO_UNROLL
-    for (int u = 0; u < 2; u++) {
-        {{ p }}_q6h_tab(hw, xs + (2 + 2 * H + u), sct, yu, dg, u);
         {{ p }}_q2k_mm(al::step<32>(xp, u), a + {{ 4 * R2 * NW2 }} + {{ 4 * R2 * 16 }} * (2 * H + u), c);
         {{ p }}_k23sc(c, sct, yu, dg, y);
-    }
 {% endif %}
+    }
 }

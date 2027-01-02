@@ -187,7 +187,7 @@ def mac(x: np.ndarray, w: np.ndarray, f32: bool, bias: np.ndarray | None = None,
 
 def rstd(sums: np.ndarray, k: int) -> np.ndarray:
     """``core``'s C_NORM r per token from the statistics (tokens, 4): 1 / sqrt(((s0 + s1) + s2) + s3) / k + eps) on the
-    adder, al::inv_rms of a run-time 1 / k (al::mulff's mean, for k a power of two too)."""
+    adder, al::inv_rms_n of a run-time 1 / k (al::mulff's mean, for k a power of two too)."""
     t = ks.add(ks.add(ks.add(sums[:, 0], sums[:, 1]), sums[:, 2]), sums[:, 3])
     return ks.inv(ks.add(ks.mulff(t, np.float32(1 / k)), np.float32(K.EPS)), "invsqrt")
 
@@ -316,7 +316,7 @@ def gemm(case: str) -> G.Gemm:
 
 @pytest.fixture(scope="module")
 def invsqrt() -> None:
-    """aie::invsqrt's results as the NPU computes them (``kmath_sim.load_inv``: the norms' r)."""
+    """al::invsqrt's results as the NPU computes them (``kmath_sim.load_inv``: the norms' r)."""
     from ..operators.elementwise import InvOperator
 
     x = ks.inv_arguments()

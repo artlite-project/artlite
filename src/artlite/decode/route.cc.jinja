@@ -13,32 +13,32 @@ alignas(64) static const int32_t {{ p }}_ebd[{{ CHAIN + 1 }}] = { {% for b in bd
 {{ exp.src }}
 {{ recip.src }}
 
-// v (16 fp32, in place) -> e^v (kmath.exp), 1 / v (aie::inv: 1 fp32 ULP); one copy each
+// v (16 fp32, in place) -> e^v (kmath.exp), 1 / v (al::inv: 1 fp32 ULP); one copy each
 __attribute__((noinline)) void {{ p }}_rexp(float *__restrict v)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if shared_exp %}
-    aie::store_v(v, {{ exp }}(aie::concat(aie::load_v<16>(v), aie::zeros<float, 16>())).template extract<16>(0));
+    al::store(v, al::extract<16>({{ exp }}(al::concat(al::load<16>(v), al::zeros<float, 16>())), 0));
 {% else %}
-    aie::store_v(v, {{ exp }}(aie::load_v<16>(v)));
+    al::store(v, {{ exp }}(al::load<16>(v)));
 {% endif %}
 }
 
 __attribute__((noinline)) void {{ p }}_rrcp(float *__restrict v)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::store_v(v, {{ recip }}(aie::load_v<16>(v)));
+    set_rnd(rnd_conv_even);
+    al::store(v, {{ recip }}(al::load<16>(v)));
 }
 
 {% if not sigmoid %}
 // v (16 fp32, in place) -> the softmax of its lanes (e^(v - v[0]) / sum; v[0] the largest; t: 16 fp32 of scratch)
 __attribute__((noinline, minsize)) void {{ p }}_rsoft(float *__restrict v, float *__restrict t)
 {
-    aie::store_v(v, aie::sub(aie::load_v<16>(v), aie::broadcast<float, 16>(v[0])));
+    al::store(v, al::sub(al::load<16>(v), v[0]));
     {{ p }}_rexp(v);
-    aie::store_v(t, aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))));
+    al::store(t, al::broadcast<float, 16>(al::reduce_add(al::load<16>(v))));
     {{ p }}_rrcp(t);
-    aie::store_v(v, al::mulff(aie::load_v<16>(v), aie::load_v<16>(t)));
+    al::store(v, al::mulff(al::load<16>(v), al::load<16>(t)));
 }
 {% endif %}
 
@@ -47,20 +47,20 @@ __attribute__((noinline, minsize)) void {{ p }}_rsoft(float *__restrict v, float
 // v (16 fp32, in place) -> sigmoid(v) (kmath's sigmoid of 32 lanes, which the core holds resident; t, r unused)
 __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float *__restrict, float *__restrict)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::store_v(v, {{ sig }}(aie::concat(aie::load_v<16>(v), aie::zeros<float, 16>())).template extract<16>(0));
+    set_rnd(rnd_conv_even);
+    al::store(v, al::extract<16>({{ sig }}(al::concat(al::load<16>(v), al::zeros<float, 16>())), 0));
 }
 {% else %}
 // v (16 fp32, in place) -> sigmoid(v) = r or t r (v < 0), t = e^(-|v|), r = 1 / (1 + t) (t, r: 16 fp32 of scratch each)
 __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float *__restrict t, float *__restrict r)
 {
-    const aie::vector<float, 16> x = aie::load_v<16>(v);
-    aie::store_v(t, al::fnabs(x));
+    const al::vec<float, 16> x = al::load<16>(v);
+    al::store(t, al::neg_abs(x));
     {{ p }}_rexp(t);
-    aie::store_v(r, aie::add(aie::broadcast<float, 16>(1.0f), aie::load_v<16>(t)));
+    al::store(r, al::add(al::broadcast<float, 16>(1.0f), al::load<16>(t)));
     {{ p }}_rrcp(r);
-    const aie::vector<float, 16> rv = aie::load_v<16>(r);
-    aie::store_v(v, aie::select(rv, al::mulff(aie::load_v<16>(t), rv), al::flt(aie::load_v<16>(v), 0.0f)));
+    const al::vec<float, 16> rv = al::load<16>(r);
+    al::store(v, al::select(rv, al::mulff(al::load<16>(t), rv), al::lt(al::load<16>(v), 0.0f)));
 }
 {% endif %}
 {% if sigmoid and not keyed %}
@@ -70,9 +70,9 @@ __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float 
 __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float *__restrict t, float *__restrict r)
 {
     {{ p }}_rsig(v, t, r);
-    aie::store_v(t, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))), 6.103515625e-5f));
+    al::store(t, al::max(al::broadcast<float, 16>(al::reduce_add(al::load<16>(v))), 6.103515625e-5f));
     {{ p }}_rrcp(t);
-    aie::store_v(v, al::mulff(aie::load_v<16>(v), aie::load_v<16>(t)));
+    al::store(v, al::mulff(al::load<16>(v), al::load<16>(t)));
 }
 {% endif %}
 
@@ -84,36 +84,36 @@ __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float
 __attribute__((noinline)) void {{ p }}_rtopk(const float *__restrict l, int32_t *__restrict k, int32_t *__restrict cm,
                                             int32_t *__restrict ti, float *__restrict w, uint32_t *__restrict used)
 {
-    aie::store_v(cm, aie::broadcast<int32_t, 16>((int32_t)0x80000000));
+    al::store(cm, al::broadcast<int32_t, 16>((int32_t)0x80000000));
 {% if not keyed %}
-    aie::store_v(w, aie::broadcast<float, 16>(-1e30f));
+    al::store(w, al::broadcast<float, 16>(-1e30f));
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < {{ E // 16 }}; c++) {
 {% if keyed %}
-        const aie::vector<int32_t, 16> v = aie::load_v<16>(k + 16 * c);
+        const al::vec<int32_t, 16> v = al::load<16>(k + 16 * c);
 {% else %}
-        const aie::vector<int32_t, 16> b = aie::vector_cast<int32_t>(aie::load_v<16>(l + 16 * c));
-        const aie::vector<int32_t, 16> v = aie::select(b, aie::sub(aie::broadcast<int32_t, 16>(0x7FFFFFFF), b),
-                                                       aie::lt(b, 0));  // (b ^ 0x7FFFFFFF where b < 0)
-        aie::store_v(k + 16 * c, v);
+        const al::vec<int32_t, 16> b = al::cast<int32_t>(al::load<16>(l + 16 * c));
+        const al::vec<int32_t, 16> v = al::select(b, al::sub(al::broadcast<int32_t, 16>(0x7FFFFFFF), b),
+                                                  al::lt(b, 0));  // (b ^ 0x7FFFFFFF where b < 0)
+        al::store(k + 16 * c, v);
 {% endif %}
-        cm[c] = aie::reduce_max(v);
+        cm[c] = al::reduce_max(v);
     }
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < {{ K }}; j++) {
-        const aie::vector<int32_t, 16> v = aie::load_v<16>(cm);
-        const int32_t mx = aie::reduce_max(v);
-        const int c = __builtin_ctz(aie::eq(v, mx).to_uint32());
+        const al::vec<int32_t, 16> v = al::load<16>(cm);
+        const int32_t mx = al::reduce_max(v);
+        const int c = __builtin_ctz(al::eq(v, mx).bits);
         int32_t *kc = k + 16 * c;
-        const int e = __builtin_ctz(aie::eq(aie::load_v<16>(kc), mx).to_uint32()), id = 16 * c + e;
+        const int e = __builtin_ctz(al::eq(al::load<16>(kc), mx).bits), id = 16 * c + e;
         ti[j] = id;
 {% if not keyed %}
         w[j] = l[id];
 {% endif %}
         used[id >> 5] |= 1u << (id & 31);
         kc[e] = (int32_t)0x80000000;
-        cm[c] = aie::reduce_max(aie::load_v<16>(kc));
+        cm[c] = al::reduce_max(al::load<16>(kc));
     }
 }
 
@@ -122,7 +122,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rwt(const {{ p }}_rs *__restrict
 {
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
-        const uint32_t m = aie::eq(aie::load_v<{{ KL }}>(rs->ids[s]), e).to_uint32() & {{ 2 ** K - 1 }}u;
+        const uint32_t m = al::eq(al::load<{{ KL }}>(rs->ids[s]), e).bits & {{ 2 ** K - 1 }}u;
         if (m)
             ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][__builtin_ctz(m)]);
     }
@@ -160,45 +160,45 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         AIE_LOOP_NO_UNROLL
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias, their fp32 order as int32 order)
             float *__restrict g = rs->sg + e;
-            aie::store_v(g, aie::load_v<16>(kf + e));
+            al::store(g, al::load<16>(kf + e));
             {{ p }}_rsig(g, rs->t, rs->r);
-            const aie::vector<int32_t, 16> b =
-                aie::vector_cast<int32_t>(aie::add(aie::load_v<16>(g), aie::load_v<16>(ro.bias + e)));
-            aie::store_v(rs->key + e, aie::select(b, aie::sub(aie::broadcast<int32_t, 16>(0x7FFFFFFF), b), aie::lt(b, 0)));
+            const al::vec<int32_t, 16> b =
+                al::cast<int32_t>(al::add(al::load<16>(g), al::load<16>(ro.bias + e)));
+            al::store(rs->key + e, al::select(b, al::sub(al::broadcast<int32_t, 16>(0x7FFFFFFF), b), al::lt(b, 0)));
         }
 {% elif bias %}
         AIE_LOOP_NO_UNROLL
 {% if sigmoid %}
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias, at least 0: their fp32 order is int32 order)
             float *__restrict g = rs->sg + e;
-            aie::store_v(g, aie::load_v<16>(kf + 32 * S * (e >> 5) + (e & 16)));
+            al::store(g, al::load<16>(kf + 32 * S * (e >> 5) + (e & 16)));
             {{ p }}_rsig(g, rs->t, rs->r);
-            aie::store_v(rs->key + e, aie::vector_cast<int32_t>(aie::add(aie::load_v<16>(g), aie::load_v<16>(ro.bias + e))));
+            al::store(rs->key + e, al::cast<int32_t>(al::add(al::load<16>(g), al::load<16>(ro.bias + e))));
         }
 {% else %}
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: l + bias, their fp32 order as int32 order)
-            const aie::vector<float, 16> v = aie::add(aie::load_v<16>(kf + 32 * S * (e >> 5) + (e & 16)), aie::load_v<16>(ro.bias + e));
-            const aie::vector<int32_t, 16> b = aie::vector_cast<int32_t>(v);
-            aie::store_v(rs->sg + e, v);
-            aie::store_v(rs->key + e, aie::select(b, aie::sub(aie::broadcast<int32_t, 16>(0x7FFFFFFF), b), aie::lt(b, 0)));
+            const al::vec<float, 16> v = al::add(al::load<16>(kf + 32 * S * (e >> 5) + (e & 16)), al::load<16>(ro.bias + e));
+            const al::vec<int32_t, 16> b = al::cast<int32_t>(v);
+            al::store(rs->sg + e, v);
+            al::store(rs->key + e, al::select(b, al::sub(al::broadcast<int32_t, 16>(0x7FFFFFFF), b), al::lt(b, 0)));
         }
 {% endif %}
 {% endif %}
         float *__restrict w = rs->wt[s];  // ({{ "the K sigmoids / (their sum + 1e-20), times the experts' dscale" if units else "their weights" }})
         {{ p }}_rtopk(kf, rs->key, rs->cm, ti, w, used);
 {% if units %}
-        aie::store_v(w, aie::zeros<float, 16>());
-        aie::store_v(rs->t, aie::zeros<float, 16>());
+        al::store(w, al::zeros<float, 16>());
+        al::store(rs->t, al::zeros<float, 16>());
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ K }}; j++)
             w[j] = rs->sg[ti[j]];
-        aie::store_v(rs->v, aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w)) + 1e-20f));
+        al::store(rs->v, al::broadcast<float, 16>(al::reduce_add(al::load<16>(w)) + 1e-20f));
         {{ p }}_rrcp(rs->v);
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ K }}; j++)  // (t: the K's dscale)
             rs->t[j] = ro.dsc[ti[j]];
-        aie::store_v(w, al::mulff(al::mulff(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
-                                  aie::load_v<16>(rs->t)));
+        al::store(w, al::mulff(al::mulff(al::load<16>(w), al::load<16>(rs->v)),
+                               al::load<16>(rs->t)));
 {% elif bias %}
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)
@@ -206,10 +206,10 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% if not sigmoid %}
         {{ p }}_rsoft(w, rs->t);
 {% else %}
-        aie::store_v(rs->v, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w))), 6.103515625e-5f));
+        al::store(rs->v, al::max(al::broadcast<float, 16>(al::reduce_add(al::load<16>(w))), 6.103515625e-5f));
         {{ p }}_rrcp(rs->v);
-        aie::store_v(w, al::mulff(al::mulff(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
-                                  aie::broadcast<float, 16>({{ scale }}f)));
+        al::store(w, al::mulff(al::mulff(al::load<16>(w), al::load<16>(rs->v)),
+                               {{ scale }}f));
 {% endif %}
 {% elif sigmoid %}
         {{ p }}_rsigw(w, rs->t, rs->r);
@@ -231,7 +231,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     {{ p }}_rsig(rs->v, rs->t, rs->r);
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < {{ SLOTS }}; s++)
-        aie::store_v(ws->wsc + 8 * s, aie::broadcast<float, 8>(rs->v[s]));
+        al::store(ws->wsc + 8 * s, al::broadcast<float, 8>(rs->v[s]));
 {% endif %}
     int u = 0;  // the union, by id
     AIE_LOOP_NO_UNROLL

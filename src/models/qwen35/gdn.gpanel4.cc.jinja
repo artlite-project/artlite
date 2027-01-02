@@ -68,7 +68,7 @@ __attribute__((minsize)) void {{ p }}_gpanel({{ p }}_xo *__restrict x, {{ p }}_g
         const int L = st->br >> 8;
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < L; i++)
-            aie::store_v(o + 8 * ((e + i) & 7), aie::load_v<8>(vb + 8 * (nb - L + i)));
+            al::store(o + 8 * ((e + i) & 7), al::load<8>(vb + 8 * (nb - L + i)));
     }
 }
 

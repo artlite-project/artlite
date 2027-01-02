@@ -35,21 +35,21 @@ extern "C" {
 // The first object of the cos / sin stream: the score constant (Q cores)
 void {{ p }}_prm(const float *__restrict n, {{ p }}_ws *__restrict ws)
 {
-    aie::store_v(ws->c, aie::broadcast<float, 64>(n[0]));
+    al::store(ws->c, al::broadcast<float, 64>(n[0]));
 }
 
 // 8 tokens of the q head (rows of HD bf16), cs (8 x [cos | sin] fp32) -> out: the Q panels of q / rms(q), rotated,
 // times the score constant: {{ "per half of the d-blocks its hi panels, then its lo (the attention's memtile interleaves them)" if HALVES else "per d-block hi, lo" }}
 void {{ p }}_q(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row;
     float *__restrict st = ws->stage;
-    const aie::vector<float, 64> cv = aie::load_v<64>(ws->c);
+    const al::vec<float, 64> cv = al::load<64>(ws->c);
     for (int r = 0; r < 8; r++) {
         {{ p }}_nr(q + {{ HD }} * r, cs + {{ 2 * ROT }} * r, row);
         for (int i = 0; i < {{ HD }}; i += 64)
-            aie::store_v(row + i, al::mulff(aie::load_v<64>(row + i), cv));
+            al::store(row + i, al::mulff(al::load<64>(row + i), cv));
         {{ p }}_scatter(row, st, r);
     }
 {% if HALVES %}
@@ -59,7 +59,7 @@ void {{ p }}_q(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}
         al::BOut<> lo(al::step<{{ ND }}>(out, s) + {{ ND // 2 }});
         for (int db = 0; db < {{ ND // 2 }}; db++) {
             al::BV h, l;
-            al::split_hilo(aie::accum<accfloat, 64>(aie::load_v<64>(st)), nI, h, l);
+            al::split_hilo(al::acc<64>(al::load<64>(st)), nI, h, l);
             ho.push(h);
             lo.push(l);
             st += 64;
@@ -73,7 +73,7 @@ void {{ p }}_q(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}
 // 8 tokens of a KV head's K (rows of HD bf16), cs -> its cache record {{ "[hi panels | lo panels]" if KP == 2 else "(single panels)" }}
 void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row;
     float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
@@ -91,13 +91,13 @@ void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}
 // over the positions
 void {{ p }}_v(const bfloat16 *__restrict v, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row;
     bfloat16 *__restrict vn = ws->vn;
     for (int r = 0; r < 8; r++) {
         {{ nrm }}(v + {{ HD }} * r, row);
         for (int i = 0; i < {{ HD }}; i += 32)
-            aie::store_v(vn + {{ HD }} * r + i, aie::accum<accfloat, 32>(aie::load_v<32>(row + i)).template to_vector<bfloat16>());
+            al::store(vn + {{ HD }} * r + i, al::to_bf16(al::load<32>(row + i)));
     }
     al::BOut<> o(out);
     AIE_PREPARE_FOR_POSTPIPELINING

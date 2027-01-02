@@ -1,21 +1,22 @@
-// The 64 weight panels of a super-block (codes [i][s][g][32 B], two panels per 64-byte load) -> wp [i][s][g][64 B]: the codes
-// s as int8, their values 2 s - clip(s, 4) + 2 max(s, 6) - 12
+// The 64 weight panels of a super-block (codes [i][s][g][32 B], two panels an iteration) -> wp [i][s][g][64 B]: the
+// codes s as int8, their values 2 s - clip(s, 4) + 2 max(s, 6) - 12
 __attribute__((noinline)) void {{ p }}_nv_w(const uint8_t *__restrict codes, uint8_t *__restrict wp)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v64int8 p4 = broadcast_to_v64int8(4), m4 = broadcast_to_v64int8(-4), p6 = broadcast_to_v64int8(6);
-    const v64int8 one = broadcast_to_v64int8(1), two = broadcast_to_v64int8(2);
-    const v64acc32 base = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(-12));
-    const v128int4 __aie_dm_resource_a *__restrict pi = (const v128int4 __aie_dm_resource_a *)codes;
-    v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
+    set_rnd(rnd_conv_even);
+    const al::iacc<64> base = al::ups(al::broadcast<int32, 64>(-12));
+    const uint8_t __aie_dm_resource_a *__restrict pi = al::bank<aie_dm_resource::a>(codes);
+    int8_t __aie_dm_resource_c *__restrict pw = (int8_t __aie_dm_resource_c *)wp;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < 32; t++) {  // (II 6: the min / max)
-        const v128int8 s = unpack(*pi++);
-        const v64int8 s0 = extract_v64int8(s, 0), s1 = extract_v64int8(s, 1);
 {% for k in range(2) %}
-        const v64int8 a{{ k }} = max(min(s{{ k }}, p4), m4), b{{ k }} = max(s{{ k }}, p6);
-        pw[{{ k }}] = ssrs(mac_elem_64(b{{ k }}, two, msc_elem_64(a{{ k }}, one, mac_elem_64(s{{ k }}, two, base))), 0);
+        const al::vec<int8, 64> s{{ k }} = al::load_nibbles<64, int4>(pi + {{ 32 * k }});
 {% endfor %}
-        pw += 2;
+        pi += 64;
+{% for k in range(2) %}
+        const al::vec<int8, 64> a{{ k }} = al::max(al::min(s{{ k }}, 4), -4), b{{ k }} = al::max(s{{ k }}, 6);
+        const al::iacc<64> v{{ k }} = al::mac(al::mac(al::mac(base, s{{ k }}, 2), b{{ k }}, 2), a{{ k }}, -1);
+        al::store(pw + {{ 64 * k }}, al::srs<int8>(v{{ k }}));
+{% endfor %}
+        pw += 128;
     }
 }

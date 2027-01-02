@@ -8,7 +8,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
 {{ "__attribute__((minsize)) " if LS == 8 else "" }}void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__restrict scr, float *__restrict sq,
                    al::panel *__restrict xp{{ ", float *__restrict hacc" if SLOTS == 16 else "" }}{{ ", float *__restrict hres, const int8_t *__restrict oh" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }}{{ ", int32_t *__restrict hst" if help_flag else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const int kind = cmd[{{ C_KIND }}];
 {% if help_flag %}
     hst[0] = kind == {{ K_HELP }} ? cmd[1] : 0;  // (the model core's work after this command: K_HELP)
@@ -168,7 +168,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         const int d = cmd[2];
 {% for i in range(0, 8 * SLOTS, 32) %}
         if (d == 0{{ " && !cmd[3]" if SLOTS == 16 else "" }})
-            aie::store_v(sq + {{ i }}, aie::zeros<float, 32>());
+            al::store(sq + {{ i }}, al::zeros<float, 32>());
 {% endfor %}
         const bfloat16 *x = al::addr<const bfloat16>(cmd[0]);
 {% if LANES > 1 %}
@@ -217,7 +217,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
 {% endif %}
         const int d = cmd[2];
         if (d == 0)
-            aie::store_v(sq, aie::zeros<float, 32>());
+            al::store(sq, al::zeros<float, 32>());
         const bfloat16 *x = al::addr<const bfloat16>(cmd[0]), *w = al::addr<const bfloat16>(cmd[1]);
         const float *ivv = al::addr<const float>(cmd[3]);
         al::panel *xpk = al::step<{{ POST_K // 8 }}>(xp, d);

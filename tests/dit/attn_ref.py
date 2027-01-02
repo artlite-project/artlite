@@ -5,7 +5,7 @@ adder, ``kmath_sim``), the last block's masked keys, P = vexp2 of them as bfp16 
 lane over the 8 key panels, a row's 8 lanes at the end), O += P V (fp32); a pair of row blocks' references raised
 where one of its sums reaches 2^``core.ATT_T``, and in each pass's first block, by the rows' maxima rounded plus 1, as
 bf16 rounded up (O and l times 2^(m - m')); then O / l as bfp16 (1 / l from a correctly rounded inverse: the NPU's
-``aie::inv`` is within an fp32 ULP of it)."""
+``al::inv`` is within an fp32 ULP of it)."""
 
 import numpy as np
 
@@ -35,7 +35,7 @@ def _dots(a: np.ndarray, b: np.ndarray, acc: np.ndarray | None = None) -> np.nda
 
 
 def _down(x: np.ndarray) -> np.ndarray:
-    """fp32 -> bf16 rounded down (``aie::rounding_mode::floor``), as fp32."""
+    """fp32 -> bf16 rounded down (``rnd_floor``), as fp32."""
     b = np.ascontiguousarray(x, np.float32).view(np.uint32)
     up = ((b >> 31) & ((b & 0xFFFF) != 0)) << 16  # (a negative value's magnitude rounds up)
     return ((b & 0xFFFF0000) + up).astype(np.uint32).view(np.float32)

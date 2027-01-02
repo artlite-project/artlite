@@ -20,8 +20,7 @@ Reference files (read the one each step points to):
 Related skills: **aie-kernel-loops** (the source rules every kernel loop follows, bounding a loop, the pipeliners,
 loop hints, compiler feedback), **npu-overlay** (host-built transactions: push order, fences, BD reuse),
 **measure-ii** (`measure_ii` and `variant_search` reports), **profiling** (counters of compiled operators),
-**aie2p-coding** (architecture facts and DMA limits; section 9 covers compiler crashes, miscompiles and `aie_api`
-traps).
+**aie2p-coding** (architecture facts and DMA limits; section 9 covers compiler crashes and miscompiles).
 
 ## 1. Workflow
 
@@ -100,10 +99,9 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
   (II 44 -> 29), keep scales in the MMUL's lane order, and split a spilling dequantization by fission (750 -> 590
   cycles per 64 rows).
 - **R7 Port-bound loops** (shuffles and panel pushes share `L_RM_PORT`): reduce rows of 8 in the transposed layout
-  (`al::row8_max` / `row8_sum`: 14 -> 8 mv ops), use broadcast + transpose expansions, build 128-bit repeats with
-  `grow_replicate` of a load or `al::bcst128` of a register's piece (not `concat` chains, which cost a `vshift` each),
-  assemble vectors of 4 or 8 128-bit pieces with `al::concat` / `al::load_rows` (`aie::concat`: a `vshift` a piece), and
-  transpose bytes before the arithmetic (II 46 -> 40; a Q4_K header 2246 -> 920 cycles).
+  (`al::row8_max` / `row8_sum`: 14 -> 8 mv ops), use broadcast + transpose expansions, repeat 128 bits with
+  `al::repeat` of a load or `al::repeat128` of a register's piece, assemble vectors of 4 or 8 128-bit pieces with
+  `al::concat` / `al::load_rows` (6 shuffles for 8 pieces, a chain of shifts 8), and transpose bytes before the arithmetic (II 46 -> 40; a Q4_K header 2246 -> 920 cycles).
 - **R8 Pointer walks instead of index math** (`add_3d_ptr` walks: II 46 -> 30 with no `alu` ops), nests flattened into
   one walked loop (1227 -> 810 cycles), one walked pointer per stream of a 1-D loop (II 10 -> 2), and small scalar
   gathers unrolled to constant offsets (4660 -> 281 cycles).

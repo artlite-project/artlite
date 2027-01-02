@@ -83,8 +83,8 @@ fix took 48-59 cycles per 32 lanes as one unpipelined loop, and 10 + 10 as two l
   group's panels against `B_0 .. B_7` gives the group sums of every row (a quantized GEMV's offset terms) inside the
   loop that builds the panels, with no vector reductions. Likewise, `l += P J` (`J` a panel of ones) next to `P V`
   gives a softmax's row sums (`prefill/attn/`).
-- **Exact hi / lo split of fp32 `x`**: set the accumulator to `x`; `mac(bfp16(x), op_transpose(-I))` then leaves
-  `x - hi` exactly. With both halves converted, this keeps about 14 bits per block (`al::split_hilo`, `al::hilo4`).
+- **Exact hi / lo split of fp32 `x`** (an `al::acc<64>`): `al::mac(x, al::to_bfp16(x), al::neg_eye())` leaves `x - hi`
+  exactly. With both halves converted, this keeps about 14 bits per block (`al::split_hilo`, `al::hilo4`).
 - **Affine dequant `w = a q + b`**: compute `diag(a) Q^T - diag(|b|) 1^T` with unsigned mantissas, which is exact when
   the products are. This took a dequant stage from II 34 per 4 panels to II 21 per 8. Diagonal panels assembled in
   registers cost 2 `mov` per panel on the mv slot (aie-kernel-loops `pipelining.md`; `rejected.md` "Prefill GEMM
@@ -97,15 +97,15 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 - **Groups on lanes**: the 64 lanes of an accumulator hold 64 quantization groups of one element index, so a group's
   scale applies once per row rather than once per 32 weights. This costs 1 shuffle per 32 weights, at II 4 per 128
   weights (~6 per 32 with a scale per group).
-- **Offsets through the exponent**: an unsigned nibble `u` zipped with a 0x43 byte (`interleave_zip`) is the bf16 value
+- **Offsets through the exponent**: an unsigned nibble `u` zipped with a 0x43 byte (`al::zip`) is the bf16 value
   `128 + u` (`formats/common.py`). An accumulator initialized to `-136 X_g` (the group sums of `x`) cancels both the
   offset and the zero point exactly.
 - **Assemble split codes in the integer domain, then zip once**: for Q6_K, `q = ql | (c << 4)` costs 2 zips + 2 MACs
   per 128 weights instead of 4 + 4 (row loop II 22 -> 19).
 - **An odd row count** pairs its last row with zeros instead of computing a junk row.
-- **Shifting bytes costs accumulators**: a uint8 `aie::upshift` is a `vups` + `vsrs` round trip through a `dm`
-  register. For several shifts of one vector, upshift once (`accum.from_vector(v, 4)`) and read it back with each
-  step's downshift (`to_vector<uint8>(s)`, on the store slot): this took Q5_K's code loop from II 59 to 41. Each
+- **Shifting bytes costs accumulators**: a uint8 `al::shl` is a `vups` + `vsrs` round trip through a `dm`
+  register. For several shifts of one vector, upshift once (`al::ups(v, 4)`) and read it back with each
+  step's downshift (`al::srs<uint8>(acc, s)`, on the store slot): this took Q5_K's code loop from II 59 to 41. Each
   distinct shift amount needs one of the 4 `s` registers.
 - **The mv slot is the dequant budget**: `vshuffle`, `vband` / `vbor`, `vsel` and register moves all share it.
   Converting bytes to bf16 (one zip) costs 2 ops per 64 codes, and merging a split high bit (and + or) costs 2 more, so
@@ -160,17 +160,16 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   `mac_4x16_16x16` (two MMULs a panel, both unpacked operands live) does not pipeline: 102 cycles an iteration. The
   constants are loaded each iteration through a walking pointer, so that they hold no registers. The multiplier's own
   mode for bytes times packed nibbles (configuration 0) is not usable: aie2p-coding section 9.
-- **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, v, v)`,
-  which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
+- **Repeat a 128-bit vector with `al::repeat<N>(v)`** (one `vextbcst.128`) rather than by joining copies of it. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this
-  loop is not the bound). A 128-bit piece of a register: `al::bcst128` (shuffles.h).
+  loop is not the bound). A 128-bit piece of a register: `al::repeat128` (shuffles.h).
 - **Build a vector from distinct 128-bit pieces with `al::concat` / `al::load_rows`** (8 bf16 rows of a panel: 6
-  `vshuffle`s) rather than `aie::concat` of all pieces at once (a `vshift` per piece). Per call, this took the residual
+  `vshuffle`s) rather than a chain of `vshift`s, one per piece. Per call, this took the residual
   norm's sums pass from 1114 to 851 cycles, the prefill norm's pass B from 1031 to 848, the prefill attention's V panels
   from 1109 to 821, and the decode helper's x strip from 1490 to 974. Avoid it on a memory recurrence: GemmQd's pack
   loads its carry from the C row that the previous iteration stored (which may alias), and the shuffle tree lengthened
-  that circuit (RecMII 30 -> 34, II 35 -> 39). Keeping aie_api's shift chain there and using `al::concat` for the other
-  rows gave II 32. Pieces joined in pairs, then by 256-bit halves (`aie::concat` of two `aie::concat`s, or `insert`s)
+  that circuit (RecMII 30 -> 34, II 35 -> 39). A shift chain there and `al::concat` for the other
+  rows gave II 32. Pieces joined in pairs, then by 256-bit halves (`insert`s)
   take a `vshuffle` per pair and a `vmov` per half, fewer shuffles than the tree. As `al::concat`'s form it made 38 of
   the operators' kernels faster (a V strip 1619 -> 1251 cycles) and 150 slower (up to 61%): a form to try on one site,
   not a default.
@@ -179,8 +178,8 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   row by row (a `vextbcst` + `vsel` each). After `T16_4x8` / `T32_4x8` a row lies on the lanes of one residue mod 4,
   where rotations reduce it, and `T16_8x4` / `T32_8x4` broadcast back (modes: aie2p-coding
   `reference/vshuffle-modes.md`). bf16 `row8_max` took 14 -> 8 mv ops (II 22 -> 10, the minimum: 5 permutes + 3
-  maxima); fp32 `row8_max` 68 -> 29 bundles with `fmax`; fp32 `rep8_t` 23 -> 13; the decode attentions' `row8_sum` ->
-  1 / sum -> rows (4 scalar inverses broadcast from their registers) 74 -> 44.
+  maxima); fp32 `row8_max` 68 -> 29 bundles with maxima from the bits (`al::max_chain`); fp32 `rep8_t` 23 -> 13; the
+  decode attentions' `row8_sum` -> 1 / sum -> rows (4 scalar inverses broadcast from their registers) 74 -> 44.
 - **Transpose bytes before the arithmetic rather than bf16 results after it**: the 6-bit scales of Q4_K and Q5_K
   (`gemm/scales6`), computed as `[row][group]` nibbles -> bf16 products -> transposes, took 12 shuffles per 128 values:
   107 cycles a block of 256, too long to pipeline. Byte transposes of the source words (4 shuffles per 128 values), each
@@ -381,7 +380,7 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
   - **2^f as a square plus a constant**: o / l cancels any constant factor of P, so 2^f for f in [-1/2, 1/2] may be
     c ((f + h)^2 + s^2) (0.19% off at most): no polynomial, two constants in registers. With v = bf16(A) and
     g = A - v + h stored by the scores' epilogue (idle vector slot), 1024 scores become bfp16 P panels in 101 cycles.
-  - **Pops that choose their load slot one by one** (`al::BInP`): `al::BInR` puts every pop of a stream on
+  - **Pops that choose their load slot one by one** (`pop<R>()`): a stream's default bank puts every pop of a stream on
     one slot, and accumulators load on slot A only, so P V (an iteration: four accumulators of o loaded, 16 pops of P,
     16 of V, 32 MACs) shares P's pops out over both slots and issues a MAC a cycle.
   - **o read and written once per cache group** (P V over all its records, a pair of row blocks and one of d-blocks at a
@@ -495,8 +494,8 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
   transpose and two `vsel8`: 430 -> 171 cycles per 48 panels, despite the halves' bank conflicts (a gather's lanes 0, 2
   and 1, 3 share a region in 3 of 4 gathers).
 - **Re-encode losslessly**: store the 7-bit sign field and its implied parity as the prefix XOR `c` (the 8 signs are
-  `c ^ (c << 1)`), which costs 5 ops per 64 fields instead of a sum of 6 shifts. Write the XOR as `^` on the native
-  vectors (3 ops; `aie::bit_xor`: 5).
+  `c ^ (c << 1)`), which costs 5 ops per 64 fields instead of a sum of 6 shifts. The XOR is `^` on the native
+  vectors (3 ops).
 - **16-bit entries** (`load_4x16`: 2 B per entry, 4 B per entry and copy; IQ3_S's grid as nibbles, `iq3s.py`): an
   instruction's entries land in halfword 0 of its 64-bit lanes, and `shuffle(c0, c1, T16_16x4_lo)` puts those of two
   concatenated pairs in order (16 entries per shuffle, `mmv/g16`).

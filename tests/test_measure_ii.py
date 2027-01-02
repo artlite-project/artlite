@@ -36,7 +36,7 @@ namespace {
 
 __attribute__((noinline)) void sink(float *__restrict y)
 {
-    aie::store_v(y, aie::zeros<float, 16>());
+    al::store(y, al::zeros<float, 16>());
 }
 
 // two instantiations: a loop over h around a loop over b
@@ -47,7 +47,7 @@ __attribute__((noinline)) void scale(const float *__restrict x, float *__restric
     for (int h = 0; h < 2; h++) {  // loop h
         AIE_LOOP_NO_UNROLL
         for (int b = 0; b < N; b++)  // loop b
-            aie::store_v(y + 16 * b, aie::add(aie::load_v<16>(x + 16 * b), aie::load_v<16>(y + 16 * b)));
+            al::store(y + 16 * b, al::add(al::load<16>(x + 16 * b), al::load<16>(y + 16 * b)));
         x += 16 * N;
     }
 }
@@ -80,22 +80,25 @@ __attribute__((noinline)) void inv(int32_t *__restrict ws, float *__restrict out
     float *__restrict tmp = WS(float, 26176);  // (free between phases)
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < 2; h++) {
-        aie::accum<accfloat, 16> ms(al::mulff(aie::load_v<16>(s + 16 * h), aie::broadcast<float, 16>(0.000390625f)));
-        ms = aie::add(ms, aie::accum<accfloat, 16>(aie::broadcast<float, 16>(9.999999974752427e-07f)));
-        aie::store_v(tmp + 16 * h, aie::invsqrt(ms.template to_vector<float>()));
+        al::acc<16> ms(al::mulff(al::load<16>(s + 16 * h), 0.000390625f));
+        ms = al::add(ms, al::acc<16>(al::broadcast<float, 16>(9.999999974752427e-07f)));
+        al::store(tmp + 16 * h, al::invsqrt(al::to_f32(ms)));
     }
     AIE_LOOP_NO_UNROLL
     for (int sg = 0; sg < 4; sg++) {  // loop sg
-        aie::vector<float, 64> r;
+        al::vec<float, 64> r;
         for (int j = 0; j < 8; j++)  // loop j
-            r.insert(j, aie::broadcast<float, 8>(tmp[8 * sg + j]));
+            al::detail::each<8>([&](auto k) AL_LAMBDA {  // (several blocks: a branch per piece)
+                if (j == k)
+                    r.insert(k, al::broadcast<float, 8>(tmp[8 * sg + j]));
+            });
         if (hilo) {
             bfloat16 *__restrict o = (bfloat16 *)out;
-            const aie::vector<bfloat16, 64> h = aie::accum<accfloat, 64>(r).template to_vector<bfloat16>();
-            aie::store_v(o + 64 * sg, h);
-            aie::store_v(o + 256 + 64 * sg, aie::accum<accfloat, 64>(aie::sub(r, aie::accum<accfloat, 64>(h).template to_vector<float>())).template to_vector<bfloat16>());
+            const al::vec<bfloat16, 64> h = al::to_bf16(r);
+            al::store(o + 64 * sg, h);
+            al::store(o + 256 + 64 * sg, al::to_bf16(al::sub(r, al::to_f32(h))));
         } else {
-            aie::store_v(out + 64 * sg, r);
+            al::store(out + 64 * sg, r);
         }
     }
 }
@@ -108,7 +111,7 @@ __attribute__((noinline)) void tiles(const float *__restrict x, float *__restric
     for (int c = 0; c < N; c += 2) {  // loop c
         AIE_LOOP_NO_UNROLL
         for (int b = 0; b < 4; b++)
-            aie::store_v(y + 16 * b, aie::load_v<16>(x + 16 * b));
+            al::store(y + 16 * b, al::load<16>(x + 16 * b));
         x += 64;
         y += 64;
     }
@@ -119,7 +122,7 @@ __attribute__((noinline)) void tiles(const float *__restrict x, float *__restric
 {
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < 4; t++) {  // loop t
-        aie::store_v(y, aie::add(aie::load_v<16>(x), aie::load_v<16>(y)));
+        al::store(y, al::add(al::load<16>(x), al::load<16>(y)));
         x += 16;
         y += 16;
     }
@@ -132,7 +135,7 @@ __attribute__((noinline)) void caller(const float *__restrict x, float *__restri
         rows(x + 64 * p, y + 64 * p);
 }
 
-// mem.h's loops inlined into an if-chain: the loops' code comes from deeper headers (aie_api), the statement
+// mem.h's loops inlined into an if-chain: the loops' code comes from deeper headers (vec.h), the statement
 // and the call site from the inlining chains of the .loc directives
 __attribute__((noinline)) void init(float *__restrict y, const float *__restrict x, int k)
 {
@@ -150,10 +153,10 @@ __attribute__((noinline)) void two(const float *__restrict x, float *__restrict 
 {
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++)  // loop first
-        aie::store_v(y + 16 * b, aie::add(aie::load_v<16>(x + 16 * b), aie::load_v<16>(y + 16 * b)));
+        al::store(y + 16 * b, al::add(al::load<16>(x + 16 * b), al::load<16>(y + 16 * b)));
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++)  // loop second
-        aie::store_v(z + 16 * b, aie::sub(aie::load_v<16>(x + 16 * b), aie::load_v<16>(z + 16 * b)));
+        al::store(z + 16 * b, al::sub(al::load<16>(x + 16 * b), al::load<16>(z + 16 * b)));
 }
 
 // a rare branch with a call on it: the likely path skips it; an unmarked if / else: the longest path takes one side
@@ -189,10 +192,10 @@ __attribute__((noinline)) void length(const float *__restrict x, float *__restri
     if constexpr (MIN > 1) {
         AIE_LOOP_MIN_ITERATION_COUNT(4)
         for (int i = 0; i < n; i++)  // loop hint
-            aie::store_v(y + 16 * i, aie::add(aie::load_v<16>(x + 16 * i), aie::load_v<16>(y + 16 * i)));
+            al::store(y + 16 * i, al::add(al::load<16>(x + 16 * i), al::load<16>(y + 16 * i)));
     } else {
         for (int i = 0; i < n; i++)  // loop no hint
-            aie::store_v(y + 16 * i, aie::add(aie::load_v<16>(x + 16 * i), aie::load_v<16>(y + 16 * i)));
+            al::store(y + 16 * i, al::add(al::load<16>(x + 16 * i), al::load<16>(y + 16 * i)));
     }
 }
 
@@ -210,7 +213,7 @@ extern "C" {
 
 void straight(float *__restrict y)
 {
-    aie::store_v(y, aie::zeros<float, 16>());
+    al::store(y, al::zeros<float, 16>());
 }
 
 void entry(const float *__restrict x, float *__restrict y, const int *__restrict m, int n, int32_t *__restrict ws,
@@ -232,7 +235,7 @@ void entry(const float *__restrict x, float *__restrict y, const int *__restrict
     through(f, n);
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 32; k += 2)  // loop k
-        aie::store_v(y + 16 * k, aie::load_v<16>(x + 16 * k));
+        al::store(y + 16 * k, al::load<16>(x + 16 * k));
 }
 }
 """
@@ -495,8 +498,8 @@ def test_template_and_inlined_loops(measured: tuple[KernelReport, str]) -> None:
 def test_names_and_trips_offline(tmp_path: Path) -> None:
     assert function_name("void (anonymous namespace)::srec<32, 4>(unsigned char const*, float*)") == "srec<32, 4>"
     assert function_name("(anonymous namespace)::record(int*, int, int)") == "record"
-    assert function_name("aie::vector_elem_ref<float, 32u>::operator float() const (.exit)") == (
-        "aie::vector_elem_ref<float, 32u>::operator float.exit"
+    assert function_name("al::vec<float, 32u>::operator float() const (.exit)") == (
+        "al::vec<float, 32u>::operator float.exit"
     )
     assert yaml.load("LoopID: 0_1\nLine: 12\n", Loader=LLVMLoader) == {"LoopID": "0_1", "Line": 12}
     source = tmp_path / "trip.cc"
@@ -661,9 +664,9 @@ def test_remarks_offline(tmp_path: Path) -> None:
 def test_inlining_chain_offline() -> None:
     """A .loc's comment lists the call sites it is inlined at, innermost first; a comment of another location (or
     none) leaves the .loc's own."""
-    comment = (" .venv/x/aie_api/vector.hpp:1098:29 @[ src/artlite/include/mem.h:51:27 @[ "
+    comment = (" src/artlite/include/vec.h:398:29 @[ src/artlite/include/mem.h:51:27 @[ "
                "/tmp/k/kernel.cc:0:3 @[ /tmp/k/kernel.cc:315:9 ] ] ]")
-    assert inlining_chain("vector.hpp", 1098, comment) == (("vector.hpp", 1098), ("mem.h", 51), ("kernel.cc", 315))
+    assert inlining_chain("vec.h", 398, comment) == (("vec.h", 398), ("mem.h", 51), ("kernel.cc", 315))
     assert inlining_chain("kernel.cc", 12, comment) == (("kernel.cc", 12),)
     assert inlining_chain("kernel.cc", 12, "") == (("kernel.cc", 12),)
 

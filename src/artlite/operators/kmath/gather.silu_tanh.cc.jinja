@@ -1,44 +1,55 @@
-// silu of N bf16 into y in two passes (kmath.silu_tanh: max 0.92 bf16 ULP from x = 2.5 on, 6.6 (mean 0.04) in (-2.5,
-// 2.5), 7.7 in [-3, -2.5), 38 (mean 8.6) in [-24, -3); kmath.act(SILU): 0.59): A: u (1 + t), t = vtanh(u), u = x / 2,
-// below x = -3 u (1 - t) 2^(x log2e) by one vexp2 chord (the tail factor u (1 - t) formed first: II 10; 14 with the
-// exp2 product first); B: silu_small for |x| < 2.5 in place (II 10; the vtanh LUT alone costs 2.6x the first-token
-// KL of a 1000-token prompt). One loop for A and B does not pipeline. ``zero`` is a runtime 0: B's second loads of x
-// (not merged with the first) keep its lifetimes short.{{ " x: groups of %d vectors of 32, %d apart." % walk if walk != (1, 32) else "" }}
+// silu of N bf16 (a multiple of 64) into y in two passes (kmath.silu_tanh: max 0.92 bf16 ULP from x = 2.5 on, 6.6 (mean 0.04) in
+// (-2.5, 2.5), 7.7 in [-3, -2.5), 38 (mean 8.6) in [-24, -3); kmath.act(SILU): 0.59). One loop for both does not pipeline, and each
+// pass is a function of its own: a function builds its constants at its entry, so in one function each loop would hold the
+// other's in registers too (II 21 and 12). ``zero`` is a runtime 0: second loads of x through it (not merged with the first)
+// keep lifetimes short.{{ " x: groups of %d vectors of 32, %d apart." % walk if walk != (1, 32) else "" }}
+
+// A: u (1 + t), t = vtanh(u), u = x / 2, below x = -3 u (1 - t) 2^(x log2e) by one vexp2 chord (the tail factor u (1 - t) formed first)
+template <int N>
+__attribute__((noinline)) void {{ name }}_far(const bfloat16 *__restrict x, bfloat16 *__restrict y, int32_t zero)
+{
+    static_assert(N % 64 == 0);
+    const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
+    bfloat16 __aie_dm_resource_b *__restrict py = al::bank<aie_dm_resource::b>(y);
+    const al::vec<bfloat16, 32> kh = al::broadcast<bfloat16, 32>(0.5f);
+    const al::vec<bfloat16, 32> kl = al::broadcast<bfloat16, 32>(1.44269504f);
+    const al::vec<bfloat16, 32> kt = al::broadcast<bfloat16, 32>(-3.0f);
+{{ wg.decl }}
+    AIE_LOOP_UNROLL(2)  // (II 13 per 64 values)
+    for (int j = 0; j < N / 32; j++) {
+        const al::vec<bfloat16, 32> x = al::load<32>(pg), xe = al::load<32>(pg + zero);  // (xe: the exp2's own, II 14 without)
+        {{ wg.step }}
+        const al::acc<32> ua = al::mul(x, kh);
+        const al::vec<bfloat16, 32> u = al::to_bf16(ua), t = al::tanh_acc(ua);
+        const al::vec<bfloat16, 32> body = al::to_bf16(al::mac(ua, u, t)), ut = al::to_bf16(al::msc(ua, u, t));
+        const al::vec<bfloat16, 32> tail = al::to_bf16(al::mul(ut, {{ chord }}(al::mul(xe, kl))));
+        al::store(py, al::select(body, tail, al::lt(x, kt)));
+        py += 32;
+    }
+}
+
+// B: silu_small for |x| < 2.5, in place (the vtanh LUT alone costs 2.6x the first-token KL of a 1000-token prompt)
+template <int N>
+__attribute__((noinline)) void {{ name }}_near(const bfloat16 *__restrict x, bfloat16 *__restrict y, int32_t zero)
+{
+    const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
+    const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>(y);
+    bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(y);
+{{ wg.decl }}
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int j = 0; j < N / 32; j++) {
+        const al::vec<bfloat16, 32> x = al::load<32>(pg), xr = al::load<32>(pg + zero);
+        const al::mask<32> near = al::lt(al::abs(xr), 2.5f);  // (first: II 10, 11 after y's load or the fit)
+        al::store(pw, al::select(al::load<32>(py), {{ small }}(x, xr), near));
+        {{ wg.step }}
+        py += 32;
+        pw += 32;
+    }
+}
+
 template <int N>
 {{ attr }} void {{ name }}(const bfloat16 *__restrict x, bfloat16 *__restrict y, int32_t zero)
 {
-    {  // A
-        const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
-        bfloat16 __aie_dm_resource_b *__restrict py = al::bank<aie_dm_resource::b>(y);
-        const aie::vector<bfloat16, 32> kh = aie::broadcast<bfloat16, 32>(0.5f);
-        const aie::vector<bfloat16, 32> kl = aie::broadcast<bfloat16, 32>(1.44269504f);
-        const aie::vector<bfloat16, 32> kt = aie::broadcast<bfloat16, 32>(-3.0f);
-{{ wg.decl }}
-        for (int j = 0; j < N / 32; j++) {  // (no pragma: post-RA II 10; post-RA only: 25)
-            aie::vector<bfloat16, 32> x = aie::load_v<32>(pg);
-            {{ wg.step }}
-            aie::accum<accfloat, 32> a_acc = aie::mul(x, kh);
-            aie::vector<bfloat16, 32> a = a_acc.template to_vector<bfloat16>();
-            aie::vector<bfloat16, 32> t = al::tanh_acc(a_acc);
-            aie::vector<bfloat16, 32> body = aie::mac(a_acc, a, t).template to_vector<bfloat16>();
-            aie::vector<bfloat16, 32> a1t = aie::msc(a_acc, a, t).template to_vector<bfloat16>();
-            aie::vector<bfloat16, 32> tail = aie::mul(a1t, {{ chord }}(aie::mul(x, kl))).template to_vector<bfloat16>();
-            aie::store_v(py, aie::select(body, tail, aie::lt(x, kt)));
-            py += 32;
-        }
-    }
-    {  // B
-        const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
-        const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>(y);
-        bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(y);
-{{ wg.decl }}
-        AIE_PREPARE_FOR_POSTPIPELINING
-        for (int j = 0; j < N / 32; j++) {
-            aie::store_v(pw, {{ small }}(aie::load_v<32>(pg), aie::load_v<32>(pg + zero), aie::load_v<32>(pg + zero),
-                                       aie::load_v<32>(py)));
-            {{ wg.step }}
-            py += 32;
-            pw += 32;
-        }
-    }
+    {{ name }}_far<N>(x, y, zero);
+    {{ name }}_near<N>(x, y, zero);
 }

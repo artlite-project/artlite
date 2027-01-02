@@ -17,12 +17,12 @@ void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t 
 // super-block sb's groups of tile t, plane pl: the word's [row 16][j 2] -> o [group 8 / 2][tile][group % 2][row 16]
 [[clang::always_inline]] inline void {{ p }}_p4w(const uint8_t *__restrict b, bfloat16 *__restrict o)
 {
-    const aie::vector<bfloat16, 32> v = aie::load_v<32>((const bfloat16 *)b);
-    const aie::vector<bfloat16, 16> e = aie::filter_even(v, 1), d = aie::filter_odd(v, 1);
-    aie::store_v(o, aie::concat(e, e));
-    aie::store_v(o + {{ 32 * tq }}, aie::concat(e, e));
-    aie::store_v(o + {{ 64 * tq }}, aie::concat(d, d));
-    aie::store_v(o + {{ 96 * tq }}, aie::concat(d, d));
+    const al::vec<bfloat16, 32> v = al::load<32>((const bfloat16 *)b);
+    const auto [e, d] = al::unzip(v, v);  // (each group's 16 rows twice)
+    al::store(o, e);
+    al::store(o + {{ 32 * tq }}, e);
+    al::store(o + {{ 64 * tq }}, d);
+    al::store(o + {{ 96 * tq }}, d);
 }
 {% if dqb %}
 // super-block sb's words of the 4 tiles (GemmQd expands them before the super-block's k-tiles)

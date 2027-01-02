@@ -23,7 +23,7 @@ void {{ p }}_ghv2({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 // step's go nowhere; its kb loop no hardware loop)
 void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_gst *__restrict st = ws->st;
     const int t0 = st->nrep;
     const float *__restrict nw = ws->prm + 32;
@@ -34,26 +34,26 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ 8 * D }}; i += {{ GL }})
         if ((i & {{ 4 * D - 1 }}) < zs)
-            aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz + i)).template to_vector<float>()));
+            al::store(sz + i, {{ gm.sigmoid }}(al::to_f32(al::load<{{ GL }}>(pz + i))));
 {% else %}
     {{ p }}_silu(ws->zr, ws->cc.h, sz, st);
     {{ p }}_silu(ws->zr + {{ 4 * D }}, ws->cc.h, sz + {{ 4 * D }}, st);
 {% endif %}
     const float *__restrict o = ws->o;
     {{ p }}_gnorm(o, ws->xy.f);
-    const aie::vector<float, 64> iv = al::rep8_t(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0));
+    const al::vec<float, 64> iv = al::rep8_t(al::rotate_down(al::load<8>(ws->xy.f + 64), t0));
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
     for (int kb = 0; kb < 16; kb++) {
         const float *__restrict ok = o + 64 * kb;
-        aie::vector<float, 64> ov;
+        al::vec<float, 64> ov;
         AIE_LOOP_UNROLL_FULL
         for (int r = 0; r < 8; r++)
-            ov.insert(r, aie::load_v<8>(ok + 8 * ((t0 + r) & 7)));
-        const aie::vector<float, 64> w = aie::load_v<8>(nw + 8 * kb).template grow_replicate<64>();
-        const aie::vector<float, 64> zk = al::load_rows<8, 8>(sz + {{ 4 * D }} * (kb >> 3) + 8 * (kb & 7), 64);
-        const aie::vector<float, 64> t = al::mulff(al::mulff(al::mulff(ov, iv), w), zk);
-        aie::store_v(d + 64 * kb, aie::accum<accfloat, 64>(t).template to_vector<bfloat16>());
+            ov.insert(r, al::load<8>(ok + 8 * ((t0 + r) & 7)));
+        const al::vec<float, 64> w = al::repeat<64>(al::load<8>(nw + 8 * kb));
+        const al::vec<float, 64> zk = al::load_rows<8, 8>(sz + {{ 4 * D }} * (kb >> 3) + 8 * (kb & 7), 64);
+        const al::vec<float, 64> t = al::mulff(al::mulff(al::mulff(ov, iv), w), zk);
+        al::store(d + 64 * kb, al::to_bf16(t));
     }
     {{ p }}_cp4k(d + {{ 8 * D }}, ws->dn, 16);
     st->panel = 0;

@@ -28,7 +28,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     return;
 {% endif %}
 {% set step = 4 * 2 * n %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const bfloat16 *__restrict pw = ws + 32 * kt;  // A of group 2 kt (B: 128 on)
 {% if halves > 1 %}
     b += half * {{ 8 * n_mac }};  // (the half's 16-row blocks)
@@ -38,50 +38,48 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% set mid = step - 64 %}
     const uint8_t *__restrict pl = b + {{ mid }};  // (inside the nibbles of steps 0, 1; those of step s: b + {{ step }} s)
     const uint8_t *__restrict pt = tab + 384;  // (inside the constants of steps 0, 1; those of 2, 3: 640 on)
-    using panel_t = al::BV::native_pointer_type __aie_dm_resource_b;
-    panel_t *__restrict po = (panel_t *)stage;
-    fifo_state_t fs;
-    fs.pos = 0;
+    al::BOut<aie_dm_resource::b> out(stage);
     int cw = 0, cw2 = 0, ch = 0, cl = 0, cl2 = 0, ct = 0;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (16-row block, word ii, steps) = (it / 4, it / 2 % 2, it % 2)
         const int ii = (unsigned)it >> 1 & 1;
-        const auto bytes = [&](int at) __attribute__((always_inline)) {
-            return aie::load_v<64>((const uint8 __aie_dm_resource_d *)(pt + at));
+        const auto bytes = [&](int at) AL_LAMBDA {
+            return al::load<64>((const uint8 __aie_dm_resource_d *)(pt + at));
         };
-        const auto floats = [&](int at) __attribute__((always_inline)) {
-            return aie::load_v<64>((const bfloat16 __aie_dm_resource_d *)(pt + at));
+        const auto floats = [&](int at) AL_LAMBDA {
+            return al::load<64>((const bfloat16 __aie_dm_resource_d *)(pt + at));
         };
-        aie::vector<bfloat16, 64> A0, A1, B0, B1;
-        al::rep8x2(aie::load_v<16>(al::bank<aie_dm_resource::a>(pw)), A0, A1);
-        al::rep8x2(aie::load_v<16>(al::bank<aie_dm_resource::a>(pw + 128)), B0, B1);
+        al::vec<bfloat16, 64> A0, A1, B0, B1;
+        al::rep8x2(al::load<16>(al::bank<aie_dm_resource::a>(pw)), A0, A1);
+        al::rep8x2(al::load<16>(al::bank<aie_dm_resource::a>(pw + 128)), B0, B1);
         // (each group's twice, then the next group, the next 16-row block's after two)
         pw = add_3d_ptr(pw, 240, 1, cw, 0, 1, cw2, 16);
-        const aie::vector<bfloat16, 64> c0 = floats(-128), one = floats(0);
-        const aie::accum<accfloat, 64> C0 = aie::mac(aie::mul(A0, c0), B0, one);
-        const aie::accum<accfloat, 64> C1 = aie::mac(aie::mul(A1, c0), B1, one);
-        const auto words = [](const uint8_t *p) __attribute__((always_inline)) {
-            return aie::load_v<16>((const int32 __aie_dm_resource_a *)p);
+        const al::vec<bfloat16, 64> c0 = floats(-128), one = floats(0);
+        const al::acc<64> C0 = al::mac(al::mul(A0, c0), B0, one);
+        const al::acc<64> C1 = al::mac(al::mul(A1, c0), B1, one);
+        const auto words = [](const uint8_t *p) AL_LAMBDA {
+            return al::load<16>((const int32 __aie_dm_resource_a *)p);
         };
-        const aie::vector<int32, 16> qh0 = words(ph), qh1 = words(ph + 64);  // (of the panels of half 0 and 1)
+        const al::vec<int32, 16> qh0 = words(ph), qh1 = words(ph + 64);  // (of the panels of half 0 and 1)
         ph = add_2d_byte(ph, 128, 3, ch, 0);  // (both words ii of a 16-row block lie in its 128 bytes)
 {% for q in range(2) %}
-        const aie::vector<int32, 16> bit{{ q }} = bytes({{ 64 * q - 384 }}).template cast_to<int32>();
-        const v64uint8 x{{ q }} = bytes({{ 128 + 64 * q }});
+        const al::vec<int32, 16> bit{{ q }} = al::cast<int32>(bytes({{ 64 * q - 384 }}));
+        const al::vec<uint8, 64> x{{ q }} = bytes({{ 128 + 64 * q }});
 {% for h in range(2) %}
-        const v16int32 n{{ q }}{{ h }} = ::shuffle(words(pl + ({{ step * q + 64 * h - mid }})), aie::bit_and(qh{{ h }}, bit{{ q }}),
-                                       ii ? T32_16x2_hi : T32_16x2_lo);
+        const al::vec<int32, 16> n{{ q }}{{ h }} = al::shuffle(words(pl + ({{ step * q + 64 * h - mid }})),
+                                                 al::bit_and(qh{{ h }}, bit{{ q }}), ii ? T32_16x2_hi : T32_16x2_lo);
 {% endfor %}
 {% if q == 0 %}
-        const v64acc32 k4300 = mul_elem_64(bytes(-256), bytes(-192));
+        const al::iacc<64> k4300 = al::mul(bytes(-256), bytes(-192));
 {% endif %}
+        // (the 512-bit ::unpack: with al::unpack, two of 256 bits, the loop does not pipeline, 89 cycles an iteration)
 {% for h in range(2) %}
-        const aie::accum<acc32, 64> q{{ q }}{{ h }}(::mac_4x8_8x16(x{{ q }}, ::unpack((v128uint4)n{{ q }}{{ h }}), k4300));
-        const auto e{{ q }}{{ h }} = q{{ q }}{{ h }}.template to_vector<int16>().template cast_to<bfloat16>();
-        fifo_st_push(po, aie::mac(C{{ h }}, e{{ q }}{{ h }}, A{{ h }}).template to_vector<bfp16ebs8>().to_native(), fs);
+        const al::iacc<64> q{{ q }}{{ h }}(::mac_4x8_8x16(x{{ q }}, ::unpack(al::cast<uint4>(n{{ q }}{{ h }})), k4300));
+        const al::vec<bfloat16, 64> e{{ q }}{{ h }} = al::cast<bfloat16>(al::srs<int16>(q{{ q }}{{ h }}));
+        out.put(al::to_bfp16(al::mac(C{{ h }}, e{{ q }}{{ h }}, A{{ h }})));
 {% endfor %}
 {% endfor %}
-        fifo_st_flush(po, fs);
+        out.flush();
         pl = add_3d_byte(pl, {{ 128 - 2 * step }}, 1, cl, {{ 2 * step }}, 1, cl2, {{ -2 * step }});
         pt = add_2d_byte(pt, -640, 1, ct, 640);
     }

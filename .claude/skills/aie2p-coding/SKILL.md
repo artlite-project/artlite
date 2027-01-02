@@ -1,6 +1,6 @@
 ---
 name: aie2p-coding
-description: "AIE2P (NPU2) facts and limits for writing Artlite kernels and array designs: tiles, memory, vector and MMUL shapes, DMA / BD / ObjectFifo limits, Peano and aie_api traps, stack. Use when writing or debugging a kernel or design, choosing tile sizes or layouts, or when a compile crashes or a kernel returns wrong values."
+description: "AIE2P (NPU2) facts and limits for writing Artlite kernels and array designs: tiles, memory, vector and MMUL shapes, DMA / BD / ObjectFifo limits, Peano traps, stack. Use when writing or debugging a kernel or design, choosing tile sizes or layouts, or when a compile crashes or a kernel returns wrong values."
 ---
 
 # AIE2P coding reference
@@ -139,20 +139,18 @@ Related skills: **aie-kernel-loops** (every kernel loop's source rules), **npu-o
   halves, compute, then `concat`. AIE2P has hardware `vtanh` and `vexp2`, both approximate (their errors and the
   LUT-based replacements are covered in `operators/kmath/` (`km.act`, `km.table_pass`) and aie-kernel-perf-optimization
   `reference/numerics.md`).
-- The lane permutations (`vshuffle`'s 56 modes, shifts, broadcasts, selects; aie_api's permutations by cost and their
-  shorter forms in `shuffles.h`) as measured on the NPU: `reference/vshuffle-modes.md`.
+- The lane permutations (`vshuffle`'s 56 modes, shifts, broadcasts, selects; what generic code compiles to, and
+  `shuffles.h`'s helpers by cost) as measured on the NPU: `reference/vshuffle-modes.md`.
 - BFP16 (`bfp16ebs8`): 8 mantissas share one 8-bit exponent, 9 bytes per 8 elements. [ATB]
 - Block vector types of the NPU2 target model: `v8bfp16ebs8` and `v16bfp16ebs16`.
   [mlir-aie `lib/Dialect/AIE/IR/AIETargetModel.cpp`]
 
 ## 6. Matrix multiplication / MMUL
 
-- There is no native bf16 mmul: `aie::mmul<*,8,8,bfloat16>` lowers to elementwise-emulated intrinsics (II 34 for a
-  4-MAC k-step loop). The hardware 8x8x8 path is bfp16ebs8 (`mac_8x8_8x8T`), as used by the GEMMs (`gemm/mac.py`).
+- There is no native bf16 mmul: one is emulated with elementwise products (II 34 for a 4-MAC k-step loop). The hardware
+  8x8x8 path is bfp16ebs8 (`al::mac` of two panels: `mac_8x8_8x8T`), as used by the GEMMs (`gemm/mac.py`).
   [measured, `artlite.measure_ii`, ATB]
-- An operand assembled for an `mmul` must be written in the exact layout the `mmul` expects; otherwise the consumer
-  falls back to scalar byte copies. [mlir-aie `skills/aie-kernel-opt`]
-- GEMM tiling has four levels: the AIE API intrinsic tile `r x s x t` (8x8x8 for `bfp16ebs8`), the L1 kernel tile
+- GEMM tiling has four levels: the MMUL's tile `r x s x t` (8x8x8 for `bfp16ebs8`), the L1 kernel tile
   `m_ct x k_ct x n_ct`, the whole-array native tile, and the outer `M x K x N`. The L1 dimensions are integer
   multiples of `r, s, t`. [GEMM-gen, mlir-aie `programming_examples/ml/block_datatypes/gemm_asymmetric_tile_buffering`]
 
@@ -181,7 +179,7 @@ chooses itself. The hard limits:
 | a transfer shorter than its BD | only with finish-on-TLAST, else the dispatch hangs |
 | AxQoS | 0 (1 and 15 hang the NPU) |
 
-## 9. Peano and aie_api traps
+## 9. Peano traps
 
 Crashes:
 - **`MachineBlockPlacement` "Not a current successor!"**: caused by a flag test inside certain loops (`if (flags & F)`
@@ -208,19 +206,16 @@ Silent wrong results:
   configurations from `aie2p_vmult.h` alone; a kernel test on one machine does not show the difference.
 - **A load followed by a store to the same address can be reordered** (`yv = load(y); store(y, zeros); ... use(yv)`:
   the store issued one cycle after the load, and the load saw it). Store after the last use.
-- **A rolled `extract<8>(h)` loop stored the wrong lanes** (in addition to compiling to a switch): unroll lane loops.
-- **`aie::shuffle_up / down*` of a 2048-bit vector** returns an uninitialized vector, with no diagnostic, unless the
-  shift is the native length known at compile time (`shuffle_down`: for every shift). This is aie_api #18, fixed by its
-  PR #19 but not yet in `include/aie_api`: shift 1024-bit halves instead.
-  At any width, the lowest n lanes of `aie::shuffle_up(v, n)` are not zeros (they come from the shift's other
-  register): use `shuffle_up_fill` with a zero vector, or `shuffle_up_rotate` (Q8_0H's centering panels,
-  `formats/q4.mm.cc.jinja`).
-- **A vector access of 64 B or more (`load_v<32>` of bf16, `aie::store_v` of 64 fp32) at an address that is 32-B but
+- **A rolled `extract<8>(h)` loop stored the wrong lanes**: unroll lane loops.
+- **The lanes that `al::slide_up(v, n)` and `al::slide_down(v, n)` shift in are undefined**, not zeros (they come from the
+  shift's other register): give the vector they come from (`al::slide_up(v, zeros, n)`), or rotate (Q8_0H's centering
+  panels, `formats/q4.mm.cc.jinja`). The same holds for the upper lanes after `al::grow`.
+- **A vector access of 64 B or more (`al::load<32>` of bf16, `al::store` of 64 fp32) at an address that is 32-B but
   not 64-B aligned** goes 32 B lower (the low address bits are dropped), so its stores overwrite the 32 B before the
   buffer (in sd15, the d-80 attention scores placed 1440 B into the Q object clobbered the queries' last rows). Start
   such buffers at 64-B boundaries, or access a 32-B-aligned window as two 32-B halves (`decode/design.moe.cc.jinja`'s MoE
   accumulator).
-- **A bfp16 block-vector stream (`al::BIn`, `BInR`, `BInP`) constructed at an address that is not 64-B aligned** (a
+- **A bfp16 block-vector stream (`al::BIn`, `BInR`) constructed at an address that is not 64-B aligned** (a
   72-B panel inside a packed array) reads garbage (NaN state or wrong values, as with the qwen35 decode's second pair
   of P panels at 3 x 288 B), and so does a `seek` to such a position (a rewind by a panel count that is not a multiple
   of 8, e.g. 5 panels = 360 B). Open one stream at the array's start and pop in order, or pad each array of panels
@@ -229,9 +224,7 @@ Silent wrong results:
 - **Sub-byte and block-float pointer arithmetic**: loop-carried or large-offset `uint4*` advancement can return zeros
   or garbage, and `sizeof(bfp16ebs8)` is 9 while `sizeof(uint4)` is 1. Address panels as `al::panel` (72 bytes,
   `p + n`; the panel streams take them) and nibbles as the bytes of a `uint8_t` array, converted to `uint4 *` only at
-  the load. `aie::load_v<N>(uint4*)` + `.unpack()` yields linear nibble
-  order (lane `2i` = low nibble of byte `i`); a 1024-bit `load_v<256>(uint4*)` + unpack + `to_float<bfloat16>` is
-  bit-exact.
+  the load. `al::unpack(al::load<N>(p))` yields linear nibble order (lane `2i` = low nibble of byte `i`).
 - `AIE_LOOP_IGNORE_MEM_DEPS` also drops the compiler's spill / reload ordering, so a spilling loop computes garbage.
 - **`acquire_greater_equal(lock, n)` with n = 0 is `acquire_equal(lock, 0)`** (it passes `-n`, and -0 is the
   acquire-equal encoding): the core waits until the lock is empty, which a counting lock whose DMA keeps filling never
@@ -251,8 +244,8 @@ Silent wrong results:
   the cache dir.
 
 Address spaces and layout:
-- Bank annotations are address spaces `a=5`, `b=6`, `c=7`, `d=8` (`__aie_dm_resource_a` etc.); aie_api's
-  `fifo_buffer_stream` propagates them.
+- Bank annotations are address spaces `a=5`, `b=6`, `c=7`, `d=8` (`__aie_dm_resource_a` etc.); `al::load` / `al::store`
+  take them from the pointer, the panel streams as a template argument.
 - **Function placement in `.text` follows Clang's order of first reference**, not the source order: an extern
   function called from an earlier one is emitted after its caller, and templates and internal-linkage helpers are
   deferred to the end of the translation unit. Code that must sit at the same address in two builds (patched variants)
@@ -290,8 +283,8 @@ Address spaces and layout:
 
 ## 12. A design to copy
 
-- **The GEMM MAC loop** (`src/artlite/gemm/mac.py`, GemmQ / GemmQd): `aie::mmul<8,8,8,bfp16ebs8>` over aie_api
-  block-vector streams with explicit bank annotations (`__aie_dm_resource_*`), as one flat II 32 loop per stripe
+- **The GEMM MAC loop** (`src/artlite/gemm/mac.py`, GemmQ / GemmQd): `al::mac` of bfp16 panels over panel
+  streams with explicit bank annotations (`__aie_dm_resource_*`), as one flat II 32 loop per stripe
   (persistent streams rewound by 2-D seeks, separate `__restrict` C load / store pointers).
 
 ## 13. Numerical verification

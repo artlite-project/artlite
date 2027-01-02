@@ -3,23 +3,31 @@
 // c(group n) + 4 c(group n + 16)); codes [sb][i 8][s 4][row 16][4 B], a row's word (s, i) its 8 consecutive k (k = 256
 // sb + 32 i + 8 s + j). A word's 32 B of rows 8 g .. are row group g's panel (8 rows x 8 k): no transposes. Scratch:
 // ``{{ p }}_q4k_s`` (mmv/q4kmm)
+{% if slots == 8 %}
+
+// (8 slots) XS S of a super-block's sum panels X (hi), XL (lo) against its words' low nibbles Sl and crumbs Sc
+[[clang::always_inline]] inline al::acc<64> {{ p }}_q4k_xs(al::BV X, al::BV XL, al::UBV Sl, al::UBV Sc)
+{
+    return al::mac(al::mac(al::mac(al::mul(X, Sl), X, Sc), XL, Sl), XL, Sc);
+}
+{% endif %}
 
 // Pass 1: per (g, sb) the table TD = d sc ([i][r], sc = lo + 16 crumb through I) -> tab; y[g] += the offsets
 // hilo(XS sc) 8 d + hilo(XS mn) (-dmin) (w = d sc (q - 8) + 8 d sc - dmin mn). HI: the second core's super-blocks 2, 3
 // (crumbs in bits 2-3){{ "; ys: the second super-block's rows at y + ys (row groups)" if rg else "" }}
-{% if slots == 8 and lanes > 1 %}
-// (lanes) The table once and the offsets of NL lanes (lane l's sum panels at xs + XSL l, its rows at y + YL l), per t
-// one basic block (u as data: the pair's d / dmin picked by a shift, the streams offset by its two panels), the lanes'
-// S part, then their M part (variant_search, NL 2: 391 cycles a call against 2 x 413 looped, a 1088-B frame;
-// lane-major or u unrolled spill more)
+{% if slots == 8 %}
+// (8 slots) The table once and the offsets of NL lanes (1; 2 in a design of lanes: lane l's sum panels at xs + XSL l,
+// its rows at y + YL l), per t one basic block (u as data: the pair's d / dmin picked by a shift, the streams offset by
+// its two panels), the lanes' S part, then their M part (NL 2: 384 - 386 cycles a call against 2 x 300 - 304 of one
+// lane, a frame of at most 704 B; lane-major or u unrolled spill more: one lane unrolled, a 1.6 KB frame). The table is
+// written after lane 0's S part and M's broadcast: elsewhere, or ahead of the broadcast, the block spills more
 template <int HI, int NL>
 __attribute__((noinline)) void {{ p }}_q4k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
-                                               bfloat16 *__restrict tab, float *__restrict y)
+                                               bfloat16 *__restrict tab, float *__restrict y{{ ", int ys" if rg else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v64bfp16ebs8 I = al::eye();
-    const v64uint8 msk = broadcast_to_v64uint8((unsigned char)(HI ? 12 : 3));
-    const {{ p }}_xs *__restrict xs1 = xs + {{ XSL // XS_SLOT }};
+    set_rnd(rnd_conv_even);
+    const al::BV I = al::eye();
+    const {{ p }}_xs *__restrict xs1 = xs + {{ XSL // XS_SLOT if lanes > 1 else 0 }};
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < 4; t++) {  // (g, u) = (t / 2, t % 2), sb = 2 HI + u
         const int g = t >> 1, u = t & 1;
@@ -27,80 +35,32 @@ __attribute__((noinline)) void {{ p }}_q4k_tab(const uint8_t *__restrict a, cons
         al::BIn<> x0(al::step<2>(xs[HI].p, u)), x1(al::step<2>(xs1[HI].p, u));
         (void)x1;
         // d, -dmin of the pair: words 12 + HI, 14 + HI ([row][sb % 2] bf16)
-        const aie::vector<bfloat16, 16> dp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (12 + HI)));
-        const aie::vector<bfloat16, 16> mp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (14 + HI)));
-        v64bfp16ebs8 Sl, Sc, Ml, Mc;
-        Sl.exponent = al::e8(0x85);
-        Sc.exponent = al::e8(HI ? 0x87 : 0x89);
-        Sl.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (2 * HI + u)));
-        Sc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (8 + u))), msk);
-        const aie::vector<bfloat16, 64> D = {{ p }}_pick(dp, u).template grow_replicate<64>();
-        {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab + 256 * u + 128 * g);
-        const aie::vector<bfloat16, 64> D8 = aie::mul(D, aie::broadcast<bfloat16, 64>(8.0f)).template to_vector<bfloat16>();
-        const aie::vector<bfloat16, 64> M = {{ p }}_pick(mp, u).template grow_replicate<64>();
-        const v64bfp16ebs8 X0 = x0.pop(), XL0 = x0.pop();
-        aie::accum<accfloat, 64> Y0 = {{ p }}_mo(mac_8x8_8x8T(XL0, 1, Sc, 0, mac_8x8_8x8T(XL0, 1, Sl, 0, mac_8x8_8x8T(X0, 1, Sc, 0, mul_8x8_8x8T(X0, 1, Sl, 0)))),
-                                                 D8, aie::zeros<accfloat, 64>());
-        v64bfp16ebs8 X1, XL1;
-        aie::accum<accfloat, 64> Y1;
+        const al::vec<bfloat16, 16> dp = al::load<16>((const bfloat16 *)(hw + 64 * (12 + HI)));
+        const al::vec<bfloat16, 16> mp = al::load<16>((const bfloat16 *)(hw + 64 * (14 + HI)));
+        // sc's, mn's low nibbles and crumbs (bits 0, 1 of a crumb word's nibble, HI: 2, 3): [row][i 8]
+        const auto nib = [&](int w) AL_LAMBDA { return al::load_nibbles<64>(hw + 64 * w); };
+        const al::UBV Sl = al::bfp(nib(2 * HI + u), 0x85), Ml = al::bfp(nib(4 + 2 * HI + u), 0x85);
+        const al::UBV Sc = al::bfp(al::bit_and(nib(8 + u), HI ? 12 : 3), HI ? 0x87 : 0x89);
+        const al::UBV Mc = al::bfp(al::bit_and(nib(10 + u), HI ? 12 : 3), HI ? 0x87 : 0x89);
+        const al::vec<bfloat16, 64> D = al::repeat<64>({{ p }}_pick(dp, u));
+        const al::vec<bfloat16, 64> D8 = al::to_bf16(al::mul(D, 8.0f));
+        const al::BV X0 = x0.pop(), XL0 = x0.pop();
+        al::acc<64> Y0 = {{ p }}_mo({{ p }}_q4k_xs(X0, XL0, Sl, Sc), D8, al::zeros<accfloat, 64>());
+        const al::vec<bfloat16, 64> M = al::repeat<64>({{ p }}_pick(mp, u));
+        {{ p }}_td(al::mac(al::mul(I, Sl), I, Sc), D, tab + 256 * u + 128 * g);
+        al::BV X1, XL1;
+        al::acc<64> Y1;
         if constexpr (NL > 1) {
             X1 = x1.pop();
             XL1 = x1.pop();
-            Y1 = {{ p }}_mo(mac_8x8_8x8T(XL1, 1, Sc, 0, mac_8x8_8x8T(XL1, 1, Sl, 0, mac_8x8_8x8T(X1, 1, Sc, 0, mul_8x8_8x8T(X1, 1, Sl, 0)))),
-                            D8, aie::zeros<accfloat, 64>());
+            Y1 = {{ p }}_mo({{ p }}_q4k_xs(X1, XL1, Sl, Sc), D8, al::zeros<accfloat, 64>());
         }
-        Ml.exponent = al::e8(0x85);
-        Mc.exponent = al::e8(HI ? 0x87 : 0x89);
-        Ml.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (4 + 2 * HI + u)));
-        Mc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (10 + u))), msk);
-        Y0 = {{ p }}_mo(mac_8x8_8x8T(XL0, 1, Mc, 0, mac_8x8_8x8T(XL0, 1, Ml, 0, mac_8x8_8x8T(X0, 1, Mc, 0, mul_8x8_8x8T(X0, 1, Ml, 0)))), M, Y0);
+        Y0 = {{ p }}_mo({{ p }}_q4k_xs(X0, XL0, Ml, Mc), M, Y0);
         if constexpr (NL > 1)
-            Y1 = {{ p }}_mo(mac_8x8_8x8T(XL1, 1, Mc, 0, mac_8x8_8x8T(XL1, 1, Ml, 0, mac_8x8_8x8T(X1, 1, Mc, 0, mul_8x8_8x8T(X1, 1, Ml, 0)))), M, Y1);
-        {{ p }}_yadd8(y + 64 * g, Y0);
+            Y1 = {{ p }}_mo({{ p }}_q4k_xs(X1, XL1, Ml, Mc), M, Y1);
+        {{ p }}_yadd8(y + 64 * g{{ " + u * ys" if rg else "" }}, Y0);
         if constexpr (NL > 1)
-            {{ p }}_yadd8(y + {{ YL }} + 64 * g, Y1);
-    }
-}
-
-{% elif slots == 8 %}
-template <int HI>
-__attribute__((noinline)) void {{ p }}_q4k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
-                                               bfloat16 *__restrict tab, float *__restrict y{{ ", int ys" if rg else "" }})
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v64bfp16ebs8 I = al::eye();
-    const v64uint8 msk = broadcast_to_v64uint8((unsigned char)(HI ? 12 : 3));
-    AIE_LOOP_NO_UNROLL
-    for (int t = 0; t < 4; t++) {  // (g, u) = (t / 2, t % 2), sb = 2 HI + u: its sums' hi and lo panels (no 64-lane values
-        // across iterations: the unrolled form spills, a 1.6 KB frame)
-        const int g = t >> 1, u = t & 1;
-        const uint8_t *hw = a + 32 * g;  // (word w's panel of the rows 8 g ..: at 64 w)
-        al::BIn<> xsp(xs[HI].p);
-        if (u) {
-            xsp.pop();
-            xsp.pop();
-        }
-        const v64bfp16ebs8 X = xsp.pop(), XL = xsp.pop();
-        // d, -dmin of the pair: words 12 + HI, 14 + HI ([row][sb % 2] bf16)
-        const aie::vector<bfloat16, 16> dp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (12 + HI)));
-        const aie::vector<bfloat16, 16> mp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (14 + HI)));
-        v64bfp16ebs8 Sl, Sc, Ml, Mc;
-        Sl.exponent = Ml.exponent = al::e8(0x85);
-        Sc.exponent = Mc.exponent = al::e8(HI ? 0x87 : 0x89);
-        Sl.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (2 * HI + u)));
-        Ml.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (4 + 2 * HI + u)));
-        Sc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (8 + u))), msk);
-        Mc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (10 + u))), msk);
-        const aie::vector<bfloat16, 8> d8 = u ? aie::filter_odd(dp, 1) : aie::filter_even(dp, 1);
-        const aie::vector<bfloat16, 8> m8 = u ? aie::filter_odd(mp, 1) : aie::filter_even(mp, 1);
-        const aie::vector<bfloat16, 64> D = d8.template grow_replicate<64>();
-        {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab + 256 * u + 128 * g);
-        aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Sc, 0, mac_8x8_8x8T(XL, 1, Sl, 0, mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)))),
-                                                aie::mul(D, aie::broadcast<bfloat16, 64>(8.0f)).template to_vector<bfloat16>(),
-                                                aie::zeros<accfloat, 64>());
-        Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Mc, 0, mac_8x8_8x8T(XL, 1, Ml, 0, mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)))),
-                       m8.template grow_replicate<64>(), Y);
-        {{ p }}_yadd8(y + 64 * g{{ " + u * ys" if rg else "" }}, Y);  // (rg: each super-block's rows are separate output rows)
+            {{ p }}_yadd8(y + {{ YL if lanes > 1 else 0 }} + 64 * g{{ " + u * ys" if rg else "" }}, Y1);
     }
 }
 
@@ -109,38 +69,35 @@ template <int HI>
 __attribute__((noinline)) void {{ p }}_q4k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
                                                bfloat16 *__restrict tab, float *__restrict y{{ ", int ys" if rg else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v64bfp16ebs8 I = al::eye();
-    const v64uint8 msk = broadcast_to_v64uint8((unsigned char)(HI ? 12 : 3));
+    set_rnd(rnd_conv_even);
+    const al::BV I = al::eye();
     al::BIn<> xsp(xs[HI].p);
-    const v64bfp16ebs8 X0 = xsp.pop(), X1 = xsp.pop();
+    const al::BV X0 = xsp.pop(), X1 = xsp.pop();
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 2; g++) {
         const uint8_t *hw = a + 32 * g;  // (word w's panel of the rows 8 g ..: at 64 w)
-        aie::accum<accfloat, 64> Y = aie::zeros<accfloat, 64>();
+        al::acc<64> Y = al::zeros<accfloat, 64>();
         // d, -dmin of the pair: words 12 + HI, 14 + HI ([row][sb % 2] bf16)
-        const aie::vector<bfloat16, 16> dp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (12 + HI)));
-        const aie::vector<bfloat16, 16> mp = aie::load_v<16>((const bfloat16 *)(hw + 64 * (14 + HI)));
+        const al::vec<bfloat16, 16> dp = al::load<16>((const bfloat16 *)(hw + 64 * (12 + HI)));
+        const al::vec<bfloat16, 16> mp = al::load<16>((const bfloat16 *)(hw + 64 * (14 + HI)));
+        // sc's, mn's low nibbles and crumbs (bits 0, 1 of a crumb word's nibble, HI: 2, 3): [row][i 8]
+        const auto nib = [&](int w) AL_LAMBDA { return al::load_nibbles<64>(hw + 64 * w); };
         AIE_LOOP_UNROLL_FULL
         for (int u = 0; u < 2; u++) {  // sb = 2 HI + u
-            const v64bfp16ebs8 X = u ? X1 : X0;
-            v64bfp16ebs8 Sl, Sc, Ml, Mc;
-            Sl.exponent = Ml.exponent = al::e8(0x85);
-            Sc.exponent = Mc.exponent = al::e8(HI ? 0x87 : 0x89);
-            Sl.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (2 * HI + u)));
-            Ml.mantissa = (v64int8)unpack(*(const v64uint4 *)(hw + 64 * (4 + 2 * HI + u)));
-            Sc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (8 + u))), msk);
-            Mc.mantissa = (v64int8)band(unpack(*(const v64uint4 *)(hw + 64 * (10 + u))), msk);
-            const aie::vector<bfloat16, 8> d8 = u ? aie::filter_odd(dp, 1) : aie::filter_even(dp, 1);
-            const aie::vector<bfloat16, 8> m8 = u ? aie::filter_odd(mp, 1) : aie::filter_even(mp, 1);
-            const aie::vector<bfloat16, 64> D = d8.template grow_replicate<64>();
-            {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab + 256 * u + 128 * g);
-            Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)),
-                           aie::mul(D, aie::broadcast<bfloat16, 64>(8.0f)).template to_vector<bfloat16>(), Y);
-            Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)), m8.template grow_replicate<64>(), Y);
+            const al::BV X = u ? X1 : X0;
+            const al::UBV Sc = al::bfp(al::bit_and(nib(8 + u), HI ? 12 : 3), HI ? 0x87 : 0x89);
+            const al::UBV Sl = al::bfp(nib(2 * HI + u), 0x85), Ml = al::bfp(nib(4 + 2 * HI + u), 0x85);
+            const al::UBV Mc = al::bfp(al::bit_and(nib(10 + u), HI ? 12 : 3), HI ? 0x87 : 0x89);
+            const al::vec<bfloat16, 8> d8 = u ? al::odds(dp) : al::evens(dp);
+            const al::vec<bfloat16, 8> m8 = u ? al::odds(mp) : al::evens(mp);
+            const al::vec<bfloat16, 64> D = al::repeat<64>(d8);
+            Y = {{ p }}_mo(al::mac(al::mul(X, Sl), X, Sc), al::to_bf16(al::mul(D, 8.0f)), Y);
+            Y = {{ p }}_mo(al::mac(al::mul(X, Ml), X, Mc), al::repeat<64>(m8), Y);
+            // (Sc read first and the table after Y: about 10% fewer cycles than in the order of use)
+            {{ p }}_td(al::mac(al::mul(I, Sl), I, Sc), D, tab + 256 * u + 128 * g);
 {% if rg %}
             {{ p }}_yadd(y + 32 * g + u * ys, Y);  // (each super-block's rows are separate output rows, ys apart)
-            Y = aie::zeros<accfloat, 64>();
+            Y = al::zeros<accfloat, 64>();
 {% endif %}
         }
 {% if not rg %}
@@ -174,7 +131,7 @@ __attribute__((noinline)) void {{ p }}_q4k(uint8_t *__restrict a, const al::pane
 {% endfor %}
 }
 {% else %}
-    {{ p }}_q4k_tab<HI>(a, xs, tab, y{{ ", ys" if rg else "" }});
+    {{ p }}_q4k_tab<HI{{ ", 1" if slots == 8 else "" }}>(a, xs, tab, y{{ ", ys" if rg else "" }});
     {{ p }}_q4k_mm(xp, xs + HI, a + 1024 + 4096 * HI, c);
     {{ p }}_sc(c, tab, y, 128, 8, {{ 2 * L }});
     {{ p }}_sc(c + {{ 16 * L }}, tab + 256, y{{ " + ys" if rg else "" }}, 128, 8, {{ 2 * L }});

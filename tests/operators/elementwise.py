@@ -163,7 +163,7 @@ extern "C"
 void {{ name }}(bfloat16 *__restrict input, bfloat16 *__restrict output)
 {
     for (int j = 0; j < {{ ts }}; j += 32)
-        aie::store_v(output + j, al::tanh_acc(aie::accum<accfloat, 32>(aie::load_v<32>(input + j))));
+        al::store(output + j, al::tanh_acc(al::acc<32>(al::load<32>(input + j))));
 }
 """)
 
@@ -194,7 +194,7 @@ extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
 {
     for (int j = 0; j < {{ ts }}; j += 16)
-        aie::store_v(output + j, aie::{{ op }}(aie::load_v<16>(input + j)));
+        al::store(output + j, al::{{ op }}(al::load<16>(input + j)));
 }
 """)
 
@@ -208,13 +208,13 @@ alignas(64) static const {{ t.ctype }} {{ kname }}_{{ name }}[{{ t.vals | length
 extern "C"
 void {{ kname }}({{ "bfloat16" if fn.func == "rms_norm" else "float" }} *__restrict input, float *__restrict output)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     for (int r = 0; r < {{ ts // n }}; r++) {
 {% if fn.func == "rms_norm" %}
         {{ fn }}(input + {{ n }} * r, {{ (kname ~ "_w, ") if fn.params.weight }}output + {{ n }} * r{{ (", " ~ n) if fn.params.n is not integer }});
 {% else %}
         for (int i = 0; i < {{ n }}; i += 32)
-            aie::store_v(output + {{ n }} * r + i, aie::load_v<32>(input + {{ n }} * r + i));
+            al::store(output + {{ n }} * r + i, al::load<32>(input + {{ n }} * r + i));
         {{ fn }}(output + {{ n }} * r, {{ kname }}_cs{{ (", " ~ rot) if fn.params.rot is not integer }}{{ (", " ~ dist) if fn.params.dist is not integer }});
 {% endif %}
     }
@@ -267,10 +267,10 @@ struct {{ name }}_out {
 extern "C"
 void {{ name }}(float *__restrict input, {{ name }}_out *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if lsum %}
-    aie::store_v(out->l, aie::zeros<float, 32>());
-    aie::store_v(out->l + {{ lsum }}, aie::zeros<float, 32>());
+    al::store(out->l, al::zeros<float, 32>());
+    al::store(out->l + {{ lsum }}, al::zeros<float, 32>());
 {% endif %}
 {% if split %}
     alignas(64) bfloat16 pP[{{ n }}], pF[{{ n }}];
@@ -279,7 +279,7 @@ void {{ name }}(float *__restrict input, {{ name }}_out *__restrict out)
 {% else %}
     alignas(64) al::pstep s[{{ n // 32 }}];
     for (int i = 0; i < {{ n // 32 }}; i++)
-        aie::store_v(s[i].a, aie::load_v<32>(input + 32 * i));
+        al::store(s[i].a, al::load<32>(input + 32 * i));
     {{ p1 }}<{{ n // 32 }}>(s);
     {{ p2 }}<{{ n // 64 }}>(s, s + {{ n // 64 }}, {{ "out->l, " if lsum }}out->hi.p);
 {% endif %}
@@ -320,7 +320,7 @@ class SoftmaxOperator(StreamOperator):
 
 
 class InvOperator(StreamOperator):
-    """``aie::inv`` or ``aie::invsqrt`` (``op``) of an fp32 vector: the scalar unit's functions, read for
+    """``al::inv`` or ``al::invsqrt`` (``op``) of an fp32 vector: the scalar unit's functions, read for
     ``kmath_sim.load_inv``."""
 
     def __init__(self, *, size: int, op: str):
@@ -360,69 +360,69 @@ _KM = JINJA_ENV.from_string(r"""
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
 {  // (x bf16 values as fp32)
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     alignas(64) bfloat16 x[{{ ts }}], t[{{ ts }}];
     for (int j = 0; j < {{ ts }}; j += 32)
-        aie::store_v(x + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + j)).template to_vector<bfloat16>());
+        al::store(x + j, al::to_bf16(al::load<32>(input + j)));
     {{ fn }}<{{ ts }}>(x, t, output);
 }
 {% elif fn.arg == "pair" %}
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
 {  // (a tile: the first array's values in its first half, the second's in its second; out: the result, then the second)
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     for (int j = 0; j < {{ ts }}; j += {{ fn.lanes }})
-        aie::store_v(output + j, aie::load_v<{{ fn.lanes }}>(input + j));
+        al::store(output + j, al::load<{{ fn.lanes }}>(input + j));
     {{ fn }}(output, input + {{ ts // 2 }}, {{ ts // 2 }});
 }
 {% elif fn.arg == "bfpair" and fn.lanes == 64 %}
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
 {  // (a tile as for the 32-lane form; its pairs 512 at a time: as bf16 into g, u, the two passes, the results as fp32)
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     alignas(64) bfloat16 g[512], u[512], t[{{ table }}];
     {{ fn }}_table(t);
-    const aie::accum<accfloat, 64> one({{ fn }}_c(t + 192, t + 192, 0));
+    const al::acc<64> one({{ fn }}_c(t + 192, t + 192, 0));
     for (int i = 0; i < {{ ts // 2 }}; i += 512) {
         for (int j = 0; j < 512; j += 32) {
-            aie::store_v(g + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + i + j)).template to_vector<bfloat16>());
-            aie::store_v(u + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + {{ ts // 2 }} + i + j)).template to_vector<bfloat16>());
+            al::store(g + j, al::to_bf16(al::load<32>(input + i + j)));
+            al::store(u + j, al::to_bf16(al::load<32>(input + {{ ts // 2 }} + i + j)));
         }
         {{ fn }}_nd<64>(g, u, g, u, 8, t);
         for (int j = 0; j < 512; j += 64)
-            aie::store_v(output + i + j, {{ fn }}_q(aie::load_v<64>(g + j), aie::load_v<64>(u + j), one).template to_vector<float>());
+            al::store(output + i + j, al::to_f32({{ fn }}_q(al::load<64>(g + j), al::load<64>(u + j), one)));
     }
 }
 {% elif fn.arg == "bfpair" %}
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
 {  // (a tile: the first arguments' bf16 values (as fp32) in its first half, the second's in its second; out: the result)
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     for (int j = 0; j < {{ ts // 2 }}; j += {{ fn.lanes }}) {
-        const aie::vector<bfloat16, {{ fn.lanes }}> a = aie::accum<accfloat, {{ fn.lanes }}>(aie::load_v<{{ fn.lanes }}>(input + j)).template to_vector<bfloat16>();
-        const aie::vector<bfloat16, {{ fn.lanes }}> b = aie::accum<accfloat, {{ fn.lanes }}>(aie::load_v<{{ fn.lanes }}>(input + {{ ts // 2 }} + j)).template to_vector<bfloat16>();
-        aie::store_v(output + j, aie::accum<accfloat, {{ fn.lanes }}>({{ fn }}(a, b)).template to_vector<float>());
+        const al::vec<bfloat16, {{ fn.lanes }}> a = al::to_bf16(al::load<{{ fn.lanes }}>(input + j));
+        const al::vec<bfloat16, {{ fn.lanes }}> b = al::to_bf16(al::load<{{ fn.lanes }}>(input + {{ ts // 2 }} + j));
+        al::store(output + j, al::to_f32({{ fn }}(a, b)));
     }
 }
 {% elif fn.arg == "ptr" %}
 extern "C"
 void {{ name }}(bfloat16 *__restrict input, bfloat16 *__restrict output)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ fn }}<{{ ts }}>(input, output{{ ", 0" if fn.params.get("zero") else "" }});
 }
 {% else %}
 extern "C"
 void {{ name }}(float __aie_dm_resource_a *__restrict input, float __aie_dm_resource_b *__restrict output)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     for (int j = 0; j < {{ ts }}; j += {{ fn.lanes }}) {
-        const aie::vector<float, {{ fn.lanes }}> x = aie::load_v<{{ fn.lanes }}>(input + j);
-{% set arg = {"accum": "aie::accum<accfloat, " ~ fn.lanes ~ ">(x)",
-               "bfloat16": "aie::accum<accfloat, " ~ fn.lanes ~ ">(x).template to_vector<bfloat16>()"}.get(fn.arg, "x") %}
+        const al::vec<float, {{ fn.lanes }}> x = al::load<{{ fn.lanes }}>(input + j);
+{% set arg = {"accum": "al::acc<" ~ fn.lanes ~ ">(x)",
+               "bfloat16": "al::to_bf16(x)"}.get(fn.arg, "x") %}
 {% set r = fn ~ "(" ~ arg ~ ")" %}
-        aie::store_v(output + j, {{ {"accum": r ~ ".template to_vector<float>()",
-                                     "bfloat16": "aie::accum<accfloat, " ~ fn.lanes ~ ">(" ~ r ~ ").template to_vector<float>()"}.get(fn.ret, r) }});
+        al::store(output + j, {{ {"accum": "al::to_f32(" ~ r ~ ")",
+                                  "bfloat16": "al::to_f32(" ~ r ~ ")"}.get(fn.ret, r) }});
     }
 }
 {% endif %}
@@ -459,22 +459,22 @@ _ROT = JINJA_ENV.from_string(r"""
 extern "C"
 void {{ name }}(int32_t *__restrict input, int32_t *__restrict output)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const bfloat16 *__restrict x = (const bfloat16 *)input;
     const bfloat16 *__restrict w = x + 512;
     const uint8_t *__restrict coef = (const uint8_t *)(w + 128);
     float *__restrict u = (float *)output;
     bfloat16 *__restrict b0 = (bfloat16 *)(u + 512), *__restrict b1 = b0 + 1024;
     for (int c = 0; c < 128; c += 8) {  // u = x w' ([channel][4]), its bf16 copy (each 4 channels twice)
-        const aie::vector<bfloat16, 32> xv = aie::load_v<32>(x + 4 * c);
-        const aie::vector<bfloat16, 8> w8 = aie::load_v<8>(w + c);
-        const auto [a, b] = aie::interleave_zip(w8.template grow<16>(), w8.template grow<16>(), 1);
-        const auto [c0, c1] = aie::interleave_zip(a, a, 1);
-        const aie::accum<accfloat, 32> u0 = aie::mul(xv, aie::concat(c0, c1));
-        aie::store_v(u + 4 * c, u0.template to_vector<float>());
-        const aie::vector<bfloat16, 32> h = u0.template to_vector<bfloat16>();
-        aie::store_v(b0 + 8 * c, aie::concat(h.template extract<16>(0), h.template extract<16>(0)));
-        aie::store_v(b0 + 8 * c + 32, aie::concat(h.template extract<16>(1), h.template extract<16>(1)));
+        const al::vec<bfloat16, 32> xv = al::load<32>(x + 4 * c);
+        const al::vec<bfloat16, 8> w8 = al::load<8>(w + c);
+        const auto [a, b] = al::zip<1>(al::grow<16>(w8), al::grow<16>(w8));
+        const auto [c0, c1] = al::zip<1>(a, a);
+        const al::acc<32> u0 = al::mul(xv, al::concat(c0, c1));
+        al::store(u + 4 * c, al::to_f32(u0));
+        const al::vec<bfloat16, 32> h = al::to_bf16(u0);
+        al::store(b0 + 8 * c, al::concat(al::extract<16>(h, 0), al::extract<16>(h, 0)));
+        al::store(b0 + 8 * c + 32, al::concat(al::extract<16>(h, 1), al::extract<16>(h, 1)));
     }
     event0();
     {{ fn }}(u, b0, b0, b1, b1, b0, b1, coef);

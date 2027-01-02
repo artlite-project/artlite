@@ -7,19 +7,19 @@
     {{ pragma }}
 {% endif %}
     for (int i = 0; i < {{ rot }}; i += 32) {
-        const aie::vector<float, 32> a = aie::load_v<32>(row + i), b = aie::load_v<32>(row + {{ dist }} + i);
+        const al::vec<float, 32> a = al::load<32>(row + i), b = al::load<32>(row + {{ dist }} + i);
 {% if T == "bfloat16" %}
-        aie::vector<bfloat16, 32> ah, al, bh, bl;
-        al::split2(a, ah, al);
+        al::vec<bfloat16, 32> ah, al_, bh, bl;
+        al::split2(a, ah, al_);
         al::split2(b, bh, bl);
-        const aie::vector<bfloat16, 32> c = aie::load_v<32>(cs + i), s = aie::load_v<32>(cs + {{ rot }} + i);
-        aie::store_v(row + i, aie::msc(aie::msc(aie::mac(aie::mul(ah, c), al, c), bh, s), bl, s).template to_vector<float>());
-        aie::store_v(row + {{ dist }} + i, aie::mac(aie::mac(aie::mac(aie::mul(ah, s), al, s), bh, c), bl, c).template to_vector<float>());
+        const al::vec<bfloat16, 32> c = al::load<32>(cs + i), s = al::load<32>(cs + {{ rot }} + i);
+        al::store(row + i, al::to_f32(al::msc(al::msc(al::mac(al::mul(ah, c), al_, c), bh, s), bl, s)));
+        al::store(row + {{ dist }} + i, al::to_f32(al::mac(al::mac(al::mac(al::mul(ah, s), al_, s), bh, c), bl, c)));
 {% else %}
-        aie::accum<accfloat, 32> o0, o1;
-        al::rot2(a, b, aie::load_v<32>(cs + i), aie::load_v<32>(cs + {{ rot }} + i), o0, o1);
-        aie::store_v(row + i, o0.template to_vector<float>());
-        aie::store_v(row + {{ dist }} + i, o1.template to_vector<float>());
+        al::acc<32> o0, o1;
+        al::rot2(a, b, al::load<32>(cs + i), al::load<32>(cs + {{ rot }} + i), o0, o1);
+        al::store(row + i, al::to_f32(o0));
+        al::store(row + {{ dist }} + i, al::to_f32(o1));
 {% endif %}
     }
 }

@@ -10,7 +10,7 @@
   and scalars of the same width.
 - Rounding: every kernel entry whose code rounds (vector conversions and SRS
   stores), itself or in a function it calls, sets the rounding mode
-  (``aie::set_rounding``: the entry or a function on the path to the rounding
+  (``set_rnd``: the entry or a function on the path to the rounding
   one); the mode is per-core state that survives kernel calls, so relying on
   another kernel to set it breaks when that kernel is absent. Reported as a
   warning.

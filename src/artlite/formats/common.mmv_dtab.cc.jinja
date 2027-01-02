@@ -1,16 +1,14 @@
 // ---- Q4_x, Q5_x, Q8_0: per 32-k group i one exact sum c = bf16(C[hi rows] + C[lo rows]), y += c d (d exact in bf16).
 
-// 8 rows of two super-blocks' bf16 values of their 32-k groups (row r at v + r P: [super-block u 2][i 8]) -> V0, V1 = super-block u's
-// [r][i]
+// 8 rows of two super-blocks' bf16 values of their 32-k groups (row r at v + r P: [super-block u 2][i 8]) -> V0, V1 =
+// super-block u's [r][i]
 template <int P>
-[[clang::always_inline]] inline void {{ p }}_rows2(const bfloat16 *__restrict v, aie::vector<bfloat16, 64> &V0,
-                                                   aie::vector<bfloat16, 64> &V1)
+[[clang::always_inline]] inline void {{ p }}_rows2(const bfloat16 *__restrict v, al::vec<bfloat16, 64> &V0,
+                                                   al::vec<bfloat16, 64> &V1)
 {
-    using V = aie::vector<bfloat16, 32>;
-    const auto two = [&](int r) { return concat(*(const v8int32 *)(v + P * r), *(const v8int32 *)(v + P * (r + 1))); };
-    const v16int32 a = two(0), b = two(2), c = two(4), d = two(6);
-    V0 = aie::concat(V((v32bfloat16)shuffle(a, b, T128_4x2_lo)), V((v32bfloat16)shuffle(c, d, T128_4x2_lo)));
-    V1 = aie::concat(V((v32bfloat16)shuffle(a, b, T128_4x2_hi)), V((v32bfloat16)shuffle(c, d, T128_4x2_hi)));
+    const al::vec<bfloat16, 128> rows = al::load_rows<8, 16>(v, P);  // [r][u][i 8]
+    V0 = al::evens<8>(rows);
+    V1 = al::odds<8>(rows);
 }
 
 // The scales of 16 rows of two super-blocks (d: rows of P bf16, ``_rows2``) -> tab [u 2][g 2][i][r]
@@ -19,10 +17,10 @@ __attribute__((noinline)) void {{ p }}_dtab(const bfloat16 *__restrict d, bfloat
 {
     AIE_LOOP_UNROLL_FULL
     for (int g = 0; g < 2; g++) {
-        aie::vector<bfloat16, 64> D0, D1;
+        al::vec<bfloat16, 64> D0, D1;
         {{ p }}_rows2<P>(d + 8 * P * g, D0, D1);
-        aie::store_v(tab + 64 * g, aie::transpose(D0, 8, 8));  // [r][i] -> [i][r]
-        aie::store_v(tab + 128 + 64 * g, aie::transpose(D1, 8, 8));
+        al::store(tab + 64 * g, al::transpose<8, 8>(D0));  // [r][i] -> [i][r]
+        al::store(tab + 128 + 64 * g, al::transpose<8, 8>(D1));
     }
 }
 
@@ -31,20 +29,20 @@ __attribute__((noinline)) void {{ p }}_dtab(const bfloat16 *__restrict d, bfloat
 template <int G>
 __attribute__((noinline)) void {{ p }}_sc1(const bfloat16 *__restrict c, const bfloat16 *__restrict tab, float *__restrict y)
 {
-    aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
+    al::acc<{{ L }}> Y0(al::load<{{ L }}>(y)), Y1(al::load<{{ L }}>(y + {{ L }}));
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ph = al::bank<aie_dm_resource::b>(tab);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 8; i++) {
-        Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc), aie::load_v<8>(ph).template grow_replicate<{{ L }}>());
+        Y0 = al::mac(Y0, al::load<{{ L }}>(pc), al::repeat<{{ L }}>(al::load<8>(ph)));
         if constexpr (G == 2)
-            Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(pc + {{ L }}), aie::load_v<8>(ph + 64).template grow_replicate<{{ L }}>());
+            Y1 = al::mac(Y1, al::load<{{ L }}>(pc + {{ L }}), al::repeat<{{ L }}>(al::load<8>(ph + 64)));
         pc += {{ L }} * G;
         ph += 8;
     }
-    aie::store_v(y, Y0.template to_vector<float>());
+    al::store(y, al::to_f32(Y0));
     if constexpr (G == 2)
-        aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+        al::store(y + {{ L }}, al::to_f32(Y1));
 }
 {% if rg and rg_all %}
 
@@ -54,12 +52,12 @@ __attribute__((noinline)) void {{ p }}_sc4(const bfloat16 *__restrict c, const b
 {
     AIE_LOOP_UNROLL_FULL
     for (int g = 0; g < G; g++) {
-        aie::accum<accfloat, {{ L }}> Y(aie::load_v<{{ L }}>(y + {{ L }} * g));
+        al::acc<{{ L }}> Y(al::load<{{ L }}>(y + {{ L }} * g));
         AIE_LOOP_UNROLL_FULL  // (as a pipelined loop: 36 cycles a call, 128 B more)
         for (int i = 0; i < 4; i++)
-            Y = aie::mac(Y, aie::load_v<{{ L }}>(c + {{ L }} * (G * i + g)),
-                         aie::load_v<8>(tab + 64 * g + 8 * i).template grow_replicate<{{ L }}>());
-        aie::store_v(y + {{ L }} * g, Y.template to_vector<float>());
+            Y = al::mac(Y, al::load<{{ L }}>(c + {{ L }} * (G * i + g)),
+                        al::repeat<{{ L }}>(al::load<8>(tab + 64 * g + 8 * i)));
+        al::store(y + {{ L }} * g, al::to_f32(Y));
     }
 }
 {% endif %}

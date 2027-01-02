@@ -116,9 +116,9 @@ Tools:
   the C depth instead (one C object: -20% / +8% at two sizes).
 - **A spilled constant reloaded next to a stream**: the dequant pair's dequant loop reloaded two spilled 64-lane
   constants from the stack (region 0) while pushing its output into X (also region 0): 114K conflicts per core and
-  dispatch. `mac(accum(M), D, k128)` instead of `mac(mul(D, k128), M, ones)` needs no ones vector (4 reloads -> 2),
-  which cut the conflicts to 31K and made the pair GEMM 1% faster (Llama 3B / Qwen 9B gate/up). The stack itself cannot
-  move (`rejected.md`).
+  dispatch. `al::mac(al::to_acc(M), D, k128)` instead of `al::mac(al::mul(D, k128), M, ones)` needs no ones vector (4
+  reloads -> 2), which cut the conflicts to 31K and made the pair GEMM 1% faster (Llama 3B / Qwen 9B gate/up). The stack
+  itself cannot move (`rejected.md`).
 - **The MAC loop's C tile** (`gemm/mac.py`: loaded and stored every 16x16 block) adds ~16% memory-stall overhead to a
   GemmQd MAC window when the C loads and stores hit the same region (974 cycles per k-tile window vs. 792 scheduled). A
   second C tile in another region (`pingpong`, alternating k-tiles) removes it. This is free when the buffer already
@@ -136,7 +136,7 @@ Tools:
   one in odd chunks of 9 taps: 37% fewer memory stalls).
 - **Move a stream to the other load port when accumulator loads fill one**: the fp32-C MAC's 16 C loads can only use
   slot A. With both panel streams on slot B (`BInR<aie_dm_resource::b>`), B carries 36 loads for 32 MMULs (II 36).
-  With the A pops of k-steps 4 and 5 named bank a one by one (`al::BInP`: one stream, `pop<R>()`) they leave on slot A
+  With the A pops of k-steps 4 and 5 named bank a one by one (`pop<R>()`) they leave on slot A
   beside B's: II 32 in the same stages and code. The two panel buffers must lie in different 16 KB regions; where they
   share one, those cycles stall and the block takes about as long as with every pop on slot B.
 - **A bank annotation is also a scheduling hint**: the same addresses under another bank can change a loop's II by

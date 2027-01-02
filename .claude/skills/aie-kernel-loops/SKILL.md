@@ -19,7 +19,10 @@ Reference files (read the one each step points to):
 
 Related skills: **measure-ii** (`measure_ii` and `variant_search` reports), **aie-kernel-perf-optimization** (where an
 operator's time goes, restructurings for a loop at its bound, bank conflicts, program memory, numerics recipes),
-**aie2p-coding** (architecture facts; its section 9 lists compiler crashes, miscompiles and `aie_api` traps).
+**aie2p-coding** (architecture facts; its section 9 lists compiler crashes and miscompiles).
+
+Kernels use namespace `al` over Peano's intrinsics (`src/artlite/include/`, all headers through `operators.h`): its
+types, naming and the one-op-per-register rule are in `docs/development.md` "Operators".
 
 ## 1. Workflow for one loop
 
@@ -40,7 +43,7 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
      and NPU time (`--npu`).
    - For a loop far above its slot bound, don't try fixes one at a time. Generate the cross product in one
      `variant_search --variants FILE.py` run (dozens of variants compile in parallel): statement orders (e.g.
-     interleaving accumulator chains), operand templates, the `operators.h` loop hints (`AIE_TRY_INITIATION_INTERVAL`,
+     interleaving accumulator chains), operand templates, the `loops.h` loop hints (`AIE_TRY_INITIATION_INTERVAL`,
      `AIE_LOOP_SUBTREE_PRESSURE`, `AIE_LOOP_REG_REWRITE_*`, `*_REALLOC`, `AIE_LOOP_NO_PRESCHEDULER`), outer-loop
      unrolls, pragmas, and `__restrict` on each pointer (Peano is finicky about it). Rank by cycles per call. One such
      sweep took the Q3_K decode loops from II 27 to 14 after single attempts had failed. Of the hints, try an II target
@@ -81,11 +84,15 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   to shifts, a signed modulo by one still calls: use unsigned operands, a mask or `al::div_small`), no branches, no
   calls, and no scalar float math (soft-float calls). Use selects and loop fission instead. Keep fp32 values in vectors
   and extract a lane at the end.
-- **Compile-time lane indices**: `extract<8>(j)`, `insert(j, ...)` or a shuffle with a runtime `j` compiles to a switch
-  over all cases, and the loop stops pipelining. Unroll such loops fully (`AIE_LOOP_UNROLL_FULL`) or render the index.
-  A Q extraction loop went from 2.83 to 1.29 ms with the same arithmetic, and a V-record builder's rolled
-  `insert(r, ..)` went from ~26K to 478 cycles per 8-token group (II 14).
-- **Walk pointers**: advance each stream pointer by a constant. Recomputing `base + i * stride` costs `mv` / scalar
+- **Compile-time lane indices**: a constant index is free or one op. A run-time `j` costs a byte shift in
+  `al::extract` (a piece smaller than a register, of one or two registers), a broadcast and a select in
+  `v.insert(j, ...)` into one register, and a register operand in `al::slide_*` / `al::shuffle`. Whole registers picked
+  by `j`, pieces of more than two registers and `insert` into several go through the stack (a store and a load per step).
+  `al::extract<16>` or `<8>` of an `al::acc<64>` / `al::iacc<64>` compiles to a switch, and the loop stops pipelining.
+  Unroll such loops fully (`AIE_LOOP_UNROLL_FULL`) or render the index.
+- **Walk pointers**: advance each stream pointer by a constant. A short loop that walks can beat its unrolled form, whose
+  independent chains the scheduler interleaves until they spill (IQ2's scales, 4 iterations of 2 conversions: unrolled 111
+  cycles and 768 B of stack, rolled with walked pointers 99 and none). Recomputing `base + i * stride` costs `mv` / scalar
   slots, and decoding a flat index costs `alu` slots (aie-kernel-perf-optimization `reference/restructurings.md` R8).
   Use separate load and store pointers, since a pointer used at both ends of an iteration stays live for the whole
   iteration. Keep at most ~6 live pointers (there are 8 `p` registers, including `sp`). `add_2d_ptr(p, jump, n, count,
@@ -95,12 +102,12 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   `tile[i].x`). Index a flat member with an element offset (`x->iq.q + 128 * h`): Inkling's aq kept its 11 spills that
   way instead of 15, and the GEMV weight tiles stay byte offsets (typed: +4..16 cycles in Q4_K's tables kernel).
 - **Register budget**: keep at most 4 accumulators live across a loop; the fifth `dm` holds transients for conversions
-  and MMUL results. A 32-lane fp32 product (`vmul.f`, a bf16 `vmac.f`) writes a whole `dm` too. An `aie::accum`
-  constant (e.g. a MAC's init value) also takes a `dm`, so prefer a `vector` constant with `aie::mac(acc, v, c)` where
+  and MMUL results. A 32-lane fp32 product (`vmul.f`, a bf16 `vmac.f`) writes a whole `dm` too. An `al::acc`
+  constant (e.g. a MAC's init value) also takes a `dm`, so prefer a vector constant with `al::mac(acc, v, c)` where
   you can. A 64-lane bf16 vector takes two of the 12 `x` registers: an elementwise loop with four replicated coefficient
   vectors spilled at 64 lanes per step (II 26-30 per 64) and runs at II 8 per 32 lanes instead (sd15's GroupNorm rows).
-- **Short conversion chains**: convert directly (`aie::to_float`, `accum<accfloat>(v).to_vector<bfloat16>()`), fold a
-  power-of-two divide into the SRS shift of a narrowing conversion (`to_vector<T>(shift)`), and reduce in the native
+- **Short conversion chains**: convert directly (`al::to_bf16(v)`), fold a power-of-two
+  divide into the SRS shift of a narrowing conversion (`al::srs<T>(acc, shift)`), and reduce in the native
   type before converting the scalar result.
 - **Tables as worker `Buffer`s**: pass a LUT's coefficients as `Buffer(initial_value=...)` (`km.act(table_arg=True)`),
   and scratch space likewise (`docs/development.md`'s NPU pitfalls: no kernel statics). A static array also collides
@@ -108,7 +115,7 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   two copies in two 16 KB regions (aie-kernel-perf-optimization `reference/bank-conflicts.md`).
 - **Rounding**: set it in the entry before the first rounding operation (`docs/development.md` "NPU pitfalls"). The
   build's check warns only, and does not see the order: a bf16 split in a prologue that ran before the entry's
-  `set_rounding` rounded to floor on each core's first tile.
+  `set_rnd` rounded to floor on each core's first tile.
 - **Every name at namespace scope is `{{ p }}_...`** (`p = kernel_prefix(stem)`, AGENTS.md "Rules"), helpers included.
   The build names each definition by its code, so the operators of a library or fused ELF (one translation unit) share
   identical helpers and never collide. A helper renderer that several operators use renders under its own stem

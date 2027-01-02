@@ -5,7 +5,7 @@
 {% macro store_acc(fin, n, pitch, pc="pc") -%}
 {% for k in range(n) %}
 {{ "" if loop.first else "
-" }}aie::store_v({{ pc }}{{ " + " ~ k * pitch if k else "" }}, {{ p }}_{{ fin }}(C{{ k }}));
+" }}al::store({{ pc }}{{ " + " ~ k * pitch if k else "" }}, {{ p }}_{{ fin }}(C{{ k }}));
 {%- endfor %}
 {%- endmacro %}
 

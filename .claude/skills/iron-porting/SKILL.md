@@ -15,7 +15,7 @@ description: Port an IRON operator (XRT / xclbin, several files - op.py, design.
 | runtime | XRT via `aie.utils.NPUKernel` | artlite (`Device`, `Program`, buffers) |
 
 `docs/development.md` "Operators" defines the contract (rendering and building, the shared helpers, tests without
-compile plumbing, exports). Never import IRON components; use only `artlite.iron`, the `aie_api` C++ headers and the
+compile plumbing, exports). Never import IRON components; use only `artlite.iron`, the kernel headers of `artlite/include/` and the
 artlite runtime.
 
 ## 1. The operator class
@@ -57,9 +57,10 @@ only `kernel_name` and `get_kernel_src()` (examples: `SiluOperator`, `GeluOperat
 ## 2. The kernel
 
 Write the kernel as a template file next to the operator's module (`my_op.cc.jinja` for `my_op.py`). Build it from
-the shared helpers in `kernel_lib.h` (namespace `al`: `inv_rms`, bfp16 panels, lane shuffles, `al::div_small`) and the
+the headers in `artlite/include/` (namespace `al`: vectors and accumulators, `inv_rms`, bfp16 panels, lane shuffles) and the
 math functions in `kmath/` (available as `km` in every template: exp2, recip, SiLU and GELU per contract; write
-`{% set e = km.exp2(32) %}{{ e.src }}`, then call `{{ e }}(x)`). Alternatively, copy IRON's kernel and turn its
+`{% set e = km.exp2(32) %}{{ e.src }}`, then call `{{ e }}(x)`). Most of IRON's and mlir-aie's kernels are
+written against AMD's `aie_api` (`aie::` types), which Artlite does not have: port their loops to `al` and turn their
 runtime sizes into template parameters. Rendering shapes, trip counts and strides as constants lets Peano fold, unroll
 and pipeline the loops (zero-overhead loops with no runtime trip counts); use `constexpr` for derived values.
 
@@ -81,7 +82,7 @@ from ..operators.templating import load
 _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a misspelled variable is an error, not ""
 ```
 
-- `operators.h` (and with it `kernel_lib.h`) is prepended to every kernel, so write no includes.
+- `operators.h` (and with it every `al` header) is prepended to every kernel, so write no includes.
 - Every namespace-scope name, helpers included, is `{{ p }}_<name>` with `p = kernel_prefix("<stem>")` (a class
   attribute; the stem names the operator in `kernel.cc`), and the design declares the kernels under the same names
   (`Kernel(f"{self.p}_gelu", ...)`). The build names each definition by its code, so a fused ELF or library
@@ -90,7 +91,7 @@ _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a missp
   are in aie-kernel-loops section 2.
 - IRON's and mlir-aie's kernels annotate their loops for AMD's Vitis compiler (`chess_prepare_for_pipelining`,
   `chess_loop_range`, `chess_flatten_loop`, `chess_unroll_loop`). Peano defines these as empty macros, so a copied
-  kernel compiles but loses them. Write the `AIE_*` macros of aie-kernel-loops `reference/loop-hints.md` instead
+  loop loses them without an error. Write the `AIE_*` macros of aie-kernel-loops `reference/loop-hints.md` instead
   (`AIE_LOOP_RANGE`, `AIE_LOOP_UNROLL_FULL`, `AIE_LOOP_UNROLL(N)`).
 
 ## 3. The design

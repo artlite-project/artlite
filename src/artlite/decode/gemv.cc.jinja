@@ -16,95 +16,74 @@ namespace {
 // A slot of sum panels (``XS_SLOT``): xs[j] is slot j
 using {{ p }}_xs = al::panels<{{ XS_SLOT // PANEL }}>;
 
-// 8 rows' 32-byte chunks (row r at p + r ST) -> o0 .. o3 = [panel 2 k | panel 2 k + 1], panel c = word c of the 8 rows
-template <int ST, typename T>
-[[clang::always_inline]] inline void {{ p }}_tr8(const T *p, v16int32 &o0, v16int32 &o1, v16int32 &o2, v16int32 &o3)
+// 8 rows' 32-byte chunks (row r at p + r ST, in bytes) transposed by words -> [panel 8][row 8], panel c = word c of the 8 rows
+template <int ST>
+[[clang::always_inline]] inline al::vec<int32, 64> {{ p }}_tr8(const uint8_t *p)
 {
-    const v16int32 a0 = concat(*(const v8int32 *)(p), *(const v8int32 *)(p + ST));
-    const v16int32 a1 = concat(*(const v8int32 *)(p + 2 * ST), *(const v8int32 *)(p + 3 * ST));
-    const v16int32 a2 = concat(*(const v8int32 *)(p + 4 * ST), *(const v8int32 *)(p + 5 * ST));
-    const v16int32 a3 = concat(*(const v8int32 *)(p + 6 * ST), *(const v8int32 *)(p + 7 * ST));
-    const v16int32 t0 = shuffle(a0, a1, T32_4x8_lo), t1 = shuffle(a0, a1, T32_4x8_hi);
-    const v16int32 t2 = shuffle(a2, a3, T32_4x8_lo), t3 = shuffle(a2, a3, T32_4x8_hi);
-    o0 = shuffle(t0, t2, T128_2x4_lo);
-    o1 = shuffle(t0, t2, T128_2x4_hi);
-    o2 = shuffle(t1, t3, T128_2x4_lo);
-    o3 = shuffle(t1, t3, T128_2x4_hi);
+    return al::transpose<8, 8>(al::load_rows<8, 8>((const int32 *)p, ST / 4));
 }
 
-// the 8 panels of o0 .. o3 -> p + c ST (panel c)
-template <int ST, typename T>
-[[clang::always_inline]] inline void {{ p }}_put8(T *p, const v16int32 &o0, const v16int32 &o1, const v16int32 &o2,
-                                                  const v16int32 &o3)
+// the 8 panels v -> p + c ST (panel c)
+template <int ST>
+[[clang::always_inline]] inline void {{ p }}_put8(uint8_t *p, al::vec<int32, 64> v)
 {
-    *(v8int32 *)(p) = extract_v8int32(o0, 0);
-    *(v8int32 *)(p + ST) = extract_v8int32(o0, 1);
-    *(v8int32 *)(p + 2 * ST) = extract_v8int32(o1, 0);
-    *(v8int32 *)(p + 3 * ST) = extract_v8int32(o1, 1);
-    *(v8int32 *)(p + 4 * ST) = extract_v8int32(o2, 0);
-    *(v8int32 *)(p + 5 * ST) = extract_v8int32(o2, 1);
-    *(v8int32 *)(p + 6 * ST) = extract_v8int32(o3, 0);
-    *(v8int32 *)(p + 7 * ST) = extract_v8int32(o3, 1);
+    al::store_rows<8>((int32 *)p, v, ST / 4);
 }
 
 // a weight panel of 32 B of nibbles (8 rows x 8 k) unpacked by the load, at exponent e (value = code 2^(e - 133))
-template <typename T>
-[[clang::always_inline]] inline v64bfp16ebs8 {{ p }}_wu(const T *p, int e = 0x85)
+[[clang::always_inline]] inline al::UBV {{ p }}_wu(const uint8_t __aie_dm_resource_b *p, int e = 0x85)
 {
-    v64bfp16ebs8 n;
-    n.mantissa = (v64int8)unpack(*(const v64uint4 __aie_dm_resource_b *)p);
-    n.exponent = al::e8(e);
-    return n;
+    return al::bfp(al::load_nibbles<64>(p), e);
 }
 
 // a constant panel -z e_i (column i): the chain start of sub-block i, -z XS_i (exponent e: -z 2^(e - 133))
-template <typename T>
-[[clang::always_inline]] inline v64bfp16ebs8 {{ p }}_np(const T *p, int e = 0x85)
+[[clang::always_inline]] inline al::BV {{ p }}_np(const int8_t __aie_dm_resource_d *p, int e = 0x85)
 {
-    v64bfp16ebs8 n;
-    n.mantissa = *(const v64int8 __aie_dm_resource_d *)p;
-    n.exponent = al::e8(e);
-    return n;
+    return al::bfp(al::load<64>(p), e);
 }
 
 // the 64 lanes [a][r] of an MMUL result -> bf16 of the hi and lo rows' sums: 32 lanes [slot][r]
-[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_sum2(v64accfloat C)
+[[clang::always_inline]] inline al::vec<bfloat16, 32> {{ p }}_sum2(al::acc<64> C)
 {
-    const aie::accum<accfloat, 64> a(C);
-    return aie::add(a.template extract<32>(0), a.template extract<32>(1)).template to_vector<bfloat16>();
+    return al::to_bf16(al::add(al::extract<32>(C, 0), al::extract<32>(C, 1)));
 }
 
 // T (exact integers, [i][r]) times D ([i][r] = d_r) exactly in fp32 -> tab: bf16 hi, lo (64 each). (_td and _mo split
 // inline, not through al::split2_msc: through it the tables' loops of Q2_K / Q4_K / Q5_K pipeline differently, up to
 // +208 B and +14 cycles)
-[[clang::always_inline]] inline void {{ p }}_td(v64accfloat T, aie::vector<bfloat16, 64> D, bfloat16 *__restrict tab)
+[[clang::always_inline]] inline void {{ p }}_td(al::acc<64> T, al::vec<bfloat16, 64> D, bfloat16 *__restrict tab)
 {
-    const aie::accum<accfloat, 64> TD = aie::mul(aie::accum<accfloat, 64>(T).template to_vector<bfloat16>(), D);
-    const aie::vector<bfloat16, 64> th = TD.template to_vector<bfloat16>();
-    aie::store_v(tab, th);
-    aie::store_v(tab + 64, aie::msc(TD, th, aie::broadcast<bfloat16, 64>(1.0f)).template to_vector<bfloat16>());
+    const al::acc<64> TD = al::mul(al::to_bf16(T), D);
+    const al::vec<bfloat16, 64> th = al::to_bf16(TD);
+    al::store(tab, th);
+    al::store(tab + 64, al::to_bf16(al::msc(TD, th, 1.0f)));
 }
 
 // acc + M [a][r] as bf16 hi + lo times s ([a][r])
-[[clang::always_inline]] inline aie::accum<accfloat, 64> {{ p }}_mo(v64accfloat M, aie::vector<bfloat16, 64> s,
-                                                                    aie::accum<accfloat, 64> acc)
+[[clang::always_inline]] inline al::acc<64> {{ p }}_mo(al::acc<64> M, al::vec<bfloat16, 64> s, al::acc<64> acc)
 {
-    const aie::accum<accfloat, 64> m(M);
-    const aie::vector<bfloat16, 64> h = m.template to_vector<bfloat16>();
-    return aie::mac(aie::mac(acc, h, s), aie::msc(m, h, aie::broadcast<bfloat16, 64>(1.0f)).template to_vector<bfloat16>(), s);
+    const al::vec<bfloat16, 64> h = al::to_bf16(M);
+    return al::mac(al::mac(acc, h, s), al::to_bf16(al::msc(M, h, 1.0f)), s);
+}
+
+// acc - M s, the same way
+[[clang::always_inline]] inline al::acc<64> {{ p }}_mos(al::acc<64> M, al::vec<bfloat16, 64> s, al::acc<64> acc)
+{
+    const al::vec<bfloat16, 64> h = al::to_bf16(M);
+    return al::msc(al::msc(acc, h, s), al::to_bf16(al::msc(M, h, 1.0f)), s);
 }
 
 // y[0 .. 32) += the hi and lo rows' sums of a (64 lanes [a][r])
-[[clang::always_inline]] inline void {{ p }}_yadd(float *__restrict y, aie::accum<accfloat, 64> a)
+[[clang::always_inline]] inline void {{ p }}_yadd(float *__restrict y, al::acc<64> a)
 {
-    const aie::vector<float, 64> v = a.template to_vector<float>();
-    aie::store_v(y, aie::add(aie::load_v<32>(y), aie::add(v.template extract<32>(0), v.template extract<32>(1))));
+    const al::vec<float, 64> v = al::to_f32(a);
+    al::store(y, al::add(al::load<32>(y), al::add(al::extract<32>(v, 0), al::extract<32>(v, 1))));
 }
 
 // the 8 values of the rows at lanes sbl, sbl + 2, .. of v
-[[clang::always_inline]] inline aie::vector<bfloat16, 8> {{ p }}_pick(aie::vector<bfloat16, 16> v, int sbl)
+[[clang::always_inline]] inline al::vec<bfloat16, 8> {{ p }}_pick(al::vec<bfloat16, 16> v, int sbl)
 {
-    return aie::filter_even(aie::shuffle_down(v, sbl), 1);
+    return al::evens(al::slide_down(v, sbl));
 }
 
 // -8 e_i panels (mantissas): [i][64] (-16 e_i, -32 e_i: the same mantissas at exponents 0x86, 0x87)
@@ -116,15 +95,15 @@ alignas(64) static const int8_t {{ p }}_nz[8][64] = {
 
 {% if slots == 8 %}
 // (8 slots) the 64 lanes [slot][r] of an MMUL result -> bf16: a sub-block's c
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_c8(v64accfloat C)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ p }}_c8(al::acc<64> C)
 {
-    return aie::accum<accfloat, 64>(C).template to_vector<bfloat16>();
+    return al::to_bf16(C);
 }
 
 // (8 slots) y[0 .. 64) += a
-[[clang::always_inline]] inline void {{ p }}_yadd8(float *__restrict y, aie::accum<accfloat, 64> a)
+[[clang::always_inline]] inline void {{ p }}_yadd8(float *__restrict y, al::acc<64> a)
 {
-    aie::store_v(y, aie::add(aie::load_v<64>(y), a.template to_vector<float>()));
+    al::store(y, al::add(al::load<64>(y), al::to_f32(a)));
 }
 
 {% endif %}
@@ -134,25 +113,25 @@ __attribute__((noinline)) void {{ p }}_sc(const bfloat16 *__restrict c, const bf
                                           int TG, int TN, int CS)
 {
     constexpr int N = 8;
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
+    set_rnd(rnd_conv_even);
+    al::acc<{{ L }}> Y0(al::load<{{ L }}>(y)), Y1(al::load<{{ L }}>(y + {{ L }}));
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ph = al::bank<aie_dm_resource::b>(tab);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < N; i++) {
-        const aie::vector<bfloat16, {{ L }}> c0 = aie::load_v<{{ L }}>(pc), c1 = aie::load_v<{{ L }}>(pc + {{ L }});
+        const al::vec<bfloat16, {{ L }}> c0 = al::load<{{ L }}>(pc), c1 = al::load<{{ L }}>(pc + {{ L }});
 {% if slots == 8 %}
-        Y0 = aie::mac(aie::mac(Y0, c0, aie::load_v<8>(ph).template grow_replicate<{{ L }}>()), c0, aie::load_v<8>(ph + 64).template grow_replicate<{{ L }}>());
-        Y1 = aie::mac(aie::mac(Y1, c1, aie::load_v<8>(ph + TG).template grow_replicate<{{ L }}>()), c1, aie::load_v<8>(ph + TG + 64).template grow_replicate<{{ L }}>());
+        Y0 = al::mac(al::mac(Y0, c0, al::repeat<{{ L }}>(al::load<8>(ph))), c0, al::repeat<{{ L }}>(al::load<8>(ph + 64)));
+        Y1 = al::mac(al::mac(Y1, c1, al::repeat<{{ L }}>(al::load<8>(ph + TG))), c1, al::repeat<{{ L }}>(al::load<8>(ph + TG + 64)));
 {% else %}
-        Y0 = al::mac2(Y0, c0, aie::load_v<8>(ph).template grow_replicate<{{ L }}>(), c0, aie::load_v<8>(ph + 64).template grow_replicate<{{ L }}>());
-        Y1 = al::mac2(Y1, c1, aie::load_v<8>(ph + TG).template grow_replicate<{{ L }}>(), c1, aie::load_v<8>(ph + TG + 64).template grow_replicate<{{ L }}>());
+        Y0 = al::mac2(Y0, c0, al::repeat<{{ L }}>(al::load<8>(ph)), c0, al::repeat<{{ L }}>(al::load<8>(ph + 64)));
+        Y1 = al::mac2(Y1, c1, al::repeat<{{ L }}>(al::load<8>(ph + TG)), c1, al::repeat<{{ L }}>(al::load<8>(ph + TG + 64)));
 {% endif %}
         pc += CS;
         ph += TN;
     }
-    aie::store_v(y, Y0.template to_vector<float>());
-    aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+    al::store(y, al::to_f32(Y0));
+    al::store(y + {{ L }}, al::to_f32(Y1));
 }
 
 {% for part in parts %}
@@ -186,7 +165,7 @@ namespace {
 __attribute__((noinline)) void {{ p }}_keep(v64int8 *o)
 {
 {% if keep %}
-    const v64bfp16ebs8 a = al::eye(), b = al::neg_eye();  // (every format paged: the inline tables of panels.h)
+    const al::BV a = al::eye(), b = al::neg_eye();  // (every format paged: the inline tables of panels.h)
     o[0] = a.mantissa;
     o[1] = b.mantissa;
 {% endif %}

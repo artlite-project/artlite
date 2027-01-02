@@ -5,12 +5,12 @@ template <int NO>
 [[clang::always_inline]] inline void {{ p }}_qkn(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
                                        float *__restrict so, int at)
 {
-    al::MM8 a[NO], b[NO];
+    al::acc<64> a[NO], b[NO];
     AIE_LOOP_UNROLL_FULL
     for (int o = 0; o < NO; o++) {
-        const aie::accum<accfloat, 64> c(aie::concat(aie::load_v<32>(mb + 128 * o), aie::load_v<32>(mb + 128 * o + 64)));
-        a[o] = al::MM8(c);
-        b[o] = al::MM8(c);
+        const al::acc<64> c(al::load_rows<2, 32>(mb + 128 * o, 64));
+        a[o] = c;
+        b[o] = c;
     }
     al::BInR<aie_dm_resource::b> ks(k);
     al::BInR<aie_dm_resource::a> qs(qa);
@@ -20,17 +20,17 @@ template <int NO>
         AIE_LOOP_UNROLL_FULL
         for (int o = 0; o < NO; o++) {
             const al::BV Q = qs.pop();
-            a[o].mac(Q, aie::op_transpose(K0));
-            b[o].mac(Q, aie::op_transpose(K1));
+            a[o] = al::mac(a[o], Q, K0);
+            b[o] = al::mac(b[o], Q, K1);
         }
     }
     AIE_LOOP_UNROLL_FULL
     for (int o = 0; o < NO; o++) {
-        const aie::vector<float, 64> x = a[o].to_accum().template to_vector<float>(), z = b[o].to_accum().template to_vector<float>();
-        aie::store_v(so + 256 * o + at, x.template extract<32>(0));
-        aie::store_v(so + 256 * o + 128 + at, x.template extract<32>(1));
-        aie::store_v(so + 256 * o + at + 32, z.template extract<32>(0));
-        aie::store_v(so + 256 * o + 160 + at, z.template extract<32>(1));
+        const al::vec<float, 64> x = al::to_f32(a[o]), z = al::to_f32(b[o]);
+        al::store(so + 256 * o + at, al::extract<32>(x, 0));
+        al::store(so + 256 * o + 128 + at, al::extract<32>(x, 1));
+        al::store(so + 256 * o + at + 32, al::extract<32>(z, 0));
+        al::store(so + 256 * o + 160 + at, al::extract<32>(z, 1));
     }
 }
 

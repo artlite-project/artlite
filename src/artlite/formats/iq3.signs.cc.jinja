@@ -1,30 +1,29 @@
-// The panels of _iq3_signs: LW the scale panel (rows 0, 1: -1, -2, -4, -8 in k 0 .. 3 / 4 .. 7), LX's exponent
-[[clang::always_inline]] inline void {{ p }}_iq3_panels(v64bfp16ebs8 &LW, v64bfp16ebs8 &LX)
+// The scale panel of _iq3_s16: rows 0, 1: -1, -2, -4, -8 in k 0 .. 3 / 4 .. 7 (at 2^-8)
+[[clang::always_inline]] inline al::BV {{ p }}_iq3_lw()
 {
-    v16int32 lw = broadcast_zero_to_v16int32();
-    lw = upd_elem(lw, 0, (int)0xF8FCFEFF);
-    lw = upd_elem(lw, 3, (int)0xF8FCFEFF);
-    LW.mantissa = (v64int8)lw;
-    LW.exponent = al::e8(125);
-    LX.exponent = al::e8(0x85);
+    al::vec<int32, 16> lw = al::zeros<int32, 16>();
+    lw.set(0, (int)0xF8FCFEFF);
+    lw.set(3, (int)0xF8FCFEFF);
+    return al::bfp(al::cast<int8>(lw), 125);
+}
+
+// The scales s = (2 ls + 1) / 4 [r 16] of 16 rows' sign / scale words from a, their bytes' bit 7 ([r 16][l 4]: bit l of
+// ls): an MMUL of a against LW, from 0.25
+[[clang::always_inline]] inline al::vec<bfloat16, 16> {{ p }}_iq3_s16(al::vec<int8, 64> a, al::BV LW)
+{
+    const al::acc<64> q(al::broadcast<float, 64>(0.25f));
+    // ([a 8][n 8]: rows 2 a + n for n < 2)
+    const al::vec<int32, 32> sv = al::cast<int32>(al::to_bf16(al::mac(q, al::bfp(a, 0x85), LW)));
+    const al::vec<int32, 16> s = al::shuffle(al::extract<16>(sv, 0), al::extract<16>(sv, 1), T32_8x4_lo);
+    return al::cast<bfloat16>(al::extract<8>(s, 0));
 }
 
 // The signs and scales of 16 rows' sign / scale words v of a group ([r 16][l 4]): m = the signs [l][r 16]
-// (bit j of byte r: value 8 l + j of row r negative; m = c ^ (c << 1) of the field c: three operations by the operator,
-// five by aie::bit_xor);
-// s = (2 ls + 1) / 4 [r 16] (an MMUL: the bytes' bit 7 against a panel of -2^l at 2^-8, from 0.25)
-[[clang::always_inline]] inline void {{ p }}_iq3_signs(v64int8 v, v64bfp16ebs8 LX, v64bfp16ebs8 LW,
-                                                      v64int8 &m, v8int32 &s)
+// (bit j of byte r: value 8 l + j of row r negative; m = c ^ (c << 1) of the field c); s = (2 ls + 1) / 4 [r 16]
+[[clang::always_inline]] inline void {{ p }}_iq3_signs(al::vec<int8, 64> v, al::BV LW, al::vec<int8, 64> &m,
+                                                       al::vec<bfloat16, 16> &s)
 {
-    const aie::vector<int8, 64> V(v);
-    LX.mantissa = (v64int8)aie::bit_and(V, aie::broadcast<int8, 64>(-128));
-    const aie::vector<bfloat16, 64> sv = aie::accum<accfloat, 64>(
-        mac_8x8_8x8T(LX, 1, LW, 1, (v64accfloat)aie::accum<accfloat, 64>(aie::broadcast<float, 64>(0.25f))))
-        .template to_vector<bfloat16>();  // [a 8][n 8]: rows 2 a + n for n < 2
-    s = extract_v8int32(::shuffle((v16int32)(v32bfloat16)sv.template extract<32>(0),
-                                  (v16int32)(v32bfloat16)sv.template extract<32>(1), T32_8x4_lo), 0);
-    const aie::vector<int8, 64> c = aie::bit_and(V, aie::broadcast<int8, 64>(0x7F)), t = aie::add(V, V);
-    const v64int8 m8 = (v64int8)c ^ (v64int8)t;
-    m = ::shuffle(m8, m8, T8_16x4);
+    s = {{ p }}_iq3_s16(al::bit_and(v, -128), LW);
+    const al::vec<int8, 64> c = al::bit_and(v, 0x7F), t = al::add(v, v);
+    m = al::shuffle(al::bit_xor(c, t), T8_16x4);
 }
-

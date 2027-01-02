@@ -31,23 +31,23 @@
 {% endif %}
 {% set pop = "fifo_ld_pop_1d_byte(%s, f%s, %d)" % (s, s, w.inc) if w.inc else "fifo_ld_pop(%s, f%s)" % (s, s) %}
 {% if w.rot %}
-        const v64int8 {{ v }}r{{ w.i }} = {{ pop }};
-        const v32int16 {{ v }}{{ w.i }} = (v32int16)shift_bytes({{ v }}r{{ w.i }}, {{ v }}r{{ w.i }}, {{ w.rot }});
+        const al::vec<int8, 64> {{ v }}r{{ w.i }} = {{ pop }};
+        const al::vec<int16, 32> {{ v }}{{ w.i }} = al::cast<int16>(al::rotate_down({{ v }}r{{ w.i }}, {{ w.rot }}));
 {% else %}
-        const v32int16 {{ v }}{{ w.i }} = (v32int16){{ pop }};
+        const al::vec<int16, 32> {{ v }}{{ w.i }} = al::cast<int16>(al::vec({{ pop }}));
 {% endif %}
 {% endfor %}
 {% endfor %}
 {%- endmacro %}
 
-{# (zero: the rows past the tiles 0, else they hold junk; sel's mask: a bit per 16-bit lane) #}
+{# (zero: the rows past the tiles 0, else they hold junk; the select's mask: a bit per 16-bit lane) #}
 {% macro line(v, l, zero=False) -%}
-{% set x = namespace(e="broadcast_zero_to_v32int16()" if zero and l[-1][2] < 64 else "") %}
+{% set x = namespace(e="al::zeros<int16, 32>()" if zero and l[-1][2] < 64 else "") %}
 {% for i, lo, hi in l %}
 {% set m = mask(lo // 2, hi // 2 if zero else 32) %}
-{% set x.e = "sel(%s, %s%d, 0x%08Xu)" % (x.e, v, i, m) if x.e else v ~ i %}
+{% set x.e = "al::select(%s, %s%d, al::mask<32>(0x%08Xu))" % (x.e, v, i, m) if x.e else v ~ i %}
 {% endfor %}
-(v64int8){{ x.e }}
+{{ x.e }}
 {%- endmacro %}
 
 // A unit's sign / scale words of the compacted rows (from bs: [i 8][row {{ R }}] per tile)
@@ -57,13 +57,13 @@ __attribute__((noinline)) void {{ p }}_sbw(const uint8_t *__restrict bs, uint8_t
 {% set runs, lines = windows(4, 4 * R, 2) %}
     {{ fifo("pa", "bs", runs[0]) }}
     {{ fifo("pb", "bs", runs[1]) }}
-    v64int8 *__restrict po = (v64int8 *)pw;
-    dims_2d_t wo = dims_2d_from_steps(2, 1, {{ n // 8 }});  // (i', then the next kt)
+    uint8_t *__restrict po = pw;
+    dims_2d_t wo = dims_2d_from_steps(2, 64, {{ 8 * n }});  // (i', then the next kt)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 8; i++) {
 {{ loads([("pa", "v", runs[0]), ("pb", "v", runs[1])]) }}
 {% for l in lines %}
-        po[{{ 2 * loop.index0 }}] = {{ line("v", l) }};
+        al::store(po + {{ 128 * loop.index0 }}, al::cast<uint8>({{ line("v", l) }}));
 {% endfor %}
         po = add_2d_ptr(po, wo);
     }
@@ -76,27 +76,23 @@ __attribute__((noinline)) void {{ p }}_sbw(const uint8_t *__restrict bs, uint8_t
 __attribute__((noinline)) void {{ p }}_sbs(const uint8_t *__restrict pw, uint8_t *__restrict pm,
                                            bfloat16 *__restrict ps, const bfloat16 *__restrict dc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    v64bfp16ebs8 LW, LX;
-    {{ p }}_iq3_panels(LW, LX);
-    const v64int8 k1 = broadcast_to_v64int8(1), k2 = broadcast_to_v64int8(2), k3 = broadcast_to_v64int8(3);
-    const v64int8 k80 = broadcast_to_v64int8(-128);
-    const v64accfloat q4 = (v64accfloat)aie::accum<accfloat, 64>(aie::broadcast<float, 64>(0.25f));
-    const v64int8 *__restrict pv = (const v64int8 *)pw;
-    v64int8 *__restrict po = (v64int8 *)pm;
+    set_rnd(rnd_conv_even);
+    const al::BV LW = {{ p }}_iq3_lw();
+    const al::vec<int8, 64> k1 = al::broadcast<int8, 64>(1), k2 = al::broadcast<int8, 64>(2);
+    const al::vec<int8, 64> k3 = al::broadcast<int8, 64>(3), k80 = al::broadcast<int8, 64>(-128);
+    const int8_t *__restrict pv = (const int8_t *)pw;
+    int8_t *__restrict po = (int8_t *)pm;
     const bfloat16 *__restrict pd = dc;
     dims_3d_t wd = dims_3d_from_steps(2, 0, {{ n // 16 }}, 16, 0);  // (the blocks' d, for both i', again for each kt)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n // 2 }}; it++) {
-        const v64int8 V = *pv++, a = band(V, k80), b = band(V, add(V, V));
-        LX.mantissa = a;
-        *po++ = ::shuffle(srs_to_v64int8(msc_elem_64(b, k2, msc_elem_64(a, k1, mul_elem_64(V, k3))), 0), T8_8x4);
-        const aie::vector<bfloat16, 64> sv = aie::accum<accfloat, 64>(mac_8x8_8x8T(LX, 1, LW, 1, q4))
-            .template to_vector<bfloat16>();  // [a 8][n 8]: (2 ls + 1) / 4 of row 2 a + n for n < 2
-        const v8int32 s = extract_v8int32(::shuffle((v16int32)(v32bfloat16)sv.template extract<32>(0),
-                                                    (v16int32)(v32bfloat16)sv.template extract<32>(1), T32_8x4_lo), 0);
-        aie::store_v(ps, aie::mul(aie::vector<bfloat16, 16>((v16bfloat16)s), aie::load_v<16>(pd))
-                             .template to_vector<bfloat16>());
+        const al::vec<int8, 64> V = al::load<64>(pv), a = al::bit_and(V, k80), b = al::bit_and(V, al::add(V, V));
+        pv += 64;
+        // (al::mac by -1 and -2 instead of the msc: 2 cycles a call more)
+        const al::iacc<64> x = al::msc(al::msc(al::mul(V, k3), a, k1), b, k2);
+        al::store(po, al::shuffle(al::srs<int8>(x, 0), T8_8x4));
+        po += 64;
+        al::store(ps, al::to_bf16(al::mul({{ p }}_iq3_s16(a, LW), al::load<16>(pd))));
         ps += 16;
         pd = add_3d_ptr(pd, wd);
     }
@@ -113,9 +109,8 @@ __attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, {{ p }}_
     {{ fifo("pb", "bd", runs[1]) }}
 {{ loads([("pa", "v", runs[0]), ("pb", "v", runs[1])]) }}
 {% for l in lines %}
-{% set v = "aie::vector<int8, 64>(%s)" % line("v", l, zero=True) %}
-{% set half = ".template extract<32>(0)" if n % 32 and loop.last %}
-        aie::store_v((int8_t *)(dc + {{ 32 * loop.index0 }}), {{ v }}{{ half }});
+{% set v = "al::cast<bfloat16>(%s)" % line("v", l, zero=True) %}
+        al::store(dc + {{ 32 * loop.index0 }}, {{ "al::extract<16>(%s, 0)" % v if n % 32 and loop.last else v }});
 {% endfor %}
     }
     {{ p }}_sbw(b + (par ? {{ U3 - I3 - S3 }} : {{ I3 }}), ws->m);
@@ -139,32 +134,34 @@ __attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}
 {% set bank = " __aie_dm_resource_a" %}
     {{ fifo("pa", "bi", run, bank) }}
     {{ fifo("pb", "bi + 48", run, bank) }}
-    v64int8 *__restrict po = (v64int8 *)ws->l;
+    uint8_t *__restrict po = ws->l;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int ih = 0; ih < 4; ih++) {
 {% for l in lines %}
 {% set c = loop.index0 %}
 {% set new = run | selectattr("line", "equalto", c) | list %}
 {{ loads([("pa", "v", new), ("pb", "w", new)]) }}
-        const v64int8 x{{ c }} = {{ line("v", l) }}, y{{ c }} = {{ line("w", l) }};
-{% for hl in ["lo", "hi"][:(n - 32 * c) // 16] %}
-        po[{{ 4 * (2 * c + loop.index0) }}] = ::shuffle(x{{ c }}, y{{ c }}, T128_2x4_{{ hl }});
+        const al::vec<int16, 32> x{{ c }} = {{ line("v", l) }};
+        const al::vec<int16, 32> y{{ c }} = {{ line("w", l) }};
+        const auto z{{ c }} = al::zip<8>(x{{ c }}, y{{ c }});  // (a 16-row block's rh 0, 1: 8 rows of each list)
+{% for hl in ["first", "second"][:(n - 32 * c) // 16] %}
+        al::store(po + {{ 256 * (2 * c + loop.index0) }}, al::cast<uint8>(z{{ c }}.{{ hl }}));
 {% endfor %}
 {% endfor %}
-        po++;
+        po += 64;
     }
 }
 
 // The values +- g of a panel (8 rows x 8 k; a: its 16 grid entries' addresses, m: its signs, bit 8 r + j: value j of
 // row r negative): 4 gathers of 4 entries of 4 values each, the table's bits(bf16(g)) - 0x4000, plus 0x4000 (g) or
 // minus 0x4000 (-g)
-[[clang::always_inline]] inline v64bfloat16 {{ p }}_iq3g(v16int32 a, v2int32 m, v32int16 k40)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ p }}_iq3g(al::vec<int32, 16> a, al::mask<64> m,
+                                                                  al::vec<int16, 32> k40)
 {
-    const v8int32 a0 = extract_v8int32(a, 0), a1 = extract_v8int32(a, 1);
-    const v32int16 g0 = (v32int16)concat(load_4x64_lo(a0), load_4x64_hi(a0));
-    const v32int16 g1 = (v32int16)concat(load_4x64_lo(a1), load_4x64_hi(a1));
-    return concat((v32bfloat16)__builtin_aie2p_vaddsub16(g0, k40, m[0]),
-                  (v32bfloat16)__builtin_aie2p_vaddsub16(g1, k40, m[1]));
+    const al::vec<int16, 64> g = al::lookup<64, int16>(a);
+    const al::vec<int16, 32> g0 = al::addsub(al::extract<32>(g, 0), k40, al::mask<32>(uint32_t(m.bits)));
+    const al::vec<int16, 32> g1 = al::addsub(al::extract<32>(g, 1), k40, al::mask<32>(uint32_t(m.bits >> 32)));
+    return al::cast<bfloat16>(al::concat(g0, g1));
 }
 
 // The panels of a dq call (stage: [16-row block][ks 8][rh 2])
@@ -172,10 +169,10 @@ __attribute__((noinline)) void {{ p }}_iq3w(const uint8_t *__restrict li, const 
                                             const bfloat16 *__restrict S, const uint32_t *__restrict tab_ab,
                                             const uint32_t *__restrict tab_cd, al::panel *__restrict stage)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const v16int32 b16 = al::table_b16(tab_ab, tab_cd);
-    const v32int16 k40 = broadcast_to_v32int16((short)0x4000), k16 = broadcast_to_v32int16((short)16);
-    const v32uint8 __aie_dm_resource_a *__restrict pi = (const v32uint8 __aie_dm_resource_a *)li;
+    set_rnd(rnd_conv_even);
+    const al::vec<int32, 16> b16 = al::table_bases(tab_ab, tab_cd);
+    const al::vec<int16, 32> k40 = al::broadcast<int16, 32>(0x4000), k16 = al::broadcast<int16, 32>(16);
+    const uint8_t __aie_dm_resource_a *__restrict pi = al::bank<aie_dm_resource::a>(li);
     v64int8 __aie_dm_resource_b *pm = (v64int8 __aie_dm_resource_b *)mk;
     fifo_state_t fm;
     fifo_ld_reset(pm, fm);
@@ -186,16 +183,17 @@ __attribute__((noinline)) void {{ p }}_iq3w(const uint8_t *__restrict li, const 
     dims_2d_t wo = dims_2d_from_steps(2, -2, -2);              // (panels 0, 2, 1, 3, 4, ..)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n_mac // 2 }}; it++) {  // (block, i', h, rh)
-        const v64bfloat16 S8 = al::rep8(aie::load_v<8>(ps));
+        const al::vec<bfloat16, 64> S8 = al::rep8(al::load<8>(ps));
         fifo_ld_fill(pm, fm);
-        const v16int32 m = (v16int32)fifo_ld_pop_3d_byte(pm, fm, wm.inc3, wm.num1, wm.count1, wm.inc1, wm.num2,
-                                                         wm.count2, wm.inc2);
-        const v32acc64 q = mul_elem_32(unpack(*pi++), k16);
+        const al::vec<int32, 16> m = al::cast<int32>(al::vec(fifo_ld_pop_3d_byte(
+            pm, fm, wm.inc3, wm.num1, wm.count1, wm.inc1, wm.num2, wm.count2, wm.inc2)));
+        // (16 B an entry, in 64-bit lanes; in int32 ones, multiplied or upshifted: II 13 instead of 11)
+        const v32acc64 q = mul_elem_32(al::unpack(al::load<32>(pi)), k16);
+        pi += 32;
 {% for l in range(2) %}
-        const v16int32 a{{ l }} = add(srs_to_v16int32(extract_v16acc64(q, {{ l }}), 0), b16);
-        const v64bfloat16 y{{ l }} = {{ p }}_iq3g(a{{ l }}, ext_v2int32(m, {{ l }}), k40);
-        out.push_seek(aie::accum<accfloat, 64>(mul_elem_64(y{{ l }}, S8)).template to_vector<bfp16ebs8>(),
-                      {{ "wo" if l else 1 }});
+        const al::vec<int32, 16> a{{ l }} = al::add(al::vec(srs_to_v16int32(extract_v16acc64(q, {{ l }}), 0)), b16);
+        const al::vec<bfloat16, 64> y{{ l }} = {{ p }}_iq3g(a{{ l }}, al::mask64(m, {{ l }}), k40);
+        out.push_seek(al::to_bfp16(al::mul(y{{ l }}, S8)), {{ "wo" if l else 1 }});
 {% endfor %}
         ps = add_3d_ptr(ps, wsc);
     }

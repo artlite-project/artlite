@@ -1,6 +1,6 @@
 // e^(-|x|) of {{ N }} fp32 lanes (kmath.expneg, in (0, 1]: {{ bound }} for x in [-87, 87]; kmath.exp's error, ~1.6e-5 |x|:
 // 2^-15.8 for |x| <= 1)
-{{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
+{{ attr }} al::vec<float, {{ N }}> {{ name }}(al::vec<float, {{ N }}> x)
 {
-    return {{ exp }}(al::fnabs(x));
+    return {{ exp }}(al::neg_abs(x));
 }

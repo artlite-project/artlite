@@ -1,8 +1,8 @@
 # Lane permutations (AIE2P)
 
 Every instruction that moves lanes between or within registers, how Peano emits it and what it returns, as measured on
-the NPU (byte-labelled inputs, every mode, shift and index a runtime value); then aie_api's permutations by cost, and
-the shorter forms `shuffles.h` (namespace `al`) uses.
+the NPU (byte-labelled inputs, every mode, shift and index a runtime value); then what generic code compiles to, and
+the forms `shuffles.h` (namespace `al`) uses.
 
 ## Instructions
 
@@ -16,7 +16,7 @@ read a scalar register (a mode, shift, mask or runtime index) also take an `L_RM
 | `vshift` | `shift_bytes(a, b, s)` | `(a \|\| b \|\| zeros)[s : s + 64]` for s < 128: s >= 64 shifts `b` down with zero fill (`shift_bytes(x, v, 64 + k)` = v down by k bytes, no zero register); s >= 128 as unsigned (negative values too): zeros |
 | `vshift.align` | `shiftx(a, b, step, s)` | step 1 .. 4: x = `a` down by 2^(step+1) bytes (4, 8, 16, 32) with zero fill, then `x[0 : 64 - s] \|\| b[0 : s]`; only bits 2..0 of the step count (9 .. 12 act as 1 .. 4); the steps 0 and 5 .. 7 act as `vshift` |
 | `vsel.8/16/32` | `sel(a, b, m)` | lane i = `b`'s where mask bit i is set, else `a`'s; `vsel.8`'s mask is 64 bits (low word: lanes 0 .. 31) |
-| `vbcst.8/16/32/64` | `broadcast_to_v64int8(c)` .. `broadcast_s32(c)`, aie::broadcast | a scalar in every lane; from a vector's lane the compiler adds a `vextract` (`vextbcst` does both) |
+| `vbcst.8/16/32/64` | `broadcast_to_v64int8(c)` .. `broadcast_s32(c)`, `al::broadcast` | a scalar in every lane; from a vector's lane the compiler adds a `vextract` (`vextbcst` does both) |
 | `vextbcst.16/32/64/128` | `broadcast_elem(x, i)`, `broadcast_elem_128(x, i)`; an immediate index needs no port | element i of x in every lane; i wraps modulo the elements (`.32`: 16 -> 0; `.128`: 4 -> 0, -1 -> 3). `broadcast_elem(v32bfloat16, i)` is `.32`: it repeats the bf16 pair 2 i, 2 i + 1 (the int16 form repeats lane i) |
 | `vbcstshfl.8/16/32/64` | `shuffle_s8 / s16 / s32 / v2s32(c, mode)` (`__builtin_aie2p_vbcst_shuffleN`) | `shuffle(bcst(c), zeros, mode)`: the second input is zeros in every mode |
 | `vextbcstshfl.16/32/64/128` | the forms below | `shuffle(vextbcst(x, i), zeros, mode)`, one op; the index wraps as `vextbcst`'s |
@@ -45,8 +45,7 @@ source vector passed by pointer can become a scalar load and `vbcst`.
 
 Lanes count `a`'s first, then `b`'s (a 512-bit input holds 16 lanes of 32 bits, 32 of 16, 64 of 8); the last column
 lists the first 16 source lanes of the result, in the lane width the mode moves. The headers (`aie2p_enums.h`) name the
-modes without saying what they do; aie_api uses a few of them (`T32_1x16_flip`, `T16_1x2_flip`, `T8_1x4_flip` in
-`reverse.hpp`).
+modes without saying what they do.
 
 | mode | name | bits | result | source lanes |
 |---|---|---|---|---|
@@ -107,54 +106,51 @@ modes without saying what they do; aie_api uses a few of them (`T32_1x16_flip`, 
 | 54 | T32_1x16_flip | 32 | one input, reverse of the 16 lanes | 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 |
 | 55 | T8_1x4_flip | 8 | one input, bytes reversed within each 32-bit lane | 3 2 1 0 7 6 5 4 11 10 9 8 15 14 13 12 .. |
 
-- Rows of 8 (`shuffles.h` `row8_max`, `row8_sum`, `rep8_t`): 29 / 32-33 put row r, column c in lane 4 c + r; 28 /
+- Rows of 8 (`shuffles.h` `row8_max`, `rep8_t`): 29 / 32-33 put row r, column c in lane 4 c + r; 28 /
   30-31 are their inverses, and with 4 values repeated (`broadcast_elem_128`) they broadcast each to 8 lanes; 52-53
   (`T16_8x8`) do the same for 16-bit rows of 8 (`al::rep8_t`, `al::row8_reduce` of 64 bf16 lanes).
 - Only 38 (a pair swap) and 40 / 41 (lane 0 fixed) keep every 16-bit lane in its 8-lane group, and every
   `shift_bytes` rotation crosses groups: no single op moves each lane of a row of 8 to another pair.
 
-## aie_api and the compiler
-
-Generic code lowers to these instructions unevenly (mv-slot ops of one call, from the assembly):
+## Generic code and the compiler
 
 - `__builtin_shufflevector` maps to subvector copies, broadcasts and `vsel` only, never a `vshuffle` mode: any other
-  mask goes lane by lane (`vextract` + `vpush.hi` per lane; a reverse of 32 bf16: 64 ops).
-- `aie::interleave_zip` / `interleave_unzip` of 128-bit vectors (8 bf16, 4 fp32) go lane by lane too: an unzip tree of
-  64 bf16 lanes down to 8 took 39 ops (16 `vextract` + 16 `vpush.hi`; `al::row8_reduce`: 4), its vision step 61 cycles
-  with the negation and the repeat (23 with `al::rep8`), the same over 32 fp32 lanes in a loop 1748 cycles a call (a
-  transpose and two rotations: 492).
-- `aie::interleave_zip` of two 8-lane 32-bit vectors and `aie::concat`: 4 ops by value, 3 with `filter_even` /
-  `filter_odd` after it on loaded vectors (one `T32_2x16_lo`, one `T16_16x2`: `al::zip8_halves`).
-- `aie::transpose(v.grow_replicate<64>(), 8, 8)` of 8 bf16: 3 ops (`vextbcst.128` + `T16_8x8_lo / hi`), of 16 bf16 4
-  x 16: 3; `grow_replicate<32>`, 4 x 8: one `vextbcstshfl.128` (Peano fuses it).
-- `v.extract<P>(e).grow_replicate<N>()` (a 128-bit piece of a register, e > 0): the piece moved to the low lanes first
-  (a `vshift` or `vmov`s of register halves) before its `vextbcst.128`; `al::bcst128` broadcasts it in place (IQ2's
+  mask goes lane by lane (`vextract` + `vpush.hi` per lane; a reverse of 32 bf16: 64 ops). So does a zip or unzip of
+  128-bit vectors written over their lanes: an unzip tree of 64 bf16 lanes down to 8 takes 39 ops (16 `vextract` + 16
+  `vpush.hi`; `al::row8_reduce`: 4). `al::zip` / `al::unzip` are one `vshuffle` per register of the
+  results; of 128-bit vectors `al::zip` is one and a `vshift`, `al::unzip` three (it joins its inputs first).
+- A zip followed by the even or odd lanes of the result: 3 ops, or 2 on loaded vectors (one `T32_2x16_lo`, one
+  `T16_16x2`: `al::zip8_halves`).
+- `al::transpose<8, 8>(al::repeat<64>(v))` of 8 bf16: 3 ops (`vextbcst.128` + `T16_8x8_lo / hi`), of 16 bf16 4 x 16: 3;
+  `al::repeat<32>`, 4 x 8: one `vextbcstshfl.128` (Peano fuses it).
+- `al::repeat<N>(al::extract<P>(v, e))` (a 128-bit piece of a register, e > 0) moves the piece to the low lanes first (a
+  `vshift` or `vmov`s of register halves) before its `vextbcst.128`; `al::repeat128(v, e)` broadcasts it in place (IQ2's
   scale loop II 8 -> 6). Of 8 fp32 (a 256-bit half): a `vmov` and `T256_2x2_lo`, where `T256_2x2_hi` of `(x, x)` is
-  one op (no gain in the GDN scan's setup, which keeps aie_api's form).
-- `aie::filter_even` three times on 64 fp32 lanes: 4 shuffles.
-- `aie::shuffle_up_fill` / `shuffle_down_fill(v, zeros, k)`: a zero `vbcst` + `vshift` (down: `shift_bytes(any, v, 64 +
-  bytes)` needs no zeros); `aie::reverse`: 2 shuffles for bf16, 1 for fp32; `filter_even(shuffle_down(v, s))`: 2.
-- `aie::concat` of 128-bit pieces: of two, one `vshuffle` (unless a piece is the low part of a wider register: two
-  `vshift`); of more, a `vshift` per piece: 8 rows into 64 lanes 8 `vshift` (`al::concat`: 6 shuffles).
+  one op.
+- `al::evens` three times on 64 fp32 lanes: 4 shuffles.
+- Zeros shifted in: `al::slide_up(v, zeros, n)` takes a zero `vbcst` + `vshift`; down, `shift_bytes(any, v, 64 + bytes)`
+  needs no zeros. A reverse: 2 shuffles for bf16, 1 for fp32.
+- 128-bit pieces joined: of two, one `vshuffle`; of more, a `vshift` per piece (8 rows into 64 lanes: 8) or
+  `al::concat`'s 6 shuffles. The shift chain's pieces enter one by one, which suits a loop-carried one.
 
-## Shorter forms (`shuffles.h`)
+## The helpers by cost (`shuffles.h`; `concat`: `vec.h`, `load_rows`: `mem.h`)
 
 Op counts are mv-slot ops per call; where a loop is bound by its registers' reuse, a form that reads its source once
 can win over a shorter one (`rep8` vs `rep8_t`; ParoQuant's 16-token `u0`: II 29 with `rep8_t`, 30 with `rep8`; on bf16
-blocks 24 against 46), and a form that holds more registers can spill (`bcst128` in IQ1's scale prep: 231 -> 242
-cycles; `rep4` in AWQ's decode scales: stack 128 -> 256 B, no cycles gained), so measure each site. The 8x8 transpose
+blocks 24 against 46), and a form that holds more registers can spill (`rep4` in AWQ's decode
+scales: stack 128 -> 256 B, no cycles gained), so measure each site. The 8x8 transpose
 of `rep4(v16)` (v's even lanes repeated 4 times, then its odd ones) takes 3 ops: `T16_2x32_lo` of `(x, x)`, then
-`T16_16x4_lo / hi` (zips and `aie::transpose`: 5); AWQ's scale tables measured no faster with it.
+`T16_16x4_lo / hi` (zips and a transpose: 5); AWQ's scale tables measured no faster with it.
 
-| helper | replaces | ops |
+| helper | instead of | ops |
 |---|---|---|
-| `concat`, `load_rows` (128-bit pieces) | `aie::concat` | 6 vs 8 per 64 lanes |
-| `bcst128<N>(v, e)` | `v.extract<P>(e).grow_replicate<N>()` | 1 vs 2 - 3 |
-| `rep8(v8)` (bf16), `rep8(v, e)` | transpose of `grow_replicate<64>`, zips | 2 vs 3 - 4 |
+| `concat`, `load_rows` (128-bit pieces) | a `vshift` per piece | 6 vs 8 per 64 lanes |
+| `repeat128<N>(v, e)` | `repeat<N>(extract<P>(v, e))` | 1 vs 2 - 3 |
+| `rep8(v8)` (bf16), `rep8(v, e)` | `transpose` of `repeat<64>`, zips | 2 vs 3 - 4 |
 | `rep8(v8)` (fp32, into x registers) | `rep8_t`: `vextbcst.128` + `T32_8x4_lo / hi` per 32 lanes | 4 vs 6 |
-| `rep4(v16)` | transpose of `grow_replicate<64>`, two zips | 2 vs 3 |
-| `zip8_halves(a, b)` | `interleave_zip` + `concat` + `filter_even` / `filter_odd` | 2 vs 3 |
-| `row8_reduce<true>` (64 bf16 lanes) | an `interleave_unzip` tree | 4 vs 39 |
-| `row8_first(v64)` | `filter_even` three times | 3 vs 4 |
+| `rep4(v16)` | `transpose` of `repeat<64>`, two zips | 2 vs 3 |
+| `zip8_halves(a, b)` | `zip` + `concat` + `evens` / `odds` | 2 vs 3 |
+| `row8_reduce<true>` (64 bf16 lanes) | an unzip tree lane by lane | 4 vs 39 |
+| `row8_first(v64)` | `evens` three times | 3 vs 4 |
 | `row8_max`, `row8_sum` | rotations of a whole register + per-row `vextbcst` / `vsel` | bf16: 8 vs 14 |
-| `pair_sums(a, b)` (fp32 lane pairs summed) | a scalar loop over the pairs (soft-float, 71 spills); `::shuffle` with T32_16x2_lo / hi | 2 + an add; GemmQ's pairs epilogue 17087 -> 681 cycles a call (705 with `::shuffle`: more mode moves) |
+| `pair_sums(a, b)` (fp32 lane pairs summed) | a scalar loop over the pairs (soft-float, 71 spills) | 2 + an add; GemmQ's pairs epilogue 17087 -> ~700 cycles a call |

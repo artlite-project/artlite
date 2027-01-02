@@ -148,18 +148,18 @@ def sigmoid(lanes: int, *, prec: str = "fp32", exp_fn: Fn | None = None, recip_f
 
     ``prec`` "bf16": of bf16 x, rounded to bf16 (a gate): 0.74 bf16 ULP for x in [-87, 100) (0.64 for |x| <= 20); e^-x
     through ``exp``'s bf16 form (``exp_fn``: an exp2 of fp32 arguments with below "zero"; default the bf16-level one,
-    inlined), the reciprocal aie::inv."""
+    inlined), the reciprocal al::inv."""
     check("prec", prec, ("fp32", "bf16"))
     if prec == "bf16":
         if recip_fn is not None or expneg_fn is not None:
-            raise ValueError("kmath: sigmoid prec bf16 takes aie::inv and its exp, no recip_fn or expneg_fn")
+            raise ValueError("kmath: sigmoid prec bf16 takes al::inv and its exp, no recip_fn or expneg_fn")
         return _sigmoid_bf16(lanes, exp_fn, inline)
     return _logistic("sigmoid", lanes, exp_fn, recip_fn, inline, 1.8e-3, expneg_fn)
 
 
 def tanh(lanes: int, *, inline: bool = False) -> Fn:
     """tanh(x) of ``lanes`` fp32 lanes for |x| < 2^127: (1 - e) / (1 + e) with x's sign, e = e^-2|x| (``exp`` of the fp32
-    exp2), 1 / (1 + e) by ``recip``'s aie::inv; 2^-14.1 of max(|tanh x|, 2^-8), 2^-15.6 absolute. One fp32 chain a
+    exp2), 1 / (1 + e) by ``recip``'s al::inv; 2^-14.1 of max(|tanh x|, 2^-8), 2^-15.6 absolute. One fp32 chain a
     call: an array runs it out of line in a loop (Inkling's decode blend: 288 values in 64-lane calls take 1788 cycles,
     6.2 a value; a 32-lane call 7.3 a value, a 16-lane one 11.7; inlined into the loop the chain's frame spills ~6 KB)."""
     check("lanes", lanes, LANES)

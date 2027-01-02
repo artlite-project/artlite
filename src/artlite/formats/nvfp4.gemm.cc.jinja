@@ -11,15 +11,15 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<bfloat16, 32> k = aie::broadcast<bfloat16, 32>({{ SCALE_MUL }});
+    set_rnd(rnd_conv_even);
+    const al::vec<bfloat16, 32> k = al::broadcast<bfloat16, 32>({{ SCALE_MUL }});
     AIE_LOOP_NO_UNROLL AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < {{ tiles }}; t++) {
         const uint8_t *u = b + {{ UP }} * t + 2048;
         AIE_LOOP_UNROLL_FULL
         for (int q = 0; q < 8; q++) {  // (groups 2 q, 2 q + 1)
-            const aie::vector<bfloat16, 32> v = aie::upshift(aie::unpack(aie::load_v<32>(u + 32 * q)), 4).template cast_to<bfloat16>();
-            aie::store_v(ws + {{ 4 * n }} * (q / 2) + 64 * t + 32 * (q % 2), aie::mul(v, k).template to_vector<bfloat16>());
+            const al::vec<bfloat16, 32> v = al::cast<bfloat16>(al::shl(al::unpack(al::load<32>(u + 32 * q)), 4));
+            al::store(ws + {{ 4 * n }} * (q / 2) + 64 * t + 32 * (q % 2), al::to_bf16(al::mul(v, k)));
         }
     }
 }
@@ -35,28 +35,27 @@ void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel 
 {% if "dq" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const int t0 = {{ "half * %d" % (n_mac // 16) if halves > 1 else "0" }};
     al::BOut<aie_dm_resource::c> out(stage);
-    const v64int8 p4 = broadcast_to_v64int8(4), m4 = broadcast_to_v64int8(-4), p6 = broadcast_to_v64int8(6);
-    const v64int8 one = broadcast_to_v64int8(1), two = broadcast_to_v64int8(2);
+    const al::vec<int8, 64> one = al::broadcast<int8, 64>(1);
     // (1.5 2^23's bits, and those - 12)
-    const v64acc32 zero = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(0x4B400000));
-    const v64acc32 base = aie::accum<acc32, 64>(aie::broadcast<int32, 64>(0x4B400000 - 12));
+    const al::iacc<64> zero = al::ups(al::broadcast<int32, 64>(0x4B400000));
+    const al::iacc<64> base = al::ups(al::broadcast<int32, 64>(0x4B400000 - 12));
     // one loop over the panels (tile t, k-step ks, row half): the codes by 32 B, the next tile a unit on; the scales of a
     // 16-k group's 2 row halves, twice (2 k-steps)
-    const v64int4 __aie_dm_resource_a *__restrict pc = (const v64int4 __aie_dm_resource_a *)(b + {{ UP }} * t0 + 512 * kt);
-    dims_2d_t wc = dims_2d_from_steps(16, 1, {{ UP // 32 }});
+    const uint8_t __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(b + {{ UP }} * t0 + 512 * kt);
+    dims_2d_t wc = dims_2d_from_steps(16, 32, {{ UP }});
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(ws) + {{ 4 * n }} * kt + 64 * t0;
     dims_3d_t wsc = dims_3d_from_steps(2, 8, 2, 0, 16);
     for (int it = 0; it < {{ n_mac }}; it++) {  // (post-RA II 6, bound 5; two panels an iteration: II 23, the registers)
-        const v64int8 s = unpack(*pc);
-        const v64int8 c4 = max(min(s, p4), m4), m6 = max(s, p6);
-        const v64acc32 q = mac_elem_64(m6, two, msc_elem_64(c4, one, mac_elem_64(s, two, base)));
-        const aie::accum<accfloat, 64> v(sub((v64accfloat)q, (v64accfloat)zero));
-        const aie::vector<bfloat16, 64> d = al::rep8(aie::load_v<8>(ps));
-        out.push(aie::mul(v.template to_vector<bfloat16>(), d).template to_vector<bfp16ebs8>());
-        pc = add_2d_ptr(pc, wc);
+        const al::vec<int8, 64> s = al::load_nibbles<64, int4>(pc);
+        const al::vec<int8, 64> c4 = al::max(al::min(s, 4), -4), m6 = al::max(s, 6);
+        const al::iacc<64> q0 = al::msc(al::mac(base, s, 2), c4, one), q = al::mac(q0, m6, 2);
+        const al::acc<64> v = al::sub(al::cast<accfloat>(q), al::cast<accfloat>(zero));
+        const al::vec<bfloat16, 64> d = al::rep8(al::load<8>(ps));
+        out.push(al::to_bfp16(al::mul(al::to_bf16(v), d)));
+        pc = add_2d_byte(pc, wc);
         ps = add_3d_ptr(ps, wsc);
     }
 {% if "ev_dq" in ablate %}

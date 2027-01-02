@@ -8,7 +8,7 @@
 // exactly (vexp2 is exact at non-negative integers; the 2^-64 in the constants), 2^f = 1 + c1 f + f^2 (c2 + c3 f) in
 // bf16 products, one rounding at the end. {{ below_doc }}{{ above_doc }}
 {% endif %}
-{{ attr }} aie::accum<accfloat, {{ N }}> {{ name }}(aie::accum<accfloat, {{ N }}> A)
+{{ attr }} al::acc<{{ N }}> {{ name }}(al::acc<{{ N }}> A)
 {
-    aie::vector<bfloat16, {{ N }}> f;
-{{ reduce(N, "const aie::vector<bfloat16, " ~ N ~ "> P", "f") }}{{ poly(N, "P", "f") }}}
+    al::vec<bfloat16, {{ N }}> f;
+{{ reduce(N, "const al::vec<bfloat16, " ~ N ~ "> P", "f") }}{{ poly(N, "P", "f") }}}

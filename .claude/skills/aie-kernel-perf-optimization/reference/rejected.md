@@ -30,7 +30,7 @@ tool.
 | `merge` with the second factor's three products in a second accumulator, added at the end | +24..+244 cycles a call, -80 B |
 | Pragmas on `merge` (II 16, bound 8) and `v_rows` (II 17, bound 3): none, ii8 / ii12 / ii4, rewrite / realloc hints, unroll 2; `eye()` hoisted out of `v_rows` | no change, or +80..+176 B (both off the decode step's critical path) |
 | `encode_hilo`'s two streams in two loops (one stream each, the split redone in the second) | spills 8 -> 0 but +47..+192 cycles a call, +64..+240 B |
-| A few scalar inverses broadcast and selected into lanes or rows instead of `aie::inv` of a vector | `aie::inv(concat(l, 1))` read as `extract<8>(0)` already computes 8 (the dead lanes are dropped); rows of 8 by broadcasts and selects: 32 vs 33 bundles |
+| A few scalar inverses broadcast and selected into lanes or rows instead of `al::inv` of a vector | `al::inv(concat(l, 1))` read as `extract<8>(y, 0)` already computes 8 (the dead lanes are dropped); rows of 8 by broadcasts and selects: 32 vs 33 bundles |
 | `al::mac2` in the decode attention's scores with one K panel, or with K hi and lo and heads under 128 dimensions (the accumulator does not hold these loops up) | 296 and 217 vs. 196 cycles a call (Llama 1B) |
 | `al::addmac` in the prefill GDN's `update` | 1112 vs. 772 cycles a call |
 
@@ -202,7 +202,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | GDN scan pass 2a as two blocks per iteration, or with its MAC chain split across two accumulators | 2729-2941 vs. 2548 cycles per pair (RecMII 16 from register reuse either way) |
 | Attention `_pexp` split into two loops (P, then l += P) | 312 vs. 380 cycles, but only when fully unrolled, with a 2.3 KB frame |
 | sd15's exp pass (a cubic with every clamp: pre-RA II 23, register allocation fails with 9 constant vectors): a quadratic 2^f (`numerics.md`) with the reference vectors walked by `add_3d_ptr` reaches II 19, and II 15 without the f clamps (overflowing above y = 320); the cubic with that walk gets II 55; fission (v, f, then P) takes 397-590 vs. 424 cycles per call (two ramps; f stays live for II 22 until it is loaded twice) | ~30 us per UNet section: not taken |
-| A reciprocal by Newton steps from a seed built from the bits, instead of `aie::inv`'s 32 scalar inversions, 32 lanes (the 27B's one-pass gates) | fp32 products are emulated: 180 vs. 133 bundles, plus 1024 B of spills |
+| A reciprocal by Newton steps from a seed built from the bits, instead of `al::inv`'s 32 scalar inversions, 32 lanes (the 27B's one-pass gates) | fp32 products are emulated: 180 vs. 133 bundles, plus 1024 B of spills |
 | `AIE_LOOP_AGGRESSIVE_REALLOC` on the prefill attention's exp loop (`prefill.attn` `ppan`) | II 22 -> 20 with 4 reloads, but wrong results (inf) on the NPU |
 | Compute the prefill attention's 2^(v - 128) from v's bits (`vsub.16`, `vups`, `vsrs`: no `vexp2`, one fewer vector op) | II 23-29 vs. 22: bound by the store slot |
 | Keep the chunk's maximum in the prefill attention's exp loop (a loop-carried vector `max`) | II 32-39 vs. 22; the maximum is computed in the score loop's epilogue instead |

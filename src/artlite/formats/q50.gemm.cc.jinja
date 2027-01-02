@@ -16,17 +16,16 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 {% endif %}
     // (the super-block's words 0 .. 3 of its pair's record: words 4 (sb % 2) .., slots 2 (sb % 2) and the next)
     const uint32_t *__restrict w = hb + {{ 2 * hs }} * (sb & 1) + {{ 2 * n }} * ({{ hdr0 }} + (sb >> 1));
-    const auto pairs = [](const uint32_t *__restrict v) __attribute__((always_inline)) {  // (16 rows' groups 2 j, then 2 j + 1)
-        const aie::vector<bfloat16, 32> b = aie::load_v<16>(v).template cast_to<bfloat16>();
-        return aie::concat(aie::filter_even(b, 1), aie::filter_odd(b, 1)).template extract<32>(0);
+    const auto pairs = [](const uint32_t *__restrict v) AL_LAMBDA {  // (16 rows' groups 2 j, then 2 j + 1)
+        return al::shuffle(al::cast<bfloat16>(al::load<16>(v)), T16_16x2);
     };
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < {{ n // 16 }}; g++) {
         AIE_LOOP_UNROLL_FULL
         for (int j = 0; j < 4; j++) {  // (word j: groups 2 j, 2 j + 1 of 16 rows)
             const uint32_t *__restrict wj = w + {{ hs }} * (j / 2) + {{ n }} * (j % 2);
-            aie::store_v(ws + 32 * j, pairs(wj));
-            aie::store_v(ws + 128 + 32 * j, {{ "pairs(wj + %d)" % (n * nsb) if q5m else "aie::zeros<bfloat16, 32>()" }});
+            al::store(ws + 128 + 32 * j, {{ "pairs(wj + %d)" % (n * nsb) if q5m else "al::zeros<bfloat16, 32>()" }});
+            al::store(ws + 32 * j, pairs(wj));
         }
         w += 16;
         ws += 256;

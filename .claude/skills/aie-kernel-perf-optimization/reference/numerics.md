@@ -30,26 +30,25 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 - **Denormals are flushed to zero** based on the exact (pre-rounding) result of a product, conversion, or MAC sum (the
   MAC's intermediate product is not flushed before adding). Because of this, hi/lo splits of `x` lose the lo part when
   it falls below `2^-126` (`km.sigmoid`'s error increases below `x = -79`).
-- **Float literals passed to `aie::broadcast<bfloat16>`** are rounded at compile time if they are not exact bf16
+- **Float literals passed to `al::broadcast<bfloat16, N>`** are rounded at compile time if they are not exact bf16
   values; write the exact bf16 value instead.
-- **fp32 compares and max / min** are emulated: a compare is an accfloat subtraction rounded to bf16 and a bf16
-  compare (a difference below the normals compares as 0), max / min add a select (~10 cycles per 16 lanes; a 64-lane
-  clamp costs ~25 cycles and spills registers), `0 - x` goes through an accumulator. Exact from the bits instead
-  (`fp32.h`): `al::fmax(a, b)` of two vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both
-  are negative); against a constant c one op, the signed order for c >= 0 and the unsigned one reversed for c < 0
-  (`al::fmax(x, c)`, `al::fmin`, `al::flt`, `al::fgt`, `al::fge`: c an `al::fconst`, whose consteval constructor makes
-  a run-time value, which would branch on its sign, a compile error); `al::fclamp(x, c)` (any c >= 0) in two.
-- **Signs and XOR**: `aie::abs` (16 lanes or more) and `al::fnabs` (-|x|) are one op. `aie::neg` is one where a store, a
-  conversion, a select or a MAC takes 512 bits or more of the result (the sign bit added), and three (an XOR) in front
-  of an fp32 add, or of fewer bits; the unary `-v` of a native fp32 vector takes three in front of a select too. AIE2P
-  has no vector XOR: `a ^ b` on the native vectors is three ops (or, and, subtract), `aie::bit_xor` five; b ^ 0x7FFFFFFF
-  where b < 0 is one subtraction (`0x7FFFFFFF - b`: route's keys).
-- **No fp32 multiply**: `aie::mul` on fp32 vectors is emulated. Peano splits each operand into three bf16 parts and
+- **fp32 compares and max / min** have no instruction. Through the accumulators a compare is a subtraction rounded to
+  bf16 and a bf16 compare (a difference below the normals compares as 0; ~10 cycles per 16 lanes with a select; a
+  64-lane clamp costs ~25 cycles and spills registers). Exact from the bits instead (`fp32.h`): `al::max(a, b)` of two
+  vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both are negative); against a constant c one
+  op, the signed order for c >= 0 and the unsigned one reversed for c < 0 (`al::max(x, c)`, `al::min`, `al::lt`,
+  `al::gt`, `al::ge`: c an `al::fconst`, whose consteval constructor makes a run-time value, which would branch on its
+  sign, a compile error); `al::clamp(x, c)` (any c >= 0) in two.
+- **Signs and XOR**: `al::abs`, `al::neg` and `al::neg_abs` (-|x|) are one op. The unary `-v` of a native vector, and any
+  form that LLVM reads as one (the sign bit added or XORed), takes three: AIE2P has no vector XOR, and `a ^ b` on the
+  native vectors is three ops (or, and, subtract); b ^ 0x7FFFFFFF where b < 0 is one subtraction (`0x7FFFFFFF - b`:
+  route's keys).
+- **No fp32 multiply**: Peano's `mul` of fp32 vectors is emulated. It splits each operand into three bf16 parts and
   adds all 9 products one at a time (II 36 per 32 lanes in a pipelined loop, ~2^-23 relative error). The 6 products
   of the triangle (parts `i + j <= 2`) in two accumulator chains are as accurate, within 2 fp32 ULP, at II 19, while
   `al::mulff`'s 3 products give ~2^-15 at II 13 (next section). A one-chain triangle does not pipeline. To multiply by a
-  power of two, add to the exponent bits as integers (`al::ldexp`, exact while normal). `aie::inv` / `aie::invsqrt` on
-  an fp32 vector emit one scalar `inv` per lane (`aie_api`'s elementary fallback), costing ~3 instructions of program
+  power of two, add to the exponent bits as integers (`al::ldexp`, exact while normal). `al::inv` / `al::invsqrt` of
+  an fp32 vector are one scalar `inv` per lane, costing ~3 instructions of program
   memory per lane; only invert the lanes that matter (4 rows of a set, not 16 lanes: `al::row8_inv`; lanes whose
   results are never read cost nothing, the compiler drops them). Both are within 1 fp32 ULP of the correctly rounded
   result (~88% exact), depending deterministically on the mantissa (and exponent parity for `invsqrt`). `kmath_sim`
@@ -60,7 +59,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   (`km.silu`'s) still runs Newton's steps at fewer cycles a lane. **Scalar float
   math** falls back to soft-float (`__mulsf3`, `__gtsf2`: function calls, 0.9 KB of program memory). `checks.py` warns
   about both.
-- **The bfp16 8x8x8 MMUL** (`mac_8x8_8x8T`) is the only hardware matrix path; bf16 `aie::mmul` is emulated.
+- **The bfp16 8x8x8 MMUL** (`mac_8x8_8x8T`) is the only hardware matrix path; a bf16 one is emulated.
 
 ## fp32 through bf16 splits
 
@@ -71,12 +70,12 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 | `al::mulc(x, c)` | fp32 `x` times an exact bf16 constant `c` | 2 | ~2^-16 rel. |
 | `al::mul_hilo<Hi, Lo>(x)` | fp32 `x` times an fp32 constant `Hi + Lo` | 3 | ~2^-16 rel. |
 | `al::mulff(a, b)` | fp32 x fp32 | 3 | ~2^-16 rel. |
-| `al::bf16_hilo` | a scale as bf16 hi + lo for a vector-wide multiply | | |
+| `al::split2(v, hi, lo)` of a scalar | a scale as bf16 hi + lo for a vector-wide multiply | | |
 
 - Each split costs 2 conversions and a subtraction. A chain of splits adds 20-30 cycles of latency.
 - Split a factor that a loop keeps before the loop (`al::split2`, then `al::mulff(x, hi, lo)`): Peano does not hoist an
   invariant operand's conversions out of a loop that converts bf16 to fp32 (Gemma's `o / l`: II 14 -> 8).
-- `x²` for a bf16 `x` is exact in fp32 with a single `aie::mul(x, x)`.
+- `x²` for a bf16 `x` is exact in fp32 with a single `al::mul(x, x)`.
 
 ## LUTs and their errors
 
@@ -114,7 +113,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 2. `f = x - n`, with `|f| <= 0.5`.
 3. Compute `2^f` with a polynomial whose coefficients are fitted with bf16 rounding points (degree 2: `c1 = 0.6996`,
    `c2 = 0.236`; or `km.exp2`'s cubic).
-4. Shift `n` into the exponent field (`upshift(n, 23)`) and add it to the polynomial's bits. Range handling: either
+4. Shift `n` into the exponent field (`al::shl(n, 23)`) and add it to the polynomial's bits. Range handling: either
    clamp `x` at `-126` in fp32 first (a masked score of `-1e30` becomes `2^-126`, or exact `0` from `-127` downward
    with `below="zero"`), or clamp `n` **as an integer** (`below="int"`: avoids fp32 max for inputs above `-2^22`).
 
@@ -128,7 +127,7 @@ is fixed at 1 (2^-21.1; `2^n` stays exact, and a free constant 1 + 2^-23 made `s
 steps `c + f p`, each one MAC chain: the constant in the accumulator plus three bf16 products of `f`'s and `p`'s parts
 (`fh ph`, `fh pl`, `fl ph`; `f` split once). 2^-17.2 relative, 112 cycles and 464 B at 16 lanes out of line, against
 191 cycles and 704 B (2^-16.5) for `e^(f ln 2)`'s degree-6 Taylor polynomial through `al::mulff` and an fp32 add per
-step: the minimax fit needs one degree less, and the constant rides in the accumulator. With it and `aie::inv`,
+step: the minimax fit needs one degree less, and the constant rides in the accumulator. With it and `al::inv`,
 `km.sigmoid(16)` takes 203 cycles instead of 407, `km.softplus(16)` 377 instead of 580.
 
 ### exp2 without a table or fp32 vectors
@@ -151,7 +150,7 @@ cycles and 3 KB like the SiLU table.
 ### Softmax in the MMUL panel layout (decode attention)
 
 - Keep scores as 8x8 accumulator panels (lane `8q + k`).
-- Compute row max using `shuffle_down_rotate` by 1, 2, and 4 with max.
+- Compute row max using `al::rotate_down` by 1, 2, and 4 with max.
 - Take a per-query integer reference max from the first KV chunk (+1), compute `P = 2^(s - m)` with the clamp above,
   and skip `O` rescaling.
 - This breaks if attention sinks appear after the first chunk: in MiniCPM-V's ViT, later scores exceed the first 32
@@ -195,16 +194,19 @@ Sigmoids as bytes `round(255 s)` (Qwen4's HC gates, GemmQd `c_u8`): `km.SIGMOID2
 whose bf16 is the byte itself from 128 on (one rounding; below, a grid of 1/2 or finer rounded half to even). Bytes of
 the bf16 sigmoid round twice (its grid on [0.5, 1) is 1/256, the bytes' 1/255): -0.08 byte of bias, every mismatch
 low. Convert with `bfloat16_to_int(v, 8)` (256 y, exact) and an acc32 SRS by 8 to `uint8`, saturating: II 5 per 64;
-`aie::to_fixed<int16>` of bf16 is aie_api's magic-number emulation, II 23. The table pass stays the cost (~0.4 cycles
+a conversion to int16 by a magic number added in fp32 is II 23. The table pass stays the cost (~0.4 cycles
 a value); `vtanh` (`(1 + tanh(x / 2)) / 2`) runs at II 10 per 32 but is 1.7 bf16 ULP of tanh, up to 0.85 byte.
 
 ### SiLU (GemmQ's gate/up epilogue: `vtanh` + small-|x| fit, `km.silu_tanh`)
 
 - `vtanh` form (`al::tanh_acc` / `al::exp2_acc`): `u (1 + tanh(u))`, where `u = x / 2`. Below `x = -3`, switch to
-  `u * 2^(x log2e) * (1 + |t|)`; the `exp2` tail avoids cancellation against `vtanh`'s saturation. II 10 per 32 lanes.
+  `u * 2^(x log2e) * (1 + |t|)`; the `exp2` tail avoids cancellation against `vtanh`'s saturation. II 13 per 64 lanes
+  (unrolled by 2).
 - `silu_small` fixes `|x| < 2.5` (where `vtanh` error increased first-token KL by 2.6x) using a bf16 fit
   `u + s * (P0 + P1 s + P2 s²)` with `s = u²`. Run it as a **second in-place loop**; combining both into one loop
-  prevents pipelining (48-59 cycles per 32 lanes).
+  prevents pipelining (48-59 cycles per 32 lanes). Give each loop a `noinline` function of its own: a function's
+  constants are built at its entry and hold registers across the other loop too (in one function II 21 instead of 13
+  per 64 lanes, and 12 instead of 10 per 32).
 - This form is too coarse for a recurrent state: on a 128-token GDN state it produced 2.6x the error of exact SiLU
   (6.7e-3 vs 2.6e-3; starting the `vexp2` tail at `-2.5` raised that to 3.4x). Using the identity `a (1 + t)` for
   `x >= 0` and `a e^x (1 - t)` for `x < 0` (since `1 + t = e^x (1 - t)`, avoiding cancellation), with `e^x` in a
@@ -226,7 +228,7 @@ cubic). On the GDN state, the quadratic's error is negligible (3.14e-3 vs 3.08e-
 ### tanh of fp32 x at fp32 precision (`km.tanh`: Inkling's decode blend)
 
 `sign(x) (1 - e) / (1 + e)` with `e = e^-2|x|` from `km.exp`'s fp32 form (`-2|x|` exact from the bits) and `1 / (1 + e)`
-by `aie::inv`: 2^-14.1 of `max(|tanh x|, 2^-8)` (`1 - e` cancels near 0: 2^-15.6 absolute). An array runs the chain
+by `al::inv`: 2^-14.1 of `max(|tanh x|, 2^-8)` (`1 - e` cancels near 0: 2^-15.6 absolute). An array runs the chain
 out of line, 64 lanes a call, in a loop: Inkling's 288 values take 1788 cycles (6.2 a value; a 32-lane call 7.3 a value,
 a 16-lane one 11.7). Measured against the chain of a Taylor exp2 and Newton steps (2498 cycles): one L1 pass over the array per step of the chain (the
 range reduction, each polynomial step, the guess, each Newton step, the quotient) 4287 cycles in 2.8 KB of code; the chain
@@ -255,7 +257,7 @@ cycles per element.
   each: `p + n` is panel n after p), and the panel streams (`al::BIn`, `al::BInR`, `al::BOut`) take panel pointers.
 - **Loads**: 576-bit blocks load only via FIFO pops (`vlda / vldb.pop.576`). Each input stream occupies one of the 2
   `lf` registers, so at most two input streams can be live at once.
-- **Fills and seeks**: `aie_api`'s stream refills once every 8 pops, anchored at pop 0. Calling `seek(p)` with
+- **Fills and seeks**: a panel stream refills once every 8 pops, anchored at pop 0. Calling `seek(p)` with
   `p % 8 != 0` returns garbage later. Either create streams inside the loop iteration, or keep a persistent stream and
   `seek` by multiples of 8 (`seek` resets the counter). Otherwise a stream carried across loop iterations refills before
   every pop.
@@ -278,7 +280,7 @@ cycles per element.
 
 ## Rounding
 
-- The default rounding mode is floor. Set `aie::set_rounding(aie::rounding_mode::conv_even)` at the entry of every
+- The default rounding mode is floor. Set `set_rnd(rnd_conv_even)` at the entry of every
   kernel that performs rounding; the mode is per-core state that persists across kernels.
 - Any kernel that relies on a previous kernel to set the mode will silently truncate every tile when that earlier
   kernel is absent (on a GEMM, KL jumps from 0.0008 to 0.038).
@@ -287,7 +289,7 @@ cycles per element.
 ## Model-level accuracy rules (found on Gemma 4)
 
 - Any scale factor that multiplies an entire vector (such as `1 / rms`) must be passed as bf16 hi + lo
-  (`al::bf16_hilo`), never rounded to a single bf16.
+  (`al::split2`), never rounded to a single bf16.
 - Cached K: using one 7-bit bfp16 block per 8 dims shifts a position's scores coherently, which softmax turns into
   output error on short vectors (Gemma and Llama keep hi + lo blocks for K). At `head_dim` 256 this averages out, so
   qwen35 uses one block per 8 dims for K. On Qwen3.8-27B, K hi alone vs. hi + lo gives: 512 teacher-forced tokens KL

@@ -3,15 +3,10 @@ template <int NO>
 __attribute__((noinline, minsize)) void {{ p }}_qpan(const float *__restrict q, al::panel *__restrict out)
 {
     al::BOut<> po(out);
-    for (int db = 0; db < {{ ND }}; db++) {
+    for (int db = 0; db < {{ ND }}; db++, q += 8) {  // (walked: q + 8 db recomputes each octet's address)
         AIE_LOOP_UNROLL_FULL
-        for (int o = 0; o < NO; o++) {
-            aie::vector<float, 64> v;
-{% for r in range(8) %}
-            v.insert({{ r }}, aie::load_v<8>(q + {{ HD }} * (8 * o + {{ r }}) + 8 * db));
-{% endfor %}
-            po.push(aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>());
-        }
+        for (int o = 0; o < NO; o++)
+            po.push(al::to_bfp16(al::load_rows<8, 8>(q + {{ 8 * HD }} * o, {{ HD }})));
     }
 }
 

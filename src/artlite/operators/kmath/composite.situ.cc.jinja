@@ -1,14 +1,14 @@
 {% macro term(src) %}
             const float *__restrict k = {{ name }}_c + 8 * j;
-            const aie::vector<float, 16> x = al::fclamp(aie::load_v<16>({{ src }} + e), k[0]);
-            const aie::vector<float, 16> z = al::mulff(x, x);
-            aie::vector<float, 16> P = aie::broadcast<float, 16>(k[4]), d = aie::broadcast<float, 16>(k[7]);
+            const al::vec<float, 16> x = al::clamp(al::load<16>({{ src }} + e), k[0]);
+            const al::vec<float, 16> z = al::mulff(x, x);
+            al::vec<float, 16> P = al::broadcast<float, 16>(k[4]), d = al::broadcast<float, 16>(k[7]);
             AIE_LOOP_NO_UNROLL
             for (int i = 3; i > 0; i--) {  // (Horner: P's k[3] .. k[1], Q's k[6], k[5], then 1)
-                P = aie::add(al::mulff(P, z), aie::broadcast<float, 16>(k[i]));
-                d = aie::add(al::mulff(d, z), aie::broadcast<float, 16>(i > 1 ? k[i + 3] : 1.0f));
+                P = al::add(al::mulff(P, z), k[i]);
+                d = al::add(al::mulff(d, z), i > 1 ? k[i + 3] : 1.0f);
             }
-            const aie::vector<float, 16> n = al::mulff(x, P);
+            const al::vec<float, 16> n = al::mulff(x, P);
 {% endmacro %}
 // situ(g, u) = 4 tanh(g / 4) sigmoid(g) lb tanh(u / lb) (lb = {{ lb }}: Inkling's experts' activation, kmath.situ) of n fp32
 // values (a multiple of 16) into g: with s = tanh(g / 4), t = tanh(u / lb), 2 lb s (1 + s)^2 / (1 + s^2) t, each tanh
@@ -21,14 +21,14 @@ alignas(64) static const float {{ name }}_c[16] = { {% for v in c %}{{ v }}, {% 
 {
     AIE_LOOP_NO_UNROLL
     for (int e = 0; e < n; e += 16) {
-        aie::vector<float, 16> N, D;
+        al::vec<float, 16> N, D;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 2; j++) {  // (s: n (d + n)^2 / d (d^2 + n^2), then times t)
 {{ term("(j ? u : g)") }}
-            const aie::vector<float, 16> a = aie::add(n, d), q = aie::add(al::mulff(n, n), al::mulff(d, d));
+            const al::vec<float, 16> a = al::add(n, d), q = al::add(al::mulff(n, n), al::mulff(d, d));
             N = al::mulff(j ? N : al::mulff(a, a), n);  // (one site for both terms: s's three products, needed or not)
             D = al::mulff(j ? D : q, d);
         }
-        aie::store_v(g + e, al::mulff(N, {{ recip }}(D)));
+        al::store(g + e, al::mulff(N, {{ recip }}(D)));
     }
 }

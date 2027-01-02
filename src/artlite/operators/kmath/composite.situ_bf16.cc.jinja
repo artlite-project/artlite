@@ -4,40 +4,40 @@
 // (kmath.SITU_TANH; per term [clamp, p0 .. p3, q1 .. q3] of g and u themselves, t's P times 2 lb), the coefficients
 // added in fp32; N / D through one reciprocal (D >= 1: an estimate from the bf16 bits, two Newton steps r + r (1 - D r));
 // {{ bound }} of max(|situ|, 1) (fp32's form, kmath.situ: ~30x the cycles).
-[[clang::always_inline]] inline void {{ name }}_term(aie::vector<bfloat16, 32> v, aie::vector<bfloat16, 32> &n,
-                                                   aie::vector<bfloat16, 32> &d, float c, float p0, float p1, float p2,
+[[clang::always_inline]] inline void {{ name }}_term(al::vec<bfloat16, 32> v, al::vec<bfloat16, 32> &n,
+                                                   al::vec<bfloat16, 32> &d, float c, float p0, float p1, float p2,
                                                    float p3, float q1, float q2, float q3)
 {
-    const aie::vector<bfloat16, 32> x = aie::max(aie::min(v, aie::broadcast<bfloat16, 32>(c)),
-                                                 aie::broadcast<bfloat16, 32>(-c));
-    const aie::vector<bfloat16, 32> z = aie::mul(x, x).template to_vector<bfloat16>();
-    aie::vector<bfloat16, 32> P = aie::broadcast<bfloat16, 32>(p3), Q = aie::broadcast<bfloat16, 32>(q3);
-    P = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(p2)), P, z).template to_vector<bfloat16>();
-    Q = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(q2)), Q, z).template to_vector<bfloat16>();
-    P = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(p1)), P, z).template to_vector<bfloat16>();
-    Q = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(q1)), Q, z).template to_vector<bfloat16>();
-    P = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(p0)), P, z).template to_vector<bfloat16>();
-    d = aie::mac(aie::accum<accfloat, 32>(aie::broadcast<float, 32>(1.0f)), Q, z).template to_vector<bfloat16>();
-    n = aie::mul(x, P).template to_vector<bfloat16>();
+    const al::vec<bfloat16, 32> x = al::max(al::min(v, c),
+                                            -c);
+    const al::vec<bfloat16, 32> z = al::to_bf16(al::mul(x, x));
+    al::vec<bfloat16, 32> P = al::broadcast<bfloat16, 32>(p3), Q = al::broadcast<bfloat16, 32>(q3);
+    P = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(p2)), P, z));
+    Q = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(q2)), Q, z));
+    P = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(p1)), P, z));
+    Q = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(q1)), Q, z));
+    P = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(p0)), P, z));
+    d = al::to_bf16(al::mac(al::acc<32>(al::broadcast<float, 32>(1.0f)), Q, z));
+    n = al::to_bf16(al::mul(x, P));
 }
 
-{{ attr }} aie::vector<bfloat16, 32> {{ name }}(aie::vector<bfloat16, 32> g, aie::vector<bfloat16, 32> u)
+{{ attr }} al::vec<bfloat16, 32> {{ name }}(al::vec<bfloat16, 32> g, al::vec<bfloat16, 32> u)
 {
-    aie::vector<bfloat16, 32> ng, dg, nu, du;
+    al::vec<bfloat16, 32> ng, dg, nu, du;
     {{ name }}_term(g, ng, dg, {{ c[:8] | join(", ") }});
     {{ name }}_term(u, nu, du, {{ c[8:] | join(", ") }});
     // (s = ng / dg: 2 s (1 + s)^2 / (1 + s^2) = 2 ng (dg + ng)^2 / (dg (dg^2 + ng^2)); t's 2 lb in nu)
-    const aie::vector<bfloat16, 32> a = aie::add(ng, dg);
-    const aie::vector<bfloat16, 32> q = aie::mac(aie::mul(ng, ng), dg, dg).template to_vector<bfloat16>();
-    const aie::vector<bfloat16, 32> a2 = aie::mul(a, a).template to_vector<bfloat16>();
-    const aie::vector<bfloat16, 32> N = aie::mul(aie::mul(a2, ng).template to_vector<bfloat16>(), nu).template to_vector<bfloat16>();
-    const aie::vector<bfloat16, 32> D = aie::mul(aie::mul(q, dg).template to_vector<bfloat16>(), du).template to_vector<bfloat16>();
-    aie::vector<bfloat16, 32> r = aie::sub(aie::broadcast<int16_t, 32>(0x7EF3), D.template cast_to<int16_t>()).template cast_to<bfloat16>();
-    const aie::accum<accfloat, 32> one(aie::broadcast<float, 32>(1.0f));
+    const al::vec<bfloat16, 32> a = al::add(ng, dg);
+    const al::vec<bfloat16, 32> q = al::to_bf16(al::mac(al::mul(ng, ng), dg, dg));
+    const al::vec<bfloat16, 32> a2 = al::to_bf16(al::mul(a, a));
+    const al::vec<bfloat16, 32> N = al::to_bf16(al::mul(al::to_bf16(al::mul(a2, ng)), nu));
+    const al::vec<bfloat16, 32> D = al::to_bf16(al::mul(al::to_bf16(al::mul(q, dg)), du));
+    al::vec<bfloat16, 32> r = al::cast<bfloat16>(al::sub(al::broadcast<int16_t, 32>(0x7EF3), al::cast<int16_t>(D)));
+    const al::acc<32> one(al::broadcast<float, 32>(1.0f));
     AIE_LOOP_UNROLL_FULL
     for (int k = 0; k < 2; k++) {
-        const aie::vector<bfloat16, 32> e = aie::msc(one, D, r).template to_vector<bfloat16>();
-        r = aie::mac(aie::accum<accfloat, 32>(r), r, e).template to_vector<bfloat16>();
+        const al::vec<bfloat16, 32> e = al::to_bf16(al::msc(one, D, r));
+        r = al::to_bf16(al::mac(al::acc<32>(r), r, e));
     }
-    return aie::mul(N, r).template to_vector<bfloat16>();
+    return al::to_bf16(al::mul(N, r));
 }

@@ -372,7 +372,7 @@ __attribute__((noinline)) void vs_scale(const float *__restrict x, float *__rest
 {
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++)  // loop b
-        aie::store_v(y + 16 * b, aie::add(aie::load_v<16>(x + 16 * b), aie::load_v<16>(y + 16 * b)));
+        al::store(y + 16 * b, al::add(al::load<16>(x + 16 * b), al::load<16>(y + 16 * b)));
 }
 
 }  // namespace
@@ -399,7 +399,7 @@ def test_search_report(tmp_path: Path) -> None:
     variant whose source and compiler flags equal an earlier one's is measured once, one with other flags is compiled
     separately."""
     variants = [Variant("base"), Variant("post", pragma=POST), Variant("none", pragma=""),
-                Variant("sub", subs=[("aie::add(", "aie::sub(")]), Variant("same", params={"flags": ()}),
+                Variant("sub", subs=[("al::add(", "al::sub(")]), Variant("same", params={"flags": ()}),
                 Variant("flag", params={"flags": ("-mllvm", "--enable-aie-zol-without-minitercount=false")})]
     result = search(_Flagged, {}, functions=["vs_scale"], variants=variants, totals=["vs_entry"],
                     out_dir=tmp_path)

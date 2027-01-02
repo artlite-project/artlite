@@ -107,22 +107,32 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - Reuse the shared pieces instead of copying (`artlite/operators/`, the headers in `artlite/include/`): `kmath/`
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
-  `km.p_pass1`, `km.p_pass2`), `fp32.h` (`inv_rms`; an fp32 value's bf16 hi / lo parts: `al::split2`, its product with
-  another: `al::mulff`; fp32 compares, max / min and powers of two from the bits, which aie_api emulates: `al::fmax`,
-  `al::flt`, `al::ldexp`; -|x| in one op: `al::fnabs`), `intmac.h` (exact products in an fp32's low bits:
-  `al::mac_up16`, `al::sub_up16`), `panels.h` (bfp16 panels: `al::panel` arrays, `al::copy_panels`, the panel streams
-  `al::BIn` / `al::BInR` / `al::BOut`, and `al::BInP`, whose pops name their bank
-  one by one; two products on a loop's accumulator in one instruction: `al::mac2`, `al::addmac`), `attn.h` (the attention preps'
-  stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`; V records), `mem.h` (copies, banks and
-  addresses: `al::copy`, `al::bank`, `al::step`), `shuffles.h` (lane permutations, named by what the lanes become:
-  vectors from 128-bit pieces `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes
-  `al::row8_max`, `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`, `ROWS`, the shim
-  DMA's limits, `linear_tap`, `stream_walk`, a core's loop over a chunk's steps: `steps`), `bfp16.py` (host bfp16ebs8
-  conversions and panels),
-  `l1_layout.py` (`pin_l1_buffers`; a memtile object as a ring: `ring_pools`), `util.py`
-  (template `Attr`, workspace `regions` and their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
-  A size that an argument's type carries is the helper's last template parameter and is left out of the call
-  (`al::mulff(a, b)`, `al::mul_hilo<Hi, Lo>(x)`), as `aie::mul` does.
+  `km.p_pass1`, `km.p_pass2`), the headers (next item), `design.py` (`COLS`, `ROWS`, the shim DMA's limits,
+  `linear_tap`, `stream_walk`, a core's loop over a chunk's steps: `steps`), `bfp16.py` (host bfp16ebs8 conversions
+  and panels), `l1_layout.py` (`pin_l1_buffers`; a memtile object as a ring: `ring_pools`), `util.py` (template `Attr`,
+  workspace `regions` and their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
+- Kernels are written against the headers in `artlite/include/` (namespace `al`; every kernel gets all of them through
+  `operators.h`), which wrap the intrinsics of Peano's `aie2p` headers:
+  - The types: `al::vec<T, N>` (one register of 128 to 512 bits, or several of 512), `al::acc<N>` / `al::iacc<N>` (fp32 /
+    int32 lanes in an accumulator), `al::mask<N>` (a bit per lane). Vectors and accumulators convert from and to
+    Peano's native types, so an intrinsic takes and gives them (a mask goes in as `m.bits` and comes back as
+    `al::mask<N>(word)`): call one directly where no helper names the op.
+  - Free functions that deduce the element type and the sizes from their arguments; a size in `<>` is the result's
+    (`al::extract<16>(v, i)`, `al::srs<int8>(acc, shift)`, `al::mulff(a, b)`). Only access to a vector's lanes is a member
+    (`v[i]`, `v.set(i, x)`, `v.insert(i, part)`).
+  - A function is one op per 512-bit register (or accumulator) unless its comment says otherwise. Narrower vectors go
+    through the low lanes of a register at no cost; a shape without an instruction (a transpose of other sizes,
+    `al::addsub` of less than a register, an integer product of other than 64 bytes) is a compile error. Only
+    `al::inv` / `al::invsqrt` of a vector are a scalar op per lane. fp32 has no vector multiplier and no compare:
+    `al::mulff` and `al::split2` multiply through bf16 hi / lo parts, and compares, `max` / `min` and powers of two
+    (`al::ldexp`) come from the bits, one op against a constant.
+  - `panels.h`: bfp16 panels (`al::BV` in registers, `al::panel` arrays in memory) and their streams `al::BIn` / `al::BInR` /
+    `al::BOut`, whose pops can name their memory bank one by one; two products on a loop's accumulator in one instruction
+    (`al::mac2`, `al::addmac`). `mem.h`: copies, pitched rows, banks, addresses (`al::copy`, `al::load_rows`, `al::bank`,
+    `al::step`). `shuffles.h`: lane permutations, named by what the lanes become (the scheme is in its header comment).
+    `lookup.h`: parallel table reads (`al::table_bases`, `al::lookup`). `attn.h`, `intmac.h`: what several kernels share.
+  - A new helper states its op count, keeps to one register width, and is measured in the loops that use it (the
+    schedule ledger): a form with fewer ops can lose where it holds a register longer.
   A kernel reads its buffers through types, never through byte offsets cast to pointers. A workspace is a
   `region_struct` (`ws->sc`), an object of mixed contents is a small struct or union (a record that holds its panels
   and then its gates), and a buffer of panels is an `al::panel` array. A parameter takes the type its buffer holds;
@@ -191,11 +201,11 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   (at its first dispatch, or once its device address is asked for), which is often after the host's writes.
 - No kernel statics in fused or overlay designs (rewritten on every reconfiguration; they also collide with pinned
   L1 buffers): scratch and tables are worker `Buffer`s. Every kernel entry that rounds sets
-  `aie::set_rounding(conv_even)` before it rounds (the default is floor, and the mode is per-core state).
+  `set_rnd(rnd_conv_even)` before it rounds (the default is floor, and the mode is per-core state).
 - Multiplier configurations: only the modes of Peano's header (`aie2p_vmult.h`), through its intrinsics or
   `aie2p_compute_control`. Others compute what they seem to on one chip and something else on another (configuration 0,
   bytes times nibbles: right on Strix Halo, wrong on Krackan Point); `tests/operators/test_kernel_source.py` checks it.
-- 128-byte vector loads need 64-byte alignment: an unaligned `load_v<64>` of bf16 silently rounds the address down.
+- 128-byte vector loads need 64-byte alignment: an unaligned `al::load<64>` of bf16 silently rounds the address down.
 - Shim BDs: innermost dimension <= 1023 words (`array.sequence` rewrites a runtime sequence's longer walk as another
   one over the same words, and raises where none exists); at most 4 queued tasks per shim channel.
 - Host-built transactions (overlays): read the npu-overlay skill before writing or changing one, or adding an op to an
@@ -271,6 +281,8 @@ the models dir, else from the Hugging Face repository by range requests, a few M
 `record --model-files` builds the apps present from their files instead (the same rows).
 `record` alone prints the differences worst first (lost pipelining, II / spills up, cores below 256 B free): a
 toolchain bump's survey; loops that only moved (lines above them in their function changed) come last, as "loops moved".
+A function that loops a run-time number of times has no cycles in the ledger: what a change did to it shows only in its
+loops' II, stages and spills, and in its bytes.
 `rank APP` (`-p 1024`: the chunk's length): a prefill chunk's kinds of items by their busiest
 cores' static cycles and its loops by weight and by slack (II above the resource bound): which kernel work a
 session can win back.
@@ -357,8 +369,6 @@ Markdown that people can read too; each skill's description says when to load it
 
 ## References
 
-- AIE API headers: `src/artlite/include/aie_api/`, a copy of mlir-aie's `third_party/aie_api/`
-  (Xilinx/aie_api, commit 4b0abcc4).
 - Design idioms (`artlite.iron` keeps the names of MLIR-AIE's IRON): mlir-aie's
   `{programming_guide,programming_examples,mlir_exercises}` (large; grep).
 - Peano backend (scheduler, pipeliners): llvm-aie's `llvm/lib/Target/AIE/`; the `__builtin_aie2p_*`

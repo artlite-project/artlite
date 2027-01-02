@@ -26,16 +26,16 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
     const bfloat16 *__restrict po = o;
     bfloat16 *__restrict pv = ivt;
     AIE_LOOP_NO_UNROLL
-    AIE_TRY_INITIATION_INTERVAL(90)  // (II 35; not pipelined without a target)
+    AIE_TRY_INITIATION_INTERVAL(90) AIE_LOOP_SUBTREE_PRESSURE  // (II 30, 34 without the second; not pipelined without the first)
     for (int th = 0; th < 16; th++) {
-        aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
+        al::acc<32> ss = al::mul_square(al::load<32>(po));  // (the first block's squares start the sum)
         AIE_LOOP_UNROLL_FULL
-        for (int i = 0; i < {{ D }}; i += 32)
-            ss = aie::mac_square(ss, aie::load_v<32>(po + i));
-        aie::vector<bfloat16, 32> h, l;
-        al::bf16_hilo(al::inv_rms<{{ D }}>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f), h, l);
-        aie::store_v(pv, h);
-        aie::store_v(pv + 32, l);
+        for (int i = 32; i < {{ D }}; i += 32)
+            ss = al::mac_square(ss, al::load<32>(po + i));
+        al::vec<bfloat16, 32> h, l;
+        al::split2(al::inv_rms<{{ D }}>(al::reduce_add(al::to_f32(ss)), {{ eps }}f), h, l);
+        al::store(pv, h);
+        al::store(pv + 32, l);
         po += {{ D }};
         pv += 64;
     }
@@ -57,16 +57,16 @@ void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
     dims_2d_t dnw = dims_2d_from_steps({{ D // 32 }}, 64, 0);  // (the weight's blocks, again per row)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int j = 0; j < {{ 16 * D // 32 }}; j++) {
-        const aie::vector<bfloat16, 32> ov = aie::load_v<32>(po), sv = aie::load_v<32>(ps);
-        const aie::vector<float, 32> v1 =
-            aie::mac(aie::mul(ov, aie::load_v<32>(piv)), ov, aie::load_v<32>(piv + 32)).template to_vector<float>();
-        aie::vector<bfloat16, 32> v1h, v1l;
+        const al::vec<bfloat16, 32> ov = al::load<32>(po), sv = al::load<32>(ps);
+        const al::vec<float, 32> v1 =
+            al::to_f32(al::mac(al::mul(ov, al::load<32>(piv)), ov, al::load<32>(piv + 32)));
+        al::vec<bfloat16, 32> v1h, v1l;
         al::split2(v1, v1h, v1l);
-        const aie::vector<bfloat16, 32> wh = aie::load_v<32>(pn), wl = aie::load_v<32>(pn + 32);
-        const aie::vector<float, 32> v2 = aie::mac(aie::mac(aie::mul(v1h, wh), v1h, wl), v1l, wh).template to_vector<float>();
-        aie::vector<bfloat16, 32> v2h, v2l;
+        const al::vec<bfloat16, 32> wh = al::load<32>(pn), wl = al::load<32>(pn + 32);
+        const al::vec<float, 32> v2 = al::to_f32(al::mac(al::mac(al::mul(v1h, wh), v1h, wl), v1l, wh));
+        al::vec<bfloat16, 32> v2h, v2l;
         al::split2(v2, v2h, v2l);
-        aie::store_v(py, aie::mac(aie::mul(v2h, sv), v2l, sv).template to_vector<float>());
+        al::store(py, al::to_f32(al::mac(al::mul(v2h, sv), v2l, sv)));
         po += 32;
         ps += 32;
         py += 32;
@@ -81,7 +81,7 @@ void {{ p }}_pair(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, al::p
 {
     const bfloat16 *__restrict o = u;
     const bfloat16 *__restrict z = u + {{ OBJ }};
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const float *__restrict nw = ws->nw;
     float *__restrict y = ws->y;
     bfloat16 *__restrict zs = ws->zs;
@@ -89,24 +89,18 @@ void {{ p }}_pair(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, al::p
     bfloat16 *__restrict nwt = ws->nwt;
     {{ silu }}<{{ OBJ }}>(z, zs);
     for (int i = 0; i < {{ D // 32 }}; i++) {
-        const aie::vector<float, 32> w = aie::load_v<32>(nw + 32 * i);
-        aie::vector<bfloat16, 32> h, l;
+        const al::vec<float, 32> w = al::load<32>(nw + 32 * i);
+        al::vec<bfloat16, 32> h, l;
         al::split2(w, h, l);
-        aie::store_v(nwt + 64 * i, h);
-        aie::store_v(nwt + 64 * i + 32, l);
+        al::store(nwt + 64 * i, h);
+        al::store(nwt + 64 * i + 32, l);
     }
     {{ p }}_rms16(o, ivt);
     {{ p }}_rmsw(o, zs, ivt, nwt, y);
     al::BOut<> pb(out);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 32; kb++) {
-        const float *__restrict py = y + 8 * kb;
-        const aie::vector<float, 64> v = aie::concat(
-            aie::concat(aie::concat(aie::load_v<8>(py), aie::load_v<8>(py + 256)),
-                        aie::concat(aie::load_v<8>(py + 512), aie::load_v<8>(py + 768))),
-            aie::concat(aie::concat(aie::load_v<8>(py + 1024), aie::load_v<8>(py + 1280)),
-                        aie::concat(aie::load_v<8>(py + 1536), aie::load_v<8>(py + 1792))));
-        pb.push(aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>());
+        pb.push(al::to_bfp16(al::load_rows<8, 8>(y + 8 * kb, 256)));
     }
 }
 

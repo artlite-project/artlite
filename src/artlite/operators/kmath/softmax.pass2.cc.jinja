@@ -3,7 +3,7 @@ template <int N>
 {{ attr }} void {{ name }}({% if split %}const bfloat16 *__restrict pP, const bfloat16 *__restrict pF{% else %}const al::pstep *__restrict p0, const al::pstep *__restrict p1{% endif %}, {{ "float *__restrict l, " if lsum is not none }}al::panel *__restrict pp{{ ", al::panel *__restrict pl" if lo }})
 {
 {% if rounding %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% endif %}
     al::BOut<> po(pp);
 {% if lo %}
@@ -11,32 +11,32 @@ template <int N>
     const al::BV nI = al::neg_eye();
 {% endif %}
 {% if lsum is not none %}
-    aie::accum<accfloat, 32> l0(aie::load_v<32>(l)), l1(aie::load_v<32>(l + {{ lsum }}));
+    al::acc<32> l0(al::load<32>(l)), l1(al::load<32>(l + {{ lsum }}));
 {% endif %}
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < N; t++) {
 {% if split %}
-        aie::accum<accfloat, 32> r[2];
+        al::acc<32> r[2];
         AIE_LOOP_UNROLL_FULL
         for (int u = 0; u < 2; u++) {
-            r[u] = {{ poly }}(aie::load_v<32>(pP + 32 * u), aie::load_v<32>(pF + 32 * u));
+            r[u] = {{ poly }}(al::load<32>(pP + 32 * u), al::load<32>(pF + 32 * u));
         }
-        const aie::accum<accfloat, 32> r0 = r[0], r1 = r[1];
+        const al::acc<32> r0 = r[0], r1 = r[1];
 {% else %}
-        const aie::accum<accfloat, 32> r0 = {{ poly }}(aie::load_v<32>(p0->pf.P), aie::load_v<32>(p0->pf.f));
-        const aie::accum<accfloat, 32> r1 = {{ poly }}(aie::load_v<32>(p1->pf.P), aie::load_v<32>(p1->pf.f));
+        const al::acc<32> r0 = {{ poly }}(al::load<32>(p0->pf.P), al::load<32>(p0->pf.f));
+        const al::acc<32> r1 = {{ poly }}(al::load<32>(p1->pf.P), al::load<32>(p1->pf.f));
 {% endif %}
 {% if lsum is not none %}
-        l0 = aie::add(l0, r0);
-        l1 = aie::add(l1, r1);
+        l0 = al::add(l0, r0);
+        l1 = al::add(l1, r1);
 {% endif %}
 {% if lo %}
         al::BV h, lo;
-        al::split_hilo(aie::concat(r0, r1), nI, h, lo);
+        al::split_hilo(al::concat(r0, r1), nI, h, lo);
         po.push(h);
         pol.push(lo);
 {% else %}
-        po.push(aie::concat(r0, r1).template to_vector<bfp16ebs8>());
+        po.push(al::to_bfp16(al::concat(r0, r1)));
 {% endif %}
 {% if split %}
         pP += 64;
@@ -47,7 +47,7 @@ template <int N>
 {% endif %}
     }
 {% if lsum is not none %}
-    aie::store_v(l, l0.template to_vector<float>());
-    aie::store_v(l + {{ lsum }}, l1.template to_vector<float>());
+    al::store(l, al::to_f32(l0));
+    al::store(l + {{ lsum }}, al::to_f32(l1));
 {% endif %}
 }

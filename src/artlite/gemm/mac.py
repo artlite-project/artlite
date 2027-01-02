@@ -52,9 +52,9 @@ def render_mac(*, name: str = MAC, k: int, split: bool = False, f32: bool = Fals
     (``split``: ``name<M, N>(pA, pB, pB1, pCld, pCst, h)``, B in halves, the module docstring; ``f32``: an fp32 C
     stripe, II 32 per 16x16 block at k 64 (33 in the DiT's loop over k-tiles) and 19 at k 32: the accumulators' loads
     take load port a, both panel streams port b, but at k 64 for 4 of a block's 16 A pops, on port a beside B's
-    (``al::BInP``: with A and B in one 16 KB region those cycles stall, and a block takes about as long as with every
-    pop on port b); ``nbr_arg``: the stripe's 16-row bands a runtime argument ``nbr`` (M: their maximum), the same
-    schedule;
+    (``a_stream.pop<aie_dm_resource::a>()``: with A and B in one 16 KB region those cycles stall, and a block takes
+    about as long as with every pop on port b); ``nbr_arg``: the stripe's 16-row bands a runtime argument ``nbr`` (M:
+    their maximum), the same schedule;
     ``pats``: the walks of the 16-row bands' A (``seek_byte`` after each block: rewind by the block's 2 k / 8 panels, at
     a band's end the move to the next band's first panel, wherever it is), of B (``seek_byte`` after each block: to the
     next block's panels) and of C (``add_3d_ptr``; one iterator per pointer) are the caller's ``patA``, ``patB``,
@@ -64,6 +64,6 @@ def render_mac(*, name: str = MAC, k: int, split: bool = False, f32: bool = Fals
     # (every block pops a multiple of 8 panels per stream)
     assert k % 32 == 0
     assert not (nbr_arg and split) and not (pats and split) and not (c_row and not pats)
-    assert not (split and f32 and k == 64)  # (al::BInP has no 3-D seek in panels)
+    assert not (split and f32 and k == 64)  # (no operator has them together)
     return _MAC_TPL.render(name=name, k=k, split=split, f32=f32, nbr_arg=nbr_arg, pats=pats,
                            c_row=c_row)

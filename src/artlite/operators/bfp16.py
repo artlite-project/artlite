@@ -4,8 +4,8 @@ A bfp16ebs8 block is 8 values with one shared exponent byte E and 8 int8
 mantissas m: value = m * 2^(E - 133), stored as 9 bytes [E, m0..m7] (the AIE2P
 block convention; ``sizeof(bfp16ebs8) == 9`` on the device too).
 
-``blocks`` rounds to nearest even like the kernels' ``to_vector<bfp16ebs8>()``
-after ``set_rounding(conv_even)``.
+``blocks`` rounds to nearest even like the kernels' ``al::to_bfp16`` after
+``set_rnd(rnd_conv_even)``.
 
 Activation panels (GEMM A / C between prefill ops): ``[rows / 8][cols / 8][8 x 9 B]``,
 each panel = 8 rows x 8 columns, one block per row.

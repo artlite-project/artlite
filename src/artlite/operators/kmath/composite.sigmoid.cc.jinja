@@ -1,9 +1,9 @@
-{% macro bc(v) %}{% if late %}al::late<{{ N }}>({{ v }}){% else %}aie::broadcast<float, {{ N }}>({{ v }}){% endif %}{% endmacro %}
+{% macro bc(v) %}{% if late %}al::late<{{ N }}>({{ v }}){% else %}al::broadcast<float, {{ N }}>({{ v }}){% endif %}{% endmacro %}
 // sigmoid(x) of {{ N }} fp32 lanes (kmath.sigmoid: {{ bound }} for x in [-80, 80], 2^-15.0 for |x| <= 1: as kmath.expneg's): r
 // or t r (x < 0), t = e^(-|x|), r = 1 / (1 + t)
-{{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
+{{ attr }} al::vec<float, {{ N }}> {{ name }}(al::vec<float, {{ N }}> x)
 {
-    const aie::vector<float, {{ N }}> t = {{ expneg }}(x);
-    const aie::vector<float, {{ N }}> r = {{ recip }}(aie::add({{ bc("1.0f") }}, t));
-    return aie::select(r, al::mulff(t, r), al::flt(x, 0.0f));
+    const al::vec<float, {{ N }}> t = {{ expneg }}(x);
+    const al::vec<float, {{ N }}> r = {{ recip }}(al::add({{ bc("1.0f") }}, t));
+    return al::select(r, al::mulff(t, r), al::lt(x, 0.0f));
 }

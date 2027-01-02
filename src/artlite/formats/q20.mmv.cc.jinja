@@ -8,16 +8,18 @@
 // block j / 4)
 __attribute__((noinline)) void {{ p }}_q20_tab(const uint8_t *__restrict hw, bfloat16 *__restrict sct, int u)
 {
-    const bfloat16 __aie_dm_resource_a *ps = (const bfloat16 __aie_dm_resource_a *)(hw + 256 * u);
+    const bfloat16 __aie_dm_resource_a *ps = al::bank<aie_dm_resource::a>((const bfloat16 *)(hw + 256 * u));
     bfloat16 *__restrict pt = sct;
+    // a word's 8 rows [row][d, d] -> [j 4][r] for each of its two blocks
+    const auto put = [](bfloat16 *__restrict t, al::vec<bfloat16, 16> w) AL_LAMBDA {
+        al::store(t, al::concat(al::repeat<32>(al::evens(w)), al::repeat<32>(al::odds(w))));
+    };
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 4; g++) {
-        const aie::vector<bfloat16, 16> w0 = aie::load_v<16>(ps), w1 = aie::load_v<16>(ps + 64);
+        const al::vec<bfloat16, 16> w0 = al::load<16>(ps), w1 = al::load<16>(ps + 64);
         ps += 16;
-        aie::store_v(pt, aie::concat(aie::filter_even(w0, 1).template grow_replicate<32>(),
-                                     aie::filter_odd(w0, 1).template grow_replicate<32>()));
-        aie::store_v(pt + 64, aie::concat(aie::filter_even(w1, 1).template grow_replicate<32>(),
-                                          aie::filter_odd(w1, 1).template grow_replicate<32>()));
+        put(pt, w0);
+        put(pt + 64, w1);
         pt += 128;
     }
 }
@@ -32,15 +34,12 @@ __attribute__((noinline)) void {{ p }}_q20(uint8_t *__restrict a, const al::pane
 {
     uint8_t *hw = scr->hw;
     bfloat16 *sct = scr->sct, *dg = scr->dg, *c = scr->c;
-{% if slots == 8 %}
-    float *zy = scr->zy;
-    aie::store_v(zy, aie::zeros<float, 64>());
-{% else %}
-    float *zy = scr->yu;
-    aie::store_v(zy, aie::zeros<float, 64>());
-    aie::store_v(zy + 64, aie::zeros<float, 64>());
+    float *zy = scr->{{ "zy" if slots == 8 else "yu" }};  // (zeros)
+    al::store(zy, al::zeros<float, 64>());
+{% if slots != 8 %}
+    al::store(zy + 64, al::zeros<float, 64>());
 {% endif %}
-    aie::store_v(dg, aie::broadcast<bfloat16, 32>(1.0f));
+    al::store(dg, al::broadcast<bfloat16, 32>(1.0f));
     {{ p }}_k23al(a + {{ 4 * R20 * 4 }} * H, hw, 4, {{ 4 * R20 }});  // (the d of the two)
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {

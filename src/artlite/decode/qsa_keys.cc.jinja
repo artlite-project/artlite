@@ -1,0 +1,28 @@
+// The keys >= t of n (a multiple of 256) at k (counted on the MAC: the compare and the select fill the move slot)
+__attribute__((noinline)) int {{ p }}_cnt(const int16_t *__restrict k, int n, int t)
+{
+    al::iacc<32> c = al::zeros<acc32, 32>();
+    const al::vec<int16, 32> tv = al::broadcast<int16, 32>(t), one = al::broadcast<int16, 32>(1);
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int i = 0; i < n; i += 32, k += 32)
+        c = al::mac(c, al::select(al::zeros<int16, 32>(), one, al::ge(al::load<32>(k), tv)), one);
+    return al::reduce_add(al::srs<int32>(c));
+}
+
+// The first block past the first *need keys == t of n at k (*need counted down, 0 once they are found; n where fewer)
+__attribute__((noinline, minsize)) int {{ p }}_ties(const int16_t *__restrict k, int n, int t, int *__restrict need)
+{
+    int r = *need;
+    AIE_LOOP_NO_UNROLL
+    for (int c = 0; c < n; c += 32) {
+        uint32_t e = al::eq(al::load<32>(k + c), t).bits;
+        AIE_LOOP_NO_UNROLL
+        for (int b = 0; e; b++, e >>= 1)
+            if ((e & 1) && --r == 0) {
+                *need = 0;
+                return c + b + 1;
+            }
+    }
+    *need = r;
+    return n;
+}

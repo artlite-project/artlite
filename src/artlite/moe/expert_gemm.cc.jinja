@@ -7,7 +7,7 @@ void {{ p }}_chk(const bfloat16 *__restrict a, int32_t *__restrict fl)
 {
     const int32_t *__restrict w = (const int32_t *)a;  // (a panel: 16 words of mantissas, 2 of exponents)
     int n = 0;
-    while (n < {{ m // 16 }} && !(aie::equal(aie::load_v<16>(w), aie::broadcast<int32_t, 16>(-1)) && w[16] == -1 && w[17] == -1)) {
+    while (n < {{ m // 16 }} && !(al::eq(al::load<16>(w), -1).all() && w[16] == -1 && w[17] == -1)) {
         n++;
         w += {{ 2 * kt // 8 * 18 }};
     }

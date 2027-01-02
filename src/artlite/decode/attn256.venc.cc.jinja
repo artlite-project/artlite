@@ -9,11 +9,11 @@ __attribute__((noinline)) void {{ p }}_rowput(bfloat16 *__restrict dst, const bf
 __attribute__(({{ VENC_ATTRS }})) void {{ p }}_venc(const bfloat16 *__restrict rows, al::panel *__restrict rec, int n, int dup)
 {
     al::BOut<> o(rec);
-    const aie::mask<64> keep = aie::mask<64>::from_uint64(n < 8 ? (1ull << (8 * n)) - 1 : ~0ull);
+    const al::mask<64> keep = al::mask<64>(n < 8 ? (1ull << (8 * n)) - 1 : ~0ull);
     AIE_PREPARE_FOR_POSTPIPELINING
     AIE_LOOP_MIN_ITERATION_COUNT({{ ND }})
     for (int i = 0; i < {{ ND }} << dup; i++) {
-        const aie::vector<bfloat16, 64> pd = aie::select(aie::zeros<bfloat16, 64>(), aie::load_v<64>(rows + 64 * (i >> dup)), keep);
-        o.push(aie::accum<accfloat, 64>(aie::transpose(pd, 8, 8)).template to_vector<bfp16ebs8>());
+        const al::vec<bfloat16, 64> pd = al::select(al::zeros<bfloat16, 64>(), al::load<64>(rows + 64 * (i >> dup)), keep);
+        o.push(al::to_bfp16(al::transpose<8, 8>(pd)));
     }
 }

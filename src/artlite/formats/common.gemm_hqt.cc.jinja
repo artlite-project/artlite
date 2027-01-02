@@ -2,17 +2,25 @@
    per row tile t the place of its super-block t's word in the shared tile's rows, 0 .. {{ R - 1 }}: (words, whether its upper half)) #}
 // (tiles whose super-block t is row tile t's: ``Geometry.shared_tiles``) hb's rows 0 .. {{ R - 1 }} are such a tile's header: every word
 // _hdr_sb reads for super-block 0, row g = {{ R }} t + r of the pass <- row r of super-block t's, the columns of the row tiles
-// joined by constant lane shifts (``al::join_rows``; every source read before the stores)
+// joined by constant lane shifts (``al::join_rows``; every source read before the stores). A word's upper half comes
+// down by a byte shift and a mask (fewer cycles than al::shr). Each block below reads and writes words no other
+// writes: last to first schedules tighter
 void {{ p }}_hqt(uint32_t *__restrict hb)
 {
-{% for dst, srcs in moves %}
+{% for dst, srcs in moves | reverse %}
     {
 {% for src, high in srcs %}
-        const aie::vector<uint32, 16> s{{ loop.index0 }} = {{ "aie::downshift(aie::load_v<16>(hb + %d), 16)" % src if high else "aie::load_v<16>(hb + %d)" % src }};
+{% if high %}
+        const al::vec<uint32, 16> s{{ loop.index0 }} =
+            al::bit_and(al::cast<uint32>(al::slide_down(al::cast<uint16>(al::load<16>(hb + {{ src }})), 1)), 0xFFFF);
+{% else %}
+        const al::vec<uint32, 16> s{{ loop.index0 }} = al::load<16>(hb + {{ src }});
+{% endif %}
 {% endfor %}
 {% for w in range(nd // 16) %}
 {% set t = 16 * w // R %}
-        aie::store_v(hb + {{ dst + 16 * w }}, al::join_rows<{{ R }}, {{ 16 * w % R }}>(s{{ t }}, {{ "s%d" % (t + 1) if t + 1 < tiles else "aie::zeros<uint32, 16>()" }}));
+{% set next = "s%d" % (t + 1) if t + 1 < tiles else "al::zeros<uint32, 16>()" %}
+        al::store(hb + {{ dst + 16 * w }}, al::join_rows<{{ R }}, {{ 16 * w % R }}>(s{{ t }}, {{ next }}));
 {% endfor %}
     }
 {% endfor %}

@@ -20,22 +20,22 @@
 {% if decl %}
         {{ decl }}
 {% endif %}
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(sr));
+        al::acc<32> acc(al::load<32>(sr));
         if (kc == 0)
-            acc = aie::zeros<accfloat, 32>();
+            acc = al::zeros<accfloat, 32>();
         AIE_LOOP_UNROLL_FULL
         for (int j = 0; j < {{ C // 32 }}; j++) {
-            const aie::vector<bfloat16, 32> v = {{ v }};
+            const al::vec<bfloat16, 32> v = {{ v }};
 {% for q, _, _ in rows %}
             {{ q }} += 32;
 {% endfor %}
 {% for a, _ in outs %}
-            aie::store_v(p{{ a }}, v);
+            al::store(p{{ a }}, v);
             p{{ a }} += 32;
 {% endfor %}
-            acc = aie::mac_square(acc, v);
+            acc = al::mac(acc, v, v);
         }
-        aie::store_v(sw, acc.template to_vector<float>());
+        al::store(sw, al::to_f32(acc));
         sr += 32;
         sw += 32;
     }
@@ -43,7 +43,7 @@
 
 void {{ p }}_{{ name }}({{ params }}al::norm_state<{{ G }}> *__restrict st, int32_t kc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_{{ name }}t({% for a in ins %}{{ a }}, {% endfor %}{% for a, _ in outs %}{{ a }}, {% endfor %}st->ss, st->ss, kc);
 }
 {% endmacro %}

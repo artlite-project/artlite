@@ -2,24 +2,22 @@
 // offset); w = d (q - 8) + m', d and m' those of group i's pair i / 2
 
 // The scales of super-blocks 2 H, 2 H + 1 (d: their first header word, rows of {{ 8 * NSB }} bf16) -> tab [u][g][i][r]
-// (Q4_0's dtab<2, 2> of the expanded d)
+// (Q4_0's dtab of the expanded d)
 __attribute__((noinline)) void {{ p }}_q41h_tab(const bfloat16 *__restrict d, bfloat16 *__restrict tab)
 {
-    const auto two = [&](const bfloat16 *q) {  // rows r, r + 1 of both super-blocks
-        return concat(*(const v8int32 *)q, *(const v8int32 *)(q + {{ 8 * NSB }}));
+    // [r][pair] -> [pair][r] at t, each pair's rows twice: its two groups
+    const auto put = [](bfloat16 *__restrict t, al::vec<bfloat16, 32> e) AL_LAMBDA {
+        const al::vec<bfloat16, 32> x = al::transpose<8, 4>(e);
+        const auto [lo, hi] = al::zip<8>(x, x);
+        al::store(t, lo);
+        al::store(t + 32, hi);
     };
     AIE_LOOP_UNROLL_FULL
     for (int g = 0; g < 2; g++) {
-        const bfloat16 *q = d + {{ 64 * NSB }} * g;
-        const v16int32 a = shuffle(two(q), two(q + {{ 16 * NSB }}), T64_8x2_lo);  // [r][u][d of the 4 pairs]
-        const v16int32 b = shuffle(two(q + {{ 32 * NSB }}), two(q + {{ 48 * NSB }}), T64_8x2_lo);
-        const auto put = [&](bfloat16 *__restrict t, v16int32 e) {  // [r][pair] -> [pair][r], twice each: the groups
-            const v16int32 x = shuffle(e, e, T16_8x4);
-            aie::store_v(t, aie::vector<bfloat16, 32>((v32bfloat16)shuffle(x, x, T128_2x4_lo)));
-            aie::store_v(t + 32, aie::vector<bfloat16, 32>((v32bfloat16)shuffle(x, x, T128_2x4_hi)));
-        };
-        put(tab + 64 * g, shuffle(a, b, T64_8x2_lo));
-        put(tab + 128 + 64 * g, shuffle(a, b, T64_8x2_hi));
+        // (8 rows of both super-blocks' header words, rows of {{ 8 * NSB }} bf16) -> [r][u][d of the 4 pairs]
+        const al::vec<bfloat16, 64> dd = al::evens<4>(al::load_rows<8, 16>(d + {{ 64 * NSB }} * g, {{ 8 * NSB }}));
+        put(tab + 64 * g, al::evens<4>(dd));
+        put(tab + 128 + 64 * g, al::odds<4>(dd));
     }
 }
 

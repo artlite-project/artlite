@@ -79,7 +79,7 @@ Module by module, with how the models run on the NPU: `docs/code-map.md` (a new 
 | `src/artlite/` | the runtime's Python side: `settings.py`, `backend.py`, transactions and overlays, model files, `coredump.py`, `measure_ii/`, `variant_search/` |
 | `src/artlite/operators/` | the operator framework, `kmath/`, `paging.py` (code pages), `fused/` (several designs in one ELF) |
 | `src/artlite/{iron,array}/` | the front end the array designs are written in; the array builder that compiles them |
-| `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h`, `aie_api/` |
+| `src/artlite/include/` | the kernels' headers over Peano's intrinsics (namespace `al`), all through `operators.h` |
 | `src/artlite/{formats,gemm,decode,prefill,moe,vision,dit}/` | the subsystems the models share |
 | `src/models/<model>/` | a package per language model (GGUF architecture), media encoder, speech or image model |
 | `src/models/server/`, `src/models/*.py` | `artlite-server`; what the models share and the commands |
@@ -104,5 +104,5 @@ Module by module, with how the models run on the NPU: `docs/code-map.md` (a new 
   (`python -m tests.schedule_ledger record APP ... --update`); refactoring checks: `docs/development.md` "Checking a
   change".
 - Long prompts use the essay corpus (`tests/datasets/`): the essays concatenated in file-name order.
-- References (the AIE API headers, MLIR-AIE's examples, Peano, the AMD manuals by number): `docs/development.md`
+- References (MLIR-AIE's examples, Peano, the AMD manuals by number): `docs/development.md`
   "References".

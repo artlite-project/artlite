@@ -15,10 +15,10 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
     for (int g = 0; g < {{ n }}; g += 16) {
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {  // (A = s: slot 0; B: slot 1)
-            const aie::vector<bfloat16, 32> v = aie::vector_cast<bfloat16>(aie::load_v<16>(w + {{ hs }} * k + g));
-            const aie::vector<bfloat16, 16> e = aie::filter_even(v, 1), d = aie::filter_odd(v, 1);  // (groups 0, 1)
-            aie::store_v(ws + 16 * g + 128 * k, aie::concat(e, e, e, e));
-            aie::store_v(ws + 16 * g + 128 * k + 64, aie::concat(d, d, d, d));
+            const al::vec<bfloat16, 32> v = al::cast<bfloat16>(al::load<16>(w + {{ hs }} * k + g));
+            const auto [e, d] = al::unzip(v, v);  // (groups 0, 1: their 16 rows twice)
+            al::store(ws + 16 * g + 128 * k, al::concat(e, e));
+            al::store(ws + 16 * g + 128 * k + 64, al::concat(d, d));
         }
     }
 }

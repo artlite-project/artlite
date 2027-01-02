@@ -12,7 +12,7 @@ __attribute__((noinline, minsize)) void {{ p }}_zv(void *__restrict p_, int n)
     int32_t *__restrict p = static_cast<int32_t *>(p_);
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i++)
-        aie::store_v(p + 16 * i, aie::zeros<int32, 16>());
+        al::store(p + 16 * i, al::zeros<int32, 16>());
 }
 
 __attribute__((noinline, minsize)) void {{ p }}_cv(void *__restrict dst_, const void *__restrict src_, int n)
@@ -21,7 +21,7 @@ __attribute__((noinline, minsize)) void {{ p }}_cv(void *__restrict dst_, const 
     const int32_t *__restrict src = static_cast<const int32_t *>(src_);
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i++)
-        aie::store_v(dst + 16 * i, aie::load_v<16>(src + 16 * i));
+        al::store(dst + 16 * i, al::load<16>(src + 16 * i));
 }
 
 // The x panels of core half h of chunk c (x panels [core half][chunk][...])
@@ -30,18 +30,22 @@ __attribute__((noinline, minsize)) void {{ p }}_cv(void *__restrict dst_, const 
     return al::step<{{ gv.XPHC }}>(al::step<{{ gv.XPH }}>(xp, h), c);
 }
 
+// The lanes m of an aligned 64-element window pw = o's (o at the window's lanes sh ..: m's are among them; one rotation
+// puts o's lanes at sh & 31 in both halves)
+template <unsigned N>
+[[clang::always_inline]] inline void {{ p }}_window(bfloat16 *__restrict pw, al::vec<bfloat16, N> o, int sh, al::mask<64> m)
+{
+    const al::vec<bfloat16, 64> v = al::repeat<64>(al::rotate_up(al::grow<32>(o), sh & 31));
+    al::store(pw, al::select(al::load<64>(pw), v, m));
+}
+
 // dst[0 .. R) = o[0 .. R) (R <= N <= 32) through an aligned 64-element window
 template <unsigned N>
-__attribute__((noinline)) void {{ p }}_put_bf16(bfloat16 *__restrict dst, aie::vector<bfloat16, N> o, int R)
+__attribute__((noinline)) void {{ p }}_put_bf16(bfloat16 *__restrict dst, al::vec<bfloat16, N> o, int R)
 {
-    bfloat16 *__restrict pw = al::down<64>(dst);
     const int sh = al::lane<64>(dst);
-    aie::vector<bfloat16, 64> v = aie::zeros<bfloat16, 64>();
-    v.insert(0, o);
-    v = aie::shuffle_up_fill(v, aie::zeros<bfloat16, 64>(), sh);
-    const aie::vector<int16, 64> li = aie::load_v<64>({{ p }}_iota);
-    const aie::mask<64> m = aie::ge(li, (int16)sh) & aie::lt(li, (int16)(sh + R));
-    aie::store_v(pw, aie::select(aie::load_v<64>(pw), v, m));
+    const al::vec<int16, 64> li = al::load<64>({{ p }}_iota);
+    {{ p }}_window(al::down<64>(dst), o, sh, al::ge(li, (int16)sh) & al::lt(li, (int16)(sh + R)));
 }
 
 // the block of row tile rt: its index, first row tile and first output row (blocks' valid rows in order)
@@ -103,18 +107,18 @@ alignas(64) static const int8_t {{ p }}_onehot[8][64] = {
 // undefined: every use of x is per slot (rows of the panels and the MMUL, lanes of the squares), and their outputs go
 // nowhere
 template <int SP, typename T>
-[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kb(const T *x)
+[[clang::always_inline]] inline al::vec<bfloat16, 32> {{ p }}_kb(const T *x)
 {
     if constexpr (SP == 4)
-        return aie::load_v<32>(x);
+        return al::load<32>(x);
     else
-        return aie::load_v<8 * SP>(x).template grow<32>();
+        return al::grow<32>(al::load<8 * SP>(x));
 }
 
 // _kb of a runtime count of slots (x 16-byte aligned): four 16-byte loads, the lanes past the slots the next k blocks'
 // values (undefined as _kb's)
 template <typename T>
-[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kbr(const T *x)
+[[clang::always_inline]] inline al::vec<bfloat16, 32> {{ p }}_kbr(const T *x)
 {
     return al::load_rows<4, 8>(x, 8);
 }

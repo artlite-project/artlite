@@ -16,14 +16,15 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const uint32_t *__restrict w = hb + 2 * ({{ 5 - nsb // 2 - hp0 }} + (sb >> 1)) * {{ n }} + (sb & 1) * {{ n }};
     const uint32_t *__restrict wd = hb + 2 * ({{ 5 - nsb // 2 - hp0 }} + (sb >> 1)) * {{ n }} + {{ 3 * hs }};  // d (row n on: -dmin)
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < {{ n // 16 }}; g++) {
-        const aie::vector<uint8, 128> cr = {{ p }}_t16(w + {{ 2 * hs }});
+        const al::vec<uint8, 128> cr = {{ p }}_t16(w + {{ 2 * hs }});
 {% for pl in range(2) %}
-        {{ p }}_scales6({{ p }}_t16(w + {{ pl * hs }}), cr, {{ p }}_cmask({{ pl }}), {{ p }}_cmul({{ pl }}), {{ p }}_dh(wd + {{ pl * n }}, sb & 1), ws + {{ 128 * pl }}, 32);
+        {{ p }}_scales6({{ p }}_t16(w + {{ pl * hs }}), cr, {{ p }}_cmask({{ pl }}), {{ p }}_cmul({{ pl }}),
+                       {{ p }}_dh(wd + {{ pl * n }}, sb & 1), ws + {{ 128 * pl }}, 32);
 {% endfor %}
         w += 16;
         wd += 16;

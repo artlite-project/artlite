@@ -58,18 +58,16 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *c, int32_t pass)
         dims_3d_t d = dims_3d_from_steps({{ n_c // 8 }}, 64, 8, 8, {{ 8 * n }});
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ m * n_c // 8 }}; i++) {
-            aie::store_v(dst, aie::load_v<8>(src));
+            al::store(dst, al::load<8>(src));
             dst += 8;
             src = add_3d_ptr(src, d);
         }
         return;
     }
-    const aie::vector<bfloat16, 8> z8 = aie::zeros<bfloat16, 8>();
-    const aie::vector<bfloat16, 32> z = aie::zeros<bfloat16, 32>();
-    const aie::mask<32> head = aie::mask<32>::from_uint32((1u << cr) - 1u);
-    const unsigned up = 2 * (32 - cr);  // (bytes: the own columns move cr lanes up)
+    const al::vec<bfloat16, 8> z8 = al::zeros<bfloat16, 8>();
+    const al::vec<bfloat16, 32> z = al::zeros<bfloat16, 32>();
+    const al::mask<32> head = al::mask<32>((1u << cr) - 1u);
     const int ks = std::min(sh, {{ n_c - 32 }});  // (the carry's 4 items within the row: its columns are)
-    const unsigned kb = 2 * (sh - ks);
     const bfloat16 __aie_dm_resource_a *__restrict sw = al::bank<aie_dm_resource::a>(acc);
     dims_2d_t ds = dims_2d_from_steps(8, 8, {{ 8 * n }});  // (the token's sub-block row: [band][row])
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -78,20 +76,34 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *c, int32_t pass)
         sw = add_2d_ptr(sw, ds);
         bfloat16 *row = c + t * {{ n_c }};
         // (own columns 32 j.. : 8-column items of the token's sub-block row; zeros past the MAC tile)
-{% for j in range(nv) %}
-        const aie::vector<bfloat16, 32> o{{ j }} = al::concat({% for i in range(4) %}{{ "aie::load_v<8>(s + %d)" % (64 * (4 * j + i)) if 4 * j + i < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
+{% macro own(j) -%}
+al::concat({% for i in range(4) -%}
+    {{ "al::load<8>(s + %d)" % (64 * (4 * j + i)) if 4 * j + i < n // 8 else "z8" }}{{ ", " if not loop.last }}
+{%- endfor %})
+{%- endmacro %}
+{% for j in range(nv) if j < 2 %}
+        const al::vec<bfloat16, 32> o{{ j }} = {{ own(j) }};
 {% endfor %}
-        // (the carry, loaded before the stores overwrite where it was; aie::concat's shift chain, not al::load_rows: the
-        // carry's loads follow the previous token's stores into c, and the shuffle tree lengthens that recurrence)
-        const aie::vector<bfloat16, 32> k = aie::vector<bfloat16, 32>(::shift_bytes(aie::concat({% for i in range(4) %}aie::load_v<8>(row + ks + {{ 8 * i }}){{ ", " if not loop.last }}{% endfor %}), z, kb));
-{% for j in range(nv) %}
+        // (the carry, loaded before the stores overwrite where it was, a slide per item: its loads follow the previous
+        // token's stores into c, and al::concat's shuffle tree lengthens that recurrence)
+        al::vec<bfloat16, 32> k = z;
+{% for i in range(4) %}
+        k = al::slide_down(k, al::grow<32>(al::load<8>(row + ks + {{ 8 * i }})), 8);
+{% endfor %}
+        k = al::slide_down(k, z, sh - ks);
+        // (the statements' order sets the II, by up to 4 cycles a token: w1's stores go before w0's where o2 holds
+        // columns, and the own vectors past o1 are loaded after both, each next to its stores)
+{% for j in ([1, 0] if n // 8 > 8 else [0, 1]) + range(2, nv) | list if j < nv %}
+{% if j >= 2 %}
+        const al::vec<bfloat16, 32> o{{ j }} = {{ own(j) }};
+{% endif %}
 {% if j == 0 %}
-        const aie::vector<bfloat16, 32> w0 = aie::select(aie::vector<bfloat16, 32>(::shift_bytes(z, o0, up)), k, head);
+        const al::vec<bfloat16, 32> w0 = al::select(al::slide_up(o0, z, cr), k, head);
 {% else %}
-        const aie::vector<bfloat16, 32> w{{ j }} = aie::vector<bfloat16, 32>(::shift_bytes(o{{ j - 1 }}, o{{ j }}, up));
+        const al::vec<bfloat16, 32> w{{ j }} = al::slide_up(o{{ j }}, o{{ j - 1 }}, cr);
 {% endif %}
 {% for i in range(4) if 32 * j + 8 * i < n_c %}
-        aie::store_v(row + {{ 32 * j + 8 * i }}, w{{ j }}.extract<8>({{ i }}));
+        al::store(row + {{ 32 * j + 8 * i }}, al::extract<8>(w{{ j }}, {{ i }}));
 {% endfor %}
 {% endfor %}
     }
@@ -108,7 +120,7 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
     dims_3d_t d = dims_3d_from_steps({{ n_c // 8 }}, 64, 8, 8, {{ 8 * n }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ m * n_c // 8 }}; i++) {
-        aie::store_v(dst, aie::load_v<8>(src));
+        al::store(dst, al::load<8>(src));
         dst += 8;
         src = add_3d_ptr(src, d);
     }
@@ -116,8 +128,8 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
 
 {% if slots > 1 %}
 {% macro window(s, w) -%}
-{%- if w == 0 %}h{{ s }}0{% elif w == 32 %}h{{ s }}1{% elif w < 0 %}aie::shuffle_up_fill(h{{ s }}0, z, {{ -w }})
-{%- elif w < 32 %}aie::shuffle_down_fill(h{{ s }}0, h{{ s }}1, {{ w }}){% else %}aie::shuffle_down_fill(h{{ s }}1, z, {{ w - 32 }}){% endif %}
+{%- if w == 0 %}h{{ s }}0{% elif w == 32 %}h{{ s }}1{% elif w < 0 %}al::slide_up(h{{ s }}0, z, {{ -w }})
+{%- elif w < 32 %}al::slide_down(h{{ s }}0, h{{ s }}1, {{ w }}){% else %}al::slide_down(h{{ s }}1, z, {{ w - 32 }}){% endif %}
 {%- endmacro %}
 // row groups, {{ slots }} slots per C object: C (m x {{ n_c }} row-major) = per tile t of the pass [slot 0's {{ R }} rows |
 // slot 1's{{ " | .." if slots > 2 }}], from the slots' MAC tiles a0 .. (m x {{ n }}, 8x8 row-major sub-blocks): per token row its
@@ -132,13 +144,13 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
 void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restrict a{{ sl }}, {% endfor %}bfloat16 *__restrict c{{ ", int32_t nbr" if bands }})
 {
 {% if pack_plan.halves %}
-    const aie::vector<bfloat16, 8> z8 = aie::zeros<bfloat16, 8>();
-    const aie::vector<bfloat16, 32> z = aie::zeros<bfloat16, 32>();
+    const al::vec<bfloat16, 8> z8 = al::zeros<bfloat16, 8>();
+    const al::vec<bfloat16, 32> z = al::zeros<bfloat16, 32>();
 {% endif %}
 {% if c_blocks %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::BOut<aie_dm_resource::c> o(reinterpret_cast<al::panel *>(c));
-    const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
+    const al::vec<bfloat16, 64> one = al::broadcast<bfloat16, 64>(1.0f);
 {% else %}
     bfloat16 *__restrict dst = c;
 {% endif %}
@@ -166,27 +178,27 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
 {% if c_blocks %}
 {% for g in range(n_c // 64) %}
         {
-            const aie::vector<bfloat16, 64> v = al::concat({% for item in pack_plan.items[8 * g:8 * g + 8] %}aie::load_v<8>(s{{ item[0][0] }} + {{ item[0][1] // 8 * 64 }}){{ ", " if not loop.last }}{% endfor %});
-            o.push(aie::mul(v, one).template to_vector<bfp16ebs8>());
+            const al::vec<bfloat16, 64> v = al::concat({% for item in pack_plan.items[8 * g:8 * g + 8] %}al::load<8>(s{{ item[0][0] }} + {{ item[0][1] // 8 * 64 }}){{ ", " if not loop.last }}{% endfor %});
+            o.push(al::to_bfp16(al::mul(v, one)));
         }
 {% endfor %}
 {% else %}
 {% if pack_plan.halves %}
 {% for sl in range(slots) %}
-        const aie::vector<bfloat16, 32> h{{ sl }}0 = al::concat({% for j in range(4) %}{{ "aie::load_v<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
-        const aie::vector<bfloat16, 32> h{{ sl }}1 = al::concat({% for j in range(4, 8) %}{{ "aie::load_v<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
+        const al::vec<bfloat16, 32> h{{ sl }}0 = al::concat({% for j in range(4) %}{{ "al::load<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
+        const al::vec<bfloat16, 32> h{{ sl }}1 = al::concat({% for j in range(4, 8) %}{{ "al::load<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
 {% endfor %}
 {% endif %}
 {% for item in pack_plan.items %}
 {% if item | length == 1 and item[0][1] % 8 == 0 and 0 <= item[0][1] <= n - 8 %}
-        aie::store_v(dst + {{ 8 * loop.index0 }}, aie::load_v<8>(s{{ item[0][0] }} + {{ item[0][1] // 8 * 64 }}));
+        al::store(dst + {{ 8 * loop.index0 }}, al::load<8>(s{{ item[0][0] }} + {{ item[0][1] // 8 * 64 }}));
 {% else %}
         {
-            aie::vector<bfloat16, 32> v = {{ window(item[0][0], item[0][1]) }};
+            al::vec<bfloat16, 32> v = {{ window(item[0][0], item[0][1]) }};
 {% for s_, w, lanes in item[1:] %}
-            v = aie::select(v, {{ window(s_, w) }}, aie::mask<32>::from_uint32({{ "0x%Xu" % lanes }}));
+            v = al::select(v, {{ window(s_, w) }}, al::mask<32>({{ "0x%Xu" % lanes }}));
 {% endfor %}
-            aie::store_v(dst + {{ 8 * loop.index0 }}, v.extract<8>(0));
+            al::store(dst + {{ 8 * loop.index0 }}, al::extract<8>(v, 0));
         }
 {% endif %}
 {% endfor %}
@@ -200,22 +212,14 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
 // bf16 values y -> bytes round(y) (saturating), in place: the same buffer as distinct parameters (each 64 values' bytes
 // below their bf16, so no store reaches a value not yet loaded; derived from one pointer, the store -> load order was a
 // recurrence: II 15 instead of 5). 256 y exact as int32, at most 8 fraction bits, then shifted back rounding half to
-// even (aie::to_fixed's emulation: II 23 a 64).
+// even (in fp32 arithmetic: II 23 a 64).
 [[gnu::always_inline]] inline void {{ p }}_b8(const bfloat16 *__restrict c, uint8 *__restrict dst)
 {
     const bfloat16 __aie_dm_resource_a *__restrict src = (const bfloat16 __aie_dm_resource_a *)c;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ m * n_c // 64 }}; i++) {
-        const aie::vector<bfloat16, 64> v = aie::load_v<64>(src);
+        al::store(dst, al::srs<uint8>(al::ups(al::to_int32(al::load<64>(src), 8)), 8));
         src += 64;
-        aie::vector<int32, 64> w;
-        w.insert(0, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(0), 8)));
-        w.insert(1, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(1), 8)));
-        w.insert(2, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(2), 8)));
-        w.insert(3, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(3), 8)));
-        aie::accum<acc32, 64> a;
-        a.from_vector(w);
-        aie::store_v(dst, a.template to_vector<uint8>(8));
         dst += 64;
     }
 }
@@ -228,12 +232,12 @@ void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, con
 {% if "act" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ sact }}<{{ m * n_c }}>(c, c, tab_ab, tab_cd);
-    const aie::saturation_mode sat = aie::tile::current().get_saturation();
-    aie::set_saturation(aie::saturation_mode::saturate);  // (a table value rounded up to 256: 255)
+    const unsigned sat = get_satmode();
+    set_sat();  // (a table value rounded up to 256: 255)
     {{ p }}_b8(c, reinterpret_cast<uint8 *>(c));
-    aie::set_saturation(sat);
+    set_satmode(sat);
 }
 
 {% endif %}
@@ -273,7 +277,7 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
 {% if "ev_act" in ablate %}
     event0();
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if halves > 1 and window == 64 %}
     const bfloat16 *__restrict gate = c0 + 256 * half;
     const bfloat16 *__restrict up = c1 + 256 * half;
@@ -304,13 +308,13 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
         for (int i = 0; i < {{ mp * n // 128 }}; i++) {
 {% if clip %}
             // (min(y, clip) is y of the gate's: y grows with it, and y(clip) rounds to clip; times up + 1)
-            const aie::vector<bfloat16, 64> y = aie::min(aie::load_v<64>(py), (bfloat16){{ clip }}f);
-            const aie::vector<bfloat16, 64> u = aie::max(aie::min(aie::load_v<64>(pu), (bfloat16){{ clip }}f), (bfloat16)-{{ clip }}f);
-            const aie::vector<bfloat16, 64> hv = aie::mac(aie::accum<accfloat, 64>(y), y, u).template to_vector<bfloat16>();
+            const al::vec<bfloat16, 64> y = al::min(al::load<64>(py), (bfloat16){{ clip }}f);
+            const al::vec<bfloat16, 64> u = al::max(al::min(al::load<64>(pu), (bfloat16){{ clip }}f), (bfloat16)-{{ clip }}f);
+            const al::vec<bfloat16, 64> hv = al::to_bf16(al::mac(al::acc<64>(y), y, u));
 {% else %}
-            aie::vector<bfloat16, 64> hv = aie::mul(aie::load_v<64>(py), aie::load_v<64>(pu)).template to_vector<bfloat16>();
+            al::vec<bfloat16, 64> hv = al::to_bf16(al::mul(al::load<64>(py), al::load<64>(pu)));
 {% endif %}
-            o.push(aie::accum<accfloat, 64>(hv).template to_vector<bfp16ebs8>());
+            o.push(al::to_bfp16(hv));
             pu = add_2d_ptr(pu, {{ 64 * (gu_run + 1) }}, {{ gu_run - 1 }}, cu, 64);
             py += 64;
         }
@@ -329,9 +333,8 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict c0, {{ "const bfloat16 *__res
 
 {% if silu and act == "silu" %}
 // gate/up epilogue: h = silu(gate) * up -> hout (m x {{ n // 2 }}, 8x8 sub-blocks; as bfp16ebs8 panels (8 tokens x 8 outputs)).
-// Three pipelined loops through the scratch (GemmQ: the second C tile, idle here), 1627 instead of 3008
-// cycles per pass at m = n = 64, no spills: kmath.silu_tanh's two (the gate halves into the scratch), then times up
-// (II 4 per 64 values: ``times_up``).
+// Three pipelined loops through the scratch (GemmQ: the second C tile, idle here), no spills: kmath.silu_tanh's two
+// (the gate halves into the scratch), then times up (II 4 per 64 values: ``times_up``).
 {% set silu_t = km.silu_tanh(walk=(2 * gu_run, 128 * gu_run)) %}
 {{ silu_t.src }}
 
@@ -357,12 +360,12 @@ void {{ p }}_situ(bfloat16 *__restrict c0, {{ "bfloat16 *__restrict c1, " if hal
 {% if "act" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if c_parts == 2 %}
     hout_ += half;
 {% endif %}
     {{ situ_f }}_table(scratch);
-    const aie::accum<accfloat, 64> one(aie::broadcast<float, 64>(1.0f));
+    const al::acc<64> one(al::broadcast<float, 64>(1.0f));
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
         bfloat16 *__restrict c = {{ "(half ? c1 : c0)" if halves > 1 else "c0" }} + part * {{ csplit // 2 if csplit else mp * n }};
@@ -379,7 +382,7 @@ void {{ p }}_situ(bfloat16 *__restrict c0, {{ "bfloat16 *__restrict c1, " if hal
         AIE_LOOP_MIN_ITERATION_COUNT({{ steps0 }})
 {% endif %}
         for (int i = 0; i < steps; i++) {
-            o.push({{ situ_f }}_q(aie::load_v<64>(pc), aie::load_v<64>(pc + 64), one).template to_vector<bfp16ebs8>());
+            o.push(al::to_bfp16({{ situ_f }}_q(al::load<64>(pc), al::load<64>(pc + 64), one)));
             pc += 128;
         }
     }
@@ -405,7 +408,7 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
 {% if "act" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     if (part == 0) {
         {{ dact }}<{{ m * n }}>(acc, c, tab_ab, tab_cd);
         return;
@@ -414,7 +417,7 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
     bfloat16 __aie_dm_resource_b *__restrict pc = al::bank<aie_dm_resource::b>(c);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ m * n // 64 }}; i++) {
-        aie::store_v(pc, aie::mul(aie::load_v<64>(pc), aie::load_v<64>(pa)).template to_vector<bfloat16>());
+        al::store(pc, al::to_bf16(al::mul(al::load<64>(pc), al::load<64>(pa))));
         pc += 64;
         pa += 64;
     }
@@ -435,7 +438,7 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict o
 {% if "mm" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const bool odd = kt & 1;
 {% if kts > 1 %}
     own += odd * {{ n // 2 }};
@@ -462,7 +465,7 @@ void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict s
 {% endif %}
     // (every entry sets the rounding: BFP16 tiles have no dq kernel that would, and
     // the default truncates the C tiles and B conversions: 5.7e-2 instead of 1.2e-2 rel-rms)
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if csplit %}
 {% set nb, half, band = n // 16, m // 32, 16 * 72 %}
 {% if bands %}
@@ -502,7 +505,7 @@ void {{ p }}_zerof(float *__restrict acc)
 // acc (m x n fp32, 8x8 row-major sub-blocks) += A @ stage
 void {{ p }}_mmf(const al::panel *__restrict pA_in, const al::panel *__restrict stage, float *__restrict acc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ macf }}(pA_in, stage, al::bank<aie_dm_resource::c>(acc),
                  al::bank<aie_dm_resource::c>(acc));
 }
@@ -521,24 +524,24 @@ void {{ p }}_pairs(const float *__restrict acc, float *__restrict c)
         for (int q = 0; q < {{ nb // 2 }}; q++) {
             AIE_LOOP_UNROLL_FULL
             for (int h = 0; h < 2; h++) {  // (rows 4 h .. 4 h + 3)
-                const auto [z0, z1] = aie::interleave_zip(al::pair_sums(aie::load_v<16>(a + 32 * h),
-                                                                        aie::load_v<16>(a + 16 + 32 * h)),
-                                                          al::pair_sums(aie::load_v<16>(a + 64 + 32 * h),
-                                                                        aie::load_v<16>(a + 80 + 32 * h)), 4);
-                aie::store_v(d + {{ n // 2 }} * (4 * h) + 8 * q, z0.extract<8>(0));
-                aie::store_v(d + {{ n // 2 }} * (4 * h + 1) + 8 * q, z0.extract<8>(1));
-                aie::store_v(d + {{ n // 2 }} * (4 * h + 2) + 8 * q, z1.extract<8>(0));
-                aie::store_v(d + {{ n // 2 }} * (4 * h + 3) + 8 * q, z1.extract<8>(1));
+                const auto [z0, z1] = al::zip<4>(al::pair_sums(al::load<16>(a + 32 * h),
+                                                               al::load<16>(a + 16 + 32 * h)),
+                                                          al::pair_sums(al::load<16>(a + 64 + 32 * h),
+                                                                        al::load<16>(a + 80 + 32 * h)));
+                al::store(d + {{ n // 2 }} * (4 * h) + 8 * q, al::extract<8>(z0, 0));
+                al::store(d + {{ n // 2 }} * (4 * h + 1) + 8 * q, al::extract<8>(z0, 1));
+                al::store(d + {{ n // 2 }} * (4 * h + 2) + 8 * q, al::extract<8>(z1, 0));
+                al::store(d + {{ n // 2 }} * (4 * h + 3) + 8 * q, al::extract<8>(z1, 1));
             }
             a += 128;
         }
 {% if nb % 2 %}
         AIE_LOOP_UNROLL_FULL
         for (int h = 0; h < 2; h++) {
-            const aie::vector<float, 16> s = al::pair_sums(aie::load_v<16>(a + 32 * h), aie::load_v<16>(a + 16 + 32 * h));
+            const al::vec<float, 16> s = al::pair_sums(al::load<16>(a + 32 * h), al::load<16>(a + 16 + 32 * h));
             AIE_LOOP_UNROLL_FULL
             for (int r = 0; r < 4; r++)
-                aie::store_v(d + {{ n // 2 }} * (4 * h + r) + {{ 4 * (nb - 1) }}, s.extract<4>(r));
+                al::store(d + {{ n // 2 }} * (4 * h + r) + {{ 4 * (nb - 1) }}, al::extract<4>(s, r));
         }
         a += 64;
 {% endif %}
@@ -561,7 +564,7 @@ void {{ p }}_mm2(const al::panel *__restrict pA_in, const al::panel *__restrict 
 {% if "mm" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pCin),
                 al::bank<aie_dm_resource::c>(pCout){{ ", nbr" if bands }});
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}

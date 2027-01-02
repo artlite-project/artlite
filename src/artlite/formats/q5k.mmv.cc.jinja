@@ -9,54 +9,42 @@
 // Pass 2: the tables TD = d sc of the pair's super-blocks 2 H, 2 H + 1 -> tab [sb 2][g][hl][i][r]; y[g] += hilo(XS sc)
 // 16 d + hilo(XS mn) (-dmin) (super-block 2 H + 1's: y + ys), a call per row group (both in one: 234 cycles, 4 KB of
 // stack): one transposition of the scale planes serves both super-blocks. A small stack (``small_stack``), or compact: a
-// call per super-block that transposes them itself (8 slots: 178 cycles a row group instead of 128, 64 B of stack instead
-// of 1280 and 240 B less code: inlined, the two super-blocks' MMUL chains spill their accumulators). Of one super-block
-// (sbl) and row group: o0 .. o3 its words (``shift_bytes`` past the pair's first), X its sum panel (8 slots: X, XL its
-// hi, lo)
+// call per super-block that transposes them itself (8 slots: 180 cycles a row group instead of 125, 64 B of stack instead
+// of 832 and 256 B less code: inlined, the two super-blocks' MMUL chains spill their accumulators). Of one super-block
+// (sbl) and row group: o the pair's word panels [word][row 8], X its sum panel (8 slots: X, XL its hi, lo)
 {% if small_stack or "Q5_K.tab" in compact %}
 __attribute__((noinline)) void {{ p }}_q5k_tab1(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs, int sbl,
                                                 bfloat16 *__restrict tab, float *__restrict y)
 {
     al::BIn<> xsp(xs->p + 2 * sbl);
-    const v64bfp16ebs8 X = xsp.pop(), XL = xsp.pop();
-    v16int32 o0, o1, o2, o3;
-    {{ p }}_tr8<32>(a, o0, o1, o2, o3);
-    o0 = shift_bytes(o0, o0, 32 * sbl);
-    o1 = shift_bytes(o1, o1, 32 * sbl);
-    o2 = shift_bytes(o2, o2, 32 * sbl);
+    const al::BV X = xsp.pop(), XL = xsp.pop();
+    const al::vec<int32, 64> o = {{ p }}_tr8<32>(a);
 {% else %}
-[[clang::always_inline]] inline void {{ p }}_q5k_tab1(v16int32 o0, v16int32 o1, v16int32 o2, v16int32 o3,
-                                                       v64bfp16ebs8 X,{{ " v64bfp16ebs8 XL," if slots == 8 else "" }} int sbl,
+[[clang::always_inline]] inline void {{ p }}_q5k_tab1(al::vec<int32, 64> o, al::BV X,{{ " al::BV XL," if slots == 8 else "" }} int sbl,
                                                        bfloat16 *__restrict tab, float *__restrict y)
 {
 {% endif %}
-    const v64bfp16ebs8 I = al::eye();
-    const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
-    const v64uint8 cr = unpack(extract_v64uint4((v128uint4)o2, 0));  // crumbs of sb
-    v64bfp16ebs8 Sl, Sc, Ml, Mc;
-    Sl.exponent = Ml.exponent = al::e8(0x85);
-    Sc.exponent = al::e8(0x89);
-    Mc.exponent = al::e8(0x87);
-    Sl.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o0, 0));
-    Ml.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o1, 0));
-    Sc.mantissa = (v64int8)band(cr, m3);
-    Mc.mantissa = (v64int8)band(cr, m12);
-    const aie::vector<bfloat16, 32> dp = aie::vector<bfloat16, 32>((v32bfloat16)o3);  // [d pairs | -dmin pairs]
-    const aie::vector<bfloat16, 16> dq = dp.template extract<16>(0), mq = dp.template extract<16>(1);
-    const aie::vector<bfloat16, 64> D = {{ p }}_pick(dq, sbl).template grow_replicate<64>();
-    {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab);
+    const al::BV I = al::eye();
+    // (the nibbles of the super-block's word of pair w: [row][i 8])
+    const auto nib = [&](int w) {
+        return al::unpack(al::cast<uint4>(al::extract<8>(al::slide_down(al::extract<16>(o, w), 8 * sbl), 0)));
+    };
+    const al::UBV Sl = al::bfp(nib(0), 0x85), Ml = al::bfp(nib(1), 0x85);
+    const al::vec<uint8, 64> cr = nib(2);  // (the crumbs)
+    const al::UBV Sc = al::bfp(al::bit_and(cr, 3), 0x89), Mc = al::bfp(al::bit_and(cr, 12), 0x87);
+    const al::vec<bfloat16, 32> dp = al::cast<bfloat16>(al::extract<16>(o, 3));  // [d pairs | -dmin pairs]
+    const al::vec<bfloat16, 16> dq = al::extract<16>(dp, 0), mq = al::extract<16>(dp, 1);
+    const al::vec<bfloat16, 64> D = al::repeat<64>({{ p }}_pick(dq, sbl));
+    // (16 d ahead of the table: behind it, the MMUL chains spill more)
+    const al::vec<bfloat16, 64> D16 = al::to_bf16(al::mul(D, 16.0f));
+    {{ p }}_td(al::mac(al::mul(I, Sl), I, Sc), D, tab);
 {% if slots == 8 %}
-    aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Sc, 0, mac_8x8_8x8T(XL, 1, Sl, 0, mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)))),
-                                            aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
-                                            aie::zeros<accfloat, 64>());
-    Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Mc, 0, mac_8x8_8x8T(XL, 1, Ml, 0, mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)))),
-                   {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
+    al::acc<64> Y = {{ p }}_mo(al::mac(al::mac(al::mac(al::mul(X, Sl), X, Sc), XL, Sl), XL, Sc), D16, al::zeros<accfloat, 64>());
+    Y = {{ p }}_mo(al::mac(al::mac(al::mac(al::mul(X, Ml), X, Mc), XL, Ml), XL, Mc), al::repeat<64>({{ p }}_pick(mq, sbl)), Y);
     {{ p }}_yadd8(y, Y);
 {% else %}
-    aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)),
-                                            aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
-                                            aie::zeros<accfloat, 64>());
-    Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)), {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
+    al::acc<64> Y = {{ p }}_mo(al::mac(al::mul(X, Sl), X, Sc), D16, al::zeros<accfloat, 64>());
+    Y = {{ p }}_mo(al::mac(al::mul(X, Ml), X, Mc), al::repeat<64>({{ p }}_pick(mq, sbl)), Y);
     {{ p }}_yadd(y, Y);
 {% endif %}
 }
@@ -65,22 +53,20 @@ __attribute__((noinline)) void {{ p }}_q5k_tab1(const uint8_t *__restrict a, con
 __attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
                                                bfloat16 *__restrict tab, float *__restrict y, int ys)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if small_stack or "Q5_K.tab" in compact %}
     {{ p }}_q5k_tab1(a, xs, 0, tab, y);
     {{ p }}_q5k_tab1(a, xs, 1, tab + 256, y + ys);
 {% else %}
     al::BIn<> xsp(xs->p);  // (the pair's slot: the panels of 2 H, 2 H + 1; 8 slots: each one's hi, lo)
 {% if slots == 8 %}
-    const v64bfp16ebs8 X0 = xsp.pop(), XL0 = xsp.pop(), X1 = xsp.pop(), XL1 = xsp.pop();
+    const al::BV X0 = xsp.pop(), XL0 = xsp.pop(), X1 = xsp.pop(), XL1 = xsp.pop();
 {% else %}
-    const v64bfp16ebs8 X0 = xsp.pop(), X1 = xsp.pop();
+    const al::BV X0 = xsp.pop(), X1 = xsp.pop();
 {% endif %}
-    v16int32 o0, o1, o2, o3;  // word panels of the pair's scale planes, 8 rows: [w0 | w1], [w2 | w3], ..
-    {{ p }}_tr8<32>(a, o0, o1, o2, o3);
-    {{ p }}_q5k_tab1(o0, o1, o2, o3, X0,{{ " XL0," if slots == 8 else "" }} 0, tab, y);
-    {{ p }}_q5k_tab1(shift_bytes(o0, o0, 32), shift_bytes(o1, o1, 32), shift_bytes(o2, o2, 32), o3, X1,{{ " XL1," if slots == 8 else "" }} 1,
-                     tab + 256, y + ys);
+    const al::vec<int32, 64> o = {{ p }}_tr8<32>(a);  // the pair's scale planes, 8 rows
+    {{ p }}_q5k_tab1(o, X0,{{ " XL0," if slots == 8 else "" }} 0, tab, y);
+    {{ p }}_q5k_tab1(o, X1,{{ " XL1," if slots == 8 else "" }} 1, tab + 256, y + ys);
 {% endif %}
 }
 

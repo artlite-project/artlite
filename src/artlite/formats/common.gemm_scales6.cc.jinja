@@ -2,45 +2,45 @@
 // super-blocks', or A's and B's, a nibble), times a bf16 a row. The bytes are transposed before the arithmetic (two 8x8
 // shuffles and two zips per 128 values; the bf16 results took 12), so the products come out [group][row 16].
 // 16 rows' words at p (8 nibbles each) -> bytes [nibble 8][row 16]
-[[clang::always_inline]] inline aie::vector<uint8, 128> {{ p }}_t16(const void *__restrict p)
+[[clang::always_inline]] inline al::vec<uint8, 128> {{ p }}_t16(const void *__restrict p)
 {
-    const aie::vector<uint8, 128> v = aie::load_v<128>((const uint4 *)p).unpack();  // [row 16][nibble 8]
-    auto [z0, z1] = aie::interleave_zip(aie::vector<uint8, 64>(::shuffle((v64uint8)v.template extract<64>(0), T8_8x8)),
-                                        aie::vector<uint8, 64>(::shuffle((v64uint8)v.template extract<64>(1), T8_8x8)), 8);
-    return aie::concat(z0, z1);  // [nibble][rows 0 .. 7 | rows 8 .. 15]
+    const al::vec<uint8, 128> v = al::load_nibbles<128>(p);  // [row 16][nibble 8]
+    const auto [z0, z1] =
+        al::zip<8>(al::shuffle(al::extract<64>(v, 0), T8_8x8), al::shuffle(al::extract<64>(v, 1), T8_8x8));
+    return al::concat(z0, z1);  // [nibble][rows 0 .. 7 | rows 8 .. 15]
 }
 // half h (0: low) of the 16 rows' bf16 pairs of a scale word at p, tiled 4 times: lanes [4][row 16]
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_dh(const void *__restrict p, const int h)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ p }}_dh(const void *__restrict p, const int h)
 {
-    const v32bfloat16 dd = aie::load_v<32>((const bfloat16 *)p);  // [row 16][half 2]
-    const aie::vector<bfloat16, 32> l = ::shuffle(dd, dd, h ? T16_32x2_hi : T16_32x2_lo);
-    return aie::concat(l, l);
+    const al::vec<bfloat16, 32> dd = al::load<32>((const bfloat16 *)p);  // [row 16][half 2]
+    const al::vec<bfloat16, 32> l = al::shuffle(dd, dd, h ? T16_32x2_hi : T16_32x2_lo);
+    return al::concat(l, l);
 }
 // The crumb's bits 0, 1 (hi 0) or 2, 3 (hi 1) of each nibble: the mask and the factor that move them to bits 4, 5
-[[clang::always_inline]] inline aie::vector<uint8, 64> {{ p }}_cmask(const int hi)
+[[clang::always_inline]] inline al::vec<uint8, 64> {{ p }}_cmask(const int hi)
 {
-    return aie::broadcast<uint8, 64>(hi ? 12 : 3);
+    return al::broadcast<uint8, 64>(hi ? 12 : 3);
 }
-[[clang::always_inline]] inline aie::vector<uint8, 64> {{ p }}_cmul(const int hi)
+[[clang::always_inline]] inline al::vec<uint8, 64> {{ p }}_cmul(const int hi)
 {
-    return aie::broadcast<uint8, 64>(hi ? 4 : 16);
+    return al::broadcast<uint8, 64>(hi ? 4 : 16);
 }
 // bf16(d v) of v = lo + (cr & cm) ck, [group 8][row 16] -> out, a pair of groups every pitch: 0x4300 + v on
 // the integer MAC = the bf16 bits of 128 + v, then (128 + v) d - 128 d exact in fp32, one rounding
-[[clang::always_inline]] inline void {{ p }}_scales6(aie::vector<uint8, 128> lo, aie::vector<uint8, 128> cr,
-                                                     aie::vector<uint8, 64> cm, aie::vector<uint8, 64> ck,
-                                                     aie::vector<bfloat16, 64> d, bfloat16 *__restrict out, const int pitch)
+[[clang::always_inline]] inline void {{ p }}_scales6(al::vec<uint8, 128> lo, al::vec<uint8, 128> cr,
+                                                     al::vec<uint8, 64> cm, al::vec<uint8, 64> ck,
+                                                     al::vec<bfloat16, 64> d, bfloat16 *__restrict out, const int pitch)
 {
-    const aie::accum<acc32, 64> k(aie::broadcast<uint16, 64>(0x4300));
+    const al::iacc<64> k = al::ups(al::broadcast<uint16, 64>(0x4300));
 {% for j in range(2) %}
     {
-        aie::accum<acc32, 64> v = aie::mac(k, lo.template extract<64>({{ j }}), aie::broadcast<uint8, 64>(1));
-        v = aie::mac(v, aie::bit_and(cr.template extract<64>({{ j }}), cm), ck);
-        const aie::vector<bfloat16, 64> w = v.template to_vector<uint16>().template cast_to<bfloat16>();
-        const aie::vector<bfloat16, 64> r =
-            aie::mac(aie::mul(d, aie::broadcast<bfloat16, 64>(-128.0f)), w, d).template to_vector<bfloat16>();
-        aie::store_v(out + {{ 2 * j }} * pitch, r.template extract<32>(0));
-        aie::store_v(out + {{ 2 * j + 1 }} * pitch, r.template extract<32>(1));
+        al::iacc<64> v = al::mac(k, al::extract<64>(lo, {{ j }}), 1);
+        v = al::mac(v, al::bit_and(al::extract<64>(cr, {{ j }}), cm), ck);
+        const al::vec<bfloat16, 64> w = al::cast<bfloat16>(al::srs<uint16>(v));
+        const al::vec<bfloat16, 64> r =
+            al::to_bf16(al::mac(al::mul(d, -128.0f), w, d));
+        al::store(out + {{ 2 * j }} * pitch, al::extract<32>(r, 0));
+        al::store(out + {{ 2 * j + 1 }} * pitch, al::extract<32>(r, 1));
     }
 {% endfor %}
 }

@@ -32,19 +32,14 @@ Small differences of a feature or of the slot count stay inline (``{% if moe %}`
 {% if moe and keep_sg %}
         if (fw & {{ B_KEEP }}) {  // (a shared expert's gate: each slot's first pair's sum kept, S_SG8)
             AIE_LOOP_NO_UNROLL
-            for (int s = 0; s < S; s++) {
-                const aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + 64 + 8 * s));
-                ws->st->sg8[s] = __builtin_bit_cast(int32_t, aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1)).get(0));
-            }
+            for (int s = 0; s < S; s++, yt += 8)
+                ws->st->sg8[s] = __builtin_bit_cast(int32_t, al::pair_sums(al::load_rows<2, 8>(yt, 64))[0]);
             return 0;
         }
 {% endif %}
         AIE_LOOP_NO_UNROLL
-        for (int s = 0; s < S; s++) {
-            const aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + 64 + 8 * s));
-            {{ p }}_stage(aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1)).template cast_to<bfloat16>(), sh, m,
-                          pw + {{ 2 * C_LEN }} * s);
-        }
+        for (int s = 0; s < S; s++, yt += 8)
+            {{ p }}_window(pw + {{ 2 * C_LEN }} * s, al::cast<bfloat16>(al::pair_sums(al::load_rows<2, 8>(yt, 64))), sh, m);
         return nb;
 {%- endmacro %}
 
@@ -88,21 +83,21 @@ Small differences of a feature or of the slot count stay inline (``{% if moe %}`
 // (pli) The column's per-layer inputs pl = bf16(p / rms(p) w + e) (pl: p [32-value group 4][slot][8], then e alike), w
 // their weights / sqrt 2 (bf16 hi [32] | lo [32]), ih, il: 1 / rms(p) of the slots' lanes (bf16 hi, lo)
 [[clang::always_inline]] inline void {{ p }}_plfin(bfloat16 *pl, const bfloat16 *w,
-                                                   aie::vector<bfloat16, 32> ih, aie::vector<bfloat16, 32> il)
+                                                   al::vec<bfloat16, 32> ih, al::vec<bfloat16, 32> il)
 {
-    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
+    const al::vec<bfloat16, 32> one = al::broadcast<bfloat16, 32>(1.0f);
     AIE_LOOP_NO_UNROLL
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int g = 0; g < 4; g++) {
-        const aie::vector<bfloat16, 8> h8 = aie::load_v<8>(w + 8 * g), l8 = aie::load_v<8>(w + 32 + 8 * g);
-        const aie::vector<bfloat16, 32> wh = h8.template grow_replicate<32>(), wl = l8.template grow_replicate<32>();
-        const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
-        aie::vector<bfloat16, 32> ch, cl;
+        const al::vec<bfloat16, 8> h8 = al::load<8>(w + 8 * g), l8 = al::load<8>(w + 32 + 8 * g);
+        const al::vec<bfloat16, 32> wh = al::repeat<32>(h8), wl = al::repeat<32>(l8);
+        const al::acc<32> c = al::mac(al::mac(al::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
+        al::vec<bfloat16, 32> ch, cl;
         al::split2(c, ch, cl);
-        const aie::vector<bfloat16, 32> pv = aie::load_v<32>(pl + 32 * g);
-        const aie::accum<accfloat, 32> y = aie::mac(aie::mac(aie::mul(aie::load_v<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
-                                                             pv, ch), pv, cl);
-        aie::store_v(pl + 32 * g, y.template to_vector<bfloat16>());
+        const al::vec<bfloat16, 32> pv = al::load<32>(pl + 32 * g);
+        const al::acc<32> y = al::mac(al::mac(al::mul(al::load<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
+                                              pv, ch), pv, cl);
+        al::store(pl + 32 * g, al::to_bf16(y));
     }
 }
 

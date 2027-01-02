@@ -1,13 +1,13 @@
 // silu(x) = x sigmoid(x) of {{ N }} bf16 lanes in fp32 (kmath.silu): t = e^-|x| (2^x to bf16), r = 1 / (1 + t), sigmoid = x
 // >= 0 ? r : t r. Rounded to bf16: 98.7% correctly rounded, max 1.17 ULPs (x < 0, where t's bf16-level error passes
 // through).
-{{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<bfloat16, {{ N }}> x)
+{{ attr }} al::vec<float, {{ N }}> {{ name }}(al::vec<bfloat16, {{ N }}> x)
 {
-    aie::vector<float, {{ N }}> xf = aie::accum<accfloat, {{ N }}>(x).template to_vector<float>();
-    aie::vector<float, {{ N }}> nax = al::fnabs(xf);
-    aie::vector<bfloat16, {{ N }}> tb = aie::accum<accfloat, {{ N }}>({{ exp }}(nax)).template to_vector<bfloat16>();
-    aie::vector<float, {{ N }}> t = aie::accum<accfloat, {{ N }}>(tb).template to_vector<float>();
-    aie::vector<float, {{ N }}> r = {{ recip }}(aie::add(t, aie::broadcast<float, {{ N }}>(1.0f)));
-    aie::vector<float, {{ N }}> sg = aie::select(r, al::mulff(t, r), al::flt(xf, 0.0f));
+    al::vec<float, {{ N }}> xf = al::to_f32(x);
+    al::vec<float, {{ N }}> nax = al::neg_abs(xf);
+    al::vec<bfloat16, {{ N }}> tb = al::to_bf16({{ exp }}(nax));
+    al::vec<float, {{ N }}> t = al::to_f32(tb);
+    al::vec<float, {{ N }}> r = {{ recip }}(al::add(t, 1.0f));
+    al::vec<float, {{ N }}> sg = al::select(r, al::mulff(t, r), al::lt(xf, 0.0f));
     return al::mulff(xf, sg);
 }

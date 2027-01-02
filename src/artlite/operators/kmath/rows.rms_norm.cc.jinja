@@ -3,29 +3,31 @@
 {{ attr }} void {{ name }}(const bfloat16 *__restrict x, {{ "const float *__restrict w, " if weight }}float *__restrict out{{ ", int n" if rt }})
 {
 {% if rt %}
-    aie::accum<accfloat, 64> ss = aie::zeros<accfloat, 64>();
+    al::acc<64> ss = al::zeros<accfloat, 64>();
     {{ pragma }}
     for (int i = 0; i < n; i += 64)
-        ss = aie::mac_square(ss, aie::load_v<64>(x + i));
-    const float inv = al::{{ inv_rms }}(aie::reduce_add(ss.template to_vector<float>()), {{ inv_n }}, {{ eps }}f);
+        ss = al::mac_square(ss, al::load<64>(x + i));
+    const float inv = al::{{ inv_rms }}(al::reduce_add(al::to_f32(ss)), {{ inv_n }}, {{ eps }}f);
 {% else %}
-    aie::accum<accfloat, 64> ss = aie::mac_square(aie::zeros<accfloat, 64>(), aie::load_v<64>(x));
+    al::acc<64> ss = al::mac_square(al::zeros<accfloat, 64>(), al::load<64>(x));
 {% for i in range(64, n, 64) %}
-    ss = aie::mac_square(ss, aie::load_v<64>(x + {{ i }}));
+    ss = al::mac_square(ss, al::load<64>(x + {{ i }}));
 {% endfor %}
-    const float inv = al::inv_rms<{{ n }}>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f);
+    const float inv = al::inv_rms<{{ n }}>(al::reduce_add(al::to_f32(ss)), {{ eps }}f);
 {% endif %}
-    aie::vector<bfloat16, {{ L }}> ih, il;
-    al::bf16_hilo(inv, ih, il);
+    al::vec<bfloat16, {{ L }}> ih, il;
+    al::split2(inv, ih, il);
 {% if pragma %}
     {{ pragma }}
+{% elif weight and L == 64 %}
+    AIE_LOOP_UNROLL(2)  // (256 values: 219 cycles for the function, rolled 242, for 96 B more)
 {% endif %}
     for (int i = 0; i < {{ n }}; i += {{ L }}) {
-        const aie::vector<bfloat16, {{ L }}> xb = aie::load_v<{{ L }}>(x + i);
+        const al::vec<bfloat16, {{ L }}> xb = al::load<{{ L }}>(x + i);
 {% if weight %}
-        aie::store_v(out + i, al::mulff(aie::mac(aie::mul(xb, ih), xb, il).template to_vector<float>(), aie::load_v<{{ L }}>(w + i)));
+        al::store(out + i, al::mulff(al::to_f32(al::mac(al::mul(xb, ih), xb, il)), al::load<{{ L }}>(w + i)));
 {% else %}
-        aie::store_v(out + i, aie::mac(aie::mul(xb, ih), xb, il).template to_vector<float>());
+        al::store(out + i, al::to_f32(al::mac(al::mul(xb, ih), xb, il)));
 {% endif %}
     }
 }

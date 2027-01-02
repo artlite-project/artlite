@@ -4,7 +4,7 @@ objects) and ``relay`` (a model core's outputs to C); rot's and moe's entry poin
 // (after the last slot: the staging moves down), E_RES, the residual's next object of a slot, ..
 __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co *__restrict c{{ ", const float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_st *__restrict st = ws->st;
 {% if ink %}
     if (st->esrc >= {{ E_HIST }}) {  // (F_INK: E_HIST, E_INK, the last two) the history window (row r < 3: the X object's,
@@ -22,7 +22,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
             st->ej = last ? 0 : j + 1;
             st->eslot = last ? r + 1 : r;
         }
-        aie::store_v(c->f, aie::load_v<32>(src));
+        al::store(c->f, al::load<32>(src));
         return;
     }
 {% endif %}
@@ -33,7 +33,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     if (st->esrc == {{ E_XACC }}) {  // (slots 4 .. 7 of acc, staged by the helper in its x panels: ``hsub``)
         const int j = st->ej;
         st->ej = j + 1;
-        aie::store_v(c->f, aie::load_v<32>(al::addr<const float>(st->xp8) + 32 * j));
+        al::store(c->f, al::load<32>(al::addr<const float>(st->xp8) + 32 * j));
         return;
     }
     const int s = st->eslot, S = (st->esrc == {{ E_ACC }} && st->ns > 4 ? 4 : st->ns) << (st->esrc == {{ E_ACC }} ? 2 : 0);
@@ -51,7 +51,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     if (st->esrc == {{ E_ROT }}) {  // (a rotation's staged objects, in a row)
         const int j = st->ej;
         st->ej = j + 1;
-        aie::store_v(c->h, aie::load_v<64>(ws->stg.h + {{ C_LEN }} * j));
+        al::store(c->h, al::load<64>(ws->stg.h + {{ C_LEN }} * j));
         return;
     }
 {% endif %}
@@ -67,21 +67,20 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% else %}
             const float *__restrict pv = ws->pend;
 {% endif %}
-            aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();  // (v^2: al::mulff's three products of v, v)
+            al::acc<32> sq = al::zeros<accfloat, 32>();  // (v^2: al::mulff's three products of v, v)
             AIE_LOOP_NO_UNROLL
-            for (int k = 0; k < h8; k += 8) {
-                const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pv + k), aie::load_v<8>(pv + {{ RES_PITCH }} + k),
-                                                             aie::load_v<8>(pv + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(pv + {{ 3 * RES_PITCH }} + k));
-                aie::vector<bfloat16, 32> vh, vl;
+            for (int k = 0; k < h8; k += 8, pv += 8) {
+                const al::vec<float, 32> v = al::load_rows<4, 8>(pv, {{ RES_PITCH }});
+                al::vec<bfloat16, 32> vh, vl;
                 al::split2(v, vh, vl);
-                sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
+                sq = al::mac(al::mac(al::mac(sq, vh, vh), vh, vl), vl, vh);
             }
-            aie::store_v(c->f, sq.template to_vector<float>());
+            al::store(c->f, al::to_f32(sq));
             return;
         }
         st->ej = last ? j + 1 : j;
         const float *__restrict pr = ws->res + (src == {{ E_PEND }} ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
-        aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
+        al::store(c->h, al::to_bf16(al::load<64>(pr)));
         if (src == {{ E_HDR }} && last && j + 1 == nobj)
             st->esrc = {{ E_STG }};
         return;
@@ -93,21 +92,21 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% if moe %}
         if (st->esrc == {{ E_ACC }}) {  // (acc: fp32 [slot][H])
 {% if CPARTS == 2 %}
-            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
+            al::store(c->f, al::load<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
 {% else %}
 {% set N8 = H8 // 32 %}
             const int sl = (s * {{ {9: 57, 12: 43}[N8] }}) >> 9;  // (s / {{ N8 }}, s < {{ 4 * N8 }})
 {% if HW == H %}
-            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * sl + {{ H8 }} * j + 32 * (s - {{ N8 }} * sl)));
+            al::store(c->f, al::load<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * sl + {{ H8 }} * j + 32 * (s - {{ N8 }} * sl)));
 {% else %}
             const int q = {{ H8 }} * j + 32 * (s - {{ N8 }} * sl);  // (past the model's {{ HW }}: zeros)
-            aie::store_v(c->f, q < {{ HW }} ? aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ HW }} * sl + q) : aie::zeros<float, 32>());
+            al::store(c->f, q < {{ HW }} ? al::load<32>(aw + {{ ACC_AT // 4 }} + {{ HW }} * sl + q) : al::zeros<float, 32>());
 {% endif %}
 {% endif %}
             return;
         }
         if (st->esrc == {{ E_ROUTE }}) {  // (S_NS 1)
-            aie::store_v(c->h, aie::load_v<64>(ws->rbuf.h + {{ C_LEN }} * j));
+            al::store(c->h, al::load<64>(ws->rbuf.h + {{ C_LEN }} * j));
             return;
         }
 {% endif %}
@@ -127,29 +126,29 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
             float *__restrict r0 = ws->res;
             AIE_LOOP_NO_UNROLL
             for (int i = 0; i < {{ RES_SLOTS * RES_PITCH }}; i += 16) {
-                aie::store_v(r0 + i, aie::zeros<float, 16>());
-                aie::store_v(hres + i, aie::zeros<float, 16>());
+                al::store(r0 + i, al::zeros<float, 16>());
+                al::store(hres + i, al::zeros<float, 16>());
             }
         }
 {% endif %}
 {% else %}
         {{ "" if hc else "const " }}float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
-        aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
+        al::store(c->h, al::to_bf16(al::load<64>(pr)));
 {% if hc %}
         if (st->flags & {{ F_HMIX }})  // (an hcu's mix out: res zero for its block's outputs)
-            aie::store_v(pr, aie::zeros<float, 64>());
+            al::store(pr, al::zeros<float, 64>());
 {% endif %}
 {% endif %}
         return;
     }
 {% endif %}
     bfloat16 *__restrict stg = ws->stg.h;
-    aie::store_v(c->h, aie::load_v<64>(stg + {{ 2 * C_LEN }} * s));
+    al::store(c->h, al::load<64>(stg + {{ 2 * C_LEN }} * s));
     if (!last)
         return;
     for (int i = 0; i < {{ SLOTS }}; i++) {  // (the staging moves down, zero behind)
-        aie::store_v(stg + {{ 2 * C_LEN }} * i, aie::load_v<64>(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}));
-        aie::store_v(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}, aie::zeros<bfloat16, 64>());
+        al::store(stg + {{ 2 * C_LEN }} * i, al::load<64>(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}));
+        al::store(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}, al::zeros<bfloat16, 64>());
     }
     st->stg -= {{ C_LEN }};
 }
@@ -160,7 +159,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 // An object of the attention core's outputs -> C
 __attribute__((minsize)) void {{ p }}_relay(const bfloat16 *__restrict r, bfloat16 *__restrict c)
 {
-    aie::store_v(c, aie::load_v<{{ C_LEN }}>(r));
+    al::store(c, al::load<{{ C_LEN }}>(r));
 }
 
 {% if moe %}

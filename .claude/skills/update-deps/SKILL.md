@@ -57,12 +57,11 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
 - Commit. The diff should usually contain `pyproject.toml`, `uv.lock` and `tests/schedule_ledger.jsonl` (plus
   `src/artlite/aie2p_isa.py`).
 
-## The AIE API headers
+## The kernel headers
 
-`src/artlite/include/aie_api/` is a copy of Xilinx/aie_api (the commit: `docs/development.md` "References"), only the
-files that `operators.h` includes for AIE2P. A new Peano rarely needs another one. To take one (a fix, a builtin that
-Peano renamed): copy the same files from the new commit, add the files that `clang++ -M` then misses,
-write the commit into `docs/development.md`, and run the survey above.
+`src/artlite/include/` wraps the intrinsics of Peano's `aie2p` headers (`lib/clang/<N>/include/aie2p/` in the wheel): a
+renamed or changed intrinsic shows as a compile error of the operators' tests, a new one may replace a helper's form
+(`tests/operators/test_vectors.py` checks the headers bit for bit, the schedule ledger what a form costs).
 
 ## Gotchas
 
@@ -85,7 +84,7 @@ write the commit into `docs/development.md`, and run the survey above.
   aie2p-coding section 9, in the skills that give op counts, and in the comment at each site). The notes name no PR:
   compile a probe of a few lines per note with both wheels to see which still hold.
 - Check that every flag Artlite passes still exists: the `-mllvm` flags of `clang_flags`, `array.cores.BRANCH_LOOP`
-  and the loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an
+  and the loop hints in `include/loops.h`. These are llc options, except `aie-loop-versioning`, which belongs to an
   IR pass; they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads
   differently.
 - The cores' control code (`array.cores`) includes no header, so it calls Peano's lock builtins by name

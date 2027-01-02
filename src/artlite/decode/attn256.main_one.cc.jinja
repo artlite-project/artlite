@@ -12,9 +12,9 @@
 {# o object e's products (``mrelay``: r, o, e, gt in scope) #}
 {% macro mrelay_work() %}
     const bfloat16 *__restrict g = gt + {{ 8 * HD }} * (e >> 5) + 8 * (e & 31);
-    const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g, {{ HD }});
+    const al::vec<bfloat16, 64> gv = al::load_rows<8, 8>(g, {{ HD }});
     // (g bf16: mulff's products less g's lo part, 0)
-    aie::store_v(o, al::mulc(aie::load_v<64>(r->o), gv).template to_vector<bfloat16>());
+    al::store(o, al::to_bf16(al::mulc(al::load<64>(r->o), gv)));
 {%- endmacro %}
 
 {% set sig = km.sigmoid(32, prec="bf16", inline=True) %}
@@ -24,10 +24,10 @@
 // A head's gates: sigmoid(g) (kmath's bf16 gate)
 __attribute__((noinline)) void {{ p }}_gates(const bfloat16 *__restrict g, bfloat16 *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int j = 0; j < {{ HD // 32 }}; j++) {
-        aie::store_v(out, {{ sig }}(aie::load_v<32>(g)));
+        al::store(out, {{ sig }}(al::load<32>(g)));
         g += 32;
         out += 32;
     }
@@ -38,11 +38,11 @@ __attribute__((noinline)) void {{ p }}_gates(const bfloat16 *__restrict g, bfloa
 // A head's one gate g (``mgate`` of a gate per head): sigmoid(g) (as ``gates``) over its 256 dims (out)
 __attribute__((noinline)) void {{ p }}_gate1(bfloat16 g, bfloat16 *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<bfloat16, 32> v = {{ sig }}(aie::broadcast<bfloat16, 32>(g));
+    set_rnd(rnd_conv_even);
+    const al::vec<bfloat16, 32> v = {{ sig }}(al::broadcast<bfloat16, 32>(g));
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < {{ HD // 32 }}; j++)
-        aie::store_v(out + 32 * j, v);
+        al::store(out + 32 * j, v);
 }
 
 {% endif %}
@@ -69,14 +69,14 @@ extern "C" void {{ p }}_att_need(void *ws);
 // (a page of the main core: a q object's gates, as ``mgate``'s; external, as ``pgr_route``)
 void {{ p }}_pgr_mgate(const {{ p }}_xo *__restrict x, int i, bfloat16 *__restrict gt)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {{ mgate_work() }}
 }
 
 // (a page of the main core: an o object's products, as ``mrelay``'s)
 void {{ p }}_pgr_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, int e, const bfloat16 *__restrict gt)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {{ mrelay_work() }}
 }
 
@@ -95,7 +95,7 @@ __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p
     {{ p }}_att_need(st);
     {{ p }}m_pg_entry<void(const {{ p }}_xo *, int, bfloat16 *)>()(x, i, gt);
 {% else %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     st->mg_i = i + 1;
 {{ mgate_work() }}
 {% endif %}
@@ -108,14 +108,14 @@ void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, {{ p 
     const int e = st->mg_e;
     st->mg_e = e + 1;
     if (e >= st->mg_no) {
-        aie::store_v(o, aie::load_v<{{ C_LEN }}>(r->raw));
+        al::store(o, al::load<{{ C_LEN }}>(r->raw));
         return;
     }
 {% if GATE_PAGE %}
     {{ p }}_att_need(st);
     {{ p }}m_pg_entry<void(const {{ p }}_r *, bfloat16 *, int, const bfloat16 *), 1>()(r, o, e, gt);
 {% else %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {{ mrelay_work() }}
 {% endif %}
 }

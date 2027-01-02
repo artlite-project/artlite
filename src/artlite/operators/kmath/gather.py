@@ -51,8 +51,8 @@ def _walk_tag(walk: tuple[int, int]) -> str:
     return "" if walk == (1, 32) else f"_w{walk[0]}x{walk[1]}"
 
 
-def _lut16() -> Fn:
-    return make("lut16", "gather.lut16.cc.jinja", variables={}, inline=True, lanes=16, arg="ptr", ret="void")
+def _quadratic() -> Fn:
+    return make("quadratic", "gather.quadratic.cc.jinja", variables={}, inline=True, lanes=32, arg="ptr", ret="accum")
 
 
 def table_pass(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int] = (1, 32), n: int | None = None,
@@ -76,10 +76,10 @@ def table_pass(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int
         raise TypeError(f"kmath: table = {table!r}, not an ActTable")
     shift = int(np.log2(16 / table.seg))  # 16 bytes of offset per segment
     words = [f"0x{w:08x}u" for w in table.table_words()]
-    l16 = _lut16()
+    quadratic = _quadratic()
     if n is not None and (n <= 0 or n % 32):
         raise ValueError(f"kmath: a table pass of n = {n} values (a multiple of 32)")
-    variables = {"table": table.name, "lut16": l16.name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
+    variables = {"table": table.name, "quadratic": quadratic.name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
                  "full": table.full, "words": words, "bias": int(table.base * 2 ** shift),
                  "T": "float" if f32 else "bfloat16", "table_arg": table_arg, "walk": walk,
                  "wx": _walk(walk, "px", "cx"), "n": n, "copies": copies}
@@ -87,7 +87,7 @@ def table_pass(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int
              + ("_f" if f32 else "") + ("_c1" if copies == 1 else ""))
     params = {"table": table, "table_arg": table_arg, "walk": walk, "n": n, "f32": f32} | \
         ({"copies": copies} if copies != 2 else {})
-    return make(local, "gather.table_pass.cc.jinja", variables=variables, inline=False, deps=(l16,), lanes=32,
+    return make(local, "gather.table_pass.cc.jinja", variables=variables, inline=False, deps=(quadratic,), lanes=32,
                 arg="ptr", ret="void", func="table_pass", params=params)
 
 
@@ -149,7 +149,7 @@ def act_vec(table: ActTable, *, table_arg: bool = False, inline: bool = True) ->
     if not isinstance(table, ActTable):
         raise TypeError(f"kmath: act_vec of {table!r}: not an ActTable")
     shift = int(np.log2(16 / table.seg))
-    variables = {"table": table.name, "lut16": _lut16().name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
+    variables = {"table": table.name, "quadratic": _quadratic().name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
                  "words": [f"0x{w:08x}u" for w in table.table_words()], "bias": int(table.base * 2 ** shift),
                  "table_arg": table_arg, "full": table.full}
     local = f"{table.name}_vec" + ("_t" if table_arg else "") + ("_i" if inline else "")
@@ -157,12 +157,12 @@ def act_vec(table: ActTable, *, table_arg: bool = False, inline: bool = True) ->
     if not table.full:
         ulp, dom = _ACT_BOUND[table.name]
         variables["bound"] = f"{bound(ulp, None)} for x in [{dom[0]:g}, {dom[1]:g})"
-        return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_lut16(),), lanes=32,
+        return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_quadratic(),), lanes=32,
                     arg="bfloat16", ret="bfloat16", func="act_vec", params=params, domain=dom, valid=(-3e38, 3e38),
                     ulp=ulp)
     rel, ab = _ACT_VEC[table.name]
     variables["bound"] = f"{bound(None, rel)}, {ab:.1e} absolute"
-    return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_lut16(),), lanes=32,
+    return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_quadratic(),), lanes=32,
                 arg="float", ret="float", func="act_vec", params=params,
                 domain=(-table.t_max, table.t_max), valid=(-3e38, 3e38), rel=rel, floor=0.0)
 

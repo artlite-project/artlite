@@ -11,27 +11,19 @@ void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t 
     al::copy<{{ 2 * W * n }}, 32>(hb + {{ 2 * n }} * w0, b);
 }
 
-using {{ p }}_BV = v64bfp16ebs8;
-
-// the nibbles of 8 rows' words (32 B at w) as bytes [r][nibble]
-[[clang::always_inline]] inline v64int8 {{ p }}_nib(const uint32_t *w)
-{
-    return (v64int8)unpack(*(const v64uint4 *)w);
-}
-
 // lanes [s][r]: the bf16 halves (lo, hi) of 8 rows' 32-bit words (32 B at w), the 8 values repeated 8 times
-[[clang::always_inline]] inline void {{ p }}_d64(const uint32_t *w, aie::vector<bfloat16, 64> &lo,
-                                                 aie::vector<bfloat16, 64> &hi)
+[[clang::always_inline]] inline void {{ p }}_d64(const uint32_t *w, al::vec<bfloat16, 64> &lo,
+                                                 al::vec<bfloat16, 64> &hi)
 {
-    const aie::vector<bfloat16, 16> v = aie::load_v<16>((const bfloat16 *)w);
-    lo = aie::filter_even(v, 1).template grow_replicate<64>();
-    hi = aie::filter_odd(v, 1).template grow_replicate<64>();
+    const al::vec<bfloat16, 16> v = al::load<16>((const bfloat16 *)w);
+    lo = al::repeat<64>(al::evens(v));
+    hi = al::repeat<64>(al::odds(v));
 }
 
 // S = bf16(d T) (T: integer scales of 8 rows, lanes [s][r])
-[[clang::always_inline]] inline void {{ p }}_scale64(v64accfloat T, aie::vector<bfloat16, 64> d64,
+[[clang::always_inline]] inline void {{ p }}_scale64(al::acc<64> T, al::vec<bfloat16, 64> d64,
                                                      bfloat16 *__restrict S)
 {
-    aie::store_v(S, aie::mul(aie::accum<accfloat, 64>(T).template to_vector<bfloat16>(), d64).template to_vector<bfloat16>());
+    al::store(S, al::to_bf16(al::mul(al::to_bf16(T), d64)));
 }
 

@@ -35,7 +35,7 @@ headers).
   ```
 
   `clang_cmd=[...]` replaces the default command (`toolchain.clang_cmd_common()` + the target): it must have the
-  operator's flags (e.g. `-DAIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16`), otherwise the numbers describe other code than
+  operator's flags (its own `-D`s), otherwise the numbers describe other code than
   what runs. The same source and command are measured once per process; repeats print a one-line notice.
 - In a probe, call an `inline`, `static` or template helper from a plain function: the report has only the functions
   that the object has. Give that function its buffers as pointer arguments, as a design does: a `static` array's known

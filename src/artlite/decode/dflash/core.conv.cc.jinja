@@ -7,21 +7,15 @@
 namespace {
 
 // The 8 slots' coefficients of group g of a tap (dyn [slot 8][192]: row r) -> 64 lanes, [slot][8]
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_slots(const bfloat16 *__restrict dyn, int r)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ p }}_slots(const bfloat16 *__restrict dyn, int r)
 {
-    return al::concat({% for s in range(8) %}aie::broadcast<bfloat16, 8>(dyn[{{ DYN_ROWS * s }} + r]){{ ", " if not loop.last }}{% endfor %});
-}
-
-// 8 values -> 64 lanes, [slot][8]
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_rep(aie::vector<bfloat16, 8> b)
-{
-    return b.grow_replicate<64>();
+    return al::concat({% for s in range(8) %}al::broadcast<bfloat16, 8>(dyn[{{ DYN_ROWS * s }} + r]){{ ", " if not loop.last }}{% endfor %});
 }
 
 // [slot][8] -> each slot's row its predecessor's, slot 0 zeros
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_prev(aie::vector<bfloat16, 64> v)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ p }}_prev(al::vec<bfloat16, 64> v)
 {
-    return aie::shuffle_up_fill(v, aie::zeros<bfloat16, 64>(), 8);
+    return al::slide_up(v, al::zeros<bfloat16, 64>(), 8);
 }
 
 }  // namespace
@@ -54,7 +48,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
 // The next object after a ``CV_*`` object
 __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_vst *__restrict st = ws->st;
     const int op = st->op, i = st->i;
     st->i = i + 1;
@@ -76,19 +70,20 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p 
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < n; k++) {
         const int g = (k0 + k) >> 1;
-        const aie::vector<bfloat16, 64> d0 = {{ p }}_slots(dyn, {{ 2 * GROUPS }} + g), d1 = {{ p }}_slots(dyn, {{ 3 * GROUPS }} + g);
-        const aie::vector<bfloat16, 64> b0 = {{ p }}_rep(aie::load_v<8>(b + 8 * k)), b1 = {{ p }}_rep(aie::load_v<8>(b + {{ H8 }} + 8 * k));
-        const aie::vector<bfloat16, 64> y = aie::load_v<64>(pay + 64 * k), yp = {{ p }}_prev(y);
-        aie::accum<accfloat, 64> a(aie::load_v<64>(r + 64 * k));
-        a = aie::mac(aie::mac(aie::mac(aie::mac(a, b0, y), d0, y), b1, yp), d1, yp);
-        aie::store_v(r + 64 * k, a.template to_vector<float>());
+        const al::vec<bfloat16, 64> d0 = {{ p }}_slots(dyn, {{ 2 * GROUPS }} + g), d1 = {{ p }}_slots(dyn, {{ 3 * GROUPS }} + g);
+        const al::vec<bfloat16, 64> b0 = al::repeat<64>(al::load<8>(b + 8 * k)),
+                                    b1 = al::repeat<64>(al::load<8>(b + {{ H8 }} + 8 * k));
+        const al::vec<bfloat16, 64> y = al::load<64>(pay + 64 * k), yp = {{ p }}_prev(y);
+        al::acc<64> a(al::load<64>(r + 64 * k));
+        a = al::mac(al::mac(al::mac(al::mac(a, b0, y), d0, y), b1, yp), d1, yp);
+        al::store(r + 64 * k, al::to_f32(a));
     }
 }
 
 // The next D object (16 k blocks of x): conv-in of the phase, or res
 void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float *__restrict sq)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_vst *__restrict st = ws->st;
     const int e = st->ie;
     st->ie = e + 1;
@@ -96,31 +91,33 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float
     if (st->op != {{ CV_IN }}) {
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 16; k++)
-            aie::store_v(d + 64 * k, aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>());
+            al::store(d + 64 * k, al::to_bf16(al::load<64>(r + 64 * k)));
         return;
     }
     const bfloat16 *__restrict cs = ws->cs + 8 * 16 * e;
     const bfloat16 *__restrict dyn = ws->dyn;
     float *__restrict ir = ws->ir;
     if (!e) {  // (the slots' 1 / rms, from the helper's sums of squares, as bf16 hi | lo per lane)
-        const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::load_v<64>(sq));
-        aie::store_v(ir, al::rep8_t(al::inv_rms<{{ H }}, 8>(ss.template grow<16>(), {{ eps }}f).template extract<8>(0)));
+        const al::vec<float, 8> ss = al::row8_reduce<false>(al::load<64>(sq));
+        al::store(ir, al::rep8_t(al::extract<8>(al::inv_rms<{{ H }}, 8>(al::grow<16>(ss), {{ eps }}f), 0)));
     }
-    aie::vector<bfloat16, 64> ih, il;
-    al::split2(aie::load_v<64>(ir), ih, il);
+    al::vec<bfloat16, 64> ih, il;
+    al::split2(al::load<64>(ir), ih, il);
     const int k0 = 16 * e;
     AIE_LOOP_NO_UNROLL
-    AIE_TRY_INITIATION_INTERVAL(100) AIE_LOOP_NO_PRESCHEDULER  // (II 63-65; not pipelined without a target)
+    AIE_TRY_INITIATION_INTERVAL(100) AIE_LOOP_NO_PRESCHEDULER  // (II 60-64; not pipelined without a target)
     for (int k = 0; k < 16; k++) {
         const int g = (k0 + k) >> 1;
-        const aie::vector<bfloat16, 64> xb = aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>();
-        const aie::vector<bfloat16, 64> w = {{ p }}_rep(aie::load_v<8>(cs + 8 * k));
-        const aie::vector<float, 64> xr = aie::mac(aie::mul(xb, ih), xb, il).template to_vector<float>();
-        const aie::vector<bfloat16, 64> xn = al::mulc(xr, w).template to_vector<bfloat16>(), xp = {{ p }}_prev(xn);
-        const aie::vector<bfloat16, 64> b0 = {{ p }}_rep(aie::load_v<8>(cs + {{ H8 }} + 8 * k)), b1 = {{ p }}_rep(aie::load_v<8>(cs + {{ 2 * H8 }} + 8 * k));
-        const aie::vector<bfloat16, 64> d0 = {{ p }}_slots(dyn, g), d1 = {{ p }}_slots(dyn, {{ GROUPS }} + g);
-        const aie::accum<accfloat, 64> a = aie::mac(aie::mac(aie::mac(aie::mul(b0, xn), d0, xn), b1, xp), d1, xp);
-        aie::store_v(d + 64 * k, a.template to_vector<bfloat16>());
+        // (without the pre-RA scheduler the schedule follows the statements' order: the coefficient rows first, d1 before d0)
+        const al::vec<bfloat16, 64> b0 = al::repeat<64>(al::load<8>(cs + {{ H8 }} + 8 * k)),
+                                    b1 = al::repeat<64>(al::load<8>(cs + {{ 2 * H8 }} + 8 * k));
+        const al::vec<bfloat16, 64> d1 = {{ p }}_slots(dyn, {{ GROUPS }} + g), d0 = {{ p }}_slots(dyn, g);
+        const al::vec<bfloat16, 64> xb = al::to_bf16(al::load<64>(r + 64 * k));
+        const al::vec<float, 64> xr = al::to_f32(al::mac(al::mul(xb, ih), xb, il));
+        const al::vec<bfloat16, 64> w = al::repeat<64>(al::load<8>(cs + 8 * k));
+        const al::vec<bfloat16, 64> xn = al::to_bf16(al::mulc(xr, w)), xp = {{ p }}_prev(xn);
+        const al::acc<64> a = al::mac(al::mac(al::mac(al::mul(b0, xn), d0, xn), b1, xp), d1, xp);
+        al::store(d + 64 * k, al::to_bf16(a));
     }
 }
 

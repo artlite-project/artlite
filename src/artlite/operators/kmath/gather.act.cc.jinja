@@ -3,11 +3,11 @@
 {{ "template <int N>" if not n }}
 {{ attr }} void {{ name }}(const bfloat16 *__restrict x, {{ "bfloat16 *__restrict t, float *__restrict y" if f32 else "bfloat16 *__restrict y" }}{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if table_arg }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {
-        const aie::vector<bfloat16, 32> hi = aie::broadcast<bfloat16, 32>({{ clamp }}f);
+        const al::vec<bfloat16, 32> hi = al::broadcast<bfloat16, 32>({{ clamp }}f);
 {% if full %}
-        const aie::vector<bfloat16, 32> lo = aie::broadcast<bfloat16, 32>(-{{ clamp }}f);
+        const al::vec<bfloat16, 32> lo = al::broadcast<bfloat16, 32>(-{{ clamp }}f);
 {% endif %}
         const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x);
         bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>({{ "t" if f32 else "y" }});
@@ -20,12 +20,12 @@
 {% endif %}
         for (int j = 0; j < {{ n or "N" }} / 32; j++) {
 {% if full %}
-            aie::store_v(pw, aie::min(aie::max(aie::load_v<32>(px), lo), hi));
+            al::store(pw, al::min(al::max(al::load<32>(px), lo), hi));
 {% elif scale == 2 %}
-            const aie::vector<bfloat16, 32> a = aie::abs(aie::load_v<32>(px));
-            aie::store_v(pw, aie::min(aie::add(a, a), hi));
+            const al::vec<bfloat16, 32> a = al::abs(al::load<32>(px));
+            al::store(pw, al::min(al::add(a, a), hi));
 {% else %}
-            aie::store_v(pw, aie::min(aie::abs(aie::load_v<32>(px)), hi));
+            al::store(pw, al::min(al::abs(al::load<32>(px)), hi));
 {% endif %}
             {{ wx.step }}
             pw += 32;

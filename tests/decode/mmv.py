@@ -682,12 +682,12 @@ void mmvh_tile1(const int32_t *__restrict cmd, const mmvh_x *__restrict x, mmvh_
 void mmvh_add(const float *__restrict r, const float *__restrict y, float *__restrict out)
 {{
     for (int i = 0; i < {yn}; i += 32) {{
-        const aie::vector<float, 32> a = aie::load_v<32>(y + i), b = aie::load_v<32>(r + i);
+        const al::vec<float, 32> a = al::load<32>(y + i), b = al::load<32>(r + i);
         if ({self.hy}) {{
-            aie::store_v(out + i, a);
-            aie::store_v(out + {self.hy} + i, b);
+            al::store(out + i, a);
+            al::store(out + {self.hy} + i, b);
         }} else {{
-            aie::store_v(out + i, aie::add(a, b));
+            al::store(out + i, al::add(a, b));
         }}
     }}
 }}

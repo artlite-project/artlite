@@ -10,23 +10,22 @@
 __attribute__((noinline)) void {{ p }}_iq4_w(const uint8_t *__restrict q1, const uint8_t *__restrict q2,
                                              const uint8_t *__restrict q3, uint8_t *__restrict wp)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    using I8 = aie::vector<int8, 64>;
-    const uint4 __aie_dm_resource_a *__restrict p1 = (const uint4 __aie_dm_resource_a *)q1;
-    const uint4 __aie_dm_resource_a *__restrict p2 = (const uint4 __aie_dm_resource_a *)q2;
-    const uint4 __aie_dm_resource_a *__restrict p3 = (const uint4 __aie_dm_resource_a *)q3;
+    set_rnd(rnd_conv_even);
+    using I8 = al::vec<int8, 64>;
+    const uint8_t __aie_dm_resource_a *__restrict p1 = al::bank<aie_dm_resource::a>(q1);
+    const uint8_t __aie_dm_resource_a *__restrict p2 = al::bank<aie_dm_resource::a>(q2);
+    const uint8_t __aie_dm_resource_a *__restrict p3 = al::bank<aie_dm_resource::a>(q3);
     int8 __aie_dm_resource_c *__restrict pw = (int8 __aie_dm_resource_c *)wp;
-    const I8 m16 = aie::broadcast<int8, 64>(-16), p78 = aie::broadcast<int8, 64>(78), m7 = aie::broadcast<int8, 64>(-7);
-    const aie::accum<acc32, 64> e2(aie::broadcast<int8, 64>(67), 4), e3(aie::broadcast<int8, 64>(-81), 0);  // (1072, -81)
+    const I8 m16 = al::broadcast<int8, 64>(-16), p78 = al::broadcast<int8, 64>(78), m7 = al::broadcast<int8, 64>(-7);
+    const al::iacc<64> e2 = al::ups(al::broadcast<int8, 64>(67), 4), e3 = al::ups(al::broadcast<int8, 64>(-81));  // (1072, -81)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < 64; t++) {
-        // (a uint4 pointer steps by bytes)
-        const I8 a = aie::unpack(aie::load_v<64>(p1)).template cast_to<int8>();
-        const I8 b = aie::unpack(aie::load_v<64>(p2)).template cast_to<int8>();
-        const I8 c = aie::unpack(aie::load_v<64>(p3)).template cast_to<int8>();
-        const I8 y1 = aie::mul(aie::add(a, m16), aie::add(a, p78)).template to_vector<int8>(4);
-        const aie::vector<uint8, 64> y2 = aie::mac(e2, y1, b).template to_vector<uint8>(3);
-        aie::store_v(pw, aie::mac(e3, y2, aie::add(c, m7)).template to_vector<int8>(3));
+        const I8 a = al::cast<int8>(al::load_nibbles<64>(p1));
+        const I8 b = al::cast<int8>(al::load_nibbles<64>(p2));
+        const I8 c = al::cast<int8>(al::load_nibbles<64>(p3));
+        const I8 y1 = al::srs<int8>(al::mul(al::add(a, m16), al::add(a, p78)), 4);
+        const al::vec<uint8, 64> y2 = al::srs<uint8>(al::mac(e2, y1, b), 3);
+        al::store(pw, al::srs<int8>(al::mac(e3, y2, al::add(c, m7)), 3));
         p1 += 32;
         p2 += 32;
         p3 += 32;

@@ -18,48 +18,43 @@
 [[clang::always_inline]] inline void {{ name }}_table(bfloat16 *__restrict t)
 {
 {% for v in c %}
-    aie::store_v(t + {{ 32 * loop.index0 }}, aie::broadcast<bfloat16, 32>({{ v }}));
+    al::store(t + {{ 32 * loop.index0 }}, al::broadcast<bfloat16, 32>({{ v }}));
 {% endfor %}
 }
 
 // constant k of a term's constants at c, 64 lanes (the upper half from c2, the same address)
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ name }}_c(const bfloat16 *c, const bfloat16 *c2, int k)
+[[clang::always_inline]] inline al::vec<bfloat16, 64> {{ name }}_c(const bfloat16 *c, const bfloat16 *c2, int k)
 {
-    return aie::concat(aie::load_v<32>(c + 32 * k), aie::load_v<32>(c2 + 32 * k));
-}
-
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ name }}_b(aie::accum<accfloat, 64> a)
-{
-    return a.template to_vector<bfloat16>();
+    return al::concat(al::load<32>(c + 32 * k), al::load<32>(c2 + 32 * k));
 }
 
 // n, d of the term of v (its constants at c and c2, 1 at one and one2)
-[[clang::always_inline]] inline void {{ name }}_term(aie::vector<bfloat16, 64> v, const bfloat16 *c, const bfloat16 *c2,
+[[clang::always_inline]] inline void {{ name }}_term(al::vec<bfloat16, 64> v, const bfloat16 *c, const bfloat16 *c2,
                                                    const bfloat16 *one, const bfloat16 *one2,
-                                                   aie::vector<bfloat16, 64> &n, aie::vector<bfloat16, 64> &d)
+                                                   al::vec<bfloat16, 64> &n, al::vec<bfloat16, 64> &d)
 {
-    using A = aie::accum<accfloat, 64>;
-    const aie::vector<bfloat16, 64> x = aie::max(aie::min(v, {{ name }}_c(c, c2, 0)), {{ name }}_c(c, c2, 1));
-    const aie::vector<bfloat16, 64> z = {{ name }}_b(aie::mul(x, x));
-    const aie::vector<bfloat16, 64> P = {{ name }}_b(aie::mac(A({{ name }}_c(c, c2, 2)), {{ name }}_c(c, c2, 3), z));
-    const aie::vector<bfloat16, 64> Q = {{ name }}_b(aie::mac(A({{ name }}_c(c, c2, 4)), {{ name }}_c(c, c2, 5), z));
-    d = {{ name }}_b(aie::mac(A({{ name }}_c(one, one2, 0)), Q, z));
-    n = {{ name }}_b(aie::mul(x, P));
+    using A = al::acc<64>;
+    const al::vec<bfloat16, 64> x = al::max(al::min(v, {{ name }}_c(c, c2, 0)), {{ name }}_c(c, c2, 1));
+    const al::vec<bfloat16, 64> z = al::to_bf16(al::mul(x, x));
+    const al::vec<bfloat16, 64> P = al::to_bf16(al::mac(A({{ name }}_c(c, c2, 2)), {{ name }}_c(c, c2, 3), z));
+    const al::vec<bfloat16, 64> Q = al::to_bf16(al::mac(A({{ name }}_c(c, c2, 4)), {{ name }}_c(c, c2, 5), z));
+    d = al::to_bf16(al::mac(A({{ name }}_c(one, one2, 0)), Q, z));
+    n = al::to_bf16(al::mul(x, P));
 }
 
 // N, D of 64 values of g and u (the table at t and t2)
-[[clang::always_inline]] inline void {{ name }}_nd1(aie::vector<bfloat16, 64> g, aie::vector<bfloat16, 64> u,
-                                                  const bfloat16 *t, const bfloat16 *t2, aie::vector<bfloat16, 64> &N,
-                                                  aie::vector<bfloat16, 64> &D)
+[[clang::always_inline]] inline void {{ name }}_nd1(al::vec<bfloat16, 64> g, al::vec<bfloat16, 64> u,
+                                                  const bfloat16 *t, const bfloat16 *t2, al::vec<bfloat16, 64> &N,
+                                                  al::vec<bfloat16, 64> &D)
 {
-    aie::vector<bfloat16, 64> ng, dg, nu, du;
+    al::vec<bfloat16, 64> ng, dg, nu, du;
     {{ name }}_term(g, t, t2, t + 192, t2 + 192, ng, dg);
     {{ name }}_term(u, t + 224, t2 + 224, t + 192, t2 + 192, nu, du);
-    const aie::vector<bfloat16, 64> a = {{ name }}_b(aie::add(aie::accum<accfloat, 64>(ng), dg));
-    const aie::vector<bfloat16, 64> q = {{ name }}_b(aie::mac(aie::mul(ng, ng), dg, dg));
-    const aie::vector<bfloat16, 64> a2 = {{ name }}_b(aie::mul(a, a));
-    N = {{ name }}_b(aie::mul({{ name }}_b(aie::mul(a2, ng)), nu));
-    D = {{ name }}_b(aie::mul({{ name }}_b(aie::mul(q, dg)), du));
+    const al::vec<bfloat16, 64> a = al::to_bf16(al::add(al::acc<64>(ng), dg));
+    const al::vec<bfloat16, 64> q = al::to_bf16(al::mac(al::mul(ng, ng), dg, dg));
+    const al::vec<bfloat16, 64> a2 = al::to_bf16(al::mul(a, a));
+    N = al::to_bf16(al::mul(al::to_bf16(al::mul(a2, ng)), nu));
+    D = al::to_bf16(al::mul(al::to_bf16(al::mul(q, dg)), du));
 }
 
 // pass 1: n >= 8 steps of 64 values of g and u (S apart) into N over g, D over u (g_w = g, u_w = u: each step reads its
@@ -73,15 +68,15 @@ template <int S>
     AIE_PREPARE_FOR_POSTPIPELINING
     AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int j = 0; j < n; j++) {
-        aie::vector<bfloat16, 64> N, D;
+        al::vec<bfloat16, 64> N, D;
 {% if hold %}
         // (the constants held across the loop: spilled, 1.3 KB of the caller's stack)
-        {{ name }}_nd1(aie::load_v<64>(g), aie::load_v<64>(u), t, t, N, D);
+        {{ name }}_nd1(al::load<64>(g), al::load<64>(u), t, t, N, D);
 {% else %}
-        {{ name }}_nd1(aie::load_v<64>(g), aie::load_v<64>(u), t + 32 * (j >> 30), t + 32 * (j >> 29), N, D);
+        {{ name }}_nd1(al::load<64>(g), al::load<64>(u), t + 32 * (j >> 30), t + 32 * (j >> 29), N, D);
 {% endif %}
-        aie::store_v(g_w, N);
-        aie::store_v(u_w, D);
+        al::store(g_w, N);
+        al::store(u_w, D);
         g += S;
         u += S;
         g_w += S;
@@ -90,22 +85,22 @@ template <int S>
 }
 
 // pass 2: N / D of 64 values (one: the accumulator of 1s, the caller's loop's)
-[[clang::always_inline]] inline aie::accum<accfloat, 64> {{ name }}_q(aie::vector<bfloat16, 64> N, aie::vector<bfloat16, 64> D,
-                                                                  aie::accum<accfloat, 64> one)
+[[clang::always_inline]] inline al::acc<64> {{ name }}_q(al::vec<bfloat16, 64> N, al::vec<bfloat16, 64> D,
+                                                                  al::acc<64> one)
 {
-    using A = aie::accum<accfloat, 64>;
-    const aie::vector<bfloat16, 64> r =
-        aie::sub(aie::broadcast<int16_t, 64>(0x7EF3), D.template cast_to<int16_t>()).template cast_to<bfloat16>();
-    const aie::vector<bfloat16, 64> e = {{ name }}_b(aie::msc(one, D, r));
-    const aie::vector<bfloat16, 64> h = {{ name }}_b(aie::mul(N, r));
-    const aie::vector<bfloat16, 64> s = {{ name }}_b(aie::mac(A(e), e, e));
-    return aie::mac(A(h), h, s);
+    using A = al::acc<64>;
+    const al::vec<bfloat16, 64> r =
+        al::cast<bfloat16>(al::sub(al::broadcast<int16_t, 64>(0x7EF3), al::cast<int16_t>(D)));
+    const al::vec<bfloat16, 64> e = al::to_bf16(al::msc(one, D, r));
+    const al::vec<bfloat16, 64> h = al::to_bf16(al::mul(N, r));
+    const al::vec<bfloat16, 64> s = al::to_bf16(al::mac(A(e), e, e));
+    return al::mac(A(h), h, s);
 }
 
 // situ of 64 values (the two passes' steps, not pipelined; the table at t)
-{{ attr }} aie::accum<accfloat, 64> {{ name }}(aie::vector<bfloat16, 64> g, aie::vector<bfloat16, 64> u, const bfloat16 *t)
+{{ attr }} al::acc<64> {{ name }}(al::vec<bfloat16, 64> g, al::vec<bfloat16, 64> u, const bfloat16 *t)
 {
-    aie::vector<bfloat16, 64> N, D;
+    al::vec<bfloat16, 64> N, D;
     {{ name }}_nd1(g, u, t, t, N, D);
-    return {{ name }}_q(N, D, aie::accum<accfloat, 64>({{ name }}_c(t + 192, t + 192, 0)));
+    return {{ name }}_q(N, D, al::acc<64>({{ name }}_c(t + 192, t + 192, 0)));
 }

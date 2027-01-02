@@ -10,27 +10,27 @@ extern "C" {
 // rotated (rows: 16 x {{ D }} fp32 of scratch) -> the score's Q panels [d-block {{ D // 8 }}][octet 2] (the decode's qprep)
 void {{ p }}_prep(const bfloat16 *__restrict in, float *__restrict rows, al::panel *__restrict qp)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const float *__restrict w = reinterpret_cast<const float *>(in + {{ 16 * D }});
     const float *__restrict cs = w + {{ D }};
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < 16; r++) {
         float *__restrict v = rows + {{ D }} * r;
-        aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
+        al::acc<32> ss = al::zeros<accfloat, 32>();
         AIE_LOOP_NO_UNROLL
         for (int d = 0; d < {{ D }}; d += 32) {
-            const aie::vector<float, 32> x = aie::accum<accfloat, 32>(aie::load_v<32>(in + {{ D }} * r + d)).template to_vector<float>();
-            aie::store_v(v + d, x);
-            aie::vector<bfloat16, 32> h, l;
+            const al::vec<float, 32> x = al::to_f32(al::load<32>(in + {{ D }} * r + d));
+            al::store(v + d, x);
+            al::vec<bfloat16, 32> h, l;
             al::split2(x, h, l);
-            ss = al::mac2(ss, h, h, aie::add(h, h), l);
+            ss = al::mac2(ss, h, h, al::add(h, h), l);
         }
-        const float s = al::inv_rms<{{ D }}, 1>(aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())),
-                                                {{ eps }}f).get(0);
+        const float s = al::inv_rms<{{ D }}, 1>(al::broadcast<float, 16>(al::reduce_add(al::to_f32(ss))),
+                                                {{ eps }}f)[0];
         AIE_LOOP_NO_UNROLL
         for (int d = 0; d < {{ D }}; d += 32)
-            aie::store_v(v + d, al::mulff(al::mulff(aie::load_v<32>(v + d), aie::broadcast<float, 32>(s)),
-                                          aie::load_v<32>(w + d)));
+            al::store(v + d, al::mulff(al::mulff(al::load<32>(v + d), s),
+                                       al::load<32>(w + d)));
         {{ krope }}(v, cs + 64 * (r >> 2));
     }
     al::BOut<> po(qp);
@@ -38,11 +38,11 @@ void {{ p }}_prep(const bfloat16 *__restrict in, float *__restrict rows, al::pan
     for (int db = 0; db < {{ D // 8 }}; db++) {
         AIE_LOOP_UNROLL_FULL
         for (int o = 0; o < 2; o++) {
-            aie::vector<float, 64> v;
+            al::vec<float, 64> v;
 {% for r in range(8) %}
-            v.insert({{ r }}, aie::load_v<8>(rows + {{ D }} * (8 * o + {{ r }}) + 8 * db));
+            v.insert({{ r }}, al::load<8>(rows + {{ D }} * (8 * o + {{ r }}) + 8 * db));
 {% endfor %}
-            po.push(aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>());
+            po.push(al::to_bfp16(v));
         }
     }
 }
@@ -58,28 +58,28 @@ namespace {
 __attribute__((noinline)) void {{ p }}_rec(const al::panel *__restrict k, const al::panel *__restrict q,
                                           int16_t *__restrict out)
 {
-    al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>());
+    al::acc<64> a(al::zeros<accfloat, 64>()), b(al::zeros<accfloat, 64>());
     al::BInR<> ks(k), qs(q);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int d = 0; d < {{ D // 8 }}; d++) {
         const al::BV K = ks.pop();
-        a.mac(qs.pop(), aie::op_transpose(K));
-        b.mac(qs.pop(), aie::op_transpose(K));
+        a = al::mac(a, qs.pop(), K);
+        b = al::mac(b, qs.pop(), K);
     }
     AIE_LOOP_UNROLL_FULL
     for (int o = 0; o < 2; o++) {
-        const aie::vector<float, 64> v = al::fmax((o ? b : a).to_accum().template to_vector<float>(), al::fconst(0.0f));
-        const aie::vector<float, 16> t0 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(0)),
-                                                   v.template extract<16>(1)).template to_vector<float>();
-        const aie::vector<float, 16> t1 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(2)),
-                                                   v.template extract<16>(3)).template to_vector<float>();
-        const aie::vector<float, 16> u = aie::add(aie::accum<accfloat, 16>(aie::concat(t0.template extract<8>(0), t1.template extract<8>(0))),
-                                                  aie::concat(t0.template extract<8>(1), t1.template extract<8>(1))).template to_vector<float>();
-        aie::vector<int32, 16> y = aie::sub(u.template cast_to<int32>(), aie::broadcast<int32, 16>({{ KEY_BASE }}));
-        y = aie::min(aie::max(y, aie::broadcast<int32, 16>({{ -KEY_CLAMP }})), aie::broadcast<int32, 16>({{ KEY_CLAMP }}));
-        const aie::vector<int16, 16> key = aie::accum<acc64, 16>(y).template to_vector<int16>(12);
-        aie::store_v(out + {{ 2 * N }} * o, key.template extract<8>(0));
-        aie::store_v(out + {{ 2 * N }} * o + {{ N }}, key.template extract<8>(1));
+        const al::vec<float, 64> v = al::max(al::to_f32(o ? b : a), 0.0f);
+        const al::vec<float, 16> t0 = al::to_f32(al::add(al::acc<16>(al::extract<16>(v, 0)),
+                                                         al::extract<16>(v, 1)));
+        const al::vec<float, 16> t1 = al::to_f32(al::add(al::acc<16>(al::extract<16>(v, 2)),
+                                                         al::extract<16>(v, 3)));
+        const al::vec<float, 16> u = al::to_f32(al::add(al::acc<16>(al::concat(al::extract<8>(t0, 0), al::extract<8>(t1, 0))),
+                                                        al::concat(al::extract<8>(t0, 1), al::extract<8>(t1, 1))));
+        al::vec<int32, 16> y = al::sub(al::cast<int32>(u), {{ KEY_BASE }});
+        y = al::min(al::max(y, {{ -KEY_CLAMP }}), {{ KEY_CLAMP }});
+        const al::vec<int16, 16> key = al::srs<int16>(al::ups(y), 12);
+        al::store(out + {{ 2 * N }} * o, al::extract<8>(key, 0));
+        al::store(out + {{ 2 * N }} * o + {{ N }}, al::extract<8>(key, 1));
     }
 }
 }  // namespace
@@ -90,7 +90,7 @@ extern "C" {
 // ([query {{ Q }}][record {{ R }}][block 8] int16)
 void {{ p }}_score(const al::panel *__restrict k, const al::panel *__restrict q, int16_t *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < {{ R }}; r++) {
         AIE_LOOP_NO_UNROLL
@@ -103,49 +103,22 @@ void {{ p }}_score(const al::panel *__restrict k, const al::panel *__restrict q,
 {% elif kind == "select" %}
 
 namespace {
-// The keys >= t of n (a multiple of 256) at k (counted on the MAC: the compare and the select fill the move slot)
-__attribute__((noinline)) int {{ p }}_cnt(const int16_t *__restrict k, int n, int t)
-{
-    aie::accum<acc32, 32> c = aie::zeros<acc32, 32>();
-    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), one = aie::broadcast<int16, 32>(1);
-    AIE_LOOP_MIN_ITERATION_COUNT(8)
-    for (int i = 0; i < n; i += 32, k += 32)
-        c = aie::mac(c, aie::select(aie::zeros<int16, 32>(), one, aie::ge(aie::load_v<32>(k), tv)), one);
-    return aie::reduce_add(c.template to_vector<int32>());
-}
-
-// The first block past the first *need keys == t of n at k (*need counted down, 0 once they are found; n where fewer)
-__attribute__((noinline, minsize)) int {{ p }}_ties(const int16_t *__restrict k, int n, int t, int *__restrict need)
-{
-    int r = *need;
-    AIE_LOOP_NO_UNROLL
-    for (int c = 0; c < n; c += 32) {
-        uint32_t e = aie::eq(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(t)).to_uint32();
-        AIE_LOOP_NO_UNROLL
-        for (int b = 0; e; b++, e >>= 1)
-            if ((e & 1) && --r == 0) {
-                *need = 0;
-                return c + b + 1;
-            }
-    }
-    *need = r;
-    return n;
-}
+{% include "artlite/decode/qsa_keys.cc.jinja" %}
 
 // The selection's words (a bit a block, 32 a word) of n keys (a multiple of 256) at k: key > t, key == t at blocks
 // before bt, every block from nv on
 __attribute__((noinline)) void {{ p }}_bits(const int16_t *__restrict k, uint32_t *__restrict out, int n, int t, int bt,
                                            int nv)
 {
-    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), btv = aie::broadcast<int16, 32>(bt);
-    const aie::vector<int16, 32> nvv = aie::broadcast<int16, 32>(nv), step = aie::broadcast<int16, 32>(32);
-    aie::vector<int16, 32> b = aie::iota<int16, 32>(0);
+    const al::vec<int16, 32> tv = al::broadcast<int16, 32>(t), btv = al::broadcast<int16, 32>(bt);
+    const al::vec<int16, 32> nvv = al::broadcast<int16, 32>(nv), step = al::broadcast<int16, 32>(32);
+    al::vec<int16, 32> b = al::iota<int16, 32>();
     AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int i = 0; i < n; i += 32, k += 32) {
-        const aie::vector<int16, 32> v = aie::load_v<32>(k);
-        *out++ = aie::gt(v, tv).to_uint32() | (aie::eq(v, tv).to_uint32() & aie::lt(b, btv).to_uint32()) |
-                 aie::ge(b, nvv).to_uint32();
-        b = aie::add(b, step);
+        const al::vec<int16, 32> v = al::load<32>(k);
+        *out++ = al::lt(tv, v).bits | (al::eq(v, tv).bits & al::lt(b, btv).bits) |
+                 al::ge(b, nvv).bits;
+        b = al::add(b, step);
     }
 }
 
@@ -155,7 +128,7 @@ __attribute__((noinline)) void {{ p }}_take(const int16_t *__restrict x, int16_t
     x += 32 * r;
     AIE_LOOP_MIN_ITERATION_COUNT({{ KW // 32 }})
     for (int o = 0; o < {{ KW // 32 }}; o++, x += 128, k += 32)
-        aie::store_v(k, aie::load_v<32>(x));
+        al::store(k, al::load<32>(x));
 }
 }  // namespace
 
@@ -169,8 +142,8 @@ static int {{ p }}_clip(int16_t *__restrict k, int pos, int w)
     const int f = ((pos + 1) >> 2) - {{ KW }} * w;
     AIE_LOOP_NO_UNROLL
     for (int c = f > 0 ? f & ~31 : 0; c < {{ KW }}; c += 32)
-        aie::store_v(k + c, aie::select(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(-32768),
-                                        aie::mask<32>::from_uint32(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
+        al::store(k + c, al::select(al::load<32>(k + c), al::broadcast<int16, 32>(-32768),
+                                    al::mask<32>(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
     return f;
 }
 
@@ -242,8 +215,8 @@ void {{ p }}_pick(int16_t *__restrict k, int32_t *__restrict st, int32_t pos, in
         int16_t *__restrict kt = k + g;
         AIE_LOOP_NO_UNROLL
         for (int c = g; c < na; c += 32, kt += 32)
-            aie::store_v(kt, aie::select(aie::load_v<32>(kt), aie::broadcast<int16, 32>(-32768),
-                                         aie::mask<32>::from_uint32(c >= nv ? ~0u : ~((1u << (nv & 31)) - 1))));
+            al::store(kt, al::select(al::load<32>(kt), al::broadcast<int16, 32>(-32768),
+                                     al::mask<32>(c >= nv ? ~0u : ~((1u << (nv & 31)) - 1))));
     }
     int t = -32768, bt = 0;
     if (nv > {{ TOP }}) {  // (t: the largest key that {{ TOP }} keys reach)

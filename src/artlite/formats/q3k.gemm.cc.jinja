@@ -7,15 +7,8 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const {{ p }}_BV I = al::eye();
-    {{ p }}_BV L, C0, C1, N;
-    L.exponent = al::e8(0x85);
-    C0.exponent = al::e8(0x89);  // c of sub-blocks 0 .. 7: x 16
-    C1.exponent = al::e8(0x87);  // 4 c of 8 .. 15: x 4
-    N.mantissa = broadcast_to_v64int8(-1);  // -32
-    N.exponent = al::e8(0x8A);
-    const v64int8 m3 = broadcast_to_v64int8(3), m12 = broadcast_to_v64int8(12);
+    set_rnd(rnd_conv_even);
+    const al::BV I = al::eye(), N = al::bfp(al::broadcast<int8, 64>(-1), 0x8A);  // (N: -32)
     const uint32_t *__restrict lw = hb + ({{ hpad }} + 2 * sb) * {{ n }};  // low nibbles h 0, h 1
     const uint32_t *__restrict cw = hb + ({{ hpad + 2 * nsb }} + sb) * {{ n }};  // crumbs
     const uint32_t *__restrict dw = hb + ({{ hpad + 3 * nsb }} + (sb >> 1)) * {{ n }};  // d of the super-block pair
@@ -24,16 +17,20 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
     int cq = 0;
     AIE_LOOP_NO_UNROLL
     for (int q = 0; q < {{ n // 8 }}; q++) {  // (16-row block, its rows 0 .. 7 or 8 .. 15) = (q / 2, q % 2)
-        aie::vector<bfloat16, 64> d0, d1;
+        al::vec<bfloat16, 64> d0, d1;
         {{ p }}_d64(dw + 8 * q, d0, d1);
-        const aie::vector<bfloat16, 64> d64 = dhi ? d1 : d0;
-        const v64int8 c = {{ p }}_nib(cw + 8 * q);
-        L.mantissa = {{ p }}_nib(lw + 8 * q);
-        C0.mantissa = band(c, m3);
-        {{ p }}_scale64(mac_8x8_8x8T(I, 0, N, 1, mac_8x8_8x8T(I, 0, C0, 0, mul_8x8_8x8T(I, 0, L, 0))), d64, o);
-        L.mantissa = {{ p }}_nib(lw + {{ n }} + 8 * q);
-        C1.mantissa = band(c, m12);
-        {{ p }}_scale64(mac_8x8_8x8T(I, 0, N, 1, mac_8x8_8x8T(I, 0, C1, 0, mul_8x8_8x8T(I, 0, L, 0))), d64, o + 128);
+        const al::vec<bfloat16, 64> d64 = dhi ? d1 : d0;
+        const al::vec<uint8, 64> c = al::load_nibbles<64>(cw + 8 * q);
+        // (sub-blocks 0 .. 7: the low nibbles h 0, c x 16; 8 .. 15: h 1, 4 c x 4. I as an unsigned operand of their
+        // products: signed, as al::mul passes it, the loop takes II 18 - 19 for 17)
+{% for lo, mask, e, at in ((0, 3, "0x89", 0), (n, 12, "0x87", 128)) %}
+        {
+            const al::UBV L = al::bfp(al::load_nibbles<64>(lw + {{ lo }} + 8 * q), 0x85);
+            const al::UBV C = al::bfp(al::bit_and(c, {{ mask }}), {{ e }});
+            const al::acc<64> LC = mac_8x8_8x8T(I, 0, C.v, 0, mul_8x8_8x8T(I, 0, L.v, 0));
+            {{ p }}_scale64(al::mac(LC, I, N), d64, o{{ " + %d" % at if at else "" }});
+        }
+{% endfor %}
         o = add_2d_ptr(o, 192, 1, cq, 64);
     }
 }
@@ -59,7 +56,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% if "dq" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if halves > 1 %}
     b += half * {{ 4 * n_mac }};  // (the half's 16-row blocks)
     ws += half * {{ 16 * n_mac }};  // (its 16-row blocks' scales)
@@ -69,26 +66,26 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
         const bfloat16 __aie_dm_resource_c *__restrict ps =  // (sub-blocks j = 4 kt + 2 qq, + 1: h = kt / 2, s = 4 (kt % 2) + 2 qq)
             al::bank<aie_dm_resource::c>(ws + 128 * (kt >> 1) + 32 * (kt & 1));
         {{ p }}_cq *__restrict pc = cb;
-        const aie::vector<int8, 64> m7 = aie::broadcast<int8, 64>(7), m8 = aie::broadcast<int8, 64>(8);
-        const aie::vector<int8, 64> m16 = aie::broadcast<int8, 64>(16), m32 = aie::broadcast<int8, 64>(32);
         int cw = 0, cs = 0;
         // (II 24, its bound; the default SWP-aware register rewrite: 28-29)
         AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_REG_REWRITE_BASIC
         for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, quad qq) = (it / 2, it % 2)
+            const auto word = [&](int at) AL_LAMBDA {  // (8 rows' signed nibbles)
+                return al::load_nibbles<64, int4>(al::bank<aie_dm_resource::a>(pw + at));
+            };
 {% for h in range(2) %}
             {
-                const aie::vector<int8, 64> wa = aie::unpack(aie::load_v<64>((const int4 __aie_dm_resource_a *)(pw + {{ 32 * h }})));
-                const aie::vector<int8, 64> wb = aie::unpack(aie::load_v<64>((const int4 __aie_dm_resource_a *)(pw + {{ 4 * n + 32 * h }})));
-                const aie::vector<int8, 64> wc = aie::unpack(aie::load_v<64>((const int4 __aie_dm_resource_a *)(pw + {{ 8 * n + 32 * h }})));
-                aie::store_v(pc->q[0][{{ h }}], aie::bit_and(wa, m7).template cast_to<uint8>());
-                aie::store_v(pc->q[1][{{ h }}], aie::bit_and(wb, m7).template cast_to<uint8>());
-                aie::store_v(pc->q[2][{{ h }}], aie::bit_and(wc, m7).template cast_to<uint8>());
-                aie::store_v(pc->q[3][{{ h }}],
-                             aie::bit_or(aie::bit_or(aie::bit_and(wa, m8), aie::bit_and(wb, m16)), aie::bit_and(wc, m32)).template cast_to<uint8>());
+                const al::vec<int8, 64> wa = word({{ 32 * h }}), wb = word({{ 4 * n + 32 * h }});
+                const al::vec<int8, 64> wc = word({{ 8 * n + 32 * h }});
+                al::store(pc->q[0][{{ h }}], al::cast<uint8>(al::bit_and(wa, 7)));
+                al::store(pc->q[1][{{ h }}], al::cast<uint8>(al::bit_and(wb, 7)));
+                al::store(pc->q[2][{{ h }}], al::cast<uint8>(al::bit_and(wc, 7)));
+                const al::vec<int8, 64> q3 = al::bit_or(al::bit_and(wa, 8), al::bit_and(wb, 16));
+                al::store(pc->q[3][{{ h }}], al::cast<uint8>(al::bit_or(q3, al::bit_and(wc, 32))));
             }
 {% endfor %}
 {% for u, o in ((0, 0), (1, 64), (2, 8), (3, 72)) %}
-            aie::store_v(pc->s[{{ u }}], al::rep8(aie::load_v<8>(ps + {{ o }})));
+            al::store(pc->s[{{ u }}], al::rep8(al::load<8>(ps + {{ o }})));
 {% endfor %}
             pw = add_2d_byte(pw, {{ 64 - 12 * n }}, 1, cw, {{ 12 * n }});  // (the next quad's words, or the next block's)
             ps = add_2d_ptr(ps, 240, 1, cs, 16);
@@ -98,21 +95,18 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     const {{ p }}_cq __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(cb);  // (the codes)
     const bfloat16 __aie_dm_resource_b *__restrict pv = al::bank<aie_dm_resource::b>(cb->s[0]);  // (the scales)
     al::BOut<aie_dm_resource::c> out(stage);
-    const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43);
-    const aie::vector<bfloat16, 64> k132 = aie::broadcast<bfloat16, 64>(-132.0f);
-    const aie::vector<bfloat16, 64> k20 = aie::broadcast<bfloat16, 64>(-20.0f);
-    const aie::vector<bfloat16, 64> k8 = aie::broadcast<bfloat16, 64>(0.125f);
+    const al::vec<uint8, 64> c43 = al::broadcast<uint8, 64>(0x43);
     // (no pragma: II 33 per 8 panels, with AIE_PREPARE_FOR_POSTPIPELINING 34; the 8 pushes' chain: RecMII 21-24)
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {
 {% for t in range(4) %}
 {% for h in range(2) %}
         {
-            const aie::vector<bfloat16, 64> S = aie::load_v<64>(pv + {{ 64 * (2 * (t // 2) + h) }});
+            const al::vec<bfloat16, 64> S = al::load<64>(pv + {{ 64 * (2 * (t // 2) + h) }});
+            const al::vec<bfloat16, 64> q = al::zip_b16(al::load<64>(pc->q[{{ t }}][{{ h }}]), c43);  // (128 + byte)
 {% if t < 3 %}
-            out.push(aie::mac(aie::mul(S, k132), al::zip_b16(aie::load_v<64>(pc->q[{{ t }}][{{ h }}]), c43), S).template to_vector<bfp16ebs8>());
+            out.push(al::to_bfp16(al::mac(al::mul(S, -132.0f), q, S)));
 {% else %}
-            out.push(aie::mac(aie::mul(S, k20), al::zip_b16(aie::load_v<64>(pc->q[3][{{ h }}]), c43),
-                              aie::mul(S, k8).template to_vector<bfloat16>()).template to_vector<bfp16ebs8>());
+            out.push(al::to_bfp16(al::mac(al::mul(S, -20.0f), q, al::to_bf16(al::mul(S, 0.125f)))));
 {% endif %}
         }
 {% endfor %}

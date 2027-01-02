@@ -20,7 +20,6 @@ struct {{ p }}_ger {
     return reinterpret_cast<{{ p }}_gbr *>(reinterpret_cast<uint8_t *>(ws) + {{ HS_OFF }});
 }
 {% endif %}
-#define TR(x) aie::op_transpose(x)
 
 namespace {
 
@@ -31,7 +30,7 @@ namespace {
 {% endif %}
 {% set GL = gm.softplus.lanes %}
 {# (a vector of 16 lanes as an argument of gm's functions: GL lanes, those past 16 don't care) #}
-{% macro gw(v) %}{% if GL == 16 %}{{ v }}{% else %}({{ v }}).template grow<{{ GL }}>(){% endif %}{% endmacro %}
+{% macro gw(v) %}al::grow<{{ GL }}>({{ v }}){% endmacro %}
 {% set silu = km.act(km.SILU, f32=True, table_arg=True) %}
 {{ silu.src }}
 
@@ -43,7 +42,7 @@ namespace {
 }
 
 // 1 / rms of 8 rows' squares summed (16 lanes: the rows', 0) over n = 1 or D values (as al::inv_rms<n, 8>)
-__attribute__((noinline)) aie::vector<float, 16> {{ p }}_irms(aie::vector<float, 16> ss, int n)
+__attribute__((noinline)) al::vec<float, 16> {{ p }}_irms(al::vec<float, 16> ss, int n)
 {
     return al::inv_rms_k<8>(ss, n == 1 ? 0 : {{ D.bit_length() - 1 }}, {{ eps }}f);
 }
@@ -57,7 +56,7 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
     do {
-        aie::store_v(d, aie::load_v<16>(s));
+        al::store(d, al::load<16>(s));
         d += 16;
         s += 16;
     } while (--n > 0);
@@ -70,7 +69,7 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
     const int32_t *__restrict s = static_cast<const int32_t *>(src);
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i++) {
-        aie::store_v(d, aie::load_v<16>(s));
+        al::store(d, al::load<16>(s));
         d += 16;
         s += 16;
     }
@@ -79,7 +78,7 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
 
 // an 8 x 8 block of rows at stride N -> 64 lanes [r][c]
 template <int N, typename T>
-[[clang::always_inline]] inline aie::vector<T, 64> {{ p }}_blk(const T *__restrict p)
+[[clang::always_inline]] inline al::vec<T, 64> {{ p }}_blk(const T *__restrict p)
 {
     return al::load_rows<8, 8>(p, N);
 }
@@ -90,28 +89,28 @@ template <int N, typename T>
 __attribute__((noinline)) void {{ p }}_pconv(const bfloat16 *__restrict r, const bfloat16 *__restrict w, bfloat16 *__restrict y,
                                            int n, int l0)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     for (int c = 0; c < {{ D }}; c += 32) {
-        aie::vector<bfloat16, 32> wh[4], wl[4];
+        al::vec<bfloat16, 32> wh[4], wl[4];
         AIE_LOOP_UNROLL_FULL
         for (int t = 0; t < 4; t++) {
-            wh[t] = aie::load_v<32>(w + {{ 2 * D }} * t + c);
-            wl[t] = aie::load_v<32>(w + {{ 2 * D }} * t + {{ D }} + c);
+            wh[t] = al::load<32>(w + {{ 2 * D }} * t + c);
+            wl[t] = al::load<32>(w + {{ 2 * D }} * t + {{ D }} + c);
         }
         const bfloat16 *__restrict pr = r + c;
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int t = 0; t < n; t++) {
-            aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
+            al::acc<32> acc = al::zeros<accfloat, 32>();
             AIE_LOOP_UNROLL_FULL
             for (int k = 0; k < 4; k++) {
-                const aie::vector<bfloat16, 32> xk = aie::load_v<32>(pr + {{ D }} * k);
-                acc = aie::mac(aie::mac(acc, xk, wh[k]), xk, wl[k]);
+                const al::vec<bfloat16, 32> xk = al::load<32>(pr + {{ D }} * k);
+                acc = al::mac(al::mac(acc, xk, wh[k]), xk, wl[k]);
             }
-            const aie::vector<bfloat16, 32> v = acc.template to_vector<bfloat16>();
+            const al::vec<bfloat16, 32> v = al::to_bf16(acc);
             bfloat16 *__restrict py = y + 8 * c + 8 * ((l0 + t) & 7);
             AIE_LOOP_UNROLL_FULL
             for (int q = 0; q < 4; q++)
-                aie::store_v(py + 64 * q, v.template extract<8>(q));
+                al::store(py + 64 * q, al::extract<8>(v, q));
             pr += {{ D }};
         }
     }

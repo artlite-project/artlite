@@ -27,7 +27,7 @@ __attribute__((noinline)) void {{ p }}_rope(const bfloat16 *__restrict x, const 
     AIE_LOOP_UNROLL_FULL
 {% endif %}
     for (int i = 0; i < {{ HD }}; i += 32)
-        aie::store_v(row + i, aie::accum<accfloat, 32>(aie::load_v<32>(x + i)).template to_vector<float>());
+        al::store(row + i, al::to_f32(al::load<32>(x + i)));
 {% endif %}
     {{ rope }}(row, cs);
 }
@@ -49,7 +49,7 @@ __attribute__((noinline)) void {{ p }}_hilo(const float *__restrict st, al::pane
 __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}_ws *__restrict ws,
                                           al::panel *__restrict out, int32_t h, int32_t nq)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row;
     float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
@@ -58,7 +58,7 @@ __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const fl
         AIE_LOOP_UNROLL_FULL
 {% endif %}
         for (int i = 0; i < {{ HD }}; i += 64)
-            aie::store_v(row + i, al::mul_hilo<{{ qc[0] }}f, {{ qc[1] }}f>(aie::load_v<64>(row + i)));
+            al::store(row + i, al::mul_hilo<{{ qc[0] }}f, {{ qc[1] }}f>(al::load<64>(row + i)));
         {{ p }}_scatter(row, st, r);
     }
 {% if QP == 2 %}
@@ -93,7 +93,7 @@ void {{ p }}_q{{ i }}(const bfloat16 *__restrict q, const float *__restrict cs, 
 void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out,
                int32_t r)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row;
     float *__restrict st = ws->stage;
     for (int t = 0; t < 8; t++) {
@@ -115,9 +115,9 @@ void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}
 // 8 tokens' gate logits of the column's heads (rows of {{ QH }} bf16) -> sigmoid(g) [token 8][head {{ QH }}] bf16
 void {{ p }}_g(const bfloat16 *__restrict g, bfloat16 *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::vector<float, 16> v = aie::accum<accfloat, 16>(aie::load_v<16>(g)).template to_vector<float>();
-    aie::store_v(out, aie::accum<accfloat, 16>({{ sig }}(v)).template to_vector<bfloat16>());
+    set_rnd(rnd_conv_even);
+    al::vec<float, 16> v = al::to_f32(al::load<16>(g));
+    al::store(out, al::to_bf16({{ sig }}(v)));
 }
 
 {% endif %}
@@ -127,15 +127,15 @@ void {{ p }}_g(const bfloat16 *__restrict g, bfloat16 *__restrict out)
 // (kmath.SIGMOID: within 0.54 bf16 ULP), both in place, then the panels
 void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {
-        const aie::vector<bfloat16, 32> hi = aie::broadcast<bfloat16, 32>({{ tmax }}f);
-        const aie::vector<bfloat16, 32> lo = aie::broadcast<bfloat16, 32>(-{{ tmax }}f);
+        const al::vec<bfloat16, 32> hi = al::broadcast<bfloat16, 32>({{ tmax }}f);
+        const al::vec<bfloat16, 32> lo = al::broadcast<bfloat16, 32>(-{{ tmax }}f);
         const bfloat16 *__restrict x = g;
         bfloat16 *__restrict y = g;
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ 8 * QH * HD // 32 }}; i++) {
-            aie::store_v(y, aie::min(aie::max(aie::load_v<32>(x), lo), hi));
+            al::store(y, al::min(al::max(al::load<32>(x), lo), hi));
             x += 32;
             y += 32;
         }
@@ -144,7 +144,7 @@ void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out)
     al::BOut<> po(out);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ QH * ND }}; i++) {
-        po.push(aie::accum<accfloat, 64>(aie::load_v<64>(g)).template to_vector<bfp16ebs8>());
+        po.push(al::to_bfp16(al::load<64>(g)));
         g += 64;
     }
 }
@@ -154,7 +154,7 @@ void {{ p }}_gp(bfloat16 *__restrict g, al::panel *__restrict out)
 // blocks over the positions
 void {{ p }}_v(const bfloat16 *__restrict v, al::panel *__restrict out, int32_t r)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::BOut<> o(al::step<{{ ND }}>(out, r));
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int db = 0; db < {{ ND }}; db++)

@@ -7,14 +7,14 @@ import numpy as np
 from .fn import LANES, Fn, bound, check, make
 
 # recip's bound per steps (relative; the Newton steps square a 1/17 guess's error, the fp32 products' rounding stays;
-# 0: aie::inv, within 1 fp32 ULP of the correctly rounded result)
+# 0: al::inv, within 1 fp32 ULP of the correctly rounded result)
 _RECIP_REL = {0: 1.1e-7, 2: 4.1e-5}
 
 
 def recip(lanes: int, *, domain: str = "unit", steps: int = 2, unroll: bool = False, inline: bool = True) -> Fn:
     """1 / x of ``lanes`` fp32 lanes.
 
-    ``steps`` 0: the scalar unit's inv of each lane (aie::inv), within 1 fp32 ULP of the correctly rounded result for any
+    ``steps`` 0: the scalar unit's inv of each lane (al::inv), within 1 fp32 ULP of the correctly rounded result for any
     normal x > 0 (either ``domain``): ~1.7 cycles and ~3 instructions a lane, 27 cycles for 16 lanes out of line, where
     3 Newton steps' latency takes 159 (a sigmoid's or softplus's reciprocal); a pipelined loop runs Newton's vector
     steps at fewer cycles a lane (silu's).

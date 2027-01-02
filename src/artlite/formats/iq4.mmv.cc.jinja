@@ -10,28 +10,28 @@ template <bool D>
 __attribute__((noinline)) void {{ p }}_iq4_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
                                               const bfloat16 *__restrict dg, float *__restrict y)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::accum<accfloat, {{ L }}> Y0, Y1;
+    set_rnd(rnd_conv_even);
+    al::acc<{{ L }}> Y0, Y1;
     if constexpr (D) {
-        Y0 = aie::zeros<accfloat, {{ L }}>();
-        Y1 = aie::zeros<accfloat, {{ L }}>();
+        Y0 = al::zeros<accfloat, {{ L }}>();
+        Y1 = al::zeros<accfloat, {{ L }}>();
     } else {
-        Y0 = aie::accum<accfloat, {{ L }}>(aie::load_v<{{ L }}>(y));
-        Y1 = aie::accum<accfloat, {{ L }}>(aie::load_v<{{ L }}>(y + {{ L }}));
+        Y0 = al::acc<{{ L }}>(al::load<{{ L }}>(y));
+        Y1 = al::acc<{{ L }}>(al::load<{{ L }}>(y + {{ L }}));
     }
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 8; i++) {
-        Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 256 * i), aie::load_v<8>(ps + 16 * i).template grow_replicate<{{ L }}>());
-        Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(pc + 256 * i + {{ L }}), aie::load_v<8>(ps + 16 * i + 8).template grow_replicate<{{ L }}>());
+        Y0 = al::mac(Y0, al::load<{{ L }}>(pc + 256 * i), al::repeat<{{ L }}>(al::load<8>(ps + 16 * i)));
+        Y1 = al::mac(Y1, al::load<{{ L }}>(pc + 256 * i + {{ L }}), al::repeat<{{ L }}>(al::load<8>(ps + 16 * i + 8)));
     }
     if constexpr (D) {
         {{ p }}_k23d(y, Y0, dg);
         {{ p }}_k23d(y + {{ L }}, Y1, dg + 8);
     } else {
-        aie::store_v(y, Y0.template to_vector<float>());
-        aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+        al::store(y, al::to_f32(Y0));
+        al::store(y + {{ L }}, al::to_f32(Y1));
     }
 }
 
@@ -40,21 +40,21 @@ __attribute__((noinline)) void {{ p }}_iq4_sc(const bfloat16 *__restrict c, cons
 __attribute__((noinline)) void {{ p }}_iq4xs_ss(const uint8_t *__restrict lo, const uint8_t *__restrict hi,
                                                 bfloat16 *__restrict sct)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<uint8, 64> h = aie::unpack(aie::load_v<64>((const uint4 *)hi));  // ([i' 4][row 16])
-    const aie::vector<uint8, 64> m3 = aie::broadcast<uint8, 64>(3);
-    const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
-    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
-    const aie::accum<accfloat, 32> k160(aie::broadcast<float, 32>(-160.0f));
+    set_rnd(rnd_conv_even);
+    const al::vec<uint8, 64> h = al::load_nibbles<64>(hi);  // ([i' 4][row 16])
+    const al::vec<uint8, 64> m3 = al::broadcast<uint8, 64>(3);
+    const al::vec<uint16, 32> k43 = al::broadcast<uint16, 32>(0x4300);
+    const al::vec<bfloat16, 32> one = al::broadcast<bfloat16, 32>(1.0f);
+    const al::acc<32> k160(al::broadcast<float, 32>(-160.0f));
     AIE_LOOP_UNROLL_FULL
     for (int u = 0; u < 2; u++) {  // (groups 4 u ..)
-        const aie::vector<uint8, 64> l = aie::unpack(aie::load_v<64>((const uint4 *)(lo + 32 * u)));
-        const aie::vector<uint8, 64> c = u ? aie::downshift(h, 2) : aie::bit_and(h, m3);
-        const aie::vector<uint8, 64> ls = aie::bit_or(l, aie::upshift(aie::bit_and(c, m3), 4));
+        const al::vec<uint8, 64> l = al::load_nibbles<64>(lo + 32 * u);
+        const al::vec<uint8, 64> c = u ? al::shr(h, 2) : al::bit_and(h, m3);
+        const al::vec<uint8, 64> ls = al::bit_or(l, al::shl(al::bit_and(c, m3), 4));
         AIE_LOOP_UNROLL_FULL
         for (int j = 0; j < 2; j++) {
-            const aie::vector<bfloat16, 32> v = aie::add(aie::unpack(ls.template extract<32>(j)), k43).template cast_to<bfloat16>();
-            aie::store_v(sct + 64 * u + 32 * j, aie::mac(k160, v, one).template to_vector<bfloat16>());
+            const al::vec<bfloat16, 32> v = al::cast<bfloat16>(al::add(al::unpack(al::extract<32>(ls, j)), k43));
+            al::store(sct + 64 * u + 32 * j, al::to_bf16(al::mac(k160, v, one)));
         }
     }
 }

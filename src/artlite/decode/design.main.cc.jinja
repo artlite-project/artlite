@@ -103,15 +103,15 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 // fp32): ivv = the slots' 1 / rms(v) (8 lanes per slot)
 __attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const float ih = __builtin_bit_cast(float, ws->st->ih);
     const float *__restrict ps = x->f;
-    aie::vector<float, 32> t = aie::load_v<32>(ps);
+    al::vec<float, 32> t = al::load<32>(ps);
     AIE_LOOP_NO_UNROLL
     for (int c = 1; c < {{ COLS }}; c++)
-        t = aie::add(t, aie::load_v<32>(ps + 32 * c));
-    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(t, aie::zeros<float, 32>()));
-    aie::store_v(ws->ivv, al::rep8(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f), 0));
+        t = al::add(t, al::load<32>(ps + 32 * c));
+    const al::vec<float, 8> ss = al::row8_reduce<false>(al::concat(t, al::zeros<float, 32>()));
+    al::store(ws->ivv, al::rep8(al::inv_rms_n<{{ SLOTS }}>(al::grow<16>(ss), ih, {{ eps }}f), 0));
 }
 {% endif %}
 
@@ -147,23 +147,23 @@ __attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p 
 {% if pli %}
     if ((st->flags & {{ F_PLI }}) && st->xd == 0) {  // (the phase's first) the column's per-layer
         // inputs pl = bf16(p / rms(p) w + e), w its weights / sqrt 2 after [w1 | w_post] (bf16 hi [32] | lo [32])
-        aie::set_rounding(aie::rounding_mode::conv_even);
+        set_rnd(rnd_conv_even);
         bfloat16 *__restrict pl = ws->pli->p;
         const bfloat16 *__restrict ivb = ws->pli->iv;
-        const aie::vector<bfloat16, 32> ih = aie::load_v<32>(ivb), il = aie::load_v<32>(ivb + 32);
+        const al::vec<bfloat16, 32> ih = al::load<32>(ivb), il = al::load<32>(ivb + 32);
         {{ p }}_plfin(pl, a + {{ 2 * NX_PER_NORM * POST_K }}, ih, il);
     }
 {% endif %}
 {% if row_bias %}
     if (st->flags & {{ F_RBIAS }}) {  // (a later residual phase's biases, the column's {{ H8 }} rows, after w1's {{ H }} values)
-        aie::set_rounding(aie::rounding_mode::conv_even);
+        set_rnd(rnd_conv_even);
         const float *__restrict b = reinterpret_cast<const float *>(a + {{ H }});
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < {{ SLOTS }}; s++) {
             float *__restrict r = ws->res + {{ RES_PITCH }} * s;
             AIE_LOOP_NO_UNROLL
             for (int i = 0; i < {{ H8 }}; i += 16)
-                aie::store_v(r + i, aie::add(aie::load_v<16>(r + i), aie::load_v<16>(b + i)));
+                al::store(r + i, al::add(al::load<16>(r + i), al::load<16>(b + i)));
         }
     }
 {% endif %}
@@ -310,7 +310,7 @@ __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw 
     if (!(ws->st->flags & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
 {% endif %}
 {% for i in range(0, 8 * SLOTS, 32) %}
-    aie::store_v(ws->inv + {{ i }}, aie::load_v<32>(r + {{ i }}));
+    al::store(ws->inv + {{ i }}, al::load<32>(r + {{ i }}));
 {% endfor %}
 {% if rot %}
     }

@@ -284,7 +284,7 @@ few words.
 
 ## The core's timer in a kernel
 
-`get_cycles()` (aie_api's `aie::tile::current().cycles()`) reads the tile's 64-bit timer (Timer_Low / Timer_High) in a
+`get_cycles()` reads the tile's 64-bit timer (Timer_Low / Timer_High) in a
 single `mov r1:r0, cntr`, with no setup in the runtime sequence (used by `probe.py`'s clock probe and GemmQ's pacing).
 A `read_tm` of Timer_Low (0x340F8) stalls the core unless the runtime sequence has enabled its processor bus (bit 0 of
 0x32038).

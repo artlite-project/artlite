@@ -10,7 +10,7 @@ routing and the epilogues). Part of ``design.cc.jinja``. #}
 // ``gacc``) into acc at row q
 __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, int R, int q, int nv, int flags, float *__restrict acc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const float *__restrict yt = ws->yt;
     const int S = ws->st->ns, st0 = flags & {{ F_ACC0 }};
     AIE_LOOP_NO_UNROLL
@@ -19,30 +19,30 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
         if (!(wb & 0x7FFFFFFF) && !st0)  // (an expert the slot does not route to: its rows add zeros)
             continue;
         const float w = __builtin_bit_cast(float, wb);
-        const aie::vector<float, 16> wv = aie::broadcast<float, 16>(w);
+        const al::vec<float, 16> wv = al::broadcast<float, 16>(w);
 {% if odd_downs %}
         // (rows of no whole vector: rotated onto the window of 32 at their first row's 16-aligned base)
         int a = q, left = nv;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G && left > 0; j++, a += R, left -= R) {
             const float *__restrict y = yt + {{ YB }} * j + 8 * s;
-            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }})), wv);
+            const al::vec<float, 16> v = al::mulff(al::load_rows<2, 8>(y, {{ 8 * SLOTS }}), wv);
             const int sh = a & 15;
-            const aie::vector<float, 16> r = aie::shuffle_up_rotate(v, sh);
-            {{ p }}_gacc(ws, s, acc + {{ HW }} * s + (a & ~15), aie::concat(r, r), st0, sh, sh + (left < R ? left : R));
+            const al::vec<float, 16> r = al::rotate_up(v, sh);
+            {{ p }}_gacc(ws, s, acc + {{ HW }} * s + (a & ~15), al::concat(r, r), st0, sh, sh + (left < R ? left : R));
         }
 {% else %}
-        const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
+        const al::vec<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
         float *__restrict pa = acc + {{ HW }} * s + q;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G; j++, pa += R) {
             const float *__restrict y = yt + {{ YB }} * j + 8 * s;
-            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + {{ 8 * SLOTS }})), wv);
-            const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
+            const al::vec<float, 16> v = al::mulff(al::load_rows<2, 8>(y, {{ 8 * SLOTS }}), wv);
+            const al::vec<float, 16> vg = al::sub(al::add(v, m), m);
             if (R == 16)
-                aie::store_v(pa, st0 ? vg : aie::add(aie::load_v<16>(pa), vg));
+                al::store(pa, st0 ? vg : al::add(al::load<16>(pa), vg));
             else
-                aie::store_v(pa, st0 ? vg.template extract<8>(0) : aie::add(aie::load_v<8>(pa), vg.template extract<8>(0)));
+                al::store(pa, st0 ? al::extract<8>(vg, 0) : al::add(al::load<8>(pa), al::extract<8>(vg, 0)));
         }
 {% endif %}
     }
@@ -72,7 +72,7 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 // phase's tiles left. (No outputs staged: S_STG stays 0, ``hbegin``'s)
 __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const float *__restrict r, float *__restrict acc, int tl)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     int G, nv;
@@ -88,24 +88,25 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
         const float *__restrict yb = j < h ? yt + {{ YB }} * j : r + {{ YB }} * (j - h);
 {% if row_bias %}
         pe -= 16;
-        const aie::vector<float, 16> rb = wb ? aie::load_v<16>(pe) : aie::zeros<float, 16>();
+        const al::vec<float, 16> rb = wb ? al::load<16>(pe) : al::zeros<float, 16>();
 {% endif %}
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S && 16 * j < nv; s++) {
-            const aie::vector<float, 16> w = aie::broadcast<float, 16>(ws->wsc[8 * s]);  // (the slot's 8 lanes of wsc: one value)
-            const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
+            const al::vec<float, 16> w = al::broadcast<float, 16>(ws->wsc[8 * s]);  // (the slot's 8 lanes of wsc: one value)
+            const al::vec<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
 {% if row_bias %}
-            const aie::vector<float, 16> v = al::mulff(aie::vector<float, 16>(aie::add(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), rb)), w);
+            const al::vec<float, 16> v = al::mulff(al::add(al::concat(al::load<8>(yb + 8 * s), al::load<8>(yb + {{ 8 * SLOTS }} + 8 * s)),
+                                                           rb), w);
 {% else %}
-            const aie::vector<float, 16> v = al::mulff(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
+            const al::vec<float, 16> v = al::mulff(al::concat(al::load<8>(yb + 8 * s), al::load<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
 {% endif %}
-            const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
+            const al::vec<float, 16> vg = al::sub(al::add(v, m), m);
             float *__restrict pa = acc + {{ HW }} * s;
-            aie::store_v(pa, st0 ? vg : aie::add(aie::load_v<16>(pa), vg));
+            al::store(pa, st0 ? vg : al::add(al::load<16>(pa), vg));
         }
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
-            aie::store_v(yt + {{ YB }} * j + i, aie::zeros<float, 32>());
+            al::store(yt + {{ YB }} * j + i, al::zeros<float, 32>());
     }
     if (tl == 0)
         {{ p }}_fin(st);
@@ -116,14 +117,14 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
 // external, as ``pgr_route``)
 void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restrict ws, float *__restrict aw)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     if (!(st->fmt & {{ B_G2 + B_G4 }}))  // (row groups: the helper's rows are separate rows after ours, in r at the
         // tile's last chunk: ``xdn``'s; else its partial sums of our block)
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
-            aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+            al::store(yt + i, al::add(al::load<32>(yt + i), al::load<32>(r + i)));
     st->ne = 0;
     st->nm = 0;
     const int tl = st->tl - 1;
@@ -184,11 +185,11 @@ __attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t 
 // in); external, as ``pgr_route``
 int {{ p }}_pgp_bfp16({{ p }}_mw *__restrict ws, int S, int fw, int nv, int n, int h)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     bfloat16 *__restrict pw = al::down<64>(ws->stg.h + n);
     const int sh = al::lane<64>(ws->stg.h + n);
-    const aie::vector<int16, 64> li = aie::load_v<64>({{ p }}_iota);
-    const aie::mask<64> m = aie::ge(li, (int16)sh) & aie::lt(li, (int16)(sh + nv));
+    const al::vec<int16, 64> li = al::load<64>({{ p }}_iota);
+    const al::mask<64> m = al::ge(li, (int16)sh) & al::lt(li, (int16)(sh + nv));
     const float *__restrict yt = ws->yt + 128 * h;
     const int nb = nv;
 {{ slot_pairs() }}
@@ -306,18 +307,17 @@ template <int R, int W>
 [[clang::always_inline]] inline void {{ p }}_qgw(const float *__restrict yt, float *__restrict g, float *__restrict u)
 {
     if constexpr (R == 16) {
-        aie::store_v(g, aie::load_v<8>(yt + {{ YB }} * W));
-        aie::store_v(u, aie::load_v<8>(yt + {{ YB }} * W + 32));
+        al::store(g, al::load<8>(yt + {{ YB }} * W));
+        al::store(u, al::load<8>(yt + {{ YB }} * W + 32));
     } else if constexpr (R == 8) {
-        aie::store_v(g, aie::load_v<8>(yt + {{ 2 * YB }} * W));
-        aie::store_v(u, aie::load_v<8>(yt + {{ 2 * YB }} * W + {{ YB }}));
+        al::store(g, al::load<8>(yt + {{ 2 * YB }} * W));
+        al::store(u, al::load<8>(yt + {{ 2 * YB }} * W + {{ YB }}));
     } else {
         constexpr int J = 16 * W / R, A = 16 * W % R;  // (the window's first row: row A of row tile J)
         const float *__restrict b = yt + {{ YB }} * J, *__restrict c = b + {{ YB }};
-        const aie::vector<float, 16> v = al::join_rows<R, A>(aie::concat(aie::load_v<8>(b), aie::load_v<8>(b + 32)),
-                                                             aie::concat(aie::load_v<8>(c), aie::load_v<8>(c + 32)));
-        aie::store_v(g, v.template extract<8>(0));
-        aie::store_v(u, v.template extract<8>(1));
+        const al::vec<float, 16> v = al::join_rows<R, A>(al::load_rows<2, 8>(b, 32), al::load_rows<2, 8>(c, 32));
+        al::store(g, al::extract<8>(v, 0));
+        al::store(u, al::extract<8>(v, 1));
     }
 }
 
@@ -330,7 +330,7 @@ template <int R, int W>
 template <int R>
 __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p }}_hs *__restrict scr)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_mw *__restrict ws = al::addr<{{ p }}_mw>(cmd[0]);
     const {{ p }}_st *__restrict st = ws->st;
     const int32_t *__restrict pl = {{ p }}_plan(ws);
@@ -362,13 +362,13 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p 
     bfloat16 *__restrict ob = scr->qgu.o;
     AIE_LOOP_NO_UNROLL
     for (int e = k; e & 31; e += 8) {
-        aie::store_v(g + e, aie::zeros<float, 8>());
-        aie::store_v(u + e, aie::zeros<float, 8>());
+        al::store(g + e, al::zeros<float, 8>());
+        al::store(u + e, al::zeros<float, 8>());
     }
     AIE_LOOP_NO_UNROLL
     for (int e = 0; e < k; e += 32)
-        aie::store_v(ob + e, {{ ksitu_b }}(aie::accum<accfloat, 32>(aie::load_v<32>(g + e)).template to_vector<bfloat16>(),
-                                         aie::accum<accfloat, 32>(aie::load_v<32>(u + e)).template to_vector<bfloat16>()));
+        al::store(ob + e, {{ ksitu_b }}(al::to_bf16(al::load<32>(g + e)),
+                                         al::to_bf16(al::load<32>(u + e))));
     k = 0;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -376,20 +376,20 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p 
             continue;
         AIE_LOOP_NO_UNROLL
         for (int w = 0; w < nw; w++, k += 8) {
-            const aie::vector<bfloat16, 8> o = aie::load_v<8>(ob + k);
+            const al::vec<bfloat16, 8> o = al::load<8>(ob + k);
             const int no = n + 8 * w;
             bfloat16 *__restrict ph = hold + 32 * (no >> 3) + 8 * s;
-            aie::store_v(ph, o);
+            al::store(ph, o);
             if (no < 128) {
-                aie::store_v(ph + {{ 32 * 16 }}, o);
-                aie::store_v(ph + {{ 32 * 32 }}, o);
-                aie::store_v(ph + {{ 32 * 48 }}, o);
+                al::store(ph + {{ 32 * 16 }}, o);
+                al::store(ph + {{ 32 * 32 }}, o);
+                al::store(ph + {{ 32 * 48 }}, o);
             }
         }
     }
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ YB }} * G; i += 32)
-        aie::store_v(yt + i, aie::zeros<float, 32>());
+        al::store(yt + i, al::zeros<float, 32>());
 }
 
 extern "C" {
@@ -466,13 +466,13 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
         float *__restrict wsc = ws->wsc;
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < {{ SLOTS }}; s++)
-            aie::store_v(wsc + 8 * s, aie::broadcast<float, 8>(__builtin_bit_cast(float, ei[1 + s])));
+            al::store(wsc + 8 * s, al::broadcast<float, 8>(__builtin_bit_cast(float, ei[1 + s])));
     }
 {% if units %}
     else {  // (gate / up: the slots' 1 / rms times the expert's gate / up scale)
-        aie::set_rounding(aie::rounding_mode::conv_even);
-        aie::store_v(ws->wsc, al::mulff(aie::load_v<32>(ws->inv),
-                                        aie::broadcast<float, 32>(__builtin_bit_cast(float, pl[{{ M_IGS }} + item]))));
+        set_rnd(rnd_conv_even);
+        al::store(ws->wsc, al::mulff(al::load<32>(ws->inv),
+                                     __builtin_bit_cast(float, pl[{{ M_IGS }} + item])));
     }
 {% endif %}
 }
@@ -481,7 +481,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
 // the slot's grid: ``_gacc``) summed (exact), then into the main core's residual slice of the slot (fp32)
 __attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, {{ p }}_mw *__restrict ws, int d{{ ", float *__restrict hres" if LS == 8 else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
 {% if CPARTS == 2 and LS == 8 %}
     float *__restrict r = {{ p }}_res(ws, hres, d >> 1) + {{ H8 // 2 }} * (d & 1);  // (slots 4 .. 7: hres, ours)
 {% elif CPARTS == 2 %}
@@ -492,11 +492,11 @@ __attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, {{ p }}_m
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ H8 // CPARTS }}; i += 32) {
-        aie::accum<accfloat, 32> a(aie::load_v<32>(x + i));
+        al::acc<32> a(al::load<32>(x + i));
         AIE_LOOP_NO_UNROLL
         for (int c = 1; c < {{ COLS }}; c++)
-            a = aie::add(a, aie::load_v<32>(x + {{ H8 // CPARTS }} * c + i));
-        aie::store_v(r + i, aie::add(aie::load_v<32>(r + i), a.template to_vector<float>()));
+            a = al::add(a, al::load<32>(x + {{ H8 // CPARTS }} * c + i));
+        al::store(r + i, al::add(al::load<32>(r + i), al::to_f32(a)));
     }
 }
 

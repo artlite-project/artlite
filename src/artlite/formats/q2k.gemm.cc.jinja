@@ -7,24 +7,23 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const {{ p }}_BV I = al::eye();
-    {{ p }}_BV H;
-    H.exponent = al::e8(0x85);  // (value = mantissa)
+    set_rnd(rnd_conv_even);
+    const al::BV I = al::eye();
     const uint32_t *__restrict hw = hb + ({{ hpad }} + 4 * sb) * {{ n }};  // sc h 0, sc h 1, mn h 0, mn h 1
     const uint32_t *__restrict dw = hb + ({{ hpad + 4 * nsb }} + sb) * {{ n }};  // d | dmin
     bfloat16 *__restrict o = ws;
     int cq = 0;
     AIE_LOOP_NO_UNROLL
+    AIE_TRY_INITIATION_INTERVAL(16)  // (II 17, without it 23)
     for (int q = 0; q < {{ n // 8 }}; q++) {  // (16-row block, its rows 0 .. 7 or 8 .. 15) = (q / 2, q % 2)
-        aie::vector<bfloat16, 64> d64, m64;
+        al::vec<bfloat16, 64> d64, m64;
         {{ p }}_d64(dw + 8 * q, d64, m64);
-        m64 = aie::neg(m64);
-        AIE_LOOP_UNROLL_FULL
-        for (int u = 0; u < 4; u++) {  // sc h 0, sc h 1, mn h 0, mn h 1
-            H.mantissa = {{ p }}_nib(hw + u * {{ n }} + 8 * q);
-            {{ p }}_scale64(mul_8x8_8x8T(I, 0, H, 0), u < 2 ? d64 : m64, o + 256 * (u & 1) + 128 * (u >> 1));
-        }
+{% for u in range(4) %}  {#- sc h 0, sc h 1, mn h 0, mn h 1 #}
+        const al::vec<bfloat16, 64> t{{ u }} =
+            al::to_bf16(al::mul(I, al::bfp(al::load_nibbles<64>(hw + {{ u * n }} + 8 * q), 0x85)));
+        al::store(o + {{ 256 * (u % 2) + 128 * (u // 2) }},
+                  al::to_bf16(al::{{ "mul(t%d, d64)" % u if u < 2 else "negmul(t%d, m64)" % u }}));
+{% endfor %}
         o = add_2d_ptr(o, 448, 1, cq, 64);
     }
 }

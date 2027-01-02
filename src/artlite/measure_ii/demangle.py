@@ -159,7 +159,7 @@ def demangle_short(mangled: str) -> str:
 
 
 def block_label(block: str) -> str:
-    """A block name for printing: an inlined function's exit block ``_ZN3aie...3popEv.exit186.7`` is
+    """A block name for printing: an inlined function's exit block ``_ZN2al3BIn...3pop...exit186.7`` is
     ``pop.exit186.7``."""
     if not block.startswith("_Z"):
         return block

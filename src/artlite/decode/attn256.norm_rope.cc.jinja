@@ -2,7 +2,7 @@
 __attribute__(({{ NR_ATTRS }})) void {{ p }}_norm_rope(const bfloat16 *__restrict x, const float *__restrict w,
                                                  const float *__restrict cs, float *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ nrm }}(x, w, out);
     {{ rope }}(out, cs);
 }

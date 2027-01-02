@@ -6,63 +6,63 @@
 // Q4_1_64's 8 rows of both super-blocks (row r at m + r P: [u 2][d of the 4 group pairs | m' of the 4]) -> M0, M1 = super-block u's m'
 // [r][i], a pair's in both its groups
 template <int P>
-[[clang::always_inline]] inline void {{ p }}_off_pairs(const bfloat16 *__restrict m, aie::vector<bfloat16, 64> &M0,
-                                                       aie::vector<bfloat16, 64> &M1)
+[[clang::always_inline]] inline void {{ p }}_off_pairs(const bfloat16 *__restrict m, al::vec<bfloat16, 64> &M0,
+                                                       al::vec<bfloat16, 64> &M1)
 {
-    using V = aie::vector<bfloat16, 32>;
-    const auto two = [&](int r) { return concat(*(const v8int32 *)(m + P * r), *(const v8int32 *)(m + P * (r + 1))); };
-    const v16int32 e = shuffle(two(0), two(2), T64_8x2_hi), f = shuffle(two(4), two(6), T64_8x2_hi);  // [r][u][m' 4]
-    const V m0((v32bfloat16)shuffle(e, f, T64_8x2_lo)), m1((v32bfloat16)shuffle(e, f, T64_8x2_hi));
-    const auto [p0, q0] = aie::interleave_zip(m0, m0, 1);
-    const auto [p1, q1] = aie::interleave_zip(m1, m1, 1);
-    M0 = aie::concat(p0, q0);
-    M1 = aie::concat(p1, q1);
+    const auto two = [&](int r) AL_LAMBDA { return al::load_rows<2, 16>(m + P * r, P); };
+    const al::vec<bfloat16, 32> e = al::odds<4>(al::concat(two(0), two(2)));
+    const al::vec<bfloat16, 32> f = al::odds<4>(al::concat(two(4), two(6)));
+    const auto [m0, m1] = al::unzip<4>(e, f);  // [r][u][m' 4] -> super-block u's [r][m' 4]
+    const auto [p0, q0] = al::zip(m0, m0);
+    const auto [p1, q1] = al::zip(m1, m1);
+    M0 = al::concat(p0, q0);
+    M1 = al::concat(p1, q1);
 }
 
 // m: the core's first super-block's offsets, rows of P bf16 (``_rows2``; PAIRS: Q4_1_64's header words, ``_off_pairs``)
 template <int P, bool PAIRS = false>
 __attribute__((noinline)) void {{ p }}_off(const bfloat16 *__restrict m, const {{ p }}_xs *__restrict xsum, float *__restrict y{{ ", int ys" if rg else "" }}{{ ", uint64_t zero = 0" if rg and rg_all else "" }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const al::BV nI = al::neg_eye();
     al::BIn<> xz(xsum->p);
 {% if slots == 8 %}
-    const v64bfp16ebs8 X0 = xz.pop(), L0 = xz.pop(), X1 = xz.pop(), L1 = xz.pop();  // (the sums' hi and lo panels)
+    const al::BV X0 = xz.pop(), L0 = xz.pop(), X1 = xz.pop(), L1 = xz.pop();  // (the sums' hi and lo panels)
 {% else %}
-    const v64bfp16ebs8 X0 = xz.pop(), X1 = xz.pop();
+    const al::BV X0 = xz.pop(), X1 = xz.pop();
 {% endif %}
 {% set yadd = "_yadd8" if slots == 8 else "_yadd" %}
     AIE_LOOP_UNROLL_FULL
     for (int g = 0; g < 2; g++) {
-        aie::vector<bfloat16, 64> M0, M1;
+        al::vec<bfloat16, 64> M0, M1;
         if constexpr (PAIRS)
             {{ p }}_off_pairs<P>(m + 8 * P * g, M0, M1);
         else
             {{ p }}_rows2<P>(m + 8 * P * g, M0, M1);
 {% if rg and rg_all %}
-        M0 = aie::select(M0, bfloat16(0), aie::mask<64>::from_uint64(zero));
-        M1 = aie::select(M1, bfloat16(0), aie::mask<64>::from_uint64(zero));
+        M0 = al::select(M0, al::zeros<bfloat16, 64>(), al::mask<64>(zero));
+        M1 = al::select(M1, al::zeros<bfloat16, 64>(), al::mask<64>(zero));
 {% endif %}
         al::BV h0, l0, h1, l1;
-        al::split_hilo(aie::accum<accfloat, 64>(M0), nI, h0, l0);
-        al::split_hilo(aie::accum<accfloat, 64>(M1), nI, h1, l1);
-        v64accfloat Y0 = mac_8x8_8x8T(X0, 1, l0, 1, mul_8x8_8x8T(X0, 1, h0, 1));
+        al::split_hilo(al::acc<64>(M0), nI, h0, l0);
+        al::split_hilo(al::acc<64>(M1), nI, h1, l1);
+        al::acc<64> Y0 = al::mac(al::mul(X0, h0), X0, l0);
 {% if slots == 8 %}
-        Y0 = mac_8x8_8x8T(L0, 1, h0, 1, Y0);
+        Y0 = al::mac(Y0, L0, h0);
 {% endif %}
 {% if rg %}
-        v64accfloat Y1 = mac_8x8_8x8T(X1, 1, l1, 1, mul_8x8_8x8T(X1, 1, h1, 1));
+        al::acc<64> Y1 = al::mac(al::mul(X1, h1), X1, l1);
 {% if slots == 8 %}
-        Y1 = mac_8x8_8x8T(L1, 1, h1, 1, Y1);
+        Y1 = al::mac(Y1, L1, h1);
 {% endif %}
-        {{ p }}{{ yadd }}(y + {{ L }} * g, aie::accum<accfloat, 64>(Y0));
-        {{ p }}{{ yadd }}(y + {{ L }} * g + ys, aie::accum<accfloat, 64>(Y1));
+        {{ p }}{{ yadd }}(y + {{ L }} * g, Y0);
+        {{ p }}{{ yadd }}(y + {{ L }} * g + ys, Y1);
 {% else %}
-        Y0 = mac_8x8_8x8T(X1, 1, l1, 1, mac_8x8_8x8T(X1, 1, h1, 1, Y0));
+        Y0 = al::mac(al::mac(Y0, X1, h1), X1, l1);
 {% if slots == 8 %}
-        Y0 = mac_8x8_8x8T(L1, 1, h1, 1, Y0);
+        Y0 = al::mac(Y0, L1, h1);
 {% endif %}
-        {{ p }}{{ yadd }}(y + {{ L }} * g, aie::accum<accfloat, 64>(Y0));
+        {{ p }}{{ yadd }}(y + {{ L }} * g, Y0);
 {% endif %}
     }
 }

@@ -11,39 +11,39 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
                  const uint32_t *__restrict tab_cd, al::panel *__restrict out)
 {
     const bfloat16 *__restrict p = pew, *__restrict e = pew + {{ 8 * D }}, *__restrict w = pew + {{ 16 * D }};
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     // gelu of the slots' values (y's slots, {{ SLOT }} apart) into t, contiguous
     {{ gact }}<{{ 8 * D }}>(y, t, tab_ab, tab_cd);
     // the tokens' sums of squares of p (8 partial sums each), their 1 / rms as bf16 hi | lo
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 8; k++) {
         const bfloat16 *__restrict pk = p + {{ D }} * k;
-        aie::accum<accfloat, 32> sq = aie::mul(aie::load_v<32>(pk), aie::load_v<32>(pk));
+        al::acc<32> sq = al::mul(al::load<32>(pk), al::load<32>(pk));
         AIE_LOOP_NO_UNROLL
         for (int i = 32; i < {{ D }}; i += 32) {
-            const aie::vector<bfloat16, 32> v = aie::load_v<32>(pk + i);
-            sq = aie::mac(sq, v, v);
+            const al::vec<bfloat16, 32> v = al::load<32>(pk + i);
+            sq = al::mac(sq, v, v);
         }
-        const aie::accum<accfloat, 16> h = aie::add(sq.template extract<16>(0), sq.template extract<16>(1));
-        aie::store_v(ss + 8 * k, aie::add(h.template extract<8>(0), h.template extract<8>(1)).template to_vector<float>());
+        const al::acc<16> h = al::add(al::extract<16>(sq, 0), al::extract<16>(sq, 1));
+        al::store(ss + 8 * k, al::to_f32(al::add(al::extract<8>(h, 0), al::extract<8>(h, 1))));
     }
-    aie::vector<bfloat16, 16> ih, il;
-    al::split2(al::inv_rms<{{ D }}, 8>(al::row8_reduce<false>(aie::load_v<64>(ss)).template grow<16>(), {{ eps }}f), ih, il);
+    al::vec<bfloat16, 16> ih, il;
+    al::split2(al::inv_rms<{{ D }}, 8>(al::grow<16>(al::row8_reduce<false>(al::load<64>(ss))), {{ eps }}f), ih, il);
     // pl = bf16(p (1 / rms w) + e), 1 / rms w as bf16 hi | lo (the decode's F_PLI)
-    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
+    const al::vec<bfloat16, 32> one = al::broadcast<bfloat16, 32>(1.0f);
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 8; k++) {
-        const aie::vector<bfloat16, 32> ihk = aie::broadcast<bfloat16, 32>(ih[k]), ilk = aie::broadcast<bfloat16, 32>(il[k]);
+        const al::vec<bfloat16, 32> ihk = al::broadcast<bfloat16, 32>(ih[k]), ilk = al::broadcast<bfloat16, 32>(il[k]);
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ D }}; i += 32) {
-            const aie::vector<bfloat16, 32> wh = aie::load_v<32>(w + i), wl = aie::load_v<32>(w + {{ D }} + i);
-            const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ihk, wh), ihk, wl), ilk, wh);
-            aie::vector<bfloat16, 32> ch, cl;
+            const al::vec<bfloat16, 32> wh = al::load<32>(w + i), wl = al::load<32>(w + {{ D }} + i);
+            const al::acc<32> c = al::mac(al::mac(al::mul(ihk, wh), ihk, wl), ilk, wh);
+            al::vec<bfloat16, 32> ch, cl;
             al::split2(c, ch, cl);
-            const aie::vector<bfloat16, 32> pv = aie::load_v<32>(p + {{ D }} * k + i);
-            const aie::accum<accfloat, 32> r = aie::mac(aie::mac(aie::mul(aie::load_v<32>(e + {{ D }} * k + i), one), pv, ch),
-                                                        pv, cl);
-            aie::store_v(pl + {{ D }} * k + i, r.template to_vector<bfloat16>());
+            const al::vec<bfloat16, 32> pv = al::load<32>(p + {{ D }} * k + i);
+            const al::acc<32> r = al::mac(al::mac(al::mul(al::load<32>(e + {{ D }} * k + i), one), pv, ch),
+                                          pv, cl);
+            al::store(pl + {{ D }} * k + i, al::to_bf16(r));
         }
     }
     {  // h = bf16(gelu) pli -> panels: per slot 4 panels of values{{ "" if dense else ", 4 of zeros" }}
@@ -51,14 +51,14 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
         al::BOut<> o(out);
         for (int s = 0; s < 8; s++) {
             for (int q = 0; q < 4; q++) {
-                const aie::vector<bfloat16, 64> g = al::load_rows<8, 8>(pg + {{ PER }} * s + 8 * q, {{ D }});
-                const aie::vector<bfloat16, 64> l = al::load_rows<8, 8>(pl + {{ PER }} * s + 8 * q, {{ D }});
-                o.push(aie::mul(g, l).template to_vector<bfp16ebs8>());
+                const al::vec<bfloat16, 64> g = al::load_rows<8, 8>(pg + {{ PER }} * s + 8 * q, {{ D }});
+                const al::vec<bfloat16, 64> l = al::load_rows<8, 8>(pl + {{ PER }} * s + 8 * q, {{ D }});
+                o.push(al::to_bfp16(al::mul(g, l)));
             }
 {% if not dense %}
             AIE_LOOP_UNROLL_FULL
             for (int q = 0; q < 4; q++)
-                o.push(aie::zeros<accfloat, 64>().template to_vector<bfp16ebs8>());
+                o.push(al::to_bfp16(al::zeros<accfloat, 64>()));
 {% endif %}
         }
     }

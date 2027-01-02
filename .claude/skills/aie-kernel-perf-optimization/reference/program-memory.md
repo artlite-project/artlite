@@ -8,7 +8,7 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   they cost) writes an innermost loop of a constant count once per turn of its FIFO ends' buffers, nearly always twice,
   so that no pointer moves inside it: twice the calls of its body in bytes, and no other loop is unrolled. No loop of
   the control code is a zero-overhead loop (with calls it cannot be one; a FIFO's skip loop would grow by its NOP
-  bundles), and the pipelining pragmas of `operators.h` do nothing for it: no pipeliner takes a loop with a call or a
+  bundles), and the pipelining pragmas of `loops.h` do nothing for it: no pipeliner takes a loop with a call or a
   lock. `Program(compact=True)` compiles its cores for size. `cores.cc` of the build's files is what was compiled.
 - **Code per core**: render a shared function per core with only that core's cases; use one kernel entry per operation
   and fold small end-of-phase work into the last call of an existing kernel (every kernel call also adds Worker
@@ -30,7 +30,7 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   left rolled (a pipelined ZOL: aie-kernel-loops `loop-hints.md`) `AIE_LOOP_UNROLL_FULL`; this saved 160 B and 21
   cycles on the MoE `collect`'s partial sums. Use vector compares against a lane-index table instead of 64-bit mask
   arithmetic. Use runtime parameters instead of template instances, since each instance is a copy: one dequantization
-  routine with a runtime sub-block shift (`shuffle_down` of a short vector by a runtime amount, then `filter_even`)
+  routine with a runtime sub-block shift (`al::slide_down` of a short vector by a runtime amount, then `al::evens`)
   replaces one instance per sub-block. A table activation (`km.act`) is both smaller and faster than a polynomial
   chain. A function whose constants outlive a call spills them (aie2p-coding section 9, "Constants live from a
   function's entry"): build them late, or share the callees out of line (the GDN core's softplus and sigmoid call one

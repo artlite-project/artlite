@@ -30,7 +30,7 @@ __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p
     const int i = st->mg_i;
     if (i >= st->mg_q)
         return;
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     st->mg_i = i + 1;
     const int S = st->mg_s, QR = st->mg_qr;
     const int kc = QR == {{ QC }} ? 0 : {{ p }}_divs(i, S), s = i - S * kc, h0 = {{ QC }} * kc;
@@ -41,8 +41,8 @@ __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ HD }}; i += 32)
             // (from -88 on: the exp2 of e^-x has no upper bound, and past 2^128 a gate would come out open)
-            aie::store_v(g + i, {{ gate }}(aie::max(aie::load_v<32>(pay + {{ 2 * HD }} * h + {{ HD }} + i),
-                                                    aie::broadcast<bfloat16, 32>(-88.0f))));
+            al::store(g + i, {{ gate }}(al::max(al::load<32>(pay + {{ 2 * HD }} * h + {{ HD }} + i),
+                                                -88.0f)));
     }
 }
 
@@ -53,22 +53,22 @@ __attribute__((minsize)) void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bflo
     const int e = st->mg_e;
     st->mg_e = e + 1;
     if (e >= st->mg_no) {
-        aie::store_v(o, aie::load_v<{{ C_LEN }}>(r->raw));
+        al::store(o, al::load<{{ C_LEN }}>(r->raw));
         return;
     }
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const int S = st->mg_s, QR = st->mg_qr;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < 8; i += 2) {
-        aie::vector<bfloat16, 8> gk[2];
+        al::vec<bfloat16, 8> gk[2];
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {
             const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk;
-            gk[k] = aie::load_v<8>(gt + {{ HD }} * (QR * s + (hk >> 5)) + 8 * (hk & 31));
+            gk[k] = al::load<8>(gt + {{ HD }} * (QR * s + (hk >> 5)) + 8 * (hk & 31));
         }
-        const aie::vector<bfloat16, 16> g = al::concat(gk[0], gk[1]);
+        const al::vec<bfloat16, 16> g = al::concat(gk[0], gk[1]);
         // (g bf16: mulff's products less g's lo part, 0)
-        aie::store_v(o + 8 * i, al::mulc(aie::load_v<16>(r->o + 8 * i), g).template to_vector<bfloat16>());
+        al::store(o + 8 * i, al::to_bf16(al::mulc(al::load<16>(r->o + 8 * i), g)));
     }
 }
 

@@ -59,8 +59,8 @@ runs one).
   an alternating-buffer (parity) pattern (`aie2p-coding` section 10).
 - **Calls**: `jl` to `__divsi3`, `__mulsf3`, `__gtsf2`, ... in a hot function means that division or scalar float math
   survived (`llvm-nm X.o | grep __` lists them).
-- **Switches**: a jump table or a chain of compares and branches in a loop body usually comes from a runtime lane index
-  (`extract<8>(j)`). Unroll the loop.
+- **Switches**: a jump table or a chain of compares and branches in a loop body usually comes from a run-time piece of a
+  4-register accumulator (`al::extract<16>(acc64, j)`; a `__modsi3` call too if `j` may be negative). Unroll the loop.
 - **Size**: run `llvm-nm --print-size --size-sort` on `kernel.o` or the core ELF. Sudden growth means spills, an
   unexpected full unroll, or a soft-float library pulled in (program memory: aie-kernel-perf-optimization section 5).
 
@@ -76,7 +76,7 @@ runs one).
 | an unpipelined outer loop around a short pipelined inner loop | the inner prologue and epilogue run on every outer iteration | flatten the nest into one walked loop (`restructurings.md` R8) |
 | "Minimal Initiation Interval too large" / RecMII = the whole chain | loads and stores through pointers into one buffer (no noalias scopes) | move the loop into a separate function with distinct `__restrict` parameters (`pipelining.md` "A store that may alias") |
 | gathers (`vldb.4x64`) in a loop that does not pipeline: RecMII runs through the next iteration's loads | the gathers carry no memory operand, so each one is ordered against every load and store; llvm-aie gives them one only when each base in the address vector is a separate global or pointer parameter (not one pointer plus an offset, not one pointer used twice) | use static tables, or pass each table copy as a parameter (`km.table_pass(table_arg=True)`: II 49 -> 22) |
-| not pipelined, "Not a single basic block" | a branch, a switch (runtime lane index), or a call in the body | use a select instead of an if; unroll lane loops; hoist the branch; split the loop (fission) |
+| not pipelined, "Not a single basic block" | a branch, a switch (a run-time piece of a 4-register accumulator), or a call in the body | use a select instead of an if; unroll lane loops; hoist the branch; split the loop (fission) |
 | not pipelined, or `NS=1` above the bound: "no minimum trip count known" (the pre-RA remark: "The loop structure is not supported") | a runtime trip count: both pipeliners assume a single iteration | `AIE_LOOP_MIN_ITERATION_COUNT(n)`, or a constant trip count (Jinja) and a masked tail |
 | not pipelined, a lock instruction or a call in the body | neither pipeliner takes such a loop | move it out of the loop, or inline the callee |
 | a long elementwise chain with II = its latency | fp32-emulated steps in one dependence chain | use a LUT or algebraic identity rewrite, or split the loop (`restructurings.md` R3) |
@@ -84,6 +84,6 @@ runs one).
 | "not a zero-overhead loop" | several exits, or a count that is not known before the loop | use a counted loop |
 | large prologue + epilogue vs. `iters * II` | high NS on a short trip count | use fewer stages or a longer trip (merge loops), or accept it |
 | good schedule, but 20-30% more cycles per window on the NPU than static cycles | bank conflicts, read-modify-write of L1 accumulators, spills next to streams | keep accumulators in registers; `pin_l1_buffers` (aie-kernel-perf-optimization `bank-conflicts.md`) |
-| a compiler crash, or wrong results only in some variants | a Peano / aie_api trap | `aie2p-coding` section 9 |
+| a compiler crash, or wrong results only in some variants | a Peano trap | `aie2p-coding` section 9 |
 | `section '.text' will not fit in region 'program'` | inlined copies of big helpers, unrolls, control code | aie-kernel-perf-optimization section 5 |
 | stack check fails after a change | an inlined fp32 chain, or unrolling pipelined code | mark the helper `noinline`; re-measure `stack N B` |

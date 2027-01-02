@@ -3,21 +3,21 @@
 __attribute__(({{ cold }})) void {{ p }}_gram(const al::panel *__restrict k, const al::panel *__restrict q, float *__restrict g,
                                             al::panel *__restrict kt)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {
-        al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>());
+        al::acc<64> a(al::zeros<accfloat, 64>()), b(al::zeros<accfloat, 64>());
         al::BIn<> ks(k), qs(q);
         for (int ib = 0; ib < 16; ib++) {
             const al::BV kh = ks.pop(), kl = ks.pop(), qh = qs.pop(), ql = qs.pop();
-            a.mac(kh, TR(kh));
-            b.mac(qh, TR(kh));
-            a.mac(kh, TR(kl));
-            b.mac(qh, TR(kl));
-            a.mac(kl, TR(kh));
-            b.mac(ql, TR(kh));
+            a = al::mac(a, kh, kh);
+            b = al::mac(b, qh, kh);
+            a = al::mac(a, kh, kl);
+            b = al::mac(b, qh, kl);
+            a = al::mac(a, kl, kh);
+            b = al::mac(b, ql, kh);
         }
-        aie::store_v(g, a.to_accum().template to_vector<float>());
-        aie::store_v(g + 64, b.to_accum().template to_vector<float>());
+        al::store(g, al::to_f32(a));
+        al::store(g + 64, al::to_f32(b));
     }
     if (!kt)
         return;
@@ -26,10 +26,10 @@ __attribute__(({{ cold }})) void {{ p }}_gram(const al::panel *__restrict k, con
     al::panel *__restrict po = kt;
     for (int ib = 0; ib < 16; ib++) {
         const al::BV h = ks.pop(), l = ks.pop();
-        al::MM8 t(aie::zeros<accfloat, 64>());
-        t.mac(I, TR(h));
-        t.mac(I, TR(l));
-        al::push2(t.to_accum(), nI, po);
+        al::acc<64> t(al::zeros<accfloat, 64>());
+        t = al::mac(t, I, h);
+        t = al::mac(t, I, l);
+        al::push2(t, nI, po);
         po += 2;
     }
 }

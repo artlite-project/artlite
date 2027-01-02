@@ -78,15 +78,15 @@ saturation, no target II below that will schedule (`restructurings.md` R14).
 | `m` modifiers | 8 | |
 | `d` (2D iterator state) / `d*_3d` | 8 / 4 | each `add_2d_*` / `add_3d_*` iterator (and each 2D/3D FIFO pop) holds one |
 | `r` scalar | 32 | |
-| `lf` load-FIFO state (1024-bit) | 2 | at most two input streams (`fifo_ld_*`, block_vector input streams) can be live at once |
+| `lf` load-FIFO state (1024-bit) | 2 | at most two input streams (`fifo_ld_*`, `al::BIn`) can be live at once |
 
 Four 8x8 fp32 accumulators plus one staging accumulator is the practical maximum for MMUL loops; a design that needs
 a fifth live accumulator spills. What counts against the 5 `dm`:
-- every live `aie::accum`, including 32-lane ones (a bf16 `vmac.f` writes a whole `dm`, so four 32-lane accumulators
+- every live `al::acc`, including 32-lane ones (a bf16 `vmac.f` writes a whole `dm`, so four 32-lane accumulators
   already take 4);
 - an MMUL result on its way to a conversion (the transient);
-- `aie::accum` constants, such as a polynomial coefficient used as a MAC's initial value.
-Pass constants as `vector` operands where the formula allows. 2 outputs (y0, y1) plus 2 MMUL chains (c0, c1) fit; 4
+- `al::acc` constants, such as a polynomial coefficient used as a MAC's initial value.
+Pass constants as `al::vec` operands where the formula allows. 2 outputs (y0, y1) plus 2 MMUL chains (c0, c1) fit; 4
 outputs plus the transient spill (aie-kernel-perf-optimization `restructurings.md` R1).
 
 ## Looking up latencies
@@ -142,7 +142,7 @@ binds them per basic block:
 
 Loads into accumulator registers (`vlda` into `bm` / `cm`, `vlda.conv`) issue on slot A only, regardless of their
 bank annotation, so all of an fp32 C tile's loads sit on slot A. A bf16 value added to an accumulator
-(`aie::add(acc, load)`) fuses into a `vlda.conv`; used as a MAC operand with ones instead (`aie::mac(acc, load, ones)`,
+(`al::add(acc, load)`) fuses into a `vlda.conv`; used as a MAC operand with ones instead (`al::mac(acc, load, ones)`,
 the same exact sum), it becomes a plain load that slot B can take (`res_f2b` of `vision/core.cc.jinja`: slot A ops
 3 -> 2, II 4 -> 2).
 

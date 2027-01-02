@@ -5,24 +5,20 @@
 __attribute__((noinline)) void {{ p }}_iq3_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::BInR<aie_dm_resource::a> xs(xp);
-    const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
+    const int8_t __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>((const int8_t *)w);
     bfloat16 *__restrict pc = c;
-    v64bfp16ebs8 W;
-    W.exponent = al::e8(0x85);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 8; i++) {
-        v64accfloat C0, C1, C2;
+        al::acc<64> C0, C1, C2;
         AIE_LOOP_UNROLL_FULL
         for (int l = 0; l < 4; l++) {
-            const v64bfp16ebs8 X = xs.pop();
-            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 192 * l);
-            C0 = l ? mac_8x8_8x8T(X, 1, W, 1, C0) : mul_8x8_8x8T(X, 1, W, 1);
-            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 192 * l + 64);
-            C1 = l ? mac_8x8_8x8T(X, 1, W, 1, C1) : mul_8x8_8x8T(X, 1, W, 1);
-            W.mantissa = *(const v64int8 __aie_dm_resource_b *)(pw + 192 * l + 128);
-            C2 = l ? mac_8x8_8x8T(X, 1, W, 1, C2) : mul_8x8_8x8T(X, 1, W, 1);
+            const al::BV X = xs.pop();
+{% for g in range(3) %}
+            const al::BV W{{ g }} = al::bfp(al::load<64>(pw + 192 * l + {{ 64 * g }}), 0x85);
+            C{{ g }} = l ? al::mac(C{{ g }}, X, W{{ g }}) : al::mul(X, W{{ g }});
+{% endfor %}
         }
         {{ store_chain(3, 64, 32) | indent(8) }}
         pw += 768;
@@ -35,19 +31,22 @@ __attribute__((noinline)) void {{ p }}_iq3_x(const al::panel *__restrict xp, con
 __attribute__((noinline)) void {{ p }}_iq3_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
                                               const bfloat16 *__restrict dg, float *__restrict y)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::accum<accfloat, {{ L }}> Y0 = aie::zeros<accfloat, {{ L }}>(), Y1 = aie::zeros<accfloat, {{ L }}>(),
-        Y2 = aie::zeros<accfloat, {{ L }}>();
+    set_rnd(rnd_conv_even);
+    al::acc<{{ L }}> Y[3];
+    AIE_LOOP_UNROLL_FULL
+    for (int g = 0; g < 3; g++)
+        Y[g] = al::zeros<accfloat, {{ L }}>();
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL  // (pipelined: a ramp longer than the 8 iterations)
     for (int i = 0; i < 8; i++) {
-        Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 384 * i), aie::load_v<8>(ps + 32 * i).template grow_replicate<{{ L }}>());
-        Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(pc + 384 * i + {{ L }}), aie::load_v<8>(ps + 32 * i + 8).template grow_replicate<{{ L }}>());
-        Y2 = aie::mac(Y2, aie::load_v<{{ L }}>(pc + 384 * i + {{ 2 * L }}), aie::load_v<8>(ps + 32 * i + 16).template grow_replicate<{{ L }}>());
+        AIE_LOOP_UNROLL_FULL
+        for (int g = 0; g < 3; g++)
+            Y[g] = al::mac(Y[g], al::load<{{ L }}>(pc + 384 * i + {{ L }} * g),
+                           al::repeat<{{ L }}>(al::load<8>(ps + 32 * i + 8 * g)));
     }
-    {{ p }}_k23d<{{ L }}, true>(y, Y0, dg);  // (three groups: the lo parts as msc schedule shorter)
-    {{ p }}_k23d<{{ L }}, true>(y + {{ L }}, Y1, dg + 8);
-    {{ p }}_k23d<{{ L }}, true>(y + {{ 2 * L }}, Y2, dg + 16);
+    AIE_LOOP_UNROLL_FULL
+    for (int g = 0; g < 3; g++)  // (three groups: the lo parts as msc schedule shorter)
+        {{ p }}_k23d<{{ L }}, true>(y + {{ L }} * g, Y[g], dg + 8 * g);
 }
 

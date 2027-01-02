@@ -38,23 +38,23 @@ __attribute__((noinline)) void {{ p }}_conv8(const bfloat16 *__restrict r, const
                                            bfloat16 *__restrict y)
 {
     for (int c = 0; c < 128; c += 32) {
-        aie::vector<bfloat16, 32> wh[4], wl[4];
+        al::vec<bfloat16, 32> wh[4], wl[4];
         AIE_LOOP_UNROLL_FULL
         for (int t = 0; t < 4; t++) {
-            wh[t] = aie::load_v<32>(w + 256 * t + c);
-            wl[t] = aie::load_v<32>(w + 256 * t + 128 + c);
+            wh[t] = al::load<32>(w + 256 * t + c);
+            wl[t] = al::load<32>(w + 256 * t + 128 + c);
         }
         const bfloat16 *__restrict pr = r + c;
         bfloat16 *__restrict py = y + c;
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int t = 0; t < 8; t++) {
-            aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
+            al::acc<32> acc = al::zeros<accfloat, 32>();
             AIE_LOOP_UNROLL_FULL
             for (int k = 0; k < 4; k++) {
-                const aie::vector<bfloat16, 32> xk = aie::load_v<32>(pr + 128 * k);
-                acc = aie::mac(aie::mac(acc, xk, wh[k]), xk, wl[k]);
+                const al::vec<bfloat16, 32> xk = al::load<32>(pr + 128 * k);
+                acc = al::mac(al::mac(acc, xk, wh[k]), xk, wl[k]);
             }
-            aie::store_v(py, acc.template to_vector<bfloat16>());
+            al::store(py, al::to_bf16(acc));
             pr += 128;
             py += 128;
         }
@@ -68,12 +68,12 @@ __attribute__((noinline)) void {{ p }}_conv1(const bfloat16 *__restrict r, const
                                            bfloat16 *__restrict y, int t, int k0)
 {
     for (int c = 0; c < 128; c += 32) {
-        aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
+        al::acc<32> acc = al::zeros<accfloat, 32>();
         for (int k = k0; k < 4; k++) {
-            const aie::vector<bfloat16, 32> xk = aie::load_v<32>(r + 128 * (t + k) + c);
-            acc = aie::mac(aie::mac(acc, xk, aie::load_v<32>(w + 256 * k + c)), xk, aie::load_v<32>(w + 256 * k + 128 + c));
+            const al::vec<bfloat16, 32> xk = al::load<32>(r + 128 * (t + k) + c);
+            acc = al::mac(al::mac(acc, xk, al::load<32>(w + 256 * k + c)), xk, al::load<32>(w + 256 * k + 128 + c));
         }
-        aie::store_v(y + 128 * t + c, acc.template to_vector<bfloat16>());
+        al::store(y + 128 * t + c, al::to_bf16(acc));
     }
 }
 {% endif %}
@@ -83,30 +83,31 @@ __attribute__((noinline)) void {{ p }}_conv1(const bfloat16 *__restrict r, const
 template <bool Q>
 __attribute__((noinline)) void {{ p }}_l2rows(const bfloat16 *__restrict ys, float *__restrict xf)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::vector<float, 64> p;  // lane 8 t + e: token t's squares folded to 8
+    set_rnd(rnd_conv_even);
+    al::vec<float, 64> p;  // lane 8 t + e: token t's squares folded to 8
     AIE_LOOP_UNROLL_FULL
     for (int t = 0; t < 8; t++) {
-        const aie::vector<float, 64> q = aie::mac_square(aie::mul_square(aie::load_v<64>(ys + 128 * t)),
-                                                         aie::load_v<64>(ys + 128 * t + 64)).template to_vector<float>();
-        const aie::vector<float, 32> h = aie::add(q.template extract<32>(0), q.template extract<32>(1));
-        const aie::vector<float, 16> g = aie::add(h.template extract<16>(0), h.template extract<16>(1));
-        p.insert(t, aie::add(g.template extract<8>(0), g.template extract<8>(1)));
+        // (the second half loaded first: the schedule then spills about half as much)
+        const al::vec<bfloat16, 64> b = al::load<64>(ys + 128 * t + 64);
+        const al::vec<float, 64> q = al::to_f32(al::mac_square(al::mul_square(al::load<64>(ys + 128 * t)), b));
+        const al::vec<float, 32> h = al::add(al::extract<32>(q, 0), al::extract<32>(q, 1));
+        const al::vec<float, 16> g = al::add(al::extract<16>(h, 0), al::extract<16>(h, 1));
+        p.insert(t, al::add(al::extract<8>(g, 0), al::extract<8>(g, 1)));
     }
-    aie::vector<float, 16> iv = al::inv_rms<1, 8>(al::row8_reduce<false>(p).template grow<16>(), {{ eps }}f);
+    al::vec<float, 16> iv = al::inv_rms<1, 8>(al::grow<16>(al::row8_reduce<false>(p)), {{ eps }}f);
     if constexpr (Q)
         iv = al::mul_hilo<{{ rs[0] }}f, {{ rs[1] }}f>(iv);
     AIE_LOOP_UNROLL_FULL
     for (int t = 0; t < 8; t++) {
-        aie::vector<bfloat16, 64> ih, il;
-        al::bf16_hilo(iv[t], ih, il);
+        al::vec<bfloat16, 64> ih, il;
+        al::split2(iv[t], ih, il);
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {
-            const aie::vector<bfloat16, 64> x = aie::load_v<64>(ys + 128 * t + 64 * k);
-            const aie::vector<float, 64> y = aie::mac(aie::mul(x, ih), x, il).template to_vector<float>();
+            const al::vec<bfloat16, 64> x = al::load<64>(ys + 128 * t + 64 * k);
+            const al::vec<float, 64> y = al::to_f32(al::mac(al::mul(x, ih), x, il));
             AIE_LOOP_UNROLL_FULL
             for (int b = 0; b < 8; b++)
-                aie::store_v(xf + 64 * (8 * k + b) + 8 * t, y.template extract<8>(b));
+                al::store(xf + 64 * (8 * k + b) + 8 * t, al::extract<8>(y, b));
         }
     }
 }
@@ -114,12 +115,12 @@ __attribute__((noinline)) void {{ p }}_l2rows(const bfloat16 *__restrict ys, flo
 // The token block's panels of xf ([ib][t 8][i 8] fp32): per i-block bfp16 hi, lo at out + 4 ib (the block's slot)
 __attribute__((noinline)) void {{ p }}_panels(const float *__restrict xf, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     const al::BV nI = al::neg_eye();
     const float *__restrict px = xf;
     al::panel *__restrict po = out;
     for (int ib = 0; ib < 16; ib++) {
-        al::push2(aie::accum<accfloat, 64>(aie::load_v<64>(px)), nI, po);
+        al::push2(al::acc<64>(al::load<64>(px)), nI, po);
         px += 64;
         po += 4;
     }
@@ -206,7 +207,7 @@ void {{ p }}_kinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, 
 void {{ p }}_kblock(const bfloat16 *__restrict b, {{ p }}_ws *__restrict ws, al::panel *__restrict out, int32_t i,
                     int32_t tb)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_block<false>(b, ws, al::step<2>(out, tb){% if SEG %}, ws->mask.bits + 16 * i + 8 * tb{% endif %});
 }
 
@@ -219,53 +220,53 @@ void {{ p }}_kblock(const bfloat16 *__restrict b, {{ p }}_ws *__restrict ws, al:
 void {{ p }}_qblock(const {{ p }}_qin *__restrict b, {{ p }}_ws *__restrict ws, {{ p }}_qrec *__restrict out, int32_t kh,
                     int32_t i, int32_t tb)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_block<true>(b->q, ws, al::step<2>(out->q, tb){% if SEG %}, ws->mask.bits + 16 * i + 8 * tb{% endif %});
     const float *__restrict gp = ws->gp;
     // (8 lanes, 32 B: a 64-B load at an odd block's 32-B offset would round the address down)
-    const aie::vector<float, 8> m8 = aie::load_v<8>(ws->mask.f + 16 * i + 8 * tb);
+    const al::vec<float, 8> m8 = al::load<8>(ws->mask.f + 16 * i + 8 * tb);
 {% if SEG %}
-    const aie::vector<float, 16> mv = aie::concat(m8, m8);
-    const aie::vector<float, 16> m = al::fmin(mv, 1.0f);
+    const al::vec<float, 16> mv = al::concat(m8, m8);
+    const al::vec<float, 16> m = al::min(mv, 1.0f);
 {% else %}
-    const aie::vector<float, 16> m = aie::concat(m8, m8);
+    const al::vec<float, 16> m = al::concat(m8, m8);
 {% endif %}
 {% if PACK %}
-    const aie::mask<16> first = aie::eq(mv, aie::broadcast<float, 16>(1.0f));
+    const al::mask<16> first = al::eq(mv, 1.0f);
 {% endif %}
     float *__restrict gt = out->g + 8 * tb;
 {% if TREE %}
-    aie::store_v(gt + {{ 32 * VH }}, m8);
+    al::store(gt + {{ 32 * VH }}, m8);
 {% endif %}
 {% for hp in range((VH + 1) // 2) %}
 {% set h1 = 2 * hp + 1 if 2 * hp + 1 < VH else 2 * hp %}
     {
         const int h0 = kh + {{ 4 * hp }}, h1 = kh + {{ 2 * h1 }};
-        aie::vector<int32, 16> ai, bi;
+        al::vec<int32, 16> ai, bi;
         AIE_LOOP_UNROLL_FULL
         for (int t = 0; t < 8; t++) {
 {% if AB32 %}
-            ai[t] = b->ab.f32[t][h0];
-            ai[8 + t] = b->ab.f32[t][h1];
-            bi[t] = b->ab.f32[t][{{ HC }} + h0];
-            bi[8 + t] = b->ab.f32[t][{{ HC }} + h1];
+            ai.set(t, b->ab.f32[t][h0]);
+            ai.set(8 + t, b->ab.f32[t][h1]);
+            bi.set(t, b->ab.f32[t][{{ HC }} + h0]);
+            bi.set(8 + t, b->ab.f32[t][{{ HC }} + h1]);
 {% else %}
-            ai[t] = (int32_t)b->ab.b16[t][h0] << 16;
-            ai[8 + t] = (int32_t)b->ab.b16[t][h1] << 16;
-            bi[t] = (int32_t)b->ab.b16[t][{{ HC }} + h0] << 16;
-            bi[8 + t] = (int32_t)b->ab.b16[t][{{ HC }} + h1] << 16;
+            ai.set(t, (int32_t)b->ab.b16[t][h0] << 16);
+            ai.set(8 + t, (int32_t)b->ab.b16[t][h1] << 16);
+            bi.set(t, (int32_t)b->ab.b16[t][{{ HC }} + h0] << 16);
+            bi.set(8 + t, (int32_t)b->ab.b16[t][{{ HC }} + h1] << 16);
 {% endif %}
         }
-        const aie::vector<float, 16> sp = {{ gm.softplus }}(
-            aie::add(ai.template cast_to<float>(), aie::concat(aie::broadcast<float, 8>(gp[{{ 2 * hp }}]), aie::broadcast<float, 8>(gp[{{ h1 }}]))));
-        const aie::vector<float, 16> d = {% if PACK %}aie::select({% endif %}al::mulff(
-            {{ gm.expm1 }}(al::mulff(sp, aie::concat(aie::broadcast<float, 8>(gp[{{ 16 + 2 * hp }}]), aie::broadcast<float, 8>(gp[{{ 16 + h1 }}])))), m){% if PACK %}, aie::broadcast<float, 16>(-2.0f), first){% endif %};
-        const aie::vector<float, 16> be = al::mulff({{ gm.sigmoid }}(bi.template cast_to<float>()), m);
-        aie::store_v(gt + {{ 64 * hp }}, d.template extract<8>(0));
-        aie::store_v(gt + {{ 64 * hp + 16 }}, be.template extract<8>(0));
+        const al::vec<float, 16> sp = {{ gm.softplus }}(
+            al::add(al::cast<float>(ai), al::concat(al::broadcast<float, 8>(gp[{{ 2 * hp }}]), al::broadcast<float, 8>(gp[{{ h1 }}]))));
+        const al::vec<float, 16> d = {% if PACK %}al::select({% endif %}al::mulff(
+            {{ gm.expm1 }}(al::mulff(sp, al::concat(al::broadcast<float, 8>(gp[{{ 16 + 2 * hp }}]), al::broadcast<float, 8>(gp[{{ 16 + h1 }}])))), m){% if PACK %}, al::broadcast<float, 16>(-2.0f), first){% endif %};
+        const al::vec<float, 16> be = al::mulff({{ gm.sigmoid }}(al::cast<float>(bi)), m);
+        al::store(gt + {{ 64 * hp }}, al::extract<8>(d, 0));
+        al::store(gt + {{ 64 * hp + 16 }}, al::extract<8>(be, 0));
 {% if 2 * hp + 1 < VH %}
-        aie::store_v(gt + {{ 64 * hp + 32 }}, d.template extract<8>(1));
-        aie::store_v(gt + {{ 64 * hp + 48 }}, be.template extract<8>(1));
+        al::store(gt + {{ 64 * hp + 32 }}, al::extract<8>(d, 1));
+        al::store(gt + {{ 64 * hp + 48 }}, al::extract<8>(be, 1));
 {% endif %}
     }
 {% endfor %}

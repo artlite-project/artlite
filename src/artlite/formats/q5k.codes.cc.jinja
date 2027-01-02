@@ -12,17 +12,12 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact: one block, 192 B less, 64 cycles more)
 {% endif %}
     for (int j = 0; j < 4; j++) {
-        v16int32 o0, o1, o2, o3, u0, u1, u2, u3;
-        {{ p }}_tr8<32>(s, o0, o1, o2, o3);
-        {{ p }}_tr8<32>(s + 256, u0, u1, u2, u3);
-        {{ p }}_put8<512>(d, o0, o1, o2, o3);
-        {{ p }}_put8<512>(d + 128, u0, u1, u2, u3);
+        {{ p }}_put8<512>(d, {{ p }}_tr8<32>(s));
+        {{ p }}_put8<512>(d + 128, {{ p }}_tr8<32>(s + 256));
         s += 32 * R;
         d += (j & 1) ? 224 : 32;  // (ql j: [j / 2][g][j % 2])
     }
-    v16int32 o0, o1, o2, o3, u0, u1, u2, u3;  // (s: the qh plane)
-    {{ p }}_tr8<32>(s, o0, o1, o2, o3);
-    {{ p }}_tr8<32>(s + 256, u0, u1, u2, u3);
+    const al::vec<int32, 64> q0 = {{ p }}_tr8<32>(s), q1 = {{ p }}_tr8<32>(s + 256);  // (s: the qh plane)
     uint8_t *__restrict dh = scr + 64;
 {% if "Q5_K" in compact or "Q5_K.qh" in compact %}
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -31,9 +26,9 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
     AIE_LOOP_NO_UNROLL
 {% endif %}
     for (int j = 0; j < 4; j++) {
-        const v16int32 m = broadcast_to_v16int32(0x11111111 << j);  // (h j: [j / 2][g][2 + j % 2])
-        {{ p }}_put8<512>(dh, band(o0, m), band(o1, m), band(o2, m), band(o3, m));
-        {{ p }}_put8<512>(dh + 128, band(u0, m), band(u1, m), band(u2, m), band(u3, m));
+        const int32_t m = 0x11111111 << j;  // (h j: [j / 2][g][2 + j % 2])
+        {{ p }}_put8<512>(dh, al::bit_and(q0, m));
+        {{ p }}_put8<512>(dh + 128, al::bit_and(q1, m));
         dh += (j & 1) ? 224 : 32;
     }
 }
@@ -43,17 +38,17 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
 __attribute__((noinline)) void {{ p }}_q5k_mm(const al::panel *__restrict xp, const {{ p }}_xs *__restrict xsum,
                                               const uint8_t *__restrict w, bfloat16 *__restrict c, int sbl)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::BInR<aie_dm_resource::a> xs(xp);
     al::BIn<aie_dm_resource::d> xz(xsum->p);
 {% if slots == 8 %}
-    v64bfp16ebs8 Z = xz.pop(), ZL = xz.pop();
+    al::BV Z = xz.pop(), ZL = xz.pop();
     if (sbl) {
         Z = xz.pop();
         ZL = xz.pop();
     }
 {% else %}
-    v64bfp16ebs8 Z = xz.pop();
+    al::BV Z = xz.pop();
     if (sbl)
         Z = xz.pop();
 {% endif %}
@@ -65,23 +60,23 @@ __attribute__((noinline)) void {{ p }}_q5k_mm(const al::panel *__restrict xp, co
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)  // (compact: not pipelined, 256 B less, ~110 cycles more)
 {% endif %}
     for (int i = 0; i < 8; i++) {
-        const v64bfp16ebs8 N = {{ p }}_np(pn, 0x86);  // (-16 e_i)
+        const al::BV N = {{ p }}_np(pn, 0x86);  // (-16 e_i)
         pn += 64;
 {% if slots == 8 %}
-        v64accfloat C0 = mac_8x8_8x8T(ZL, 1, N, 1, mul_8x8_8x8T(Z, 1, N, 1));
-        v64accfloat C1 = mac_8x8_8x8T(ZL, 1, N, 1, mul_8x8_8x8T(Z, 1, N, 1));
+        al::acc<64> C0 = al::mac(al::mul(Z, N), ZL, N);
+        al::acc<64> C1 = al::mac(al::mul(Z, N), ZL, N);
 {% else %}
-        v64accfloat C0 = mul_8x8_8x8T(Z, 1, N, 1);
-        v64accfloat C1 = mul_8x8_8x8T(Z, 1, N, 1);
+        al::acc<64> C0 = al::mul(Z, N);
+        al::acc<64> C1 = al::mul(Z, N);
 {% endif %}
 {% for st in range(4) %}
         {
-            const v64bfp16ebs8 x = xs.pop();
+            const al::BV x = xs.pop();
 {% set o = 256 * (st // 2) + 32 * (st % 2) %}
-            C0 = mac_8x8_8x8T(x, 1, {{ p }}_wu(pw + {{ o }}), 0, C0);
-            C1 = mac_8x8_8x8T(x, 1, {{ p }}_wu(pw + {{ o + 128 }}), 0, C1);
-            C0 = mac_8x8_8x8T(x, 1, {{ p }}_wu(pw + {{ o + 64 }}, {{ 0x89 - st }}), 0, C0);
-            C1 = mac_8x8_8x8T(x, 1, {{ p }}_wu(pw + {{ o + 192 }}, {{ 0x89 - st }}), 0, C1);
+            C0 = al::mac(C0, x, {{ p }}_wu(pw + {{ o }}));
+            C1 = al::mac(C1, x, {{ p }}_wu(pw + {{ o + 128 }}));
+            C0 = al::mac(C0, x, {{ p }}_wu(pw + {{ o + 64 }}, {{ 0x89 - st }}));
+            C1 = al::mac(C1, x, {{ p }}_wu(pw + {{ o + 192 }}, {{ 0x89 - st }}));
         }
 {% endfor %}
         {{ store_chain(2, 64, 32) | indent(8) }}

@@ -1,0 +1,10 @@
+// The quadratic of a table's entries at 32 addresses (acttable's words: [c2 | c1] bf16, c0 fp32): c0 + c1 r + c2 r2
+{{ attr }} al::acc<32> {{ name }}(al::vec<int32, 32> at, al::vec<bfloat16, 32> r, al::vec<bfloat16, 32> r2)
+{
+    const al::vec<bfloat16, 64> q0 = al::lookup<64, bfloat16>(al::extract<16>(at, 0));  // [lane 16][c2 | c1 | c0]
+    const al::vec<bfloat16, 64> q1 = al::lookup<64, bfloat16>(al::extract<16>(at, 1));
+    const al::vec<bfloat16, 64> c = al::concat(al::extract<32>(al::transpose<16, 4>(q0), 0),  // [c2 | c1] of lanes 0 - 15, 16 - 31
+                                               al::extract<32>(al::transpose<16, 4>(q1), 0));
+    const al::acc<32> c0(al::concat(al::odds(al::cast<float>(q0)), al::odds(al::cast<float>(q1))));
+    return al::mac(al::mac(c0, al::odds<16>(c), r), al::evens<16>(c), r2);
+}

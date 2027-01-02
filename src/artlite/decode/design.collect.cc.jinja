@@ -40,7 +40,7 @@ void {{ p }}_collect({{ cargs }})
 // C objects / st->nm M objects to emit); after the phase's last tile its last outputs (fin)
 {{ "__attribute__((noinline)) void %s_cbody" % p if xpages else "void %s_collect" % p }}({{ cargs }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
 {% if moe and rot %}
@@ -63,12 +63,12 @@ void {{ p }}_collect({{ cargs }})
         const int gh = (fm & {{ B_G8 }}) ? {{ 4 * YB }} : ((fm & {{ B_G4 }}) ? {{ 2 * YB }} : {{ YB }});
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < gh; i += 32)  // (B_G8: its 4 half super-blocks' blocks after ours)
-            aie::store_v(yt + gh + i, aie::add(aie::load_v<32>(yt + gh + i), aie::load_v<32>(r + i)));
+            al::store(yt + gh + i, al::add(al::load<32>(yt + gh + i), al::load<32>(r + i)));
     } else {  // (most tiles: unrolled)
         float *__restrict yd = yt + qy;
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
-            aie::store_v(yd + i, aie::add(aie::load_v<32>(yd + i), aie::load_v<32>(r + i)));
+            al::store(yd + i, al::add(al::load<32>(yd + i), al::load<32>(r + i)));
     }
 {% elif moe %}
     const int fm = st->fmt;
@@ -78,7 +78,7 @@ void {{ p }}_collect({{ cargs }})
         const int nh = (fm & {{ B_G4 }}) ? {{ 2 * YB }} : {{ YB }};
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < nh; i += 32)
-            aie::store_v(yt + nh + i, aie::load_v<32>(r + i));
+            al::store(yt + nh + i, al::load<32>(r + i));
     }
 {% elif LS == 8 %}
     const int nh = (fm & {{ B_G4 }}) ? {{ 2 * YB }} : ((fm & {{ B_G2 }}) ? {{ YB }} : 0);
@@ -91,7 +91,7 @@ void {{ p }}_collect({{ cargs }})
 {% endif %}
             AIE_LOOP_NO_UNROLL AIE_LOOP_MIN_ITERATION_COUNT({{ YB // 16 }})
             for (int i = 0; i < nh >> 4; i++, rh += 16, ys += 16)
-                aie::store_v(ys, aie::load_v<16>(rh));
+                al::store(ys, al::load<16>(rh));
     } else {  // (its partial sums of our block, on every tile: unrolled; a tall tile: block 1's too)
         const float *__restrict yl = yt;
         float *__restrict ys = yt;
@@ -105,7 +105,7 @@ void {{ p }}_collect({{ cargs }})
 {% endif %}
             AIE_LOOP_UNROLL_FULL
             for (int i = 0; i < {{ YB }}; i += 64, yl += 64, ys += 64, rh += 64)
-                aie::store_v(ys, aie::add(aie::load_v<64>(yl), aie::load_v<64>(rh)));
+                al::store(ys, al::add(al::load<64>(yl), al::load<64>(rh)));
         }{{ " while (two--);" if tall }}
     }
 {% else %}
@@ -114,19 +114,19 @@ void {{ p }}_collect({{ cargs }})
     else if (fm & {{ B_G2 }})  // (its group's block)
         for (int i = 0; i < {{ YB }}; i += 32)  // (as al::copy: one tail with the unrolled copy above,
             // 6 cycles more)
-            aie::store_v(yt + {{ YB }} + i, aie::load_v<32>(r + i));
+            al::store(yt + {{ YB }} + i, al::load<32>(r + i));
 {% endif %}
 {% if LS != 8 %}
     else {  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
         // pipelined ZOL, takes 40 and 160 B more of the main core)
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
-            aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+            al::store(yt + i, al::add(al::load<32>(yt + i), al::load<32>(r + i)));
 {% if tall %}
         if ({% for f in tall %}{{ " || " if not loop.first else "" }}(fm & 255) == {{ fid[f] }}{% endfor %})  // (a tall tile: block 1's too)
             AIE_LOOP_UNROLL_FULL
             for (int i = {{ YB }}; i < {{ 2 * YB }}; i += 32)
-                aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+                al::store(yt + i, al::add(al::load<32>(yt + i), al::load<32>(r + i)));
 {% endif %}
     }
 {% endif %}
@@ -134,7 +134,7 @@ void {{ p }}_collect({{ cargs }})
     float *__restrict yh = yt + {{ p }}_hy(st->fmt);  // (a row-split tile: the helper's rows)
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 64; i += 32)
-        aie::store_v(yh + i, aie::add(aie::load_v<32>(yh + i), aie::load_v<32>(r + i)));
+        al::store(yh + i, al::add(al::load<32>(yh + i), al::load<32>(r + i)));
 {% elif tail_pairs %}
     const int kc = st->kc, more = kc + 1 < st->g - (st->pt >> 1);  // (a pair's second: its tail came
     // before)
@@ -148,17 +148,17 @@ void {{ p }}_collect({{ cargs }})
 {% set v = 64 if LS == 8 else 32 %}
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YN }}; i += {{ v }})
-            aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
+            al::store(yt + i, al::add(al::load<{{ v }}>(yt + i), al::load<{{ v }}>(r + i)));
 {% elif SLOTS == 16 %}
     // (the helper's partial rows accumulate over the row tile's chunks in r: added at its last, below)
 {% elif LS == 8 %}
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ YN }}; i += 64)
-        aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(r + i)));
+        al::store(yt + i, al::add(al::load<64>(yt + i), al::load<64>(r + i)));
 {% else %}
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ YN }}; i += 32)
-        aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+        al::store(yt + i, al::add(al::load<32>(yt + i), al::load<32>(r + i)));
 {% endif %}
     st->ne = 0;
     st->nm = 0;
@@ -201,7 +201,7 @@ void {{ p }}_collect({{ cargs }})
     for (int l = 0; l < (st->ns > 8 ? 2 : 1); l++) {
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YN // 2 }}; i += 64)
-            aie::store_v(yt + {{ YN // 2 }} * l + i, aie::add(aie::load_v<64>(yt + {{ YN // 2 }} * l + i), aie::load_v<64>(ha + {{ YN // 2 }} * l + i)));
+            al::store(yt + {{ YN // 2 }} * l + i, al::add(al::load<64>(yt + {{ YN // 2 }} * l + i), al::load<64>(ha + {{ YN // 2 }} * l + i)));
     }
 {% endif %}
 {% endif %}
@@ -212,7 +212,7 @@ void {{ p }}_collect({{ cargs }})
 // A row tile (a group, a down tile) is through: ``collect``'s epilogue; tl the phase's tiles left
 __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
 {% if qtails %}
@@ -389,7 +389,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
     for (int b = 0; b < nb; b++)  // (the tile's row blocks; the others are zero)
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 16)
-            aie::store_v(yt + {{ YB }} * b + i, aie::zeros<float, 16>());
+            al::store(yt + {{ YB }} * b + i, al::zeros<float, 16>());
 {% elif qtails %}
     {{ p }}_rows(ws, flags, {{ YB }} * G);  // (a dense gate / up group: its windows after it, ``qguw``)
     const int nw = (flags & {{ F_GU }}) ? {{ p }}_qguw(ws, qm ? qm : G, R) : 0;
@@ -458,7 +458,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ eargs }})
 {% else %}
     AIE_LOOP_UNROLL_FULL  // (zv's rolled loop: ~10 cycles a store, on every row tile)
     for (int i = 0; i < {{ YT }}; i += {{ 4 * LS }})
-        aie::store_v(yt + i, aie::zeros<float, {{ 4 * LS }}>());
+        al::store(yt + i, al::zeros<float, {{ 4 * LS }}>());
 {% endif %}
 {% endif %}
     st->stg = n + add;

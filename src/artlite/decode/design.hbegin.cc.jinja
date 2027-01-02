@@ -246,30 +246,30 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < {{ SLOTS }}; s++) {
             const bfloat16 *__restrict ps = src + {{ 32 * COLS }} * s;
-            aie::accum<accfloat, 32> sq = aie::mul(aie::load_v<32>(ps), aie::load_v<32>(ps));
+            al::acc<32> sq = al::mul(al::load<32>(ps), al::load<32>(ps));
             AIE_LOOP_NO_UNROLL
             for (int i = 32; i < {{ 32 * COLS }}; i += 32) {
-                const aie::vector<bfloat16, 32> v = aie::load_v<32>(ps + i);
-                sq = aie::mac(sq, v, v);
+                const al::vec<bfloat16, 32> v = al::load<32>(ps + i);
+                sq = al::mac(sq, v, v);
             }
-            const aie::accum<accfloat, 16> h = aie::add(sq.template extract<16>(0), sq.template extract<16>(1));
-            aie::store_v(ss + 8 * s, aie::add(h.template extract<8>(0), h.template extract<8>(1)).template to_vector<float>());
+            const al::acc<16> h = al::add(al::extract<16>(sq, 0), al::extract<16>(sq, 1));
+            al::store(ss + 8 * s, al::to_f32(al::add(al::extract<8>(h, 0), al::extract<8>(h, 1))));
             AIE_LOOP_UNROLL_FULL
             for (int g = 0; g < 4; g++) {
-                aie::store_v(pl + 32 * g + 8 * s, aie::load_v<8>(ps + 32 * col + 8 * g));
-                aie::store_v(pl + {{ 4 * SLOTS * 8 }} + 32 * g + 8 * s,
-                             aie::load_v<8>(ps + {{ 32 * COLS * SLOTS }} + 32 * col + 8 * g));
+                al::store(pl + 32 * g + 8 * s, al::load<8>(ps + 32 * col + 8 * g));
+                al::store(pl + {{ 4 * SLOTS * 8 }} + 32 * g + 8 * s,
+                          al::load<8>(ps + {{ 32 * COLS * SLOTS }} + 32 * col + 8 * g));
             }
         }
-        const aie::vector<float, 8> t = al::row8_reduce<false>(aie::concat(aie::load_v<32>(ss), aie::zeros<float, 32>()));
-        aie::vector<bfloat16, 32> ih, il;
-        al::split2(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f), 0), ih, il);
+        const al::vec<float, 8> t = al::row8_reduce<false>(al::concat(al::load<32>(ss), al::zeros<float, 32>()));
+        al::vec<bfloat16, 32> ih, il;
+        al::split2(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(al::grow<16>(t), {{ ple_eps }}f), 0), ih, il);
 {% if rot %}
         {{ p }}_plfin(pl, ws->pli->w, ih, il);  // (a rotated design: no norm-weight objects; the weights as the last R
         // phase left them, ``wpupd``)
 {% else %}
-        aie::store_v(ws->pli->iv, ih);
-        aie::store_v(ws->pli->iv + 32, il);
+        al::store(ws->pli->iv, ih);
+        al::store(ws->pli->iv + 32, il);
 {% endif %}
     }
 {% endif %}

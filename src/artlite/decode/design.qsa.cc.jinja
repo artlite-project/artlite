@@ -8,17 +8,17 @@ scores and their selection, the gather. Part of ``design.hc.cc.jinja``. #}
 // v ({{ qsa }} fp32) in place: v / rms(v) w (eps e), its dims 0 .. 63 rotated by cs [cos 32 | sin 32]
 __attribute__((noinline, minsize)) void {{ p }}_qnr(float *__restrict v, const float *__restrict w, const float *__restrict cs, float e)
 {
-    aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
+    al::acc<32> ss = al::zeros<accfloat, 32>();
     AIE_LOOP_NO_UNROLL
     for (int d = 0; d < {{ qsa }}; d += 32) {
-        const aie::vector<float, 32> x = aie::load_v<32>(v + d);
-        ss = {{ p }}_fma32(ss, x, x);
+        const al::vec<float, 32> x = al::load<32>(v + d);
+        ss = al::macff(ss, x, x);
     }
-    const float r = al::inv_rms<{{ qsa }}, 1>(aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())), e).get(0);
+    const float r = al::inv_rms<{{ qsa }}, 1>(al::broadcast<float, 16>(al::reduce_add(al::to_f32(ss))), e)[0];
     AIE_LOOP_NO_UNROLL
     for (int d = 0; d < {{ qsa }}; d += 32)
-        aie::store_v(v + d, al::mulff(al::mulff(aie::load_v<32>(v + d), aie::broadcast<float, 32>(r)),
-                                      aie::load_v<32>(w + d)));
+        al::store(v + d, al::mulff(al::mulff(al::load<32>(v + d), r),
+                                   al::load<32>(w + d)));
     {{ krope }}(v, cs);
 }
 
@@ -29,16 +29,16 @@ __attribute__((noinline, minsize)) void {{ p }}_qkey(const float *__restrict x, 
 {
     AIE_LOOP_NO_UNROLL
     for (int d = 0; d < {{ qsa }}; d += 32) {
-        aie::accum<accfloat, 32> a = aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)),
-                                              aie::load_v<32>(x + {{ qsa }} + d));
-        a = aie::add(aie::add(a, aie::load_v<32>(x + {{ 2 * qsa }} + d)), aie::load_v<32>(x + {{ 3 * qsa }} + d));
-        aie::store_v(k + d, a.template to_vector<float>());
+        al::acc<32> a = al::add(al::acc<32>(al::load<32>(x + d)),
+                                al::load<32>(x + {{ qsa }} + d));
+        a = al::add(al::add(a, al::load<32>(x + {{ 2 * qsa }} + d)), al::load<32>(x + {{ 3 * qsa }} + d));
+        al::store(k + d, al::to_f32(a));
     }
     {{ p }}_qnr(k, x + {{ QSA.IDX_W // 4 }}, x + {{ QSA.IDX_ROT // 4 }}, {{ 16 * (eps | float) }}f);
     al::BOut<> ko(kb);
     AIE_LOOP_NO_UNROLL
     for (int d = 0; d < {{ qsa }}; d += 64)
-        ko.push(aie::accum<accfloat, 64>(aie::load_v<64>(k + d)).template to_vector<bfp16ebs8>());
+        ko.push(al::to_bfp16(al::load<64>(k + d)));
 }
 
 // A key's blocks (src: [d-block {{ qsa // 8 }}] x 9 bytes) into lane j of a record's panels (dst: the record + 9 j)
@@ -59,28 +59,26 @@ __attribute__((noinline, minsize)) void {{ p }}_lane(uint8_t *__restrict dst, co
 __attribute__((noinline)) void {{ p }}_qrec(const al::panel *__restrict k, const al::panel *__restrict q,
                                            int16_t *__restrict out, int n)
 {
-    al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>());
+    al::acc<64> a(al::zeros<accfloat, 64>()), b(al::zeros<accfloat, 64>());
     al::BInR<> ks(k), qs(q);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int d = 0; d < {{ qsa // 8 }}; d++) {
         const al::BV K = ks.pop();
-        a.mac(qs.pop(), aie::op_transpose(K));
-        b.mac(qs.pop(), aie::op_transpose(K));
+        a = al::mac(a, qs.pop(), K);
+        b = al::mac(b, qs.pop(), K);
     }
     AIE_LOOP_UNROLL_FULL
     for (int o = 0; o < 2; o++) {
-        const aie::vector<float, 64> v = al::fmax((o ? b : a).to_accum().template to_vector<float>(), al::fconst(0.0f));
-        const aie::vector<float, 16> t0 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(0)),
-                                                   v.template extract<16>(1)).template to_vector<float>();
-        const aie::vector<float, 16> t1 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(2)),
-                                                   v.template extract<16>(3)).template to_vector<float>();
-        const aie::vector<float, 16> u = aie::add(aie::accum<accfloat, 16>(aie::concat(t0.template extract<8>(0), t1.template extract<8>(0))),
-                                                  aie::concat(t0.template extract<8>(1), t1.template extract<8>(1))).template to_vector<float>();
-        aie::vector<int32, 16> y = aie::sub(u.template cast_to<int32>(), aie::broadcast<int32, 16>({{ QSA.KEY_BASE }}));
-        y = aie::min(aie::max(y, aie::broadcast<int32, 16>({{ -QSA.KEY_CLAMP }})), aie::broadcast<int32, 16>({{ QSA.KEY_CLAMP }}));
-        const aie::vector<int16, 16> key = aie::accum<acc64, 16>(y).template to_vector<int16>(12);
-        aie::store_v(out + 2 * o * n, key.template extract<8>(0));
-        aie::store_v(out + (2 * o + 1) * n, key.template extract<8>(1));
+        const al::vec<float, 64> v = al::max(al::to_f32(o ? b : a), 0.0f);
+        const al::vec<float, 16> t0 = al::add(al::extract<16>(v, 0), al::extract<16>(v, 1));
+        const al::vec<float, 16> t1 = al::add(al::extract<16>(v, 2), al::extract<16>(v, 3));
+        const al::vec<float, 16> u = al::add(al::concat(al::extract<8>(t0, 0), al::extract<8>(t1, 0)),
+                                             al::concat(al::extract<8>(t0, 1), al::extract<8>(t1, 1)));
+        al::vec<int32, 16> y = al::sub(al::cast<int32>(u), {{ QSA.KEY_BASE }});
+        y = al::min(al::max(y, {{ -QSA.KEY_CLAMP }}), {{ QSA.KEY_CLAMP }});
+        const al::vec<int16, 16> key = al::srs<int16>(al::ups(y), 12);
+        al::store(out + 2 * o * n, al::extract<8>(key, 0));
+        al::store(out + (2 * o + 1) * n, al::extract<8>(key, 1));
     }
 }
 
@@ -95,66 +93,33 @@ __attribute__((noinline, minsize)) void {{ p }}_qprep(const bfloat16 *__restrict
         float *__restrict v = rows + {{ qsa }} * r;
         AIE_LOOP_NO_UNROLL
         for (int d = 0; d < {{ qsa }}; d += 32)
-            aie::store_v(v + d, aie::accum<accfloat, 32>(aie::load_v<32>(qi + {{ qsa }} * r + d)).template to_vector<float>());
+            al::store(v + d, al::to_f32(al::load<32>(qi + {{ qsa }} * r + d)));
         {{ p }}_qnr(v, w, cs + 64 * (r >> 2), {{ eps | float }}f);
     }
     al::BOut<> po(qp);
     AIE_LOOP_NO_UNROLL
     for (int db = 0; db < {{ qsa // 8 }}; db++) {
         AIE_LOOP_UNROLL_FULL
-        for (int o = 0; o < 2; o++) {
-            aie::vector<float, 64> v;
-{% for r in range(8) %}
-            v.insert({{ r }}, aie::load_v<8>(rows + {{ qsa }} * (8 * o + {{ r }}) + 8 * db));
-{% endfor %}
-            po.push(aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>());
-        }
+        for (int o = 0; o < 2; o++)
+            po.push(al::to_bfp16(al::load_rows<8, 8>(rows + {{ 8 * qsa }} * o + 8 * db, {{ qsa }})));
     }
 }
 
-// The keys >= t of n (a multiple of 256) at k (counted on the MAC: the compare and the select fill the move slot)
-__attribute__((noinline)) int {{ p }}_qcnt(const int16_t *__restrict k, int n, int t)
-{
-    aie::accum<acc32, 32> c = aie::zeros<acc32, 32>();
-    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), one = aie::broadcast<int16, 32>(1);
-    AIE_LOOP_MIN_ITERATION_COUNT(8)
-    for (int i = 0; i < n; i += 32, k += 32)
-        c = aie::mac(c, aie::select(aie::zeros<int16, 32>(), one, aie::ge(aie::load_v<32>(k), tv)), one);
-    return aie::reduce_add(c.template to_vector<int32>());
-}
-
-// The first block past the first *need keys == t of n at k (*need counted down, 0 once they are found; n where fewer)
-__attribute__((noinline, minsize)) int {{ p }}_qties(const int16_t *__restrict k, int n, int t, int *__restrict need)
-{
-    int r = *need;
-    AIE_LOOP_NO_UNROLL
-    for (int c = 0; c < n; c += 32) {
-        uint32_t e = aie::eq(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(t)).to_uint32();
-        AIE_LOOP_NO_UNROLL
-        for (int b = 0; e; b++, e >>= 1)
-            if ((e & 1) && --r == 0) {
-                *need = 0;
-                return c + b + 1;
-            }
-    }
-    *need = r;
-    return n;
-}
-
+{% include "artlite/decode/qsa_keys.cc.jinja" %}
 // The selection's words (a bit a block, 32 a word) of n keys (a multiple of 256) at k, blocks b0 .. at k: key > t, key
 // == t at blocks before bt, every block from nv on (the blocks' indices against bt and nv on the vector unit)
 __attribute__((noinline)) void {{ p }}_qbits(const int16_t *__restrict k, uint32_t *__restrict out, int n, int t, int b0,
                                             int bt, int nv)
 {
-    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), btv = aie::broadcast<int16, 32>(bt);
-    const aie::vector<int16, 32> nvv = aie::broadcast<int16, 32>(nv), step = aie::broadcast<int16, 32>(32);
-    aie::vector<int16, 32> b = aie::iota<int16, 32>(b0);
+    const al::vec<int16, 32> tv = al::broadcast<int16, 32>(t), btv = al::broadcast<int16, 32>(bt);
+    const al::vec<int16, 32> nvv = al::broadcast<int16, 32>(nv), step = al::broadcast<int16, 32>(32);
+    al::vec<int16, 32> b = al::add(al::iota<int16, 32>(), b0);
     AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int i = 0; i < n; i += 32, k += 32) {
-        const aie::vector<int16, 32> v = aie::load_v<32>(k);
-        *out++ = aie::gt(v, tv).to_uint32() | (aie::eq(v, tv).to_uint32() & aie::lt(b, btv).to_uint32()) |
-                 aie::ge(b, nvv).to_uint32();
-        b = aie::add(b, step);
+        const al::vec<int16, 32> v = al::load<32>(k);
+        *out++ = al::lt(tv, v).bits | (al::eq(v, tv).bits & al::lt(b, btv).bits) |
+                 al::ge(b, nvv).bits;
+        b = al::add(b, step);
     }
 }
 
@@ -278,7 +243,7 @@ __attribute__((noinline, minsize)) int {{ p }}_qstep(const int16_t *__restrict k
     if (sh >= 0) {
         AIE_LOOP_NO_UNROLL
         for (int c = 1; c <= cm; c++)
-            ls[16 + c] += {{ p }}_qcnt(k, 2048, (ls[2] | c << sh) - 32768);
+            ls[16 + c] += {{ p }}_cnt(k, 2048, (ls[2] | c << sh) - 32768);
         if (w + 1 < xw[{{ QSA.W_M }}])
             return 0;
         int c = cm;
@@ -293,7 +258,7 @@ __attribute__((noinline, minsize)) int {{ p }}_qstep(const int16_t *__restrict k
         {{ p }}_zv(ls + 16, 1);
         return 0;
     }
-    const int t = ls[2] - 32768, bt = ls[4] > 0 ? {{ p }}_qties(k, 2048, t, ls + 4) : 0;
+    const int t = ls[2] - 32768, bt = ls[4] > 0 ? {{ p }}_ties(k, 2048, t, ls + 4) : 0;
     {{ p }}_qbits(k, bits, 2048, t, 0, bt, f < 0 ? 0 : f < 2048 ? f : 2048);
     return 1;
 }
@@ -304,8 +269,8 @@ __attribute__((noinline, minsize)) void {{ p }}_qload(int16_t *__restrict k, con
     {{ p }}_cv(k, x, 64);
     AIE_LOOP_NO_UNROLL
     for (int c = f > 0 ? f & ~31 : 0; c < 2048; c += 32)
-        aie::store_v(k + c, aie::select(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(-32768),
-                                        aie::mask<32>::from_uint32(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
+        al::store(k + c, al::select(al::load<32>(k + c), al::broadcast<int16, 32>(-32768),
+                                    al::mask<32>(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
 }
 
 // The helper, object i of slot s's select phase (``hinjc``'s K_HEPS from {{ QSA.E_SEL - 8 }} on: {{ 2 ** QSA.SEL_SHIFT }} s + i; k1, k2:
@@ -404,11 +369,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x
     const int nc = end ? (g - s0 + 32) >> 5 : {{ QSA.SEG // 32 }};
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < nc; c++) {
-        aie::vector<uint8, 32> v = aie::load_v<32>(q + 32 * c);
+        al::vec<uint8, 32> v = al::load<32>(q + 32 * c);
         AIE_LOOP_NO_UNROLL
         for (int s = 1; s < S; s++)
-            v = aie::bit_or(v, aie::load_v<32>(q + {{ QSA.STASH_ROW }} * s + 32 * c));
-        sel[c] = aie::neq(v, aie::zeros<uint8, 32>()).to_uint32();
+            v = al::bit_or(v, al::load<32>(q + {{ QSA.STASH_ROW }} * s + 32 * c));
+        sel[c] = ~al::eq(v, al::zeros<uint8, 32>()).bits;
     }
     if (end)
         sel[nc - 1] = (sel[nc - 1] & ((2u << (g & 31)) - 1)) | 1u << (g & 31);
@@ -531,7 +496,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, 
     uint8_t *__restrict rows = reinterpret_cast<uint8_t *>(hw);
     AIE_LOOP_NO_UNROLL
     for (int x = 0; x < S * {{ QSA.ROW_BYTES // 64 }}; x++)
-        aie::store_v(rows + 64 * x, aie::zeros<uint8, 64>());
+        al::store(rows + 64 * x, al::zeros<uint8, 64>());
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         uint8_t *__restrict d = rows + {{ QSA.ROW_BYTES }} * s + (g0 & 3);
@@ -634,13 +599,13 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, 
 // gather's outputs and units; the helper's x panels and scratch in the command, ``htask``)
 void {{ p }}_pgr_idx(const int32_t *__restrict cmd)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_hidx(al::addr<float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - 16);
 }
 
 void {{ p }}_pgr_score(const int32_t *__restrict cmd)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_hscore(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - {{ QSA.E_SCORE - 8 }},
                    al::addr<uint8_t>(cmd[{{ C_HXP }}]), al::addr<uint8_t>(cmd[{{ C_HSCR }}]));
 }

@@ -16,7 +16,7 @@ void {{ p }}_ghk({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 // the slots past the step's go nowhere; its kb loop no hardware loop)
 void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_gst *__restrict st = ws->st;
     const int t0 = st->nrep;
     const float *__restrict nw = ws->prm + 32;
@@ -28,8 +28,8 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_MIN_ITERATION_COUNT({{ D // GL }})
     for (int i = 0; i < {{ D // GL }} * st->ns; i++) {  // (the step's slots' rows)
-        const aie::vector<float, {{ GL }}> v = aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz)).template to_vector<float>();
-        aie::store_v(sz + {{ GL }} * i, {{ gm.sigmoid }}(v));
+        const al::vec<float, {{ GL }}> v = al::to_f32(al::load<{{ GL }}>(pz));
+        al::store(sz + {{ GL }} * i, {{ gm.sigmoid }}(v));
         pz = add_2d_ptr(pz, {{ MSGP - D + GL }}, {{ D // GL - 1 }}, k, {{ GL }});
     }
 {% else %}
@@ -41,17 +41,17 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {% endif %}
     const float *__restrict o = ws->o;
     {{ p }}_gnorm(o, ws->xy.f);
-    const aie::vector<float, 32> iv = al::rep8_t(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0)).template extract<32>(0);
+    const al::vec<float, 32> iv = al::extract<32>(al::rep8_t(al::rotate_down(al::load<8>(ws->xy.f + 64), t0)), 0);
     const int l0 = 8 * t0, l1 = 8 * ((t0 + 1) & 7), l2 = 8 * ((t0 + 2) & 7), l3 = 8 * ((t0 + 3) & 7);
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
     for (int kb = 0; kb < 16; kb++) {
         const float *__restrict ok = o + 64 * kb;
-        const aie::vector<float, 32> ov = al::concat(aie::load_v<8>(ok + l0), aie::load_v<8>(ok + l1), aie::load_v<8>(ok + l2), aie::load_v<8>(ok + l3));
-        const aie::vector<float, 32> w = aie::load_v<8>(nw + 8 * kb).template grow_replicate<32>();
-        const aie::vector<float, 32> zk = al::load_rows<4, 8>(sz + 8 * kb, {{ D }});
-        const aie::vector<float, 32> t = al::mulff(al::mulff(al::mulff(ov, iv), w), zk);
-        aie::store_v(d + 32 * kb, aie::accum<accfloat, 32>(t).template to_vector<bfloat16>());
+        const al::vec<float, 32> ov = al::concat(al::load<8>(ok + l0), al::load<8>(ok + l1), al::load<8>(ok + l2), al::load<8>(ok + l3));
+        const al::vec<float, 32> w = al::repeat<32>(al::load<8>(nw + 8 * kb));
+        const al::vec<float, 32> zk = al::load_rows<4, 8>(sz + 8 * kb, {{ D }});
+        const al::vec<float, 32> t = al::mulff(al::mulff(al::mulff(ov, iv), w), zk);
+        al::store(d + 32 * kb, al::to_bf16(t));
     }
     {{ p }}_cp4k(d + {{ 8 * D }}, ws->kh, {{ 16 * D // 64 }});
     st->panel = 0;

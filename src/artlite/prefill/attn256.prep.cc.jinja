@@ -31,8 +31,8 @@ __attribute__((noinline)) void {{ p }}_rot(const bfloat16 *__restrict x, const {
 {
     AIE_TRY_INITIATION_INTERVAL(50)
     for (int i = 0; i < {{ HD }}; i += 64) {
-        const aie::vector<float, 64> xf = aie::accum<accfloat, 64>(aie::load_v<64>(x + i)).template to_vector<float>();
-        aie::store_v(row + i, Q ? al::mul_hilo<{{ qs[0] }}f, {{ qs[1] }}f>(xf) : xf);
+        const al::vec<float, 64> xf = al::to_f32(al::load<64>(x + i));
+        al::store(row + i, Q ? al::mul_hilo<{{ qs[0] }}f, {{ qs[1] }}f>(xf) : xf);
     }
     {{ rope }}(row, cs);
 }
@@ -74,10 +74,10 @@ extern "C" {
 // linear: the scale before it)
 void {{ p }}_prm(const float *__restrict n, {{ p }}_ws *__restrict ws)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     al::copy<{{ 2 * HD }}, 16>(ws->nrm, n);
     for (int i = 0; i < {{ HD }}; i += 64)
-        aie::store_v(ws->nrm + i, al::mul_hilo<{{ qs[0] }}f, {{ qs[1] }}f>(aie::load_v<64>(ws->nrm + i)));
+        al::store(ws->nrm + i, al::mul_hilo<{{ qs[0] }}f, {{ qs[1] }}f>(al::load<64>(ws->nrm + i)));
 }
 {% endif %}
 
@@ -88,7 +88,7 @@ void {{ p }}_prm(const float *__restrict n, {{ p }}_ws *__restrict ws)
 void {{ p }}_q(const bfloat16 *__restrict q, const {{ CST }} *__restrict cs, {{ p }}_ws *__restrict ws, {{ p }}_slot *__restrict out,
                int32_t h)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row.f;
     float *__restrict st = ws->stage.f;
     for (int r = 0; r < 8; r++) {
@@ -97,28 +97,29 @@ void {{ p }}_q(const bfloat16 *__restrict q, const {{ CST }} *__restrict cs, {{ 
     }
     {
         al::BOut<> o(out->q);
-        const al::BV z = aie::zeros<accfloat, 64>().template to_vector<bfp16ebs8>();
+        const al::BV z = al::to_bfp16(al::zeros<accfloat, 64>());
         for (int db = 0; db < {{ ND }}; db++) {
-            o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st + 64 * db)).template to_vector<bfp16ebs8>());
+            o.push(al::to_bfp16(al::load<64>(st + 64 * db)));
             o.push(z);
         }
     }
     bfloat16 *__restrict t = ws->row.g;  // (the gates: 32 lanes, 8 used)
-    aie::vector<bfloat16, 32> g = aie::zeros<bfloat16, 32>();
+    al::vec<bfloat16, 32> g = al::zeros<bfloat16, 32>();
     for (int r = 0; r < 8; r++)
-        g.set(q[{{ 8 * HD }} + {{ GW }} * r + h], r);
-    const aie::vector<bfloat16, 32> hi = aie::broadcast<bfloat16, 32>({{ tmax }}f), lo = aie::broadcast<bfloat16, 32>(-{{ tmax }}f);
-    aie::store_v(t, aie::min(aie::max(g, lo), hi));
+        g.set(r, q[{{ 8 * HD }} + {{ GW }} * r + h]);
+    const al::vec<bfloat16, 32> hi = al::broadcast<bfloat16, 32>({{ tmax }}f), lo = al::broadcast<bfloat16, 32>(-{{ tmax }}f);
+    al::store(t, al::min(al::max(g, lo), hi));
     {{ sigmoid }}<32>(t, t, t, t);
+    const al::vec<bfloat16, 8> sg = al::load<8>(t);  // (one vector load instead of 8 scalar ones)
     for (int r = 0; r < 8; r++)
-        out->g[{{ GATE_AT }} + r] = t[r];
+        out->g[{{ GATE_AT }} + r] = sg[r];
 }
 {% else %}
 // 8 tokens of a q head: q (rows [q 256 | gate 256] bf16), cs (8 x [cos 32 | sin 32] fp32) -> out: per d-block the
 // Q panels hi, lo of q / rms(q) q_norm log2(e) / 16, rotated
 void {{ p }}_q(const bfloat16 *__restrict q, const {{ CST }} *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row.f;
     float *__restrict st = ws->stage.f;
     for (int r = 0; r < 8; r++) {
@@ -139,14 +140,14 @@ void {{ p }}_q(const bfloat16 *__restrict q, const {{ CST }} *__restrict cs, {{ 
 // (bf16 [8][256]), the table pass in place (kmath.SIGMOID: within 0.54 bf16 ULP), then the blocks
 void {{ p }}_sg(const bfloat16 *__restrict q, {{ p }}_ws *__restrict ws, bfloat16 *__restrict sg)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<bfloat16, 32> hi = aie::broadcast<bfloat16, 32>({{ tmax }}f), lo = aie::broadcast<bfloat16, 32>(-{{ tmax }}f);
+    set_rnd(rnd_conv_even);
+    const al::vec<bfloat16, 32> hi = al::broadcast<bfloat16, 32>({{ tmax }}f), lo = al::broadcast<bfloat16, 32>(-{{ tmax }}f);
     bfloat16 *__restrict st = ws->stage.g;
     const bfloat16 *__restrict g = q + {{ HD }};
     bfloat16 *__restrict t = st;
     for (int r = 0; r < 8; r++) {
         for (int i = 0; i < {{ HD }}; i += 32)
-            aie::store_v(t + i, aie::min(aie::max(aie::load_v<32>(g + i), lo), hi));
+            al::store(t + i, al::min(al::max(al::load<32>(g + i), lo), hi));
         g += {{ 2 * HD }};
         t += {{ HD }};
     }
@@ -156,8 +157,8 @@ void {{ p }}_sg(const bfloat16 *__restrict q, {{ p }}_ws *__restrict ws, bfloat1
     for (int db = 0; db < {{ ND }}; db++) {
         AIE_LOOP_UNROLL_FULL
         for (int r = 0; r < 8; r++)
-            aie::store_v(po + 8 * r, aie::load_v<8>(ps + {{ HD }} * r));
-        aie::store_v(po + 64, aie::zeros<bfloat16, 8>());
+            al::store(po + 8 * r, al::load<8>(ps + {{ HD }} * r));
+        al::store(po + 64, al::zeros<bfloat16, 8>());
         ps += 8;
         po += 72;
     }
@@ -169,7 +170,7 @@ void {{ p }}_sg(const bfloat16 *__restrict q, {{ p }}_ws *__restrict ws, bfloat1
 void {{ p }}_k(const bfloat16 *__restrict k, const {{ CST }} *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out,
                int32_t half)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     float *__restrict row = ws->row.f;
     const float *__restrict st = ws->stage.f;
     for (int r = 0; r < 8; r++) {
@@ -183,14 +184,14 @@ void {{ p }}_k(const bfloat16 *__restrict k, const {{ CST }} *__restrict cs, {{ 
     if (!half) {
         al::BOut<> o(ws->kf);
         for (int db = 0; db < {{ ND }}; db++)
-            o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st + 64 * db)).template to_vector<bfp16ebs8>());
+            o.push(al::to_bfp16(al::load<64>(st + 64 * db)));
         return;
     }
     al::BIn<> a(ws->kf);
     al::BOut<> o(out);
     for (int db = 0; db < {{ ND }}; db++) {
         o.push(a.pop());
-        o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st + 64 * db)).template to_vector<bfp16ebs8>());
+        o.push(al::to_bfp16(al::load<64>(st + 64 * db)));
     }
 }
 
@@ -199,7 +200,7 @@ void {{ p }}_k(const bfloat16 *__restrict k, const {{ CST }} *__restrict cs, {{ 
 void {{ p }}_v(const bfloat16 *__restrict v, const {{ CST }} *__restrict cs, al::panel *__restrict vf, al::panel *__restrict out,
                int32_t half)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     if (!half) {
         al::BOut<> o(vf);
         AIE_PREPARE_FOR_POSTPIPELINING

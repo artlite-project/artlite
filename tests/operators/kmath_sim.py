@@ -10,7 +10,7 @@ The fp32 adder (accumulator add / sub, fp32 vector add / sub, a MAC's sum) is no
 to the larger's exponent with 23 fractional bits (AM027), rounding it there to nearest even, adds exactly and rounds
 to nearest even on a carry, so after a cancellation the sum keeps only the larger operand's grid (probed on the NPU:
 every pair of a random set, ties included). A bf16 x bf16 product is exact in fp32. A result below 2^-126 is flushed
-to zero based on its exact value; this applies to a product (``aie::mul``), a sum before its rounding (for a MAC, the
+to zero based on its exact value; this applies to a product (``al::mul``), a sum before its rounding (for a MAC, the
 sum with the exact, unflushed product), and a bf16 conversion. A zero's sign is not modelled.
 """
 
@@ -32,7 +32,7 @@ def _f32(x: object) -> np.ndarray:
 
 
 def bf16(x: object) -> np.ndarray:
-    """fp32 -> bf16 rounded to nearest even (``aie::rounding_mode::conv_even``), as fp32."""
+    """fp32 -> bf16 rounded to nearest even (``rnd_conv_even``), as fp32."""
     return _ftz(torch.from_numpy(np.ascontiguousarray(x, np.float32)).bfloat16().float().numpy())
 
 
@@ -48,7 +48,7 @@ def add(x: object, y: object) -> np.ndarray:
 
 
 def mul(a: object, b: object) -> np.ndarray:
-    """a b (a, b bf16: ``aie::mul`` into an fp32 accumulator)."""
+    """a b (a, b bf16: ``al::mul`` into an fp32 accumulator)."""
     return _f32(_ftz(np.asarray(a, np.float64) * np.asarray(b, np.float64)))
 
 
@@ -79,7 +79,7 @@ def mulc(x: np.ndarray, c: np.ndarray) -> np.ndarray:
 
 def mul_hilo(x: np.ndarray, h: float, lo_c: float) -> np.ndarray:
     """``al::mul_hilo``: fp32 x times the constant h + lo_c (its bf16 parts: a constant that is no bf16 value is
-    rounded to one, as ``aie::broadcast<bfloat16>`` does)."""
+    rounded to one, as ``al::broadcast<bfloat16>`` does)."""
     h, lo_c = (np.float64(bf16(np.float32(c))[()]) for c in (h, lo_c))
     hi, lo = split(x)
     return mac(mac(mul(hi, h), lo, h), hi, lo_c)
@@ -220,7 +220,7 @@ _INV: dict[str, np.ndarray] = {}  # (load_inv)
 
 
 def load_inv(op: str, results: np.ndarray) -> None:
-    """``aie::inv`` / ``aie::invsqrt`` (``op``: the scalar unit's functions, within 1 fp32 ULP of the rounded result,
+    """``al::inv`` / ``al::invsqrt`` (``op``: the scalar unit's functions, within 1 fp32 ULP of the rounded result,
     ~88% exact) as read on the NPU: its results for every x in [1, 4) (``inv_arguments``), by x's bits. Each depends on
     the mantissa alone (invsqrt: also on the exponent's parity), so the two binades give any normal x (probed: 2^18
     random x over 2^-120 .. 2^120, every one)."""
@@ -234,7 +234,7 @@ def inv_arguments() -> np.ndarray:
 
 
 def inv(x: np.ndarray, op: str = "inv") -> np.ndarray:
-    """``aie::inv`` (or ``aie::invsqrt``) of normal fp32 x > 0: the loaded results (``load_inv``) at x's mantissa, the
+    """``al::inv`` (or ``al::invsqrt``) of normal fp32 x > 0: the loaded results (``load_inv``) at x's mantissa, the
     exponent negated (halved)."""
     if op not in _INV:
         raise RuntimeError(f"kmath_sim.inv: no {op} results loaded (load_inv)")
@@ -297,7 +297,7 @@ def _exp(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
 
 
 def _sigmoid_bf16(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
-    """``kmath.sigmoid(prec="bf16")``: 1 + e^-x (``kmath.exp``'s bf16 form), its aie::inv in bf16."""
+    """``kmath.sigmoid(prec="bf16")``: 1 + e^-x (``kmath.exp``'s bf16 form), its al::inv in bf16."""
     return bf16(inv(add(_exp(kmath.exp(fn.lanes, arg="bfloat16", neg=True, exp_fn=fn.params["exp_fn"]), x), 1.0)))
 
 
@@ -379,7 +379,7 @@ def _silu_tanh(x: np.ndarray) -> np.ndarray:
 
 
 def reduce_add(v: np.ndarray) -> np.ndarray:
-    """``aie::reduce_add`` of fp32 vectors (the last axis, 64 lanes or fewer: a power of two) on the accumulators'
+    """``al::reduce_add`` of fp32 vectors (the last axis, 64 lanes or fewer: a power of two) on the accumulators'
     adder: lanes j + j + L / 2 until one is left."""
     v = _f32(v)
     while v.shape[-1] > 1:
@@ -390,7 +390,7 @@ def reduce_add(v: np.ndarray) -> np.ndarray:
 
 def inv_rms(ss: np.ndarray, n: int, eps: float) -> np.ndarray:
     """``al::inv_rms<n>``: 1 / sqrt(ss / n + eps), ss / n exact for n a power of two (the exponent lowered: below the
-    normals 0), else al::mulff; the sum on the adder, aie::invsqrt."""
+    normals 0), else al::mulff; the sum on the adder, al::invsqrt."""
     if n & (n - 1) == 0:
         ms = _f32(ss) / np.float32(n)
         ms = np.where(ms < np.float32(2.0**-126), np.float32(0), ms).astype(np.float32)

@@ -174,7 +174,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     tables' two copies per core half (default ``formats.TAB``). ``compact``: formats whose kernels trade cycles for
     program memory (a design's code pages of little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 528
     B less, ~27% more cycles a half tile at 8 slots; Q6_K: 544 B less, ~7% more; "Q5_K.qh": Q5_K's qh masks loop alone,
-    144 B less, ~1% more; "Q5_K.tab": its tables, 240 B less, ~7% more). ``lanes``: (n, x panel bytes, sum panel bytes,
+    144 B less, ~1% more; "Q5_K.tab": its tables, 256 B less, ~8% more). ``lanes``: (n, x panel bytes, sum panel bytes,
     output floats) of a step of n lanes of 8 slots (a design of 16 slots: n 2): each lane's panels and outputs those
     strides after the previous lane's (``slots`` 8); a format of ``LANE_FORMATS`` takes them in one call, the others'
     kernels run once per lane. ``small_stack``: the cores have ``design.STACK8``'s stacks (a design ``tight`` in L1):

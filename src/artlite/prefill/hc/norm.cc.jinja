@@ -4,19 +4,10 @@ namespace {
 // st's sums -> its inv (1 / rms per token as bf16 hi / lo, lane 8 t + e)
 __attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st)
 {
-    float *__restrict q = st->fold;
-    AIE_LOOP_NO_UNROLL
-    for (int t = 0; t < 4; t++) {
-        const aie::vector<float, 64> v = aie::load_v<64>(st->ss + 64 * t);
-        const auto [a, b] = aie::interleave_unzip(v.template extract<32>(0), v.template extract<32>(1), 8);
-        const aie::vector<float, 32> h = aie::add(a, b);
-        const auto [c, d] = aie::interleave_unzip(h.template extract<16>(0), h.template extract<16>(1), 8);
-        aie::store_v(q + 16 * t, aie::add(c, d));
-    }
-    aie::vector<bfloat16, 16> hi, lo;
-    al::split2(al::inv_rms<{{ H }}, 8>(al::row8_reduce<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
-    aie::store_v(st->inv.hi, al::rep8(hi.template extract<8>(0)));
-    aie::store_v(st->inv.lo, al::rep8(lo.template extract<8>(0)));
+    al::vec<bfloat16, 16> hi, lo;
+    al::split2(al::inv_rms<{{ H }}, 8>(al::norm_sums(st), {{ eps }}f), hi, lo);
+    al::store(st->inv.hi, al::rep8(al::extract<8>(hi, 0)));
+    al::store(st->inv.lo, al::rep8(al::extract<8>(lo, 0)));
 }
 }  // namespace
 
@@ -42,31 +33,29 @@ void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict ws, int32_t s
 // pass A, chunk kc (8 tokens x {{ C }} channels) of a group: g[t][{{ C }} kc + j] = bf16(x + w_t o) (x + o w_hi + o w_lo in
 // fp32), ss[t][32 lanes] += its squares
 {{ pass_a("a", ("x", "o", "ws"), (px, po),
-          "aie::mac(aie::mac(aie::accum<accfloat, 32>(aie::load_v<32>(px)), aie::load_v<32>(po), wh), aie::load_v<32>(po), wl)"
-          ".template to_vector<bfloat16>()", (g,),
-          decl="const aie::vector<bfloat16, 32> wh = aie::broadcast<bfloat16, 32>(ws[2 * t]),\n"
-               "                                      wl = aie::broadcast<bfloat16, 32>(ws[2 * t + 1]);") }}
+          "al::to_bf16(al::mac(al::mac(al::acc<32>(al::load<32>(px)), al::load<32>(po), wh), al::load<32>(po), wl))", (g,),
+          decl="const al::vec<bfloat16, 32> wh = al::broadcast<bfloat16, 32>(ws[2 * t]),\n"
+               "                                      wl = al::broadcast<bfloat16, 32>(ws[2 * t + 1]);") }}
 // pass A without a combine (the first mixer: x the embeddings): g[t][{{ C }} kc + j] = x, ss[t][32 lanes] += its squares
-{{ pass_a("a0", ("x",), (px,), "aie::load_v<32>(px)", (g,)) }}
+{{ pass_a("a0", ("x",), (px,), "al::load<32>(px)", (g,)) }}
 // pass B, chunk kc: its {{ C // 8 }} panels (8 tokens x 8 channels) of bf16(g gamma) (1 / rms) as bfp16ebs8 -> out
 void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict gam, al::norm_state<8> *__restrict st,
                al::panel *__restrict out, int32_t kc)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     if (kc == 0)
         {{ p }}_inv(st);
-    const aie::vector<bfloat16, 64> vh = aie::load_v<64>(st->inv.hi);
-    const aie::vector<bfloat16, 64> vl = aie::load_v<64>(st->inv.lo);
+    const al::vec<bfloat16, 64> vh = al::load<64>(st->inv.hi);
+    const al::vec<bfloat16, 64> vl = al::load<64>(st->inv.lo);
     al::BOut<aie_dm_resource::c> o(out);
     const bfloat16 *__restrict pg = g + {{ C }} * kc;
     const bfloat16 *__restrict pw = gam + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     AIE_TRY_INITIATION_INTERVAL(40) AIE_LOOP_SUBTREE_PRESSURE  // (II 12 against the post-RA pipeliner's 19)
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        const aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ H }});
-        const aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())
-                                                 .template to_vector<bfloat16>();
-        o.push(aie::mac(aie::mul(xw, vh), xw, vl).template to_vector<bfp16ebs8>());
+        const al::vec<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ H }});
+        const al::vec<bfloat16, 64> xw = al::to_bf16(al::mul(xp, al::repeat<64>(al::load<8>(pw))));
+        o.push(al::to_bfp16(al::mac(al::mul(xw, vh), xw, vl)));
         pg += 8;
         pw += 8;
     }

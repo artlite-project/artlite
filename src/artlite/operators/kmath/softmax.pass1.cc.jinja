@@ -4,29 +4,29 @@ template <int N>
 {{ attr }} {{ "bool" if track else "void" }} {{ name }}({% if split %}const float *__restrict sl, bfloat16 *__restrict pP, bfloat16 *__restrict pF{% else %}al::pstep *__restrict s{% endif %})
 {
 {% if track %}
-    aie::vector<bfloat16, 32> mx = aie::broadcast<bfloat16, 32>(128.0f);  // (the clamp's constant)
+    al::vec<bfloat16, 32> mx = al::broadcast<bfloat16, 32>(128.0f);  // (the clamp's constant)
 {% endif %}
     AIE_LOOP_UNROLL(2)
     for (int t = 0; t < N; t++) {
-        aie::accum<accfloat, 32> A(aie::load_v<32>({{ "sl" if split else "s->a" }}));
+        al::acc<32> A(al::load<32>({{ "sl" if split else "s->a" }}));
 {% if track %}
-        mx = aie::max(mx, A.template to_vector<bfloat16>());
+        mx = al::max(mx, al::to_bf16(A));
 {% endif %}
-        aie::vector<bfloat16, 32> P, f;
+        al::vec<bfloat16, 32> P, f;
         {{ reduce }}(A, P, f);
 {% if split %}
-        aie::store_v(pF, f);
-        aie::store_v(pP, P);
+        al::store(pF, f);
+        al::store(pP, P);
         sl += 32;
         pP += 32;
         pF += 32;
 {% else %}
-        aie::store_v(s->pf.P, P);
-        aie::store_v(s->pf.f, f);
+        al::store(s->pf.P, P);
+        al::store(s->pf.f, f);
         s++;
 {% endif %}
     }
 {% if track %}
-    return aie::lt(mx, aie::broadcast<bfloat16, 32>(209.0f)).full();
+    return al::lt(mx, 209.0f).all();
 {% endif %}
 }

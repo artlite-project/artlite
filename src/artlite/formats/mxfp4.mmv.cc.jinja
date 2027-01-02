@@ -9,14 +9,14 @@
 // for e = 1 (2^-127: subnormal)
 __attribute__((noinline)) void {{ p }}_mx_ss(const uint8_t *__restrict e, bfloat16 *__restrict sct)
 {
-    const aie::vector<uint8, 64> one = aie::broadcast<uint8, 64>(1);
+    set_rnd(rnd_conv_even);
+    const al::vec<uint8, 64> one = al::broadcast<uint8, 64>(1);
     AIE_LOOP_UNROLL_FULL
     for (int u = 0; u < 2; u++) {
-        const aie::vector<uint8, 64> b = aie::sub(aie::max(aie::load_v<64>(e + 64 * u), one), one);
+        const al::vec<uint8, 64> b = al::sub(al::max(al::load<64>(e + 64 * u), one), one);
         AIE_LOOP_UNROLL_FULL
         for (int h = 0; h < 2; h++)
-            aie::store_v(sct + 64 * u + 32 * h,
-                         aie::upshift(aie::unpack(b.template extract<32>(h)), 7).template cast_to<bfloat16>());
+            al::store(sct + 64 * u + 32 * h, al::cast<bfloat16>(al::shl(al::unpack(al::extract<32>(b, h)), 7)));
     }
 }
 
@@ -25,16 +25,16 @@ __attribute__((noinline)) void {{ p }}_mx_ss(const uint8_t *__restrict e, bfloat
 __attribute__((noinline)) void {{ p }}_mx_sc(const bfloat16 *__restrict c, const bfloat16 *__restrict sct,
                                              float *__restrict y)
 {
-    aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
+    al::acc<{{ L }}> Y0(al::load<{{ L }}>(y)), Y1(al::load<{{ L }}>(y + {{ L }}));
     const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
     const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 8; i++) {
-        Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 256 * i), aie::load_v<8>(ps + 16 * i).template grow_replicate<{{ L }}>());
-        Y1 = aie::mac(Y1, aie::load_v<{{ L }}>(pc + 256 * i + {{ L }}), aie::load_v<8>(ps + 16 * i + 8).template grow_replicate<{{ L }}>());
+        Y0 = al::mac(Y0, al::load<{{ L }}>(pc + 256 * i), al::repeat<{{ L }}>(al::load<8>(ps + 16 * i)));
+        Y1 = al::mac(Y1, al::load<{{ L }}>(pc + 256 * i + {{ L }}), al::repeat<{{ L }}>(al::load<8>(ps + 16 * i + 8)));
     }
-    aie::store_v(y, Y0.template to_vector<float>());
-    aie::store_v(y + {{ L }}, Y1.template to_vector<float>());
+    al::store(y, al::to_f32(Y0));
+    al::store(y + {{ L }}, al::to_f32(Y1));
 }
 
 // super-blocks 2 H, 2 H + 1 of an MXFP4 tile: y[g][{{ L }}] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; rg:

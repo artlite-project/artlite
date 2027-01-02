@@ -13,9 +13,9 @@ namespace {
 __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfloat16 *__restrict rows, const float *__restrict sq,
                                            float *__restrict mm)
 {
-    const aie::vector<float, 16> ss = aie::concat(al::row8_reduce<false>(aie::load_v<64>(sq)), al::row8_reduce<false>(aie::load_v<64>(sq + 64)));
-    const aie::vector<float, 16> rv = al::mulff(al::mulff(ss, aie::broadcast<float, 16>({{ 1.0 / H }}f)),
-                                                al::inv_rms<{{ H }}, 16>(ss, 1e-30f));  // (rms of each slot)
+    const al::vec<float, 16> ss = al::concat(al::row8_reduce<false>(al::load<64>(sq)), al::row8_reduce<false>(al::load<64>(sq + 64)));
+    const al::vec<float, 16> rv = al::mulff(al::mulff(ss, {{ 1.0 / H }}f),
+                                            al::inv_rms<{{ H }}, 16>(ss, 1e-30f));  // (rms of each slot)
     al::zero<{{ 16 * RQ }}, 16>(mm);
     AIE_LOOP_NO_UNROLL
     for (int t = 1; t < 16; t++) {
@@ -23,14 +23,14 @@ __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfl
         const bfloat16 *__restrict qt = rows + {{ 3 * RQ }} * t, *__restrict pt = rows + {{ 3 * RQ }} * (t - 1);
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ RQ }}; h += 16) {
-            const aie::vector<float, 16> q = aie::accum<accfloat, 16>(aie::load_v<16>(qt + h)).template to_vector<float>();
-            const aie::vector<float, 16> s = t == 1 ? aie::load_v<16>(cs + {{ RQ }} + h)
-                                                    : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ RQ }} + h)).template to_vector<float>();
-            const aie::vector<float, 16> v = t == 1 ? aie::load_v<16>(cs + {{ 2 * RQ }} + h)
-                                                    : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ 2 * RQ }} + h)).template to_vector<float>();
-            const aie::vector<bfloat16, 16> z = aie::accum<accfloat, 16>(aie::add(aie::add(q, s), aie::load_v<16>(cs + h))).template to_vector<bfloat16>();
-            const aie::vector<float, 16> g = aie::accum<accfloat, 16>({{ sig }}(z)).template to_vector<float>();  // (a bf16 gate)
-            aie::store_v(mm + {{ RQ }} * t + h, al::mulff(al::mulff(g, v), aie::broadcast<float, 16>(r)));
+            const al::vec<float, 16> q = al::to_f32(al::load<16>(qt + h));
+            const al::vec<float, 16> s = t == 1 ? al::load<16>(cs + {{ RQ }} + h)
+                                                    : al::to_f32(al::load<16>(pt + {{ RQ }} + h));
+            const al::vec<float, 16> v = t == 1 ? al::load<16>(cs + {{ 2 * RQ }} + h)
+                                                    : al::to_f32(al::load<16>(pt + {{ 2 * RQ }} + h));
+            const al::vec<bfloat16, 16> z = al::to_bf16(al::add(al::add(q, s), al::load<16>(cs + h)));
+            const al::vec<float, 16> g = al::to_f32({{ sig }}(z));  // (a bf16 gate)
+            al::store(mm + {{ RQ }} * t + h, al::mulff(al::mulff(g, v), r));
         }
     }
 }
@@ -75,22 +75,22 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
 // the gate rows [slot 16][q RQ | s RQ | v RQ] bf16 in two objects (RS_MSG)
 __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_vst *__restrict st = ws->st;
     const int i = st->i;
     st->i = i + 1;
     const bfloat16 *__restrict pay = x->h;
     if (st->op == {{ RS_SQ }}) {
         float *__restrict sq = ws->sq;
-        aie::accum<accfloat, 64> a0(aie::load_v<64>(sq)), a1(aie::load_v<64>(sq + 64));
+        al::acc<64> a0(al::load<64>(sq)), a1(al::load<64>(sq + 64));
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < {{ XPAY // 256 }}; k++) {
-            const aie::vector<bfloat16, 64> x0 = aie::load_v<64>(pay + 128 * k), x1 = aie::load_v<64>(pay + 128 * k + 64);
-            a0 = aie::mac(a0, x0, x0);
-            a1 = aie::mac(a1, x1, x1);
+            const al::vec<bfloat16, 64> x0 = al::load<64>(pay + 128 * k), x1 = al::load<64>(pay + 128 * k + 64);
+            a0 = al::mac(a0, x0, x0);
+            a1 = al::mac(a1, x1, x1);
         }
-        aie::store_v(sq, a0.template to_vector<float>());
-        aie::store_v(sq + 64, a1.template to_vector<float>());
+        al::store(sq, al::to_f32(a0));
+        al::store(sq + 64, al::to_f32(a1));
         return;
     }
     bfloat16 *__restrict rows = ws->rows;
@@ -104,7 +104,7 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p 
 // rank dims ({{ DB // 256 }} k blocks; m computed before the first)
 void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
+    set_rnd(rnd_conv_even);
     {{ p }}_vst *__restrict st = ws->st;
     const int e = st->ie;
     st->ie = e + 1;
@@ -116,11 +116,7 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d)
         AIE_LOOP_NO_UNROLL
         for (int l = 0; l < 2; l++) {  // (the k block's lanes of 8 slots)
             const float *__restrict mk = mm + {{ 8 * RQ }} * l + 8 * ({{ DB // 256 }} * e + k);
-            aie::vector<float, 64> o;
-            AIE_LOOP_UNROLL_FULL
-            for (int t = 0; t < 8; t++)
-                o.insert(t, aie::load_v<8>(mk + {{ RQ }} * t));
-            aie::store_v(d + 64 * (2 * k + l), aie::accum<accfloat, 64>(o).template to_vector<bfloat16>());
+            al::store(d + 64 * (2 * k + l), al::to_bf16(al::load_rows<8, 8>(mk, {{ RQ }})));
         }
 }
 

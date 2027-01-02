@@ -15,9 +15,7 @@ __attribute__((noinline)) void {{ p }}_q4s_tr(const uint8_t *__restrict src, uin
     dims_2d_t wd = dims_2d_from_steps(4, 32, 1024);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < 16; t++) {  // (u, g, s): [row 8][128 B] blocks, chunk s at 32 s
-        v16int32 o0, o1, o2, o3;
-        {{ p }}_tr8<128>(s, o0, o1, o2, o3);
-        {{ p }}_put8<128>(d, o0, o1, o2, o3);
+        {{ p }}_put8<128>(d, {{ p }}_tr8<128>(s));
         s = add_3d_byte(s, ws);
         d = add_2d_byte(d, wd);
     }

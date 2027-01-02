@@ -30,12 +30,10 @@ _ADD_SRC = JINJA_ENV.from_string("""
 extern "C"
 void {{ name }}(bfloat16 *__restrict a, bfloat16 *__restrict b, bfloat16 *__restrict c) {
     event0();
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    auto ones = aie::broadcast<bfloat16, 32>((bfloat16)1.0f);
+    set_rnd(rnd_conv_even);
+    auto ones = al::broadcast<bfloat16, 32>((bfloat16)1.0f);
     for (int i = 0; i < {{ ts }} / 32; i++) {
-        aie::accum<accfloat, 32> acc;
-        acc.from_vector(aie::load_v<32>(a), 0);
-        aie::store_v(c, aie::mac(acc, ones, aie::load_v<32>(b)).template to_vector<bfloat16>());
+        al::store(c, al::to_bf16(al::mac(al::to_acc(al::load<32>(a)), ones, al::load<32>(b))));
         a += 32; b += 32; c += 32;
     }
     event1();
@@ -290,12 +288,10 @@ def test_library_program_memory_variants(monkeypatch):
 _DOUBLE_SRC = JINJA_ENV.from_string("""
 extern "C"
 void {{ name }}(bfloat16 *__restrict a, bfloat16 *__restrict c) {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    auto ones = aie::broadcast<bfloat16, 32>((bfloat16)1.0f);
+    set_rnd(rnd_conv_even);
+    auto ones = al::broadcast<bfloat16, 32>((bfloat16)1.0f);
     for (int i = 0; i < {{ n }} / 32; i++) {
-        aie::accum<accfloat, 32> acc;
-        acc.from_vector(aie::load_v<32>(a), 0);
-        aie::store_v(c, aie::mac(acc, ones, aie::load_v<32>(a)).template to_vector<bfloat16>());
+        al::store(c, al::to_bf16(al::mac(al::to_acc(al::load<32>(a)), ones, al::load<32>(a))));
         a += 32; c += 32;
     }
 }

@@ -143,12 +143,12 @@ def test_kmath_sources() -> None:
 def test_kmath_shared_dependency() -> None:
     """Two functions calling one exp2 (softplus, expm1): a source rendering both defines it once."""
     tu = KernelSource(kmath.softplus(16).src + kmath.expm1(16).src).text
-    assert tu.count("__attribute__((noinline)) aie::vector<float, 16> km_exp2_v16_fp32_") == 1
+    assert tu.count("__attribute__((noinline)) al::vec<float, 16> km_exp2_v16_fp32_") == 1
 
 
 @pytest.fixture(scope="module")
 def inv_results() -> dict[str, np.ndarray]:
-    """aie::inv's and aie::invsqrt's results over [1, 4) as the NPU computes them: the model's (``kmath_sim.load_inv``)."""
+    """al::inv's and al::invsqrt's results over [1, 4) as the NPU computes them: the model's (``kmath_sim.load_inv``)."""
     x = kmath_sim.inv_arguments()
     return {op: InvOperator(size=len(x), op=op).compile().run(x) for op in ("inv", "invsqrt")}
 
@@ -165,7 +165,7 @@ def test_kmath(case: str, request: pytest.FixtureRequest) -> None:
     if func == "silu_tanh":
         kmath_sim.load_vtanh(request.getfixturevalue("vtanh"))
     fn = getattr(kmath, func)(**{k: kmath.TABLES[v] if k == "table" else v for k, v in kwargs.items()})
-    if "aie::inv" in fn.src or "al::inv_rms" in fn.src:
+    if "al::inv" in fn.src or "al::inv_rms" in fn.src:
         for op, r in request.getfixturevalue("inv_results").items():
             kmath_sim.load_inv(op, r)
     if fn.arg in ("pair", "bfpair"):

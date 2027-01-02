@@ -3,24 +3,24 @@
 __attribute__((noinline)) void {{ p }}_p1(const float *__restrict sp, const bfloat16 *__restrict k,
                                           const bfloat16 *__restrict q, float *__restrict uw)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::accum<accfloat, 64> au = aie::zeros<accfloat, 64>(), aw = aie::zeros<accfloat, 64>();
+    set_rnd(rnd_conv_even);
+    al::acc<64> au = al::zeros<accfloat, 64>(), aw = al::zeros<accfloat, 64>();
     const float __aie_dm_resource_a *__restrict ps = al::bank<aie_dm_resource::a>(sp);
     const bfloat16 __aie_dm_resource_b *__restrict pk = al::bank<aie_dm_resource::b>(k);
     const bfloat16 __aie_dm_resource_b *__restrict pq = al::bank<aie_dm_resource::b>(q);
     for (int b = 0; b < 16; b++) {  // (II 13; post-RA only: 16)
-        aie::vector<bfloat16, 64> sh, sl;
-        al::split2(aie::load_v<64>(ps), sh, sl);
+        al::vec<bfloat16, 64> sh, sl;
+        al::split2(al::load<64>(ps), sh, sl);
         ps += 64;
-        const aie::vector<bfloat16, 64> kh_ = aie::load_v<8>(pk).template grow_replicate<64>(), kl = aie::load_v<8>(pk + {{ D }}).template grow_replicate<64>();
-        const aie::vector<bfloat16, 64> qh = aie::load_v<8>(pq).template grow_replicate<64>(), ql = aie::load_v<8>(pq + {{ D }}).template grow_replicate<64>();
+        const al::vec<bfloat16, 64> kh_ = al::repeat<64>(al::load<8>(pk)), kl = al::repeat<64>(al::load<8>(pk + {{ D }}));
+        const al::vec<bfloat16, 64> qh = al::repeat<64>(al::load<8>(pq)), ql = al::repeat<64>(al::load<8>(pq + {{ D }}));
         pk += 8;
         pq += 8;
-        au = aie::mac(aie::mac(aie::mac(au, sh, kh_), sh, kl), sl, kh_);
-        aw = aie::mac(aie::mac(aie::mac(aw, sh, qh), sh, ql), sl, qh);
+        au = al::mac(al::mac(al::mac(au, sh, kh_), sh, kl), sl, kh_);
+        aw = al::mac(al::mac(al::mac(aw, sh, qh), sh, ql), sl, qh);
     }
-    aie::store_v(uw, aie::concat(al::row8_reduce<false>(au.template to_vector<float>()),
-                                 al::row8_reduce<false>(aw.template to_vector<float>())));
+    al::store(uw, al::concat(al::row8_reduce<false>(al::to_f32(au)),
+                             al::row8_reduce<false>(al::to_f32(aw))));
 }
 
 // pass 2 of a panel: out = (S + d S) + k delta^T (k: [k hi | k lo] x 128; dl: the 8 deltas of the panel's j; each of
@@ -28,31 +28,31 @@ __attribute__((noinline)) void {{ p }}_p1(const float *__restrict sp, const bflo
 __attribute__((noinline)) void {{ p }}_p2(const float *__restrict sp, float *__restrict out, const bfloat16 *__restrict k,
                                           const float *__restrict dl, float d)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    aie::vector<bfloat16, 64> eh, el;
+    set_rnd(rnd_conv_even);
+    al::vec<bfloat16, 64> eh, el;
     {
-        const aie::vector<float, 16> dv = aie::concat(aie::load_v<8>(dl), aie::zeros<float, 8>());
-        aie::vector<bfloat16, 16> dh, dlo;
+        const al::vec<float, 16> dv = al::concat(al::load<8>(dl), al::zeros<float, 8>());
+        al::vec<bfloat16, 16> dh, dlo;
         al::split2(dv, dh, dlo);
-        eh = al::rep8(dh.template extract<8>(0));
-        el = al::rep8(dlo.template extract<8>(0));
+        eh = al::rep8(al::extract<8>(dh, 0));
+        el = al::rep8(al::extract<8>(dlo, 0));
     }
-    aie::vector<bfloat16, 64> gh, gl;  // d as bf16 hi + lo
-    al::split2(aie::broadcast<float, 64>(d), gh, gl);
+    al::vec<bfloat16, 64> gh, gl;  // d as bf16 hi + lo
+    al::split2(al::broadcast<float, 64>(d), gh, gl);
     const float __aie_dm_resource_a *__restrict ps = al::bank<aie_dm_resource::a>(sp);
     const bfloat16 __aie_dm_resource_b *__restrict pk = al::bank<aie_dm_resource::b>(k);
     float *__restrict po = out;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++) {
-        const aie::vector<float, 64> s = aie::load_v<64>(ps);
+        const al::vec<float, 64> s = al::load<64>(ps);
         ps += 64;
-        aie::vector<bfloat16, 64> sh, sl;
+        al::vec<bfloat16, 64> sh, sl;
         al::split2(s, sh, sl);
-        const aie::vector<bfloat16, 64> kh_ = aie::load_v<8>(pk).template grow_replicate<64>(), kl = aie::load_v<8>(pk + {{ D }}).template grow_replicate<64>();
+        const al::vec<bfloat16, 64> kh_ = al::repeat<64>(al::load<8>(pk)), kl = al::repeat<64>(al::load<8>(pk + {{ D }}));
         pk += 8;
-        const aie::accum<accfloat, 64> a1 = aie::mac(aie::mac(aie::mul(kh_, eh), kh_, el), kl, eh);
-        const aie::accum<accfloat, 64> a0 = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 64>(s), sh, gh), sl, gh), sh, gl);
-        aie::store_v(po, aie::add(a0, a1).template to_vector<float>());
+        const al::acc<64> a1 = al::mac(al::mac(al::mul(kh_, eh), kh_, el), kl, eh);
+        const al::acc<64> a0 = al::mac(al::mac(al::mac(al::acc<64>(s), sh, gh), sl, gh), sh, gl);
+        al::store(po, al::to_f32(al::add(a0, a1)));
         po += 64;
     }
 }
@@ -66,13 +66,13 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
 // k . q of a token's k head (k, q: [hi | lo] x 128)
 __attribute__((noinline)) float {{ p }}_kdotq(const bfloat16 *__restrict k, const bfloat16 *__restrict q)
 {
-    aie::accum<accfloat, 64> a = aie::zeros<accfloat, 64>();
+    al::acc<64> a = al::zeros<accfloat, 64>();
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ D }}; i += 64) {
-        const aie::vector<bfloat16, 64> kh_ = aie::load_v<64>(k + i), kl = aie::load_v<64>(k + {{ D }} + i);
-        const aie::vector<bfloat16, 64> qh = aie::load_v<64>(q + i), ql = aie::load_v<64>(q + {{ D }} + i);
-        a = aie::mac(aie::mac(aie::mac(a, kh_, qh), kh_, ql), kl, qh);
+        const al::vec<bfloat16, 64> kh_ = al::load<64>(k + i), kl = al::load<64>(k + {{ D }} + i);
+        const al::vec<bfloat16, 64> qh = al::load<64>(q + i), ql = al::load<64>(q + {{ D }} + i);
+        a = al::mac(al::mac(al::mac(a, kh_, qh), kh_, ql), kl, qh);
     }
-    return aie::reduce_add(a.template to_vector<float>());
+    return al::reduce_add(al::to_f32(a));
 }
 
